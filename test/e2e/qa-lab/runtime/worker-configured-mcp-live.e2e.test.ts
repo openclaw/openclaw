@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
 import { expect, it } from "vitest";
@@ -178,9 +179,7 @@ it.skipIf(process.platform === "win32")(
       async (_request, response, body) => {
         const parsed = JSON.parse(body) as ChatRequest;
         requests.push(parsed);
-        const user = [...(parsed.messages ?? [])]
-          .reverse()
-          .find((message) => message.role === "user");
+        const user = parsed.messages?.findLast((message) => message.role === "user");
         const prompt = messageText(user?.content);
         const answered = parsed.messages?.at(-1)?.role === "tool";
         const call = (id: string, action: string) => {
@@ -314,11 +313,11 @@ it.skipIf(process.platform === "win32")(
             );
           } while (result.status === "pending");
           if (result.status !== "ok") {
-            let workerError = "";
+            let workerError: string;
             try {
-              const launch = [...node!.frames]
-                .reverse()
-                .find((frame) => frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
+              const launch = node!.frames.findLast(
+                (frame) => frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+              );
               const launchId = launch?.paramsJSON?.match(/"launchId":"([^"]+)"/u)?.[1];
               const status = launchId ? await node!.supervisor.status(launchId) : undefined;
               workerError = redact(JSON.stringify(status) ?? "").slice(-2_000);
@@ -378,7 +377,7 @@ it.skipIf(process.platform === "win32")(
         await operator.request("sessions.delete", { key }).catch(() => undefined);
         const deadline = Date.now() + 10_000;
         while (mcp.counts().openSockets > 0 && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await delay(100);
         }
         const evidence = {
           commit: "3878a0830",

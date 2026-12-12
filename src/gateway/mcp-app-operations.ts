@@ -12,7 +12,6 @@ import { z } from "zod";
 import type { McpCatalogTool, McpToolCatalog } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-cleanup.js";
-import { buildBundleMcpToolsFromCatalog } from "../agents/agent-bundle-mcp-materialize.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
@@ -131,7 +130,9 @@ async function getRequestCatalog(runtime: SessionMcpRuntime) {
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
 }
 
-function projectedMcpAppTool(catalog: McpToolCatalog, serverName: string, toolName: string) {
+async function projectedMcpAppTool(catalog: McpToolCatalog, serverName: string, toolName: string) {
+  const { buildBundleMcpToolsFromCatalog } =
+    await import("../agents/agent-bundle-mcp-materialize.js");
   return buildBundleMcpToolsFromCatalog({
     catalog,
     includeAppOnlyInventory: true,
@@ -158,7 +159,7 @@ async function assertMcpAppGatewayToolPolicy(params: {
   );
   const policyName = params.appToolPolicyNames
     ? params.appToolPolicyNames.get(params.toolName)
-    : projectedMcpAppTool(catalog, params.serverName, params.toolName)?.name;
+    : (await projectedMcpAppTool(catalog, params.serverName, params.toolName))?.name;
   if (!tool || !policyName) {
     throw new Error(`MCP tool "${params.toolName}" is not app-callable`);
   }
@@ -373,7 +374,7 @@ export async function prepareModelCreatedAppToolCall(
   ) {
     throw new Error("MCP App approval origin is not known to the current server/native owner");
   }
-  const projected = projectedMcpAppTool(catalog, view.serverName, request.toolName);
+  const projected = await projectedMcpAppTool(catalog, view.serverName, request.toolName);
   const policyName = view.appToolPolicyNames
     ? view.appToolPolicyNames.get(request.toolName)
     : projected?.name;
