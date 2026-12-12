@@ -1158,13 +1158,12 @@ upload_dependency_evidence_release_asset() {
     --name "${artifact_name}" \
     --dir "${download_dir}"
 
-  if [[ ! -d "${download_dir}/dependency-evidence" ]] &&
-    [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
+  if [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
     # Reauthenticate the exact approved build-only artifact, not just packet presence.
     BUILD_ONLY_NPM_DIR="$download_dir" node --input-type=module <<'NODE' || return 1
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA } from './.release-harness/scripts/npm-prepared-bundle.mjs';
+import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA, verifyBuildOnlyNpmLocks } from './.release-harness/scripts/npm-prepared-bundle.mjs';
 import { verifyNpmPreflightPublicationLineage } from './.release-harness/scripts/npm-preflight-tooling-identity.mjs';
 const env = process.env;
 const manifest = JSON.parse(readFileSync(`${env.FULL_RELEASE_VALIDATION_MANIFEST_DIR}/full-release-validation-manifest.json`, 'utf8'));
@@ -1173,14 +1172,19 @@ const npm = JSON.parse(bytes);
 const descriptor = manifest.publicationArtifacts?.npmPreflight;
 if (!isBuildOnlyNpmPreflight(npm) || descriptor?.schema !== SEALED_NPM_PREFLIGHT_SCHEMA ||
     createHash('sha256').update(bytes).digest('hex') !== descriptor.manifestSha256 ||
-    npm.npmDistTag !== env.RELEASE_NPM_DIST_TAG) throw new Error('Invalid build-only dependency-evidence exemption.');
+    npm.npmDistTag !== env.RELEASE_NPM_DIST_TAG) throw new Error('Invalid build-only dependency-evidence identity.');
 await verifyNpmPreflightPublicationLineage({ manifest, fastTrackRequest: env.FAST_TRACK_REQUEST_JSON,
   repository: env.GITHUB_REPOSITORY, sourceSha: env.TARGET_SHA, toolingSha: npm.producer.workflowSha,
   publisherSha: env.PARENT_WORKFLOW_SHA, publisherFullRef: env.PARENT_WORKFLOW_FULL_REF,
   producerRunId: npm.producer.runId, producerRunAttempt: npm.producer.runAttempt });
+if (npm.npmDistTag !== 'beta') {
+  verifyBuildOnlyNpmLocks(env.BUILD_ONLY_NPM_DIR, npm, env.RELEASE_TAG, env.TARGET_SHA);
+}
 NODE
-    echo "- Dependency validation evidence: skipped by the exact approved build-only release" >> "$GITHUB_STEP_SUMMARY"
-    return 0
+    if [[ "$RELEASE_NPM_DIST_TAG" == "beta" ]]; then
+      echo "- Dependency validation evidence: skipped by the exact approved build-only release" >> "$GITHUB_STEP_SUMMARY"
+      return 0
+    fi
   fi
   if [[ ! -d "${download_dir}/dependency-evidence" ]]; then
     echo "Dependency evidence is missing from OpenClaw npm preflight artifact." >&2
