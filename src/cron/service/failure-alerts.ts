@@ -101,17 +101,6 @@ function clampNonNegativeInt(value: unknown, fallback: number): number {
   return floored >= 0 ? floored : fallback;
 }
 
-export function hasJobFailureDestination(job: Pick<CronJob, "failureAlert" | "delivery">): boolean {
-  return [job.failureAlert, job.delivery?.failureDestination].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
-}
-
 export function hasFailureRepairOwner(
   job: Partial<Pick<CronJob, "owner" | "payload" | "schedule">>,
 ): boolean {
@@ -577,9 +566,20 @@ function maybeEmitFailureAlert(
   }
   // Destination selectors express alert-only intent; policy or mode-only overrides
   // still go to the owner conversation. Do not infer intent from resolved routes.
+  const hasJobFailureDestination = [
+    params.job.failureAlert,
+    params.job.delivery?.failureDestination,
+  ].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
   let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
-    !hasJobFailureDestination(params.job) &&
+    !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
