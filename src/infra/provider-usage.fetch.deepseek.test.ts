@@ -54,12 +54,7 @@ describe("fetchDeepSeekUsage", () => {
     });
   });
 
-  const validBalance = {
-    currency: " usd ",
-    total_balance: "1.25",
-    granted_balance: "0.25",
-    topped_up_balance: "1",
-  };
+  const validBalance = { currency: " usd ", total_balance: "1.25" };
   const numericCurrencyBalance = { currency: 42, total_balance: "9" };
   it.each([
     { name: "a preceding null row", balances: [null, validBalance] },
@@ -70,12 +65,10 @@ describe("fetchDeepSeekUsage", () => {
     const mockFetch = createProviderUsageFetch(async () =>
       makeResponse(200, { is_available: true, balance_infos: balances }),
     );
-
     const result = await fetchDeepSeekUsage("deepseek-key", 5000, mockFetch);
-
     expect(result).toMatchObject({
       billing: [{ type: "balance", amount: 1.25, unit: "USD" }],
-      summary: "Balance $1.25 · Granted $0.25 · Topped up $1.00",
+      summary: "Balance $1.25",
     });
   });
 
