@@ -87,8 +87,10 @@ export function applyTriggerRunResult(
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
+    }
     job.enabled = false;
-    job.state.oneShotEnded = true;
     job.state.nextRunAtMs = undefined;
   }
 }
