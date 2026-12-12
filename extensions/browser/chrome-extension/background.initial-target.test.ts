@@ -491,7 +491,7 @@ describe("physical tab creation authority", () => {
         h.tabsRemovedListener?.(101);
       } else {
         pausing = setAccess(h, false, "all");
-        await vi.waitFor(() => expect(h.sessionStorageValues.deniedTabIdsV1).toEqual([101]));
+        await vi.waitFor(() => expect(h.storageValues.deniedTabIdsV1).toEqual([101]));
       }
       lookup.resolve(await h.tabsGet(101));
       await pausing;

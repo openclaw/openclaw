@@ -181,6 +181,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             ...templateOptions,
             destination,
             commit,
+            expectedContentKey: contentKey,
             git,
             gitOptions: gitOptions(templateOptions),
           })) !== contentKey
@@ -211,6 +212,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...templateOptions,
               destination: existing.path,
               commit: existing.sourceCommit,
+              expectedContentKey: existing.contentKey,
               git,
               gitOptions: gitOptions({ ...options, ...templateOptions }),
             })) !== existing.contentKey
@@ -253,6 +255,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...options,
               destination: existing.path,
               commit,
+              expectedContentKey: contentKey,
               git,
               gitOptions: gitOptions(templateOptions),
             })) !== contentKey

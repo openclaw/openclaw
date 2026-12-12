@@ -32,9 +32,11 @@ import type {
   SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
+  expandToolGroups,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
   resolveToolProfilePolicy,
@@ -335,8 +337,17 @@ export function prepareDelegatedToolDenyFloor(
   if (!continuation && !policy.agentPolicy?.deny?.length) {
     return undefined;
   }
+  const completionPolicy =
+    !continuation &&
+    policy.requesterPolicySource === "completion-handoff" &&
+    policy.inheritedToolPolicyForSpawn;
   return {
     policyAgentId: policy.agentId,
+    ...(completionPolicy && {
+      completionBlocksGrant: !expandToolGroups(policy.agentPolicy?.deny).some(
+        createToolPolicyMatcher(completionPolicy),
+      ),
+    }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist([
         policy.globalPolicy,

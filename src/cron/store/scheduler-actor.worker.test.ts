@@ -12,6 +12,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { resolveStaleCronDeliveryError } from "../isolated-agent/delivery-dispatch-policy.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
 import type { CronJob } from "../types.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
@@ -206,15 +207,22 @@ it("moves only the user-window retry into the newly active minute on timezone re
     waiting("user"),
     waiting("fixed", "America/New_York"),
     waiting("busy", "user", "Automation deferred while its agent is busy"),
+    job("malformed", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "Invalid/Timezone" },
+      state: {},
+    }),
   ]);
   const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
   scheduler.start(now - 30_000, { snapshot: inZone("America/New_York") });
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(1);
   const { nextWakeAtMs } = scheduler.refresh({
     nowMs: now - 20_000,
     monotonicMs: 10_000,
     snapshot: inZone("UTC"),
   });
   expect(nextWakeAtMs).toBe(now);
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(2);
+  expect(scheduler.job("malformed").enabled).toBe(true);
   expect(scheduler.job("user").state).toMatchObject({
     nextRunAtMs: due,
     admissionDeferred: { ...deferred, retryAtMs: now },
@@ -224,6 +232,60 @@ it("moves only the user-window retry into the newly active minute on timezone re
   }
   expect(jobIds(scheduler.tick(now, 30_000).launches)).toEqual(["user"]);
 });
+
+it.each([
+  ["America/Los_Angeles", undefined, false],
+  ["UTC", undefined, true],
+  [undefined, undefined, true],
+  ["America/Los_Angeles", "UTC", true],
+] as const)(
+  "retains delivery eligibility across timezone publication from %s (fixed: %s, stale: %s)",
+  (previousTimezone, fixedTimezone, stale) => {
+    const due = Date.parse("2026-12-08T09:00:00Z");
+    const changedAt = due + 5 * 60 * minute;
+    const scheduler = singleJobScheduler(
+      `timezone-delivery-${previousTimezone ?? "startup"}-${fixedTimezone ?? "user"}`,
+      due,
+      {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { start: "09:00", end: "17:00", timezone: fixedTimezone ?? "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      },
+    );
+    const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+    if (previousTimezone) {
+      scheduler.start(due, { snapshot: inZone(previousTimezone) });
+    }
+    if (previousTimezone) {
+      scheduler.tick(changedAt, 5 * 60 * minute, { snapshot: inZone("UTC") });
+    } else {
+      scheduler.start(changedAt, { snapshot: inZone("UTC") });
+    }
+    const startedAt = changedAt + 2_000;
+    const result = scheduler.tick(startedAt, 5 * 60 * minute + 2_000);
+    expect(result.launches).toHaveLength(1);
+    const launched = result.launches[0]!.job;
+    expect(launched.state.nextRunAtMs).toBe(due);
+    const error = resolveStaleCronDeliveryError({
+      job: launched,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "UTC" } } },
+    });
+    if (stale) {
+      expect(error).toContain("skipping stale delivery");
+    } else {
+      expect(error).toBeUndefined();
+    }
+  },
+);
 
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);
@@ -469,6 +531,29 @@ it("retains a one-shot retry deadline while startup overflow waits for its batch
   expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
   finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
   expect(scheduler.job("retry").enabled).toBe(false);
+});
+
+it("preserves an interrupted one-shot retry while startup admission waits", () => {
+  const retryAt = now - 1_000;
+  const scheduler = singleJobScheduler("interrupted-retry", retryAt, {
+    schedule: { kind: "at", at: new Date(now - 5_000).toISOString() },
+    payload: { kind: "agentTurn", message: "synthetic interrupted task" },
+    state: {
+      lastRunAtMs: now - 4_000,
+      lastRunStatus: "error",
+      lastDurationMs: 1_000,
+      nextRunAtMs: retryAt,
+      startupCatchupAtMs: retryAt,
+    },
+  });
+  expect(scheduler.start(now, { deferAgentWork: true }).launches).toEqual([]);
+  expect(scheduler.job("interrupted-retry").state.nextRunAtMs).toBe(retryAt);
+  expect(scheduler.tick(now + 119_999, 119_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 120_000, 120_000).launches;
+  expect(jobIds(retried)).toEqual(["interrupted-retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 120_001);
+  expect(scheduler.job("interrupted-retry").enabled).toBe(false);
 });
 
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {

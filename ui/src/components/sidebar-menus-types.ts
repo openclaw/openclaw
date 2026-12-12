@@ -75,6 +75,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   setCatalogProjectGrouping(grouping: CatalogProjectGrouping): void;
   readonly ownerDocument: Document;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
+  setSessionsNestProjectGroups(enabled: boolean): void;
   setSessionsEmptyGroupsMode(mode: SidebarEmptyGroupsMode): void;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;

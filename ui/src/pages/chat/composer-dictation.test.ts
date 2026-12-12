@@ -54,6 +54,8 @@ class MockAudioContext extends MockDictationAudioContext {
 
 function createClient(): GatewayBrowserClient {
   return {
+    connected: true,
+    connectionGeneration: 0,
     addEventListener: vi.fn((listener: GatewayListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -559,9 +561,65 @@ describe("ComposerDictationOwner", () => {
   );
 
   it.each([
+    {
+      source: "Gateway",
+      message: "Dictation can’t use the Gateway’s audio format.",
+    },
+    {
+      source: "browser",
+      message: "This browser can’t record the needed audio format.",
+    },
+  ])(
+    "reports the unsupported $source dictation format and cleans up",
+    async ({ source, message }) => {
+      const gatewayMismatch = source === "Gateway";
+      const order = recordRequests(async () => {
+        const session = sessionResult();
+        return gatewayMismatch
+          ? { ...session, audio: { inputEncoding: "pcm16", inputSampleRateHz: 16_000 } }
+          : session;
+      });
+      const stop = captureStop();
+      const closeContext = vi.fn(async () => undefined);
+      vi.stubGlobal(
+        "AudioContext",
+        class extends MockAudioContext {
+          constructor() {
+            super();
+            if (!gatewayMismatch) {
+              Object.defineProperty(this, "sampleRate", { value: 48_000 });
+            }
+          }
+          override readonly close = closeContext;
+        },
+      );
+      const { controller, onError, onCommit, target } = createButtonHarness();
+
+      click(target);
+
+      await waitForFast(() => expectClosed("dictation-1", true));
+      expect(order).toEqual([
+        "talk.session.create",
+        ...(gatewayMismatch ? ["talk.session.close"] : []),
+        "talk.session.close",
+      ]);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(message, {
+        kind: "start",
+        preservesText: false,
+      });
+      expect(controller).toMatchObject({ active: false, locksComposer: false });
+      expect(getUserMedia).toHaveBeenCalledTimes(gatewayMismatch ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(gatewayMismatch ? 0 : 1);
+      expect(closeContext).toHaveBeenCalledOnce();
+      expect(processors).toHaveLength(0);
+      expect(onCommit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     [
       new DOMException("blocked", "NotAllowedError"),
-      "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+      "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
     ],
     [
       Object.assign(new Error("Invalid constraint"), {
@@ -622,7 +680,7 @@ describe("ComposerDictationOwner", () => {
         permission.reject(new DOMException("denied", "NotAllowedError"));
         await waitForFast(() =>
           expect(onError).toHaveBeenCalledWith(
-            "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+            "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
             { kind: "start", preservesText: false },
           ),
         );
@@ -892,6 +950,160 @@ describe("ComposerDictationOwner", () => {
     expect(harness.controller).toMatchObject({ finalizing: false, locksComposer: false });
     expectClosed();
   });
+
+  it.each(["recording", "awaiting Send"])(
+    "recovers after disconnect while %s without committing a preview",
+    async (phase) => {
+      const saved = createDeferred<"saved">();
+      const restore = vi.fn<NonNullable<ControllerOptions["recovery"]>["commit"]>(
+        () => saved.promise,
+      );
+      const ready = { recordingId: "dictation-1", text: "Recovered final" };
+      const pending = new Set<string>();
+      let reads = 0;
+      request.mockImplementation(async (method, params) => {
+        if (method === "talk.session.create") {
+          return { ...sessionResult(), recoverDraft: true };
+        }
+        if (method === "talk.dictation.recovery" && params.recordingId === ready.recordingId) {
+          return reads++ === 0 ? { status: "pending" } : { status: "ready", text: ready.text };
+        }
+        return {};
+      });
+      const onRecovered = vi.fn();
+      const { controller, options, onCommit } = controllerFixture({
+        sessionKey: "agent:main:dictation",
+        recovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          list: async () => [...pending],
+          track: async (id) => {
+            pending.add(id);
+            return true;
+          },
+          discard: async (id) => {
+            pending.delete(id);
+            return true;
+          },
+          commit: restore,
+        },
+        onRecovered,
+      });
+      controller.update(options);
+      await startDirect(controller);
+      expect(request).toHaveBeenCalledWith("talk.session.create", {
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        sessionKey: "agent:main:dictation",
+        recoverDraft: true,
+      });
+      captureAudio();
+      emit({ type: "partial", text: "Uncommitted preview" });
+      expect(controller.transcript).toBe("Uncommitted preview");
+      const pendingSend = phase === "awaiting Send" ? controller.finishForSend() : undefined;
+      if (pendingSend) {
+        await vi.advanceTimersByTimeAsync(0);
+        expectClosed();
+      }
+      Object.assign(options.client, { connected: false, connectionGeneration: 1 });
+      controller.update({ ...options, connected: false });
+      expect(controller.transcript).toBe("");
+      expect(controller.active).toBe(false);
+      Object.assign(options.client, { connected: true });
+      controller.update(options);
+      if (pendingSend) {
+        await expect(pendingSend).resolves.toBe(false);
+      }
+      expect(onCommit).not.toHaveBeenCalled();
+      await waitForFast(() => expect(reads).toBe(1));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(restore).toHaveBeenCalledExactlyOnceWith(
+        ready.recordingId,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(restore.mock.calls[0]?.[1]("")).toBe(ready.text);
+      pending.delete(ready.recordingId);
+      saved.resolve("saved");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenLastCalledWith("talk.dictation.recovery", {
+        sessionKey: "agent:main:dictation",
+        recordingId: ready.recordingId,
+      });
+      expect(onRecovered).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toBe(2);
+    },
+  );
+
+  it("drops a pending recovery lookup when the composer switches sessions", async () => {
+    const pending = createDeferred<string[]>();
+    const recovery = {
+      sessionId: "original-session",
+      scopeIdentity: "scope",
+      list: vi.fn(() => pending.promise),
+      track: vi.fn(async () => true),
+      discard: vi.fn(async () => true),
+      commit: vi.fn(async () => "saved" as const),
+    };
+    const { controller, options } = controllerFixture({
+      sessionKey: "agent:main:original",
+      recovery,
+    });
+    controller.update(options);
+    expect(recovery.list).toHaveBeenCalledOnce();
+    controller.update({ ...options, sessionKey: "agent:main:other", recovery: undefined });
+    pending.resolve(["original-recording"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).not.toHaveBeenCalled();
+    expect(recovery.commit).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each([true, false])(
+    "waits for draft tracking before opening the microphone (available: %s)",
+    async (persisted) => {
+      const tracking = createDeferred<boolean>();
+      const track = vi.fn(() => tracking.promise);
+      const discard = vi.fn(async () => true);
+      request.mockImplementation(async (method) =>
+        method === "talk.session.create" ? { ...sessionResult(), recoverDraft: true } : {},
+      );
+      const { controller, onCommit } = controllerFixture({
+        sessionKey: "agent:main:dictation",
+        recovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          track,
+          discard,
+          list: async () => [],
+          commit: async () => "handled",
+        },
+      });
+      controller.startDirect();
+      await waitForFast(() =>
+        expect(track).toHaveBeenCalledExactlyOnceWith("dictation-1", expect.any(Function)),
+      );
+      expect(getUserMedia).not.toHaveBeenCalled();
+      tracking.resolve(persisted);
+      await waitForFast(() => expect(getUserMedia).toHaveBeenCalledOnce());
+      captureAudio();
+      if (persisted) {
+        controller.cancel();
+        expect(discard).toHaveBeenCalledExactlyOnceWith("dictation-1");
+        expect(onCommit).not.toHaveBeenCalled();
+      } else {
+        const final = controller.finishActive();
+        await vi.advanceTimersByTimeAsync(0);
+        emit({ type: "transcript", text: "Normal dictation", final: true });
+        emit({ type: "close" });
+        await expect(final).resolves.toBe(true);
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith("Normal dictation", true);
+        expect(discard).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("does not start dictation while Talk owns the microphone or when disabled", () => {
     const talk = createHarness({ realtimeTalkActive: true });

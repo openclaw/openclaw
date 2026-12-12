@@ -290,8 +290,10 @@ export const preservedModuleBuildAssets = [
   "scripts/e2e/lib/upgrade-survivor/config-recipe/skills.json",
   "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
   "scripts/e2e/parallels/parallels-exec.py",
+  ".github/workflows/plugin-clawhub-release.yml",
   ".github/workflows/plugin-npm-release.yml",
   "scripts/plugin-npm-release-admission.py",
+  "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
 ];

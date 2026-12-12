@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import pMap from "p-map";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -350,13 +351,22 @@ type CollectorWaitParams = CollectorOwnerScope & {
 
 async function waitForCollector(params: CollectorWaitParams) {
   const state = await waitForCollectorState(params);
-  const completed = await Promise.all(
-    state.completed.map(({ result, entry }) => completeCollectorResult(result, entry)),
+  const completed = await pMap(
+    state.completed,
+    ({ result, entry }) => completeCollectorResult(result, entry),
+    { concurrency: 16 },
   );
   // Transcript reads happen after the registry wait; recheck its effect-time authority.
   params.assertCurrent?.();
   if (params.signal?.aborted) {
     throw params.abortError();
+  }
+  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
+  if (run) {
+    retireAcceptedSessionSpawnCollectionForRun(
+      run,
+      completed.map((entry) => entry.runId),
+    );
   }
   const collected = { ...state, completed };
   // One network child marks the whole collection; clean or pending siblings cannot clear it.
@@ -546,15 +556,6 @@ async function collectNativeSubagentResults(
     assertCurrent: params.assertCurrent,
     abortError: () => createAbortError("agents_wait aborted."),
   });
-  // Every harness runs tools under its admitted run, so collection settles that run's receipts.
-  // A completed entry is terminal for every status; the parent now holds the result to handle.
-  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
-  if (run) {
-    retireAcceptedSessionSpawnCollectionForRun(
-      run,
-      result.completed.map((entry) => entry.runId),
-    );
-  }
   const noAuthorizedTargets =
     result.completed.length === 0 && result.pending.length === 0 && Boolean(result.errors?.length);
   return noAuthorizedTargets ? { ...result, success: false as const } : result;

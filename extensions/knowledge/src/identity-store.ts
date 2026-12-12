@@ -133,7 +133,12 @@ function installAdditiveTables(db: DatabaseSync): void {
       record_id TEXT NOT NULL, revision INTEGER NOT NULL,
       UNIQUE(scope,agent_id,session_id,call_id,operation,action,record_id,revision)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);`);
+    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);
+    CREATE TABLE IF NOT EXISTS scribe_checkpoints_v1 (
+      scope TEXT NOT NULL, agent_id TEXT NOT NULL, scribe TEXT NOT NULL, key TEXT NOT NULL,
+      state TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
+      PRIMARY KEY(scope,agent_id,scribe,key)
+    ) STRICT;`);
 }
 
 /** Physical databases (device:inode) this thread has admitted. */

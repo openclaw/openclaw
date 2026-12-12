@@ -300,7 +300,7 @@ describe("worker protocol schemas", () => {
           payload: { generation: "surface", toolCallId: id, seq: 1, result: { content: [] } },
         }),
         validateToolAdmission({ runId: "r", toolName: "exec", toolCallId: id }),
-        validateLive(params(tool("start", { toolCallId: id, args: {} }))),
+        validateLive(params(tool("start", { toolCallId: id, args: {}, parentToolCallId: id }))),
         validateLive(
           params(
             event("exec_audit", {

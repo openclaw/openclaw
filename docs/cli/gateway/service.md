@@ -102,7 +102,9 @@ corrections do not shorten or extend their deadlines.
 On Windows, Scheduled Task stop and restart first ask the verified Gateway to drain
 and exit. Older or unresponsive Gateways fall back to termination of the captured
 supervisor before its child, so an intentional stop cannot trigger crash recovery.
-A replacement instance is preserved. If first-start database maintenance
+If a captured process exits during shutdown, the command confirms it is gone
+before continuing to verify the task. A replacement instance is preserved.
+If first-start database maintenance
 briefly blocks owner inspection, stop and restart wait within the existing 15-second
 lease-read budget, then verify ownership before stopping the process. Maintenance
 that outlasts that budget still fails without bypassing database custody.
@@ -187,6 +189,12 @@ service environment from the current configuration and installation inputs;
 service-only values must be supplied again. If native service status is itself
 unavailable, uninstall also refuses: restore native manager access first instead
 of deleting state or bypassing inspection.
+
+For a Windows Startup-folder service, uninstall also verifies that the Gateway is
+stopped before removing its Startup entry. If `gateway.cmd` is missing or cannot
+be inspected, uninstall fails and keeps the entry. Restore the launcher from a
+backup, stop the Gateway, and retry uninstall; removing the entry alone does not
+stop an already running Gateway.
 
 ### Lifecycle requests from Gateway chat
 

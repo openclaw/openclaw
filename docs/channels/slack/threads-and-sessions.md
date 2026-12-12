@@ -18,7 +18,7 @@ How Slack conversations map to OpenClaw sessions, and where replies land.
 - Channel sessions: `agent:<agentId>:slack:channel:<channelId>`.
 - Ordinary top-level channel messages stay on the per-channel session, even when `replyToMode` is non-`off`.
 - Slack channel, MPIM, Agent View, and Assistant View thread replies use the parent Slack `thread_ts` for session suffixes (`:thread:<threadTs>`). Ordinary DM reply threads remain a UI affordance on the base DM session.
-- In a group DM, a reply under the original request stays with the running task, even with `replyToMode: "off"`. After the task finishes, new replies use the normal thread session.
+- In a channel or group DM, a reply under the original request stays with the running task, even with `replyToMode: "off"`. Channel replies still follow the configured mention policy. After the task finishes, new replies use the normal thread session.
 - OpenClaw seeds an eligible top-level channel root into `agent:<agentId>:slack:channel:<channelId>:thread:<rootTs>` when that root is expected to start a visible Slack thread, so the root and later thread replies share one OpenClaw session. This applies to `app_mention` events, explicit bot or configured mention-pattern matches, and `requireMention: false` channels with non-`off` `replyToMode`.
 - `channels.slack.thread.historyScope` default is `thread`; `thread.inheritParent` default is `false`.
 - `channels.slack.thread.initialHistoryLimit` controls how many existing thread messages are fetched when a new thread session starts (default `20`; set `0` to disable). Room thread seeding is also bounded by `historyLimit`.
@@ -108,6 +108,9 @@ recent. Filtering and Slack page limits can also produce a shorter window. A rea
 failure omits automatic history but does not discard the addressed message.
 Recent-window media recovery attempts at most four image attachments, including
 failed attempts. Current-message and explicit-reply media keep their separate limits.
+With thread-scoped history, the first mention in an existing thread also recovers
+images from permitted earlier replies within the initial history window, using the
+same image limits. Root media keeps its separate one-time inheritance behavior.
 
 Set `historyLimit: 0` to disable automatic room history, including initial room
 thread history. Explicit reply and thread-starter context remain separate.

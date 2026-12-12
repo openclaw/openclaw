@@ -83,6 +83,85 @@ it.each([
   },
 );
 
+it.each([
+  [
+    "degenerate_output",
+    undefined,
+    "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.",
+  ],
+  [
+    "incomplete_tool_call",
+    undefined,
+    "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
+  ],
+  ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
+  ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
+  [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
+  [
+    "degenerate_output",
+    "Host-authored recovery instructions.",
+    "Host-authored recovery instructions.",
+  ],
+])("renders only approved copy from a provider code (%j)", async (code, notice, content) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      content,
+      details: { cause: { provider: "fixture" } },
+    });
+    expect(report.selectReport(undefined)?.details).not.toHaveProperty("cause.code");
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:provider-code",
+      sessionId: "provider-code",
+    },
+    runId: "failed-run",
+    error: "Opaque upstream diagnostic /fixture/private",
+    errorObservation: { provider: "fixture", providerErrorCode: code },
+    notice,
+  });
+});
+
+it.each([
+  [
+    "billing",
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  ],
+  ["constructor", "Your request couldn't be completed."],
+])(
+  "renders a recognized provider reason without an error code (%s)",
+  async (failoverReason, content) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({ content });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:provider-reason",
+        sessionId: "provider-reason",
+      },
+      runId: "failed-run",
+      error: "Opaque upstream diagnostic /fixture/private",
+      errorObservation: { provider: "fixture", failoverReason },
+    });
+  },
+);
+
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();
   const message =

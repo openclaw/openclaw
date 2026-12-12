@@ -38,7 +38,6 @@ import {
   loadTranscriptHeaderSync,
   readTranscriptStatsSync,
 } from "./session-accessor.sqlite-read.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import { readTranscriptMutationStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { readTranscriptStatsBatchReadOnlySync } from "./session-accessor.sqlite-transcript-stats-read.js";
 import { readTranscriptStatsBatchFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
@@ -52,6 +51,7 @@ import {
 } from "./session-cold-storage.js";
 import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import * as sqliteTargets from "./session-sqlite-target.js";
+import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcript-correction-read.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { searchSessionTranscriptsReadOnlySync as searchSessionTranscripts } from "./session-transcript-search.worker.js";
@@ -221,7 +221,7 @@ async function prepareRace(state: OpenClawTestState) {
     commitArchive,
     commitAfterMarkerRead,
     committed: () => committed,
-    readRows: () => loadTranscriptEventRowsAfterSeqInDatabase(database, scope.sessionId, -1),
+    readRows: () => loadTranscriptCorrectionEventRowsAfterSeqSync(scope, -1),
   };
 }
 

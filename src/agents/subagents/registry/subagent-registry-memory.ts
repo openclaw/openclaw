@@ -453,7 +453,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   runWithCompletionBatchAuthority<T>(
     observed: readonly SubagentRunRecord[],
-    run: (authority?: SubagentCompletionCustody["authority"]) => T,
+    run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
   ): T {
     return runWithSubagentCompletionBatchAuthority(
       {

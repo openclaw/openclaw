@@ -60,7 +60,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
-  const sourceReplyDeliveryRuntime =
+  const inheritedDeliveryRuntime =
     readSourceReplyDeliveryRuntime(turn.followupRun.run) ??
     createSourceReplyDeliveryRuntime({
       origin: sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin ?? "stable_policy",
@@ -73,6 +73,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       promptComponentOffset: undefined,
       onModeResolved: sourceReplyDeliveryRuntimeOptions?.onSourceReplyDeliveryModeResolved,
     });
+  const sourceReplyDeliveryRuntime = turn.followupRun.strandedReplyRetry
+    ? inheritedDeliveryRuntime.withFixedMode(turn.followupRun.run, "message_tool_only")
+    : inheritedDeliveryRuntime;
   sourceReplyDeliveryRuntime.track(turn.followupRun.run);
   if (turn.opts) {
     sourceReplyDeliveryRuntime.track(turn.opts);
