@@ -269,16 +269,8 @@ export async function captureGatewayOperatorContinuation(
     restored.authority.scopes,
     input.client?.connect.scopes ?? [],
   );
-  // Only the source cancellation survives an in-process handoff. A request or
-  // invocation can end normally while the accepted child is still running.
-  const sourceSignal = inherited.invocation ? undefined : inherited.signal;
-  const restoredSignal = restored.authority.signal;
   const authority = createAdmittedRunOperatorAuthority({
     ...restored.authority,
-    signal:
-      sourceSignal && restoredSignal && sourceSignal !== restoredSignal
-        ? AbortSignal.any([sourceSignal, restoredSignal])
-        : (sourceSignal ?? restoredSignal),
     // One origin keeps one comparable source identity, as completion batches require.
     source: inherited.source,
     scopes,

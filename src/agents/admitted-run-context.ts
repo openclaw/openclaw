@@ -417,7 +417,6 @@ export function resolveAdmittedRunActiveAssertion(
   const assertLocalCurrent = (assertSource: () => void) => {
     if (
       signal?.aborted ||
-      lease.operatorAuthority?.signal?.aborted ||
       context.operationalRunInstance !== operationalRunInstance ||
       lease.foregroundClosed
     ) {

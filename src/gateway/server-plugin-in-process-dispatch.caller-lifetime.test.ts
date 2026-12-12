@@ -7,10 +7,6 @@ import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { composePreparedOnlySessionSource } from "../config/sessions/session-source-authority.js";
-import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
-import { createTestInstance } from "../plugins/plugin-instance.test-support.js";
-import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
@@ -26,31 +22,6 @@ vi.mock("./agent-turn/agent-turn-service.js", () => ({
 describe("in-process agent caller lifetime", () => {
   beforeEach(() => {
     startTurn.mockReset();
-  });
-
-  it("starts a child outside the spawning plugin invocation", async () => {
-    const context = createContext();
-    const registry = createEmptyPluginRegistry();
-    const instance = createTestInstance("child-scope-probe");
-    const parent = new PluginInvocationScope(registry, [instance]);
-    let childEffect: (() => string) | undefined;
-    const tool = instance.wrap(() => "child tool completed");
-    startTurn.mockImplementation(async ({ io }) => {
-      const childScope = pluginInvocationContext.getStore();
-      childEffect = () =>
-        childScope ? (childScope.lookup(instance)?.run(tool) ?? tool()) : tool();
-      io.emitAcceptance([true, { runId: "scope-child", status: "accepted" }, undefined]);
-    });
-    await parent.run(() =>
-      dispatchGatewayMethodInProcess(
-        "agent",
-        { message: "probe", idempotencyKey: "scope-child" },
-        { forceSyntheticClient: true, resolveGatewayContext: () => context },
-      ),
-    );
-    parent.release();
-    expect(childEffect).toBeDefined();
-    expect(childEffect!()).toBe("child tool completed");
   });
 
   it("keeps configured MCP calls of an accepted agent turn independent of the launching tool call", async () => {

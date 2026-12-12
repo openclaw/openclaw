@@ -3,7 +3,6 @@ import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { retireSessionMcpRuntime } from "../../agent-bundle-mcp-tools.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
-import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../prepared-model-runtime-generation-scope.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
@@ -103,21 +102,19 @@ export async function completeCleanupBookkeeping(
     const contextEndedReason = decision.contextEndedReason;
     if (contextEndedReason) {
       runCleanupTail("context-engine cleanup", () =>
-        runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-          params.notifyContextEngineSubagentEnded(
-            {
-              childSessionKey: entry.childSessionKey,
-              reason: contextEndedReason,
-              agentDir: entry.agentDir,
-              workspaceDir: entry.workspaceDir,
-            },
-            {
-              isCurrent: postBookkeepingEffectsAllowed,
-              prepareCurrent: async () =>
-                !(await context.shouldSuppressSessionEffects(entry)) &&
-                postBookkeepingEffectsAllowed(),
-            },
-          ),
+        params.notifyContextEngineSubagentEnded(
+          {
+            childSessionKey: entry.childSessionKey,
+            reason: contextEndedReason,
+            agentDir: entry.agentDir,
+            workspaceDir: entry.workspaceDir,
+          },
+          {
+            isCurrent: postBookkeepingEffectsAllowed,
+            prepareCurrent: async () =>
+              !(await context.shouldSuppressSessionEffects(entry)) &&
+              postBookkeepingEffectsAllowed(),
+          },
         ),
       );
     }
