@@ -1154,9 +1154,48 @@ export async function main(argv = process.argv.slice(2)) {
     for (const child of services) {
       child.stop.abort();
     }
-    const gatewayCleanup = await Promise.allSettled([instance?.cleanup()]);
-    const isolatedCleanup = await Promise.allSettled([disposeGateway?.()]);
-    const cleanup = await Promise.allSettled(services.map((child) => child.done));
+    const observeCleanup = async (
+      operation: "gateway-drain" | "candidate-disposal" | "fixture-services-drain",
+      settle: () => Promise<PromiseSettledResult<void | undefined>[]>,
+      active: boolean,
+    ) => {
+      if (!compatibility || !active) {
+        return settle();
+      }
+      const report = (details: object) => {
+        diagnostic("teardown", details);
+        process.stderr.write("[android-release-teardown] " + JSON.stringify(details) + "\n");
+      };
+      const started = performance.now();
+      report({ operation, event: "start" });
+      const results = await settle();
+      const failures = results.flatMap((entry) =>
+        entry.status === "rejected" ? [androidReleaseErrorFacts(entry.reason)] : [],
+      );
+      report({
+        operation,
+        event: "finish",
+        outcome: failures.length > 0 ? "rejected" : "fulfilled",
+        elapsedMs: Math.round(performance.now() - started),
+        failures,
+      });
+      return results;
+    };
+    const gatewayCleanup = await observeCleanup(
+      "gateway-drain",
+      () => Promise.allSettled([instance?.cleanup()]),
+      Boolean(instance),
+    );
+    const isolatedCleanup = await observeCleanup(
+      "candidate-disposal",
+      () => Promise.allSettled([disposeGateway?.()]),
+      Boolean(disposeGateway),
+    );
+    const cleanup = await observeCleanup(
+      "fixture-services-drain",
+      () => Promise.allSettled(services.map((child) => child.done)),
+      services.length > 0,
+    );
     const cleanupFailed =
       gatewayCleanup.some((entry) => entry.status === "rejected") ||
       isolatedCleanup.some((entry) => entry.status === "rejected") ||

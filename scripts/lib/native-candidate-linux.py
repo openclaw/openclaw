@@ -119,15 +119,41 @@ def names(data):
     return "ocnc-" + owner, "ocn" + owner[:10], "OCNI_" + owner[:16], "OCNF_" + owner[:16]
 
 
-def remove_container(name, owner):
-    info = inspect("container", name)
+def cleanup_step(operation, action, *args):
+    # Emit before entering Docker: the managed deadline can kill this process
+    # before it returns. Never copy Docker arguments or output into receipts.
+    def report(facts):
+        try:
+            print(f"candidate-docker-cleanup {operation} {facts}", file=sys.stderr, flush=True)
+        except OSError:
+            # A closed diagnostic pipe must not prevent owned cleanup.
+            pass
+
+    started = time.monotonic()
+    report("start")
+    outcome = "failed"
+    try:
+        result = action(*args)
+        outcome = "ok"
+        return result
+    finally:
+        elapsed = round((time.monotonic() - started) * 1000)
+        report(f"finish outcome={outcome} elapsed_ms={elapsed}")
+
+
+def confirm_absence(kind, name):
+    if inspect(kind, name) is not None:
+        raise RuntimeError("candidate " + kind + " survived removal")
+
+
+def remove_container(name, owner, *, step=lambda _operation, action, *args: action(*args)):
+    info = step("container-inspect", inspect, "container", name)
     if info is None:
         return
     if info["Config"].get("Labels", {}).get(LABEL) != owner:
         raise RuntimeError("refusing to remove a container not owned by this boundary")
-    docker("container", "rm", "--force", name)
-    if inspect("container", name) is not None:
-        raise RuntimeError("candidate container survived removal")
+    step("container-remove", docker, "container", "rm", "--force", name)
+    step("container-confirm-absence", confirm_absence, "container", name)
 
 
 def firewall(data, build=False):
@@ -463,17 +489,17 @@ def cleanup(args):
     # must never be mistaken for an already-removed rule.
     iptables("-S", "INPUT")
     resource, bridge, incoming, forwarded = names(data)
-    containers = docker("ps", "--all", "--quiet", "--filter", "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
+    containers = cleanup_step("container-list", docker, "ps", "--all", "--quiet", "--filter",
+                              "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
     for container in containers:
-        remove_container(container, data["owner"])
+        remove_container(container, data["owner"], step=cleanup_step)
     for kind in ("network", "volume"):
-        info = inspect(kind, resource)
+        info = cleanup_step(kind + "-inspect", inspect, kind, resource)
         if info is not None:
             if info.get("Labels", {}).get(LABEL) != data["owner"]:
                 raise RuntimeError("refusing to remove an unrelated " + kind)
-            docker(kind, "rm", resource)
-            if inspect(kind, resource) is not None:
-                raise RuntimeError("candidate " + kind + " survived removal")
+            cleanup_step(kind + "-remove", docker, kind, "rm", resource)
+            cleanup_step(kind + "-confirm-absence", confirm_absence, kind, resource)
     for parent, rule in (("INPUT", ["-i", bridge, "-j", incoming]),
                          ("INPUT", ["-d", data.get("gateway", "0.0.0.0"), "-j", incoming]),
                          ("DOCKER-USER", ["-i", bridge, "-j", forwarded]),

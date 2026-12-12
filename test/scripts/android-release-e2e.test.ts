@@ -127,6 +127,7 @@ it.each([
   "wrong-client-head",
   "changed-client",
   "separate-candidate",
+  "candidate-disposal-failure",
   "candidate-mismatch",
   "candidate-missing",
   "rpc-before-auth",
@@ -179,6 +180,11 @@ it.each([
           cwd: mocks.repo,
           entrypoint: ["isolated-fixture.mjs"],
           identity: { kind: "candidate-source", targetSha, sourceSha: targetSha },
+          dispose: async () => {
+            if (scenario === "candidate-disposal-failure") {
+              throw Object.assign(new Error("private-disposal-details"), { code: "ETIMEDOUT" });
+            }
+          },
         };
       }
       return {
@@ -410,14 +416,51 @@ it.each([
         });
       }
     } else {
+      const disposalFailed = scenario === "candidate-disposal-failure";
       expect(launchedFrom).toEqual([buildRoot]);
       expect(apkPaths.length).toBeGreaterThan(0);
       expect(apkPaths.every((apk) => apk.startsWith(buildRoot + path.sep))).toBe(true);
-      expect(proof.status).toBe(scenario === "changed-client" ? "failed" : "passed");
+      expect(proof.status).toBe(
+        scenario === "changed-client" || disposalFailed ? "failed" : "passed",
+      );
       if (scenario === "changed-client") {
         expect(proof.failure).toBe("provider-evidence");
       }
-      expect(proof.cleanupConfirmed).toBe(true);
+      expect(proof.cleanupConfirmed).toBe(!disposalFailed);
+      if (disposalFailed) {
+        expect(proof.phases).toHaveLength(7);
+        expect(
+          proof.diagnostics
+            .filter((entry) => entry.kind === "teardown")
+            .map((entry) => entry.details),
+        ).toEqual([
+          { operation: "gateway-drain", event: "start" },
+          {
+            operation: "gateway-drain",
+            event: "finish",
+            outcome: "fulfilled",
+            elapsedMs: expect.any(Number),
+            failures: [],
+          },
+          { operation: "candidate-disposal", event: "start" },
+          {
+            operation: "candidate-disposal",
+            event: "finish",
+            outcome: "rejected",
+            elapsedMs: expect.any(Number),
+            failures: [{ class: "Error", code: "ETIMEDOUT" }],
+          },
+          { operation: "fixture-services-drain", event: "start" },
+          {
+            operation: "fixture-services-drain",
+            event: "finish",
+            outcome: "fulfilled",
+            elapsedMs: expect.any(Number),
+            failures: [],
+          },
+        ]);
+        expect(JSON.stringify(proof)).not.toContain("private-disposal-details");
+      }
       const options = mocks.gateway.mock.calls[0]![0];
       expect(options.targetSha).toBe(targetSha);
       expect(options.candidateDir).toBe(scenario === "default" ? undefined : candidateRoot);
