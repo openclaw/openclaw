@@ -1,8 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadSessionEntryReadOnly,
+} from "../../config/sessions/session-accessor.js";
 import { getMediaDir } from "../../media/store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
@@ -24,13 +28,13 @@ function persistedCommandInput(): Promise<UserTurnTranscriptPersistResult> {
   return Promise.resolve({} as unknown as UserTurnTranscriptPersistResult);
 }
 
-async function readMessages(fixture: Fixture) {
+async function readMessages(fixture: Fixture, sessionId = fixture.scope.sessionId) {
   return (
     await readVisibleSessionTranscriptMessageEntries({
       agentId: fixture.scope.agentId,
       storePath: fixture.scope.storePath,
       sessionKey: fixture.scope.sessionKey,
-      sessionId: fixture.scope.sessionId,
+      sessionId,
     })
   ).map((entry) => entry.message);
 }
@@ -299,6 +303,26 @@ it("skips the acknowledgement when the acknowledged input does not persist", asy
 it("skips the acknowledgement when the session destination rebinds while waiting", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
+    const reboundSessionId = "rebound-cloud-session";
+    let admissionReleased = false;
+    const work = createChatSendWorkAdmission({
+      admission: {
+        release: () => {
+          admissionReleased = true;
+        },
+      },
+      logGateway: fixture.context.logGateway,
+    });
+    const assertDeferredCommandDestination = vi.fn(() => {
+      const current = loadSessionEntryReadOnly({
+        agentId: fixture.scope.agentId,
+        storePath: fixture.scope.storePath,
+        sessionKey: fixture.scope.sessionKey,
+      });
+      if (current?.sessionId !== fixture.scope.sessionId) {
+        throw new Error("Committed chat input session changed");
+      }
+    });
     const persistUserTurnTranscript = vi.fn(persistedCommandInput);
     await finalizeCommand(
       fixture,
@@ -306,17 +330,25 @@ it("skips the acknowledgement when the session destination rebinds while waiting
       "/think ultra",
       persistUserTurnTranscript,
       {
-        assertDeferredCommandDestination: () => {
-          throw new Error("Committed chat input session changed");
-        },
+        retainDeferredCommandPersistence: work.retain,
+        assertDeferredCommandDestination,
       },
     );
+    work.release();
+    expect(admissionReleased).toBe(false);
     await expectTranscriptUntouchedWhileActive(fixture, before);
-    activeRun.complete();
-    await vi.waitFor(() => expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1), {
-      timeout: 15_000,
+    await upsertSessionEntry({
+      agentId: fixture.scope.agentId,
+      storePath: fixture.scope.storePath,
+      sessionKey: fixture.scope.sessionKey,
+      entry: { sessionId: reboundSessionId, updatedAt: Date.now() + 1 },
     });
+    activeRun.complete();
+    await vi.waitFor(() => expect(admissionReleased).toBe(true), { timeout: 15_000 });
+    expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
+    expect(assertDeferredCommandDestination).toHaveBeenCalled();
     expect(await readMessages(fixture)).toEqual(before);
+    expect(await readMessages(fixture, reboundSessionId)).toEqual([]);
   });
 });
 
@@ -324,7 +356,16 @@ it("keeps the acknowledgement when a compaction leaves the destination current",
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
     const persistUserTurnTranscript = vi.fn(persistedCommandInput);
-    const assertDeferredCommandDestination = vi.fn();
+    const assertDeferredCommandDestination = vi.fn(() => {
+      const current = loadSessionEntryReadOnly({
+        agentId: fixture.scope.agentId,
+        storePath: fixture.scope.storePath,
+        sessionKey: fixture.scope.sessionKey,
+      });
+      if (current?.sessionId !== fixture.scope.sessionId) {
+        throw new Error("Committed chat input session changed");
+      }
+    });
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
@@ -333,6 +374,16 @@ it("keeps the acknowledgement when a compaction leaves the destination current",
       { assertDeferredCommandDestination },
     );
     await expectTranscriptUntouchedWhileActive(fixture, before);
+    await upsertSessionEntry({
+      agentId: fixture.scope.agentId,
+      storePath: fixture.scope.storePath,
+      sessionKey: fixture.scope.sessionKey,
+      entry: {
+        sessionId: fixture.scope.sessionId,
+        lifecycleRevision: "compacted-revision",
+        updatedAt: Date.now() + 1,
+      },
+    });
     activeRun.complete();
     await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
       expect(ack.content).toEqual([{ type: "text", text: "Thinking level set to ultra." }]);

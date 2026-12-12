@@ -18,10 +18,10 @@ it("records a mid-turn exchange as context after the active turn settles", async
   const target = { agentId: "main", storePath, sessionKey: "agent:main:telegram:group:g1" };
   const sessionId = "busy-session";
   await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
-  const read = async () =>
-    (await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId })).map(
-      (entry) => entry.message,
-    );
+  const read = async (targetSessionId = sessionId) =>
+    (
+      await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId: targetSessionId })
+    ).map((entry) => entry.message);
   const [started, finish] = [createDeferred(), createDeferred()];
   const turn = withSessionTurn(
     { sessionKey: target.sessionKey, sessionId, storePath, agentId: "main" },
@@ -159,10 +159,10 @@ async function deferredCommandFixture(label: string, sessionId: string) {
   const storePath = state.path("sessions.json");
   const target = { agentId: "main", storePath, sessionKey: `agent:main:telegram:group:${label}` };
   await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
-  const read = async () =>
-    (await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId })).map(
-      (entry) => entry.message,
-    );
+  const read = async (targetSessionId = sessionId) =>
+    (
+      await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId: targetSessionId })
+    ).map((entry) => entry.message);
   const [started, finish] = [createDeferred(), createDeferred()];
   const turn = withSessionTurn(
     { sessionKey: target.sessionKey, sessionId, storePath, agentId: "main" },
@@ -233,6 +233,7 @@ it("skips the acknowledgement when the session rebinds while its turn is still r
   await fixture.turn;
   await settled.promise;
   expect(await fixture.read()).toEqual([]);
+  expect(await fixture.read("rebound")).toEqual([]);
 });
 
 it("keeps the acknowledgement after a compaction that preserves the session destination", async () => {
