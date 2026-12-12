@@ -14,6 +14,7 @@ import {
   normalizeGitPathForFilesystem,
   requireGitCommandOutput,
 } from "../../src/infra/git-exec.js";
+import { lstatIfExists } from "../../src/infra/path-existence.js";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
 import { formatProvisionError } from "./worktree-provision-error.mjs";
 
@@ -27,16 +28,33 @@ type ProvisionParams = {
 };
 type GitPolicyReader = (args: string[]) => ReturnType<typeof executeGitCommand>;
 
+function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
+  const quote = (name: string) => {
+    const value = env[name];
+    if (value === undefined) {
+      throw new Error(`Missing ${name} for GIT_CONFIG_COUNT.`);
+    }
+    return `'${value.replaceAll("'", "'\\''")}'`;
+  };
+  const entries = Array.from(
+    { length: Number(env.GIT_CONFIG_COUNT ?? 0) },
+    (_, index) => `${quote(`GIT_CONFIG_KEY_${index}`)}=${quote(`GIT_CONFIG_VALUE_${index}`)}`,
+  );
+  delete env.GIT_CONFIG_COUNT;
+  env.GIT_CONFIG_PARAMETERS = [...entries, env.GIT_CONFIG_PARAMETERS].filter(Boolean).join(" ");
+}
+
 /** Preserve native PR hooks without enabling them in Gateway-owned Git. */
-async function needsNativeGit(git: GitPolicyReader, env: NodeJS.ProcessEnv): Promise<boolean> {
-  // Managed Git replaces GIT_CONFIG_COUNT, so keep those callers on native Git.
-  // GIT_CONFIG_PARAMETERS is preserved, including the supervisor's maintenance
-  // lifetime settings; effective hook/fsmonitor/include policy is checked below.
+async function needsNativeGit(
+  git: GitPolicyReader,
+  env: NodeJS.ProcessEnv,
+  commonDir: string,
+): Promise<boolean> {
   if (
     Object.entries(env).some(
       ([name, value]) =>
         value !== undefined &&
-        /^(GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)|GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES))$/i.test(
+        /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(
           name,
         ),
     )
@@ -48,9 +66,7 @@ async function needsNativeGit(git: GitPolicyReader, env: NodeJS.ProcessEnv): Pro
     // Conditions can change when Git switches from the source to the new branch/path.
     return true;
   }
-  const worktreeConfig = await git(["config", "--get-regexp", "^extensions\\.worktreeconfig$"]);
-  if (worktreeConfig.termination !== "exit" || worktreeConfig.code !== 1) {
-    // Source and destination can have different hook/fsmonitor settings.
+  if (await lstatIfExists(path.join(commonDir, "config.worktree"))) {
     return true;
   }
   const fsmonitor = await git(["config", "--type=bool", "--get", "core.fsmonitor"]);
@@ -196,6 +212,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
   ) {
     throw new Error("Invalid native PR provisioning identity.");
   }
+  moveGitConfigToParameters(process.env);
   const env = { ...process.env };
   const root = await fs.realpath(params.root);
   const stateDir = path.join(root, ".local", "pr-state");
@@ -304,7 +321,8 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       const destination = path.join(resolvedWorktreeRoot, `pr-${params.pr}`);
       // Native PR tooling supports a symlinked parent. Keep that path on Git
       // rather than registering managed templates under an aliased namespace.
-      const native = resolvedWorktreeRoot !== worktreeRoot || (await needsNativeGit(rawGit, env));
+      const native =
+        resolvedWorktreeRoot !== worktreeRoot || (await needsNativeGit(rawGit, env, commonDir));
       const gitBytes = await estimateWorktreeGitBytes(root, params.seed, {
         signal: guard.signal,
         assertCurrent,

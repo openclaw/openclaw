@@ -24,6 +24,7 @@ export type SessionColdMutationResult = {
 
 export type SessionColdMaintenanceResult = {
   detachedSessions?: number;
+  detachError?: string;
   archivedTranscripts: number;
   externalizedTranscripts: number;
 };
