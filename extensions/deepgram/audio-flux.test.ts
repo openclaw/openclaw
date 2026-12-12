@@ -133,7 +133,8 @@ it.each([
   ["flux-general-multi", " en ", "fr", "fr"],
   ["flux-general-multi", " auto ", undefined, null],
   ["flux-general-multi", " auto ", "fr", "fr"],
-  ["flux-general-multi", " multi ", undefined, "multi"],
+  ["flux-general-multi", " multi ", undefined, null],
+  ["flux-general-multi", " multi ", "fr", "fr"],
   [" Flux-General-En ", " en ", "fr", null],
 ] as const)("sends %s protocol (language=%s, hint=%s)", async (model, language, hint, expected) => {
   const pcm = Buffer.alloc(6000, 1);
