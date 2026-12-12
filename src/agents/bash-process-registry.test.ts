@@ -517,6 +517,45 @@ it.each(["uncertain", "rejected"] as const)(
   },
 );
 
+it("a recovered cleanup does not clear another retained owner's failure", async () => {
+  const identity = { runId: "two-cleanups", sessionId: "two-cleanups" };
+  await withExecRequestTurn({ identity }, async () => {
+    const owners = captureExecRequestOwners(identity)!;
+    const cleanups = [0, 1].map((index) => {
+      const extinction = createDeferred<ProcessExtinctionResult>();
+      let uncertain = true;
+      const session = makeSession({ id: `cleanup-${index}` });
+      Object.assign(session, withExecRequestOwners({}, owners));
+      adoptExecSurvivors(session, [], {
+        runId: session.id,
+        startedAtMs: Date.now(),
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        wait: vi.fn<ManagedRun["wait"]>(),
+        cancel: () => {},
+        waitForStop: async () =>
+          uncertain ? { status: "uncertain", reason: "denied" } : { status: "stopped" },
+        waitForExtinction: () => extinction.promise,
+      });
+      markExited(session, 0, null, "completed");
+      return {
+        cleanup: session.requestCleanup!,
+        recover: () => {
+          uncertain = false;
+        },
+        extinction,
+      };
+    });
+    await Promise.all(cleanups.map(({ cleanup }) => cleanup.stop()));
+    cleanups[0].recover();
+    await cleanups[0].cleanup.stop();
+    expect(owners[0].cleanupUncertain).toBe(true);
+    cleanups[1].recover();
+    await cleanups[1].cleanup.stop();
+    expect(owners[0].cleanupUncertain).toBe(false);
+    cleanups.forEach(({ extinction }) => extinction.resolve());
+  });
+});
+
 it.each(["extinct", "lost"] as const)(
   "settles an uncertain retained Stop attempt before the owner becomes %s",
   async (terminal) => {
@@ -569,7 +608,10 @@ it.each(["extinct", "lost"] as const)(
     expect(session.requestCleanup!.active).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(getFinishedSession(session.id)).toBeUndefined();
-    expect(listExecSessionsForCancellation()).toContain(session);
+    const retained = listExecSessionsForCancellation().find((entry) => entry.id === session.id);
+    expect(retained?.requestCleanup).toBe(session.requestCleanup);
+    expect(retained).not.toHaveProperty("output");
+    expect(retained).not.toHaveProperty("pendingOutput");
     await expect(stopSessionExecProcesses([session.id], () => {})).rejects.toThrow(
       "cleanup is still draining",
     );
@@ -580,7 +622,7 @@ it.each(["extinct", "lost"] as const)(
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(session.requestCleanup!.active).toBe(false);
-    expect(owners![0]!.cleanupUncertain).toBe(true);
+    expect(owners![0]!.cleanupUncertain).toBe(terminal === "lost");
     expect(listExecSessionsForCancellation()).not.toContain(session);
   },
 );

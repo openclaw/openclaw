@@ -21,7 +21,7 @@ const REAP_INTERVAL_MS = 5_000;
 type AdoptedProcess = Omit<ReleasedProcess, "startTime"> & {
   scopeKey: string;
   startTime?: number | Promise<number | undefined>;
-  onExit: () => void;
+  onExit?: () => void;
   stopping?: Promise<StopOutcome>;
   stopOwner?: () => Promise<StopOutcome>;
   stopTarget?: () => Promise<StopOutcome>;
@@ -40,7 +40,9 @@ const state = resolveGlobalSingleton<{
 
 function settle(entry: AdoptedProcess): void {
   if (state.adopted.delete(entry)) {
-    entry.onExit();
+    const onExit = entry.onExit;
+    entry.onExit = undefined;
+    onExit?.();
   }
   clearIdleReaper();
 }

@@ -5,7 +5,12 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import {
+  captureExecRequestOwners,
+  readExecRequestOwners,
+  withExecRequestOwners,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { isPidAlive } from "../shared/pid-alive.js";
@@ -152,6 +157,8 @@ function hostExec(cwd: string, scopeKey: string, allowBackground = false) {
     mode: "full",
     ask: "off",
     allowBackground,
+    runId: scopeKey,
+    sessionId: scopeKey,
     notifyOnExit: false,
     scopeKey,
     cwd,
@@ -689,72 +696,87 @@ it
   async (failure) => {
     const cwd = tempDirs.make("exec-unconfirmed-");
     const scopeKey = "agent:main:exec-unconfirmed";
-    await withEnvAsync(testEnv(cwd, "exec-unconfirmed-test"), async () => {
-      const exec = hostExec(cwd, scopeKey);
-      using identity = observeIdentityFailure();
-      let pid: number;
-      if (failure === "retained-owner-unavailable") {
-        const result = await exec.execute("survivor", {
-          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
-        });
-        pid = firstPid(aggregated(result.details));
-      } else {
-        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
-          stdio: "ignore",
-        });
-        pid = firstPid(`PID=${child.pid}`);
-        const parent = createProcessSessionFixture({ id: "released", cwd });
-        parent.scopeKey = scopeKey;
-        adoptExecSurvivors(parent, [{ pid }]);
-      }
-      const session = runningIn(scopeKey).find((candidate) => candidate.pid === pid)!;
-      expect(session).toBeDefined();
-      const processTool = createProcessTool({ scopeKey });
-      const ownerStop = session.requestCleanup
-        ? vi.spyOn(session.requestCleanup, "stopTarget").mockResolvedValue({
-            status: "uncertain",
-            reason: "synthetic original-owner observation unavailable",
-          })
-        : undefined;
-      if (failure === "identity-unavailable") {
-        await identity.fail(pid);
-        // Let the actual periodic reaper inspect the unavailable identity before Stop.
-        await vi.waitFor(() => expect(identity.failed).toHaveBeenCalled(), { timeout: 6_000 });
-        await setImmediate();
-        expect(
-          (await processTool.execute("observe", { action: "poll", sessionId: session.id })).details,
-        ).toMatchObject({ status: "running" });
-      }
-      const realKill = process.kill.bind(process);
-      // Signals to this process are denied, as for a process that changed user.
-      const denied = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
-        if (failure === "signal-denied" && target === pid && signal !== 0 && signal !== undefined) {
-          throw Object.assign(new Error("denied"), { code: "EPERM" });
+    await withExecRequestTurn({ identity: { runId: scopeKey, sessionId: scopeKey } }, async () => {
+      await withEnvAsync(testEnv(cwd, "exec-unconfirmed-test"), async () => {
+        const exec = hostExec(cwd, scopeKey);
+        using identity = observeIdentityFailure();
+        let pid: number;
+        if (failure === "retained-owner-unavailable") {
+          const result = await exec.execute("survivor", {
+            command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+          });
+          pid = firstPid(aggregated(result.details));
+        } else {
+          const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+            stdio: "ignore",
+          });
+          pid = firstPid(`PID=${child.pid}`);
+          const parent = withExecRequestOwners(
+            createProcessSessionFixture({ id: "released", cwd }),
+            captureExecRequestOwners({ runId: scopeKey, sessionId: scopeKey }),
+          );
+          parent.scopeKey = scopeKey;
+          adoptExecSurvivors(parent, [{ pid }]);
         }
-        return realKill(target, signal);
-      });
-      await processTool.execute("kill", { action: "kill", sessionId: session.id });
-      await expect(session.adopted!.stop()).resolves.toMatchObject({ status: "uncertain" });
-      expect(isPidAlive(pid)).toBe(true);
-      expect(session.exited).toBe(false);
-      expect(session.cleanupUncertain).toBe(true);
-      expect(
-        (await processTool.execute("confirm", { action: "poll", sessionId: session.id })).details,
-      ).toMatchObject({ status: "running" });
-      expect(session.aggregated).toContain(`could not confirm that pid ${pid} stopped`);
-      expect(runningIn(scopeKey).map((candidate) => candidate.pid)).toContain(pid);
-      if (failure === "identity-unavailable") {
+        const session = runningIn(scopeKey).find((candidate) => candidate.pid === pid)!;
+        expect(session).toBeDefined();
+        expect(readExecRequestOwners(session)?.length).toBe(1);
+        const processTool = createProcessTool({ scopeKey });
+        const ownerStop = session.requestCleanup
+          ? vi.spyOn(session.requestCleanup, "stopTarget").mockResolvedValue({
+              status: "uncertain",
+              reason: "synthetic original-owner observation unavailable",
+            })
+          : undefined;
+        if (failure === "identity-unavailable") {
+          await identity.fail(pid);
+          // Let the actual periodic reaper inspect the unavailable identity before Stop.
+          await vi.waitFor(() => expect(identity.failed).toHaveBeenCalled(), { timeout: 6_000 });
+          await setImmediate();
+          expect(
+            (await processTool.execute("observe", { action: "poll", sessionId: session.id }))
+              .details,
+          ).toMatchObject({ status: "running" });
+        }
+        const realKill = process.kill.bind(process);
+        // Signals to this process are denied, as for a process that changed user.
+        const denied = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+          if (
+            failure === "signal-denied" &&
+            target === pid &&
+            signal !== 0 &&
+            signal !== undefined
+          ) {
+            throw Object.assign(new Error("denied"), { code: "EPERM" });
+          }
+          return realKill(target, signal);
+        });
+        await processTool.execute("kill", { action: "kill", sessionId: session.id });
+        await expect(session.adopted!.stop()).resolves.toMatchObject({ status: "uncertain" });
+        expect(isPidAlive(pid)).toBe(true);
+        expect(session.exited).toBe(false);
+        expect(session.cleanupUncertain).toBe(true);
         expect(
-          denied.mock.calls.filter(([target, signal]) => target === pid && signal !== 0),
-        ).toEqual([]);
-      }
-      // Once inspection and signals work again, retry stops it and settles the record.
-      identity.recover();
-      denied.mockRestore();
-      ownerStop?.mockRestore();
-      await processTool.execute("retry", { action: "kill", sessionId: session.id });
-      await expect(session.adopted!.stop()).resolves.toEqual({ status: "stopped" });
-      expect(await waitFor(() => !isPidAlive(pid) && session.exited)).toBe(true);
+          (await processTool.execute("confirm", { action: "poll", sessionId: session.id })).details,
+        ).toMatchObject({ status: "running" });
+        expect(session.aggregated).toContain(`could not confirm that pid ${pid} stopped`);
+        expect(runningIn(scopeKey).map((candidate) => candidate.pid)).toContain(pid);
+        if (failure === "identity-unavailable") {
+          expect(
+            denied.mock.calls.filter(([target, signal]) => target === pid && signal !== 0),
+          ).toEqual([]);
+        }
+        // Once inspection and signals work again, retry stops it and settles the record.
+        identity.recover();
+        denied.mockRestore();
+        ownerStop?.mockRestore();
+        await processTool.execute("retry", { action: "kill", sessionId: session.id });
+        await expect(session.adopted!.stop()).resolves.toEqual({ status: "stopped" });
+        expect(await waitFor(() => !isPidAlive(pid) && session.exited)).toBe(true);
+        const stop = captureExecRequestCancellation({ runId: scopeKey });
+        stop.cancel();
+        await expect(stop.settle()).resolves.toBeUndefined();
+      });
     });
   },
   30_000,

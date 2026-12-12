@@ -18,7 +18,6 @@ import { beginProcessExecution } from "../process-execution-witness.js";
 import { createChildAdapter } from "./adapters/child.js";
 import { createPtyAdapter } from "./adapters/pty.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, isTimeoutReason } from "./cancellation-policy.js";
-import { getProcessCleanupBudget } from "./cleanup-budget.js";
 import { loadSupervisorLogRuntime, stopReleasedProcesses } from "./released-processes.js";
 import {
   appendSupervisorCapturedOutput,
@@ -268,6 +267,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     let forceKillTimer: NodeJS.Timeout | null = null;
     let stopMemoryWatch: (() => void) | undefined;
     let cancelRequested = false;
+    let onCancel = input.onCancel;
+    let onDiagnostic = input.onStderr;
+    const executionScopeKey = input.executionScopeKey ?? scopeKey;
     const captureOutput = input.captureOutput !== false;
     const maxCapturedOutputChars = resolveIntegerOption(
       asPositiveFiniteNumber(input.maxCapturedOutputChars),
@@ -287,7 +289,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       if (!forcedReason && !resultSettled) {
         forcedReason = reason;
       }
-      input.onCancel?.(reason);
+      onCancel?.(reason);
       cancelAdapter?.(reason);
       // Any cancel must abort construction: the relay may already be spawned
       // and waiting for ready, and a later deadline must not replace this reason.
@@ -339,6 +341,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     };
     const settleResult = (adapter?: SpawnProcessAdapter) => {
       resultSettled = true;
+      onCancel = undefined;
+      onDiagnostic = undefined;
       outputCompletion.resolve();
       overallDeadline.clear();
       outputDeadline.clear();
@@ -443,7 +447,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         })
         .then((outcome) => {
           if (hostExec) {
-            void execCgroup.releaseAgentExecCgroupScope(input.executionScopeKey ?? scopeKey);
+            void execCgroup.releaseAgentExecCgroupScope(executionScopeKey);
           }
           return outcome;
         });
@@ -552,12 +556,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       cancelAdapter = (reason: TerminationReason) => {
-        if (
-          !cleanupSettled &&
-          cancelRequested &&
-          adapter.waitForStop &&
-          getProcessCleanupBudget()
-        ) {
+        if (!cleanupSettled && cancelRequested && adapter.waitForStop) {
           adapter.kill("SIGTERM");
         }
         if (
@@ -625,7 +624,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 maxCapturedOutputChars,
               );
             }
-            input.onStderr?.(chunk);
+            onDiagnostic?.(chunk);
           },
         });
       }
@@ -762,12 +761,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         ? Promise.allSettled(previous).then(() => startRun(input, owner))
         : startRun(input, owner);
     owner.pending = pending;
-    const executionSettled = pending.then(async (run) => {
-      if (!run.waitForExtinction || input.cleanupOwnership === "external") {
+    const externalCleanup = input.cleanupOwnership === "external";
+    const executionSettled = pending.then((run) => {
+      if (!run.waitForExtinction || externalCleanup) {
         return false;
       }
-      const outcome = await run.waitForExtinction();
-      return !outcome || outcome.status === "confirmed";
+      return run.waitForExtinction().then((outcome) => !outcome || outcome.status === "confirmed");
     });
     void executionSettled.then(finishExecution, () => finishExecution(false));
     starting?.runs.add(pending);

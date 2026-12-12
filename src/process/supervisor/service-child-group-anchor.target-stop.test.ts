@@ -16,6 +16,45 @@ const io = vi.hoisted(() => ({
   denyTerm: false,
   identityUnavailable: false,
   finish: vi.fn(),
+  subscriptions: [] as Array<{ pending: boolean; count: number }>,
+  drain: vi.fn(),
+}));
+
+vi.mock("../../shared/deferred.js", async (original) => {
+  const actual = await original<typeof import("../../shared/deferred.js")>();
+  return {
+    ...actual,
+    createDeferredCore: <T>() => {
+      const deferred = actual.createDeferredCore<T>();
+      const subscriptions = { pending: true, count: 0 };
+      io.subscriptions.push(subscriptions);
+      const then = deferred.promise.then.bind(deferred.promise);
+      Object.defineProperty(deferred.promise, "then", {
+        value: (...args: Parameters<typeof then>) => {
+          subscriptions.count += 1;
+          return then(...args);
+        },
+      });
+      void then(
+        () => {
+          subscriptions.pending = false;
+        },
+        () => {
+          subscriptions.pending = false;
+        },
+      );
+      return deferred;
+    },
+  };
+});
+
+vi.mock("./linux-child-subreaper.js", async (original) => ({
+  ...(await original<typeof import("./linux-child-subreaper.js")>()),
+  acquireLinuxChildSubreaper: () => ({
+    children: () => [...io.live],
+    retainSpawnedChild: () => {},
+    drain: io.drain,
+  }),
 }));
 
 vi.mock("node:net", async (original) => ({
@@ -105,11 +144,21 @@ beforeEach(() => {
   mockProcessPlatform("darwin");
   Object.defineProperty(process, "connected", { configurable: true, value: true });
   io.frames = [];
+  io.subscriptions = [];
   io.live = new Set([1236, 1237]);
   io.denyKill = false;
   io.denyTerm = false;
   io.identityUnavailable = false;
   io.finish.mockReset();
+  io.drain.mockImplementation((signal?: string) => {
+    if (signal) {
+      if (io.denyTerm) {
+        throw new Error("SIGTERM failed (EPERM)");
+      }
+      io.live.clear();
+    }
+    return io.live.size === 0;
+  });
 });
 afterEach(() => {
   removeAnchorListeners();
@@ -125,7 +174,7 @@ afterEach(() => {
   }
 });
 
-async function fixture() {
+async function fixture(nativeOwner = false) {
   const command = createStubChild();
   const lineage = new PassThrough();
   Object.defineProperty(command.child, "stdio", {
@@ -162,8 +211,9 @@ async function fixture() {
     acknowledgeClosing: true,
     releaseOnRootExit: true,
     retainOwnerOnRootExit: true,
+    ...(nativeOwner ? { treeOwnership: "linux-subreaper" } : {}),
   });
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(io.frames.some((frame) => frame.type === "ready")).toBe(true));
   command.emitExit(0);
   await vi.advanceTimersByTimeAsync(0);
   expect(io.frames.some((frame) => frame.type === "survivors")).toBe(true);
@@ -304,3 +354,42 @@ it.each(["unreadable identity", "denied signals", "denied KILL"] as const)(
     expect(io.live.has(1237)).toBe(true);
   },
 );
+
+it("does not accumulate wake subscriptions while an unconfirmed target retains custody", async () => {
+  const { send, delivered } = await fixture();
+  io.denyKill = true;
+  await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
+  await send({ type: "cancel", signal: "SIGTERM" });
+  await vi.advanceTimersByTimeAsync(7_000);
+  const pending = io.subscriptions.filter((entry) => entry.pending);
+  const before = pending.map((entry) => entry.count);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(pending.map((entry) => entry.count)).toEqual(before);
+  expect(delivered.some(({ pid }) => pid === 0)).toBe(false);
+  await send({ type: "cancel", signal: "SIGKILL" });
+  expect(delivered.at(-1)).toMatchObject({ pid: 0, signal: "SIGKILL" });
+});
+
+it("restarts failed native cleanup on a later Stop without releasing custody", async () => {
+  const { send, lineage } = await fixture(true);
+  lineage.end();
+  io.denyTerm = true;
+  await send({ type: "cancel", signal: "SIGTERM" });
+  expect(io.frames).toContainEqual(
+    expect.objectContaining({
+      type: "stop-result",
+      outcome: { status: "uncertain", reason: "SIGTERM failed (EPERM)" },
+    }),
+  );
+  await send({ type: "release" });
+  expect(io.frames.some((frame) => frame.type === "closing" || frame.type === "released")).toBe(
+    false,
+  );
+  io.denyTerm = false;
+  await send({ type: "cancel", signal: "SIGTERM" });
+  expect(io.live.size).toBe(0);
+  const closing = io.frames.find((frame) => frame.type === "closing");
+  expect(closing).toMatchObject({ descendantsReaped: true });
+  await send({ type: "closing-ack", closingSequence: closing!.sequence });
+  expect(io.finish).toHaveBeenCalledWith(io.socket, 0);
+});

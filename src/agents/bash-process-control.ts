@@ -21,10 +21,11 @@ import {
   waitForExecSession,
   waitForExecScope,
   type ProcessSession,
+  type ExecSessionForCancellation,
 } from "./bash-process-registry.js";
 
 export function isBackgroundExecCancellable(
-  session: ProcessSession | undefined,
+  session: ExecSessionForCancellation | undefined,
 ): session is ProcessSession {
   return Boolean(
     session?.backgrounded &&
@@ -109,6 +110,9 @@ async function releaseCompletedExecAndServices(scopeKey: string): Promise<Releas
       if (session.requestCleanup) {
         return (await session.requestCleanup.release()) ?? [];
       }
+      if (!isBackgroundExecCancellable(session)) {
+        return [];
+      }
       const survivors = await supervisor.release(session.id);
       if (survivors === undefined) {
         return [];
@@ -150,11 +154,11 @@ export function isConfirmedRequestedStop(session: ProcessSession): boolean {
 
 /** Stop the selected exec processes and join their cleanup before reporting completion. */
 async function drainExecSessions(
-  sessions: ProcessSession[],
+  sessions: ExecSessionForCancellation[],
   assertCurrent: () => void,
   label: string,
 ): Promise<void> {
-  const accepted: ProcessSession[] = [];
+  const accepted: ExecSessionForCancellation[] = [];
   const adoptedStops: Promise<unknown>[] = [];
   const failures: unknown[] = [];
   try {
@@ -240,7 +244,7 @@ export function captureExecRequestCancellation(
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
   const initialSessions = listExecSessionsForCancellation();
-  const sessionOwners = (session: ProcessSession) => [
+  const sessionOwners = (session: ExecSessionForCancellation) => [
     ...(readExecRequestOwners(session) ?? []),
     ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
   ];
@@ -255,7 +259,7 @@ export function captureExecRequestCancellation(
     ),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
-  const matching = (session: ProcessSession) =>
+  const matching = (session: ExecSessionForCancellation) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);
   let cancelled = false;

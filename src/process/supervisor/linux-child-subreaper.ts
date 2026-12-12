@@ -155,6 +155,7 @@ export function acquireLinuxChildSubreaper(
       if (closed) {
         return true;
       }
+      let failure: string | undefined;
       for (const pid of childPids()) {
         // WNOWAIT retains wait ownership until the synchronous signal/reap completes.
         const state = inspectChildWaitState(pid);
@@ -176,7 +177,7 @@ export function acquireLinuxChildSubreaper(
           }
           const result = sendReservedProcessSignal(pid, reservation, signal);
           if ("failed" in result) {
-            throw new Error(result.failed);
+            failure ??= result.failed;
           }
         }
         if (state.kind === "exited" && !spawnedChildren.has(pid) && reapChild(pid)) {
@@ -185,6 +186,9 @@ export function acquireLinuxChildSubreaper(
       }
       // Only ECHILD proves extinction; running and retained exit statuses do not.
       if (inspectChildWaitState().kind !== "none") {
+        if (failure) {
+          throw new Error(failure);
+        }
         return false;
       }
       closed = true;

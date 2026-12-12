@@ -191,6 +191,73 @@ try {
 }
 receipts.push({ label: "active-root-orphan", code: 37, signal: null, extinct: true });
 
+const retryOwner = acquireLinuxChildSubreaper();
+const orphanRoot = spawn(
+  process.execPath,
+  [
+    "-e",
+    `
+  const { spawn } = require("node:child_process");
+  const children = [0, 1].map(() => spawn(process.execPath, ["-e",
+    'require("node:net").createServer().listen(String.fromCharCode(0) + "openclaw-retry-" + process.pid, () => process.send("ready"));'
+  ], { stdio: ["ignore", "ignore", "inherit", "ipc"] }));
+  Promise.all(children.map(child => new Promise(resolve => child.once("message", resolve)))).then(() => {
+    process.stdout.write(children.map(child => child.pid).join(","));
+    children.forEach(child => { child.disconnect(); child.unref(); });
+  });
+`,
+  ],
+  { stdio: ["ignore", "pipe", "inherit"] },
+);
+assert.ok(orphanRoot.pid);
+retryOwner.retainSpawnedChild(orphanRoot.pid, orphanRoot);
+let orphanPids = "";
+orphanRoot.stdout.on("data", (chunk) => {
+  orphanPids += chunk;
+});
+await once(orphanRoot, "close");
+const [deniedPid, laterPid] = orphanPids.split(",").map(Number);
+assert.ok(deniedPid && laterPid);
+const realKill = process.kill.bind(process);
+const attempted: number[] = [];
+process.stdin.resume();
+try {
+  process.kill = (pid, signal) => {
+    attempted.push(pid);
+    if (pid === deniedPid) {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    }
+    return realKill(pid, signal);
+  };
+  const laterExit = waitForAdoptedChildExit(laterPid);
+  assert.throws(() => retryOwner.drain("SIGTERM"), /EPERM/);
+  assert.ok(attempted.includes(laterPid), "one denied signal must not abandon later children");
+  await laterExit;
+  retryOwner.drain();
+  assert.equal(
+    existsSync(`/proc/${laterPid}`),
+    false,
+    "later child must be reaped despite denied sibling",
+  );
+  assert.equal(inspectChildWaitState(deniedPid).kind, "running");
+  process.kill = realKill;
+  const deniedExit = waitForAdoptedChildExit(deniedPid);
+  assert.equal(retryOwner.drain("SIGTERM"), false);
+  await deniedExit;
+  assert.equal(retryOwner.drain(), true);
+  assert.equal(existsSync(`/proc/${deniedPid}`), false);
+} finally {
+  process.kill = realKill;
+  retryOwner.drain("SIGKILL");
+  while (!retryOwner.drain()) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  process.stdin.pause();
+}
+receipts.push({ label: "denied-sibling-retry", extinct: true });
+
 const failed = await createServiceChildRelayAdapter({
   command: "/openclaw-missing-command-" + process.pid,
   args: [],

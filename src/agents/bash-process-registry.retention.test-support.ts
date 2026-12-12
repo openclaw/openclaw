@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { adoptExecSurvivors } from "./bash-process-adopted.js";
+import { stopSessionExecProcesses } from "./bash-process-control.js";
 import {
   addSession,
   appendOutput,
@@ -6,6 +10,7 @@ import {
   getFinishedSession,
   getSession,
   markExited,
+  listExecSessionsForCancellation,
   prepareSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -121,3 +126,46 @@ assert.equal(sparse.aggregated, "🦞\ud800log\n".repeat(32));
 assert.equal(prepareSessionPoll(sparse, undefined).output, sparse.aggregated);
 markExited(sparse, 0, null, "completed");
 deleteSession(sparse.id);
+
+const extinction = createDeferredCore<ProcessExtinctionResult>();
+let stopped = false;
+function retainCleanupOnly() {
+  const session = createProcessSessionFixture({
+    id: "cleanup-only",
+    backgrounded: true,
+  });
+  session.scopeKey = "cleanup-only";
+  addSession(session);
+  adoptExecSurvivors(session, [], {
+    runId: session.id,
+    startedAtMs: Date.now(),
+    activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+    wait: async () => {
+      throw new Error("root result must not be retained for cleanup");
+    },
+    cancel: () => {
+      stopped = true;
+      extinction.resolve();
+    },
+    waitForExtinction: () => extinction.promise,
+  });
+  markExited(session, 0, null, "completed");
+  deleteSession(session.id);
+  return [new WeakRef(session), new WeakRef(session.output)] as const;
+}
+const cleanupReferences = retainCleanupOnly();
+await new Promise<void>((resolve) => {
+  setImmediate(resolve);
+});
+gc();
+gc();
+assert.equal(
+  cleanupReferences[0].deref(),
+  undefined,
+  "cleanup must not retain the finished ProcessSession",
+);
+assert.equal(cleanupReferences[1].deref(), undefined, "cleanup must not retain completed output");
+assert.equal(listExecSessionsForCancellation().length, 1);
+await stopSessionExecProcesses(["cleanup-only"], () => {});
+assert.equal(stopped, true);
+assert.equal(listExecSessionsForCancellation().length, 0);

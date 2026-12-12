@@ -1287,6 +1287,27 @@ it.each(["manual-first", "stop-first", "control-lost"] as const)(
   },
 );
 
+it("retries an uncertain retained Stop without releasing custody", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("linux");
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors: [{ pid: 1236, startTime: 100, ownedBySupervisor: true }] });
+  stub.stdout.end();
+  stub.stderr.end();
+  await adapter.wait();
+  adapter.kill("SIGTERM");
+  emit({ type: "stop-result", outcome: { status: "uncertain", reason: "SIGTERM failed (EPERM)" } });
+  await expect(adapter.waitForStop!()).resolves.toMatchObject({ status: "uncertain" });
+  adapter.kill("SIGTERM");
+  const retry = adapter.waitForStop!();
+  await nextTurn();
+  expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(2);
+  emit({ type: "stop-result", outcome: { status: "stopped" } });
+  await expect(retry).resolves.toEqual({ status: "stopped" });
+  closeStub(stub);
+  await adapter.waitForExtinction().catch(() => {});
+  adapter.dispose();
+});
+
 it.each(["stopped", "uncertain"] as const)(
   "keeps accepted target cleanup across a %s one-shot handoff",
   async (status) => {

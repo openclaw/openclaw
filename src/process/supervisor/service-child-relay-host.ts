@@ -151,29 +151,37 @@ export async function createServiceChildRelayAdapter(
 
   let state: "starting" | "active" | "closing" | "closed" | "identity-lost" = "starting";
   let retainedOwner = false;
-  const stopAttempt = createDeferredCore<StopOutcome>();
-  const targetStops = new Map<
-    number,
-    {
-      target: ReleasedProcess;
-      completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
-      uncertain: boolean;
+  let stopAttempt =
+    preparation.releaseOnRootExit && params.retainOwnerOnRootExit
+      ? createDeferredCore<StopOutcome>()
+      : undefined;
+  let stopUncertain = false;
+  let targetStops:
+    | Map<
+        number,
+        {
+          target: ReleasedProcess;
+          completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
+          uncertain: boolean;
+        }
+      >
+    | undefined;
+  const settleStop = (outcome: StopOutcome) => {
+    stopUncertain = outcome.status === "uncertain";
+    stopAttempt?.resolve(outcome);
+    for (const { completion } of targetStops?.values() ?? []) {
+      completion.resolve(outcome);
     }
-  >();
+  };
   void cleanup.promise.then(
     () =>
-      stopAttempt.resolve(
+      settleStop(
         handOff.receipt
           ? { status: "uncertain", reason: "Command ownership was released" }
           : { status: "stopped" },
       ),
-    (error: unknown) => stopAttempt.resolve({ status: "uncertain", reason: String(error) }),
+    (error: unknown) => settleStop({ status: "uncertain", reason: String(error) }),
   );
-  void stopAttempt.promise.then((outcome) => {
-    for (const { completion } of targetStops.values()) {
-      completion.resolve(outcome);
-    }
-  });
   const survivors = createDeferredCore<ReleasedProcess[] | undefined>();
   void cleanup.promise.then(() => survivors.resolve(undefined), survivors.reject);
   void survivors.promise.catch(() => {});
@@ -574,9 +582,9 @@ export async function createServiceChildRelayAdapter(
       state = "active";
       startup.resolve();
     } else if (message.type === "target-stop-result") {
-      targetStops.get(message.requestSequence)?.completion.resolve(message.outcome);
+      targetStops?.get(message.requestSequence)?.completion.resolve(message.outcome);
     } else if (message.type === "stop-result") {
-      stopAttempt.resolve(message.outcome);
+      settleStop(message.outcome);
     } else if (message.type === "root-result") {
       stdin?.destroy?.();
       if (!resultError && !rootResult) {
@@ -808,9 +816,15 @@ export async function createServiceChildRelayAdapter(
     // Remember force requests until closure events permit anchor reaping and relay retirement.
     if (
       !active ||
-      (commandOptions && (requestedSignal === normalized || requestedSignal === "SIGKILL"))
+      (commandOptions &&
+        !stopUncertain &&
+        (requestedSignal === normalized || requestedSignal === "SIGKILL"))
     ) {
       return;
+    }
+    if (stopAttempt && stopUncertain) {
+      stopAttempt = createDeferredCore<StopOutcome>();
+      stopUncertain = false;
     }
     requestedSignal = normalized;
     if (commandOptions) {
@@ -879,10 +893,10 @@ export async function createServiceChildRelayAdapter(
     ...(start.retainOwnerOnRootExit
       ? {
           waitForSurvivors: () => survivors.promise,
-          waitForStop: () => stopAttempt.promise,
+          waitForStop: () => stopAttempt!.promise,
           stopTarget: (target: ReleasedProcess) => {
             if (requestedSignal) {
-              return stopAttempt.promise;
+              return stopAttempt!.promise;
             }
             if (
               !retainedOwner ||
@@ -895,6 +909,7 @@ export async function createServiceChildRelayAdapter(
                 reason: "Original process owner or identity unavailable",
               });
             }
+            targetStops ??= new Map();
             for (const [sequence, pending] of targetStops) {
               if (
                 pending.target.pid === target.pid &&
@@ -925,7 +940,7 @@ export async function createServiceChildRelayAdapter(
     ...(preparation.releaseOnRootExit && {
       release: async () => {
         const outcomes = await Promise.all(
-          [...targetStops.values()].map(({ completion }) => completion.promise),
+          [...(targetStops?.values() ?? [])].map(({ completion }) => completion.promise),
         );
         return outcomes.some((outcome) => outcome.status === "uncertain")
           ? undefined
