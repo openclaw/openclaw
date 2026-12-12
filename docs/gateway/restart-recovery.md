@@ -12,10 +12,16 @@ A graceful Gateway stop or restart records which root sessions are working, then
 aborts that work promptly. At the next startup, each marked session gets one
 ordinary system input asking the agent to inspect current state and continue.
 The transcript remains the agent's context; the Gateway does not reconstruct or
-replay the old execution.
-Channel starts and automatic channel restarts stop once this one-way drain begins,
-before resource close. Already running channels retain their normal cleanup and
-accepted-reply settlement.
+replay the old execution. For a captured interrupted turn, the shutdown marker
+retains its original requester's bounded authentication source. Startup revalidates
+that source and current session access before admitting the continuation; a shared
+session's owner or another participant cannot replace it. A revoked or unavailable
+source fails recovery rather than falling back to another person. Older markers
+without a captured source record a visible refusal and require a new message.
+
+Once the Gateway commits to draining for a stop or restart, it stops starting or
+automatically restarting channels, before it begins closing resources. This does
+not change how running channels clean up or how accepted replies settle.
 
 During graceful shutdown, interrupted embedded runs have a short abort-settle
 budget (normally two seconds) to deliver their terminal partial reply before their
