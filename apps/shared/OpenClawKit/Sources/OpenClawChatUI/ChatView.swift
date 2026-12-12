@@ -319,8 +319,15 @@ extension OpenClawChatView {
                 self.composer
                     .chatBehaviorProbe(.composer)
                     .chatColumn(column, inset: inset)
-                    .padding(.top, Layout.stackSpacing)
                     .padding(.bottom, bottom)
+                    #if os(iOS)
+                    .background {
+                        if self.usesFloatingComposer, self.isKeyboardVisible {
+                            ChatKeyboardDismissArea().padding(.top, inset)
+                        }
+                    }
+                    #endif
+                    .padding(.top, Layout.stackSpacing)
             }
         }
     }
