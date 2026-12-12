@@ -4,10 +4,6 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
-import {
-  blockReplyMessageRuns,
-  blockReplySourceTextKey,
-} from "../../infra/outbound/reply-payload-parts.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -302,7 +298,7 @@ export function createBlockReplyPipeline(params: {
     contentKey: string;
     mediaUrls: readonly string[];
     terminal: boolean;
-    assistantMessageStartIndex?: number;
+    messageStart?: number;
     terminalDeliveryConfirmed?: true;
   };
   const blockAttemptsByMessage = new Map<number | undefined, BlockAttempt[]>();
@@ -359,7 +355,7 @@ export function createBlockReplyPipeline(params: {
       contentKey,
       mediaUrls: reply.mediaUrls,
       terminal: isTerminalContent && hasOutboundReplyContent(payload, { trimText: true }),
-      assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
+      messageStart: metadata?.assistantMessageStartIndex,
     };
     const index = metadata?.assistantMessageIndex;
     const attempts = blockAttemptsByMessage.get(index) ?? [];
@@ -527,14 +523,29 @@ export function createBlockReplyPipeline(params: {
     await sendChain;
   };
 
+  // A final payload joins every text item of its physical assistant message, and each item
+  // streamed under its own index (hidden commentary items take indexes without blocks), so
+  // also match item runs back to the message start.
   const matchingTerminalAttempts = function* (payload: ReplyPayload) {
     const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
-    for (const run of blockReplyMessageRuns(blockAttemptsByMessage, index)) {
-      yield run.filter((attempt) => attempt.terminal);
+    if (index === undefined) {
+      for (const attempts of blockAttemptsByMessage.values()) {
+        yield attempts.filter((attempt) => attempt.terminal);
+      }
+      return;
+    }
+    const start = blockAttemptsByMessage.get(index)?.[0]?.messageStart ?? index;
+    for (let item = index, run: BlockAttempt[] = []; item >= start; item--) {
+      const attempts = blockAttemptsByMessage.get(item);
+      if (attempts?.length) {
+        run = [...attempts.filter((attempt) => attempt.terminal), ...run];
+        yield run;
+      }
     }
   };
+  const normalizeSource = (text: string) => text.replace(/\s+/g, "");
   const combinedSource = (attempts: BlockAttempt[]) =>
-    blockReplySourceTextKey(attempts.map((attempt) => attempt.sourceText).join(""));
+    normalizeSource(attempts.map((attempt) => attempt.sourceText).join(""));
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
@@ -566,7 +577,7 @@ export function createBlockReplyPipeline(params: {
     hasSentExactPayload: (payload) =>
       sentContentKeys.has(createIndexedBlockReplyContentKey(payload)),
     getSourceRecovery: (payload) => {
-      const text = blockReplySourceTextKey(resolveSendableOutboundReplyParts(payload).trimmedText);
+      const text = normalizeSource(resolveSendableOutboundReplyParts(payload).trimmedText);
       for (const attempts of matchingTerminalAttempts(payload)) {
         if (
           text &&
@@ -581,7 +592,7 @@ export function createBlockReplyPipeline(params: {
     isFinalPayloadRetryBlocked: (payload) => {
       const contentKey = createBlockReplyContentKey(payload);
       const reply = resolveSendableOutboundReplyParts(payload);
-      const text = blockReplySourceTextKey(reply.trimmedText);
+      const text = normalizeSource(reply.trimmedText);
       const textOnly = !hasOutboundReplyContent({ ...payload, text: undefined });
       for (const attempts of matchingTerminalAttempts(payload)) {
         const blocked = attempts.filter(hasBlockReplyDeliveryCustody);
@@ -610,7 +621,7 @@ export function createBlockReplyPipeline(params: {
       if (reply.hasMedia || !reply.trimmedText) {
         return false;
       }
-      const sourceText = blockReplySourceTextKey(reply.trimmedText);
+      const sourceText = normalizeSource(reply.trimmedText);
       for (const group of matchingTerminalAttempts(payload)) {
         const attempts = group.filter(
           (attempt) =>

@@ -59,26 +59,25 @@ async function prepareSessionEventDelivery(
   return async (params) => {
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
-    if (params.replyKind !== "final") {
-      if (params.replyKind !== "block" || !streamedParts || !isRetainedAnswerContent(payload)) {
-        return routeReply({ ...params, ...destination });
+    let part: FollowupReplyPart | FollowupStreamedPart | undefined;
+    const onFinalDelivery: RouteReplyParams["onFinalDelivery"] = (outcome) => {
+      if (part) {
+        part.delivery = outcome;
       }
-      const parts = resolveSendableOutboundReplyParts(payload);
-      const metadata = getReplyPayloadMetadata(payload);
-      const part: FollowupStreamedPart = {
-        sourceText: metadata?.blockSourceText ?? parts.text,
-        assistantMessageIndex: metadata?.assistantMessageIndex,
-        assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
-        mediaUrls: parts.mediaUrls,
-      };
-      streamedParts.push(part);
-      return routeReply({
-        ...params,
-        ...destination,
-        onFinalDelivery: (outcome) => {
-          part.delivery = outcome;
-        },
-      });
+    };
+    if (params.replyKind !== "final") {
+      if (params.replyKind === "block" && streamedParts && isRetainedAnswerContent(payload)) {
+        const parts = resolveSendableOutboundReplyParts(payload);
+        const metadata = getReplyPayloadMetadata(payload);
+        part = {
+          sourceText: metadata?.blockSourceText ?? parts.text,
+          assistantMessageIndex: metadata?.assistantMessageIndex,
+          assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
+          mediaUrls: parts.mediaUrls,
+        };
+        streamedParts.push(part);
+      }
+      return routeReply({ ...params, ...destination, onFinalDelivery: part && onFinalDelivery });
     }
     // Dispatch already applied final lane policy and normalized this payload.
     // Preserve admitted reasoning without enabling raw tool or block reasoning.
@@ -88,22 +87,19 @@ async function prepareSessionEventDelivery(
     if (!plan) {
       return { ok: true, delivered: false, suppressed: true };
     }
-    if (!retainedParts || !isRetainedAnswerContent(plan.payload)) {
-      return routePreparedReply({ ...delivery, ...destination, plan });
+    if (retainedParts && isRetainedAnswerContent(plan.payload)) {
+      part = {
+        text: resolveOutboundPayloadMirrorText(plan.payload),
+        mediaUrls: plan.parts.mediaUrls,
+        audioAsVoice: plan.payload.audioAsVoice,
+      };
+      retainedParts.push(part);
     }
-    const part: FollowupReplyPart = {
-      text: resolveOutboundPayloadMirrorText(plan.payload),
-      mediaUrls: plan.parts.mediaUrls,
-      audioAsVoice: plan.payload.audioAsVoice,
-    };
-    retainedParts.push(part);
     return routePreparedReply({
       ...delivery,
       ...destination,
       plan,
-      onFinalDelivery: (outcome) => {
-        part.delivery = outcome;
-      },
+      onFinalDelivery: part && onFinalDelivery,
     });
   };
 }

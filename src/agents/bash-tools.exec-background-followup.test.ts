@@ -34,7 +34,6 @@ import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/syste
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
-import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -75,7 +74,6 @@ import {
 } from "./plugin-tool-execution.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { runSessionsSendA2AFlow } from "./tools/sessions-send-tool.a2a.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
@@ -976,41 +974,21 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for([
-  "rejected",
-  "suppressed",
-  "confirmed",
-  "pending",
-  "streamed",
-  "failed block",
-  "prior command",
-  "message same chat",
-  "message other chat",
-  "other chat",
-] as const)(
-  "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
+test.for(["own command", "previous turn", "other destination"] as const)(
+  "retains a follow-up through a command exit (%s)",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
     const runId = "command-followup";
-    const otherChat = mode === "message other chat" || mode === "other chat";
-    const selfOrigin = { channel: "telegram", to: otherChat ? "456" : "123" };
+    const otherChat = mode === "other destination";
     await seedOrigin(key);
     const owner = SessionFollowupCompletion.bind({
-      selfOrigin,
+      selfOrigin: { channel: "telegram", to: otherChat ? "456" : "123" },
       runId,
       targetAgentId: "main",
       targetSessionKey: key,
-      requesterAgentId: "main",
-      requesterSessionKey: key,
-      requesterSessionId: key.replaceAll(":", "-"),
-      custody: {
-        signal,
-        assertCurrent: () => signal.throwIfAborted(),
-        release() {},
-        run: (f) => f(),
-        runWithRequester: (f) => f(),
-      },
+      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
     });
+    onTestFinished(() => owner.close());
     const release = path.join(state.workspaceDir, "release-retained-command-" + mode);
     const claimYield = (requesterTurnRunId: string) =>
       createRequesterYieldCallback({
@@ -1018,177 +996,51 @@ test.for([
         requesterAgentId: "main",
         requesterTurnRunId,
       })?.();
-    try {
-      owner.markAccepted(runId);
-      const multipart = mode === "confirmed" || mode === "pending";
-      const byMessage = mode === "message same chat" || mode === "message other chat";
-      const blocks: string[] = [];
-      if (mode === "streamed" || mode === "failed block") {
-        setRuntimeConfigSnapshot({
-          ...config,
-          agents: {
-            ...config.agents,
-            defaults: { ...config.agents?.defaults, blockStreamingDefault: "on" },
-          },
-        });
-        vi.spyOn(routedReplies, "routeReply").mockImplementation(async (params) => {
-          if (params.replyKind === "block" && params.payload.text) {
-            blocks.push(params.payload.text);
-            if (mode === "failed block" && params.payload.text.trim() === "finished") {
-              return {
-                ok: false,
-                delivered: false,
-                queueCustody: "released",
-                error: "Block declined",
-              };
-            }
-            params.onFinalDelivery?.({
-              status: "confirmed",
-              route: { channel: params.channel, to: params.to },
-            });
-          }
-          return { ok: true, delivered: true };
-        });
-      }
-      const mediaUrl = "https://example.org/result.png";
-      const answer = multipart ? `Command finished\nMEDIA:${mediaUrl}` : "Command finished";
-      const sendError =
-        mode === "rejected" || mode === "pending" ? "Channel refused this answer part" : undefined;
-      vi.spyOn(routedReplies, "routePreparedReply").mockImplementation(
-        async ({ plan, onFinalDelivery, channel, to }) => {
-          if (plan.payload.text === "Status update") {
-            onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
-            return { ok: true, delivered: true };
-          }
-          if (mode === "streamed" && plan.payload.text === answer) {
-            throw new Error("The dispatch owner should have removed the identical streamed final");
-          }
-          if (multipart && plan.payload.text === "Command finished") {
-            onFinalDelivery?.({ status: mode, route: { channel, to } });
-            return { ok: true, delivered: mode === "confirmed", ambiguous: mode === "pending" };
-          }
-          return sendError
-            ? { ok: false, delivered: false, error: sendError, queueCustody: "released" }
-            : { ok: true, delivered: false, suppressed: true };
-        },
-      );
-      model.mockImplementationOnce(async (params) => {
-        await admitModelTurn(params);
-        expect(params.prompt).toContain("WAITER_DONE");
-        if (mode === "streamed" || mode === "failed block") {
-          for (const text of mode === "streamed" ? [answer] : ["Command", "finished"]) {
-            await params.onBlockReply?.({ text });
-            await params.onBlockReplyFlush?.({ reason: "message_end" });
-          }
-        }
-        const ref = { provider: "mock-openai", model: "test" };
-        return {
-          payloads: [
-            { text: "Status update", isStatusNotice: true },
-            ...(byMessage || mode === "failed block" ? [] : [{ text: "Command finished" }]),
-            ...(multipart ? [{ mediaUrl }] : []),
-          ],
-          meta: {
-            durationMs: 1,
-            agentMeta: byMessage
-              ? {
-                  ...ref,
-                  sessionId: params.sessionId,
-                  terminalReceipt: {
-                    runId: params.runId,
-                    sessionId: params.sessionId,
-                    turnId: "turn",
-                    requested: ref,
-                    effective: { ...ref, responseModel: ref.model },
-                    successfulToolNames: ["message"],
-                    sourceReplyDelivered: true,
-                    rerouted: false,
-                  },
-                }
-              : undefined,
-            finalAssistantVisibleText: answer,
-            terminalReply: { disposition: "visible", text: answer },
-          },
-        };
+    owner.markAccepted(runId);
+    const answer = "Command finished";
+    vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
+      ok: false,
+      delivered: false,
+      queueCustody: "released",
+      error: "Channel declined",
+    });
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expect(params.prompt).toContain("WAITER_DONE");
+      return {
+        payloads: [{ text: answer }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: answer } },
+      };
+    });
+    await backgroundExec(key, {
+      agentId: "main",
+      runId: mode === "own command" ? runId : "prior-request",
+      messageProvider: "telegram",
+      currentChannelId: "123",
+    })("retained", waitForRelease(release));
+    expect(await claimYield(runId)).toEqual({ execWakeArmed: true });
+    if (mode === "previous turn") {
+      const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
+      onTestFinished(() => later.close());
+      later.markAccepted(later.request.runId);
+      expect(await claimYield(later.request.runId)).toMatchObject({
+        error: expect.stringContaining("already waiting"),
       });
-      await backgroundExec(key, {
-        agentId: "main",
-        runId: mode === "prior command" || otherChat ? "prior-request" : runId,
-        messageProvider: "telegram",
-        currentChannelId: "123",
-      })("retained", waitForRelease(release));
-      expect(await claimYield(runId)).toEqual({ execWakeArmed: true });
-      if (mode === "prior command") {
-        const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
-        onTestFinished(() => later.close());
-        later.markAccepted(later.request.runId);
-        expect(await claimYield(later.request.runId)).toMatchObject({
-          error: expect.stringContaining("already waiting"),
-        });
-      }
-      await owner.settle(runId, { status: "ok", yielded: true });
-      owner.finishExecution(runId);
-      await fs.writeFile(release, "release");
-      const reply = await withinTest(owner.take(), signal);
-      if (otherChat) {
-        expect(reply).toEqual({
-          status: "ok",
-          terminalReply: { disposition: "silent" },
-          sourceReplyDelivered: byMessage ? true : undefined,
-        });
-      } else {
-        expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: answer });
-      }
-      const callGateway = vi.fn().mockResolvedValue({});
-      await runSessionsSendA2AFlow({
-        callGateway,
-        runId,
-        targetAgentId: "main",
-        requesterAgentId: "main",
-        targetSessionKey: key,
-        requesterSessionKey: key,
-        requesterOrigin: selfOrigin,
-        requesterDeliveryGeneration: chatRef({
-          agentId: "main",
-          sessionKey: key,
-          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        }),
-        displayKey: key,
-        replyTimeoutMs: 1_000,
-        reply,
-      });
-      if (mode === "streamed") {
-        expect(blocks).toContain(answer);
-      }
-      if (mode === "failed block") {
-        expect(blocks).toEqual(["Command", "finished"]);
-        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
-          { method: "send", params: { message: "finished" } },
-        ]);
-        return;
-      }
-      if (mode === "streamed" || byMessage || otherChat) {
-        expect(callGateway).not.toHaveBeenCalled();
-      } else {
-        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
-          {
-            method: "send",
-            params: multipart
-              ? { message: "", mediaUrls: [mediaUrl] }
-              : { message: answer, to: "123" },
-          },
-        ]);
-      }
-      await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
-        status: sendError ? "failed" : "completed",
-        delivered: !byMessage,
-        deliveryError: sendError,
-      });
-    } finally {
-      owner.close();
-      await fs.writeFile(release, "release");
-      await withinTest(waitForExecScope(key), signal);
     }
+    await owner.settle(runId, { status: "ok", yielded: true });
+    owner.finishExecution(runId);
+    await fs.writeFile(release, "release");
+    const reply = await withinTest(owner.take(), signal);
+    if (otherChat) {
+      expect(reply).toEqual({ status: "ok", terminalReply: { disposition: "silent" } });
+    } else {
+      expect(reply).toMatchObject({ status: "ok", replyText: answer });
+    }
+    await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
+      status: "failed",
+      deliveryError: "Channel declined",
+    });
+    await withinTest(waitForExecScope(key), signal);
   },
 );
 

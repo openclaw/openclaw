@@ -2,10 +2,6 @@ import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import {
-  blockReplyMessageRuns,
-  blockReplySourceTextKey,
-} from "../../infra/outbound/reply-payload-parts.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import type { SourceDeliveryTarget } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -64,104 +60,88 @@ function shouldSkipReplyPart(
   );
 }
 
+function remainingStreamText(
+  text: string,
+  blocks: readonly FollowupStreamedPart[],
+  target: SourceDeliveryTarget,
+) {
+  const last = blocks.at(-1);
+  if (!last || !text) {
+    return text;
+  }
+  const key = text.replace(/\s+/gu, "");
+  if (
+    blocks.some(
+      (block) =>
+        shouldSkipReplyPart(block.delivery, target) &&
+        block.sourceText.replace(/\s+/gu, "") === key,
+    )
+  ) {
+    return "";
+  }
+  const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
+  const chars = text.match(/\s*\S/gu) ?? [];
+  let end = chars.length;
+  for (let i = blocks.length - 1; i >= 0 && end > 0; i--) {
+    const block = blocks[i];
+    if (start !== undefined && (block.assistantMessageIndex ?? -1) < start) {
+      break;
+    }
+    const source = block.sourceText.replace(/\s+/gu, "");
+    const from = end - Array.from(source).length;
+    if (from < 0 || chars.slice(from, end).join("").replace(/\s+/gu, "") !== source) {
+      break;
+    }
+    if (shouldSkipReplyPart(block.delivery, target)) {
+      chars.fill("", from, end);
+    }
+    end = from;
+  }
+  if (end === 0) {
+    return chars.join("").trim();
+  }
+  return blocks.some((b) => b.delivery?.status === "rejected") ? "" : text;
+}
+
 function resolveSelfReplyParts(
   text: string,
   retained: FollowupReply | undefined,
   target: SourceDeliveryTarget,
 ): readonly FollowupReplyPart[] {
   const finals = retained?.finalParts ?? [];
-  const blocks = retained?.streamedParts;
-  if (!blocks?.length) {
-    return finals.length ? finals : [splitMediaFromOutput(text.trim())];
-  }
-
+  const blocks = retained?.streamedParts ?? [];
   const reply = splitMediaFromOutput(text.trim());
-  const messages = new Map<number | undefined, FollowupStreamedPart[]>();
-  const coveredMedia = new Set<string>();
-  const sourceText = blockReplySourceTextKey(reply.text);
-  let textOwed = reply.text;
-  let matchedStream = false;
+  if (!blocks.length && !finals.length) {
+    return [reply];
+  }
+  const covered = new Set<string>();
   for (const block of blocks) {
-    const group = messages.get(block.assistantMessageIndex) ?? [];
-    group.push(block);
-    messages.set(block.assistantMessageIndex, group);
     for (const [index, url] of block.mediaUrls.entries()) {
       if (shouldSkipReplyPart(block.delivery, target, index)) {
-        coveredMedia.add(normalizeMediaReferenceForComparison(url));
+        covered.add(normalizeMediaReferenceForComparison(url));
       }
     }
-    if (
-      shouldSkipReplyPart(block.delivery, target) &&
-      blockReplySourceTextKey(block.sourceText) === sourceText
-    ) {
-      matchedStream = true;
-      textOwed = "";
-    }
   }
-  for (const group of blockReplyMessageRuns(messages, blocks.at(-1)?.assistantMessageIndex)) {
-    if (!textOwed) {
-      break;
-    }
-    const joined = group.map((block) => block.sourceText).join("");
-    if (blockReplySourceTextKey(joined) !== sourceText) {
-      continue;
-    }
-    matchedStream = true;
-    let offset = 0;
-    textOwed = "";
-    for (const block of group) {
-      const start = offset;
-      for (const char of block.sourceText) {
-        if (/\s/u.test(char)) {
-          continue;
-        }
-        while (/\s/u.test(reply.text.charAt(offset))) {
-          offset++;
-        }
-        offset += char.length;
-      }
-      if (!shouldSkipReplyPart(block.delivery, target)) {
-        textOwed += reply.text.slice(start, offset);
-      } else if (textOwed && !/\s/u.test(reply.text.charAt(offset))) {
-        textOwed += " ";
-      }
-    }
-    textOwed = textOwed.trim();
-    break;
+  const missing = remainingStreamText(reply.text, blocks, target);
+  const original = reply.text.replace(/\s+/gu, "");
+  const parts: readonly FollowupReplyPart[] = finals.length ? finals : [reply];
+  const outstanding = parts.map(({ text: caption, mediaUrls, audioAsVoice, delivery }) => ({
+    text: shouldSkipReplyPart(delivery, target)
+      ? ""
+      : blocks.length && caption.replace(/\s+/gu, "") === original
+        ? missing
+        : caption,
+    mediaUrls: mediaUrls?.filter(
+      (url, i) =>
+        !shouldSkipReplyPart(delivery, target, i) &&
+        !covered.has(normalizeMediaReferenceForComparison(url)),
+    ),
+    audioAsVoice,
+  }));
+  if (blocks.length && finals.length && !finals.some((p) => p.text) && missing) {
+    return [{ text: missing }, ...outstanding];
   }
-  const preparedText = blockReplySourceTextKey(finals.map((part) => part.text).join(""));
-  const remaining = finals.map((part) => {
-    const caption =
-      matchedStream && blockReplySourceTextKey(part.text) === sourceText ? textOwed : part.text;
-    return {
-      text: shouldSkipReplyPart(part.delivery, target) ? "" : caption,
-      mediaUrls: part.mediaUrls?.filter(
-        (url, index) =>
-          !shouldSkipReplyPart(part.delivery, target, index) &&
-          !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
-      ),
-      audioAsVoice: part.audioAsVoice,
-    };
-  });
-  if (
-    preparedText &&
-    (!matchedStream ||
-      preparedText === sourceText ||
-      preparedText === blockReplySourceTextKey(textOwed))
-  ) {
-    textOwed = "";
-  }
-  for (const part of finals) {
-    for (const url of part.mediaUrls ?? []) {
-      coveredMedia.add(normalizeMediaReferenceForComparison(url));
-    }
-  }
-  const mediaUrls = reply.mediaUrls?.filter(
-    (url) => !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
-  );
-  return textOwed || mediaUrls?.length
-    ? [{ text: textOwed, mediaUrls, audioAsVoice: reply.audioAsVoice }, ...remaining]
-    : remaining;
+  return outstanding;
 }
 
 /**
@@ -273,55 +253,52 @@ export async function runSessionsSendA2AFlow(params: {
         (sourceTarget ||
           !params.requesterChannel ||
           params.requesterChannel === deliveryTarget.channel);
-      if (canDeliverSourceReply) {
-        const key = `sessions-send:${params.runId}`;
-        const parts = resolveSelfReplyParts(
-          reply,
-          failure ? undefined : params.reply,
-          deliveryTarget,
-        );
-        for (const [index, part] of parts.entries()) {
-          const message = shouldSkipReplyPart(part.delivery, deliveryTarget) ? "" : part.text;
-          const mediaUrls = part.mediaUrls?.filter(
-            (_, i) => !shouldSkipReplyPart(part.delivery, deliveryTarget, i),
+      if (!canDeliverSourceReply) {
+        return;
+      }
+      const key = `sessions-send:${params.runId}`;
+      const parts = resolveSelfReplyParts(
+        reply,
+        failure ? undefined : params.reply,
+        deliveryTarget,
+      );
+      for (const [index, { text: message, mediaUrls, audioAsVoice }] of parts.entries()) {
+        if (!message && !mediaUrls?.length) {
+          continue;
+        }
+        if (!params.requesterDeliveryGeneration) {
+          log.warn(
+            "sessions_send reply skipped because its original session generation is unavailable",
+            { runId: params.runId },
           );
-          if (!message && !mediaUrls?.length) {
-            continue;
-          }
-          if (!params.requesterDeliveryGeneration) {
-            log.warn(
-              "sessions_send reply skipped because its original session generation is unavailable",
-              { runId: params.runId },
-            );
-            return;
-          }
-          try {
-            await gatewayCall({
-              method: "send",
-              params: bindInProcessSessionDeliveryGeneration(
-                {
-                  to: deliveryTarget.to,
-                  message,
-                  ...(mediaUrls?.length ? { mediaUrls } : {}),
-                  agentId: params.targetAgentId,
-                  ...(part.audioAsVoice ? { asVoice: true } : {}),
-                  channel: deliveryTarget.channel,
-                  accountId: deliveryTarget.accountId,
-                  threadId: deliveryTarget.threadId,
-                  idempotencyKey: parts.length === 1 ? key : `${key}:part:${index}`,
-                },
-                params.requesterDeliveryGeneration,
-              ),
-              timeoutMs: 10_000,
-            });
-          } catch (err) {
-            log.warn("sessions_send source reply delivery failed", {
-              runId: params.runId,
-              channel: deliveryTarget.channel,
-              to: deliveryTarget.to,
-              error: formatErrorMessage(err),
-            });
-          }
+          return;
+        }
+        try {
+          await gatewayCall({
+            method: "send",
+            params: bindInProcessSessionDeliveryGeneration(
+              {
+                to: deliveryTarget.to,
+                message,
+                ...(mediaUrls?.length ? { mediaUrls } : {}),
+                agentId: params.targetAgentId,
+                ...(audioAsVoice ? { asVoice: true } : {}),
+                channel: deliveryTarget.channel,
+                accountId: deliveryTarget.accountId,
+                threadId: deliveryTarget.threadId,
+                idempotencyKey: parts.length === 1 ? key : `${key}:part:${index}`,
+              },
+              params.requesterDeliveryGeneration,
+            ),
+            timeoutMs: 10_000,
+          });
+        } catch (err) {
+          log.warn("sessions_send source reply delivery failed", {
+            runId: params.runId,
+            channel: deliveryTarget.channel,
+            to: deliveryTarget.to,
+            error: formatErrorMessage(err),
+          });
         }
       }
       return;
