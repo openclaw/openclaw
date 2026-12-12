@@ -68,3 +68,42 @@ jobs:
         run: |
           set -euo pipefail
           python3 /tmp/pro-gate/gate_pro.py --repo "$GITHUB_WORKSPACE" --ref HEAD
+
+      # The compiled gateway validators are committed artifacts of the schema. A schema
+      # change without regeneration is drift no runtime validator reports: on 2026-12-12 a
+      # schema-valid worker hello was rejected by a stale closed-object allowlist while the
+      # schema walker named no offending field. This gate is the check that runs on every
+      # pull request into `pro/main`, so the drift has to fail the pull request here.
+      - name: Setup Node for the committed-validator guard
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          install-deps: "false"
+          cache-mode: "off"
+
+      # The generator imports the schema tree, so the guard needs the workspace packages it
+      # reaches plus the root tooling (acorn, esbuild, oxfmt). Nothing else is installed.
+      - name: Install the validator guard's workspace dependencies
+        run: pnpm install --frozen-lockfile --filter '@openclaw/gateway-protocol...' --filter .
+
+      - name: Guard the committed gateway validators
+        run: |
+          set -euo pipefail
+          has_script() {
+            node -e 'process.exit(require(process.argv[1]).scripts?.["gateway:validators:check"] ? 0 : 1)' "$1"
+          }
+          if has_script ./package.json; then
+            pnpm gateway:validators:check
+            exit 0
+          fi
+          # Same contract as the repository's other generated-artifact guards: a target that
+          # predates the guard is skipped, a current `pro/main` target that drops the script
+          # fails closed.
+          if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] &&
+            git show "origin/${GITHUB_BASE_REF:-pro/main}:package.json" > "${RUNNER_TEMP:-/tmp}/base-package.json" 2>/dev/null &&
+            ! has_script "${RUNNER_TEMP:-/tmp}/base-package.json"; then
+            echo "[skip] historical target predates the generated gateway validators guard"
+            exit 0
+          fi
+          echo "::error::Current pro/main targets must provide the gateway:validators:check package script." >&2
+          exit 1
