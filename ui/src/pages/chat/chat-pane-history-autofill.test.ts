@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
@@ -148,6 +149,45 @@ it("pages only when a vertical pull reaches the transcript", async () => {
   swipe(200);
   expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
   await pane.loadOlderMessages();
+});
+
+it("reveals the opening on a fill timeout and leaves the earlier page retryable", async () => {
+  vi.useFakeTimers();
+  try {
+    const request =
+      vi.fn<
+        (
+          method: string,
+          params: { limit: number },
+          options: { signal: AbortSignal },
+        ) => Promise<ChatHistoryResult>
+      >();
+    request.mockImplementationOnce(
+      (_method, _params, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const { pane, state, thread } = createNativeShowEarlierPane(request);
+    chatHistoryRequests(state).compactOpeningSessionKey = state.sessionKey;
+    vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+    vi.spyOn(pane.transcript, "isPositionSettled", "get").mockReturnValue(false);
+    Object.defineProperty(thread, "scrollHeight", { value: thread.clientHeight });
+    expect(pane.evaluateHistoryEdge(true)).toBe(true);
+    expect(pane.evaluateHistoryEdge(true)).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    const filling = pane.loadOlderMessages(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await filling).toBe(false);
+    expect(pane.evaluateHistoryEdge(true)).toBe(false);
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+    expect(pane.history.olderError?.message).toBeTruthy();
+    request.mockResolvedValueOnce(page(1, 3, false));
+    expect(await pane.loadOlderMessages()).toBe(true);
+    expect(request.mock.calls.map(([, p]) => p.limit)).toEqual([16, 1000]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reopens a trimmed cache boundary before its single automatic fill", async () => {
