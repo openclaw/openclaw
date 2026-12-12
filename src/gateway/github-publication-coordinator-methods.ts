@@ -102,6 +102,9 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   recordRequestingRun: (requestId: string, runId: string) => void;
 }) {
   const { processRow } = params;
+  const recoveryLimit = 2;
+  const recovering = new Set<string>();
+  let scanning = false;
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
   ): Promise<SessionGitHubPublicationResult> => {
@@ -267,41 +270,72 @@ export function createGitHubPublicationCoordinatorMethods(params: {
 
     /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
     async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
-      const pendingRows = await listSharedGitHubPublicationsAsync({
-        claimNull: true,
-        pending: true,
-      });
-      const rows = requestId
-        ? pendingRows.filter((row) => row.request_id === requestId)
-        : pendingRows;
-      if (isStopping?.() || rows.length === 0) {
+      const paused = () => params.signal.aborted || isStopping?.();
+      if (scanning || recovering.size >= recoveryLimit || paused()) {
         return;
       }
-      const awaitingResults = new Set(
-        (await params.placements.listPendingWorkspaceResultsAsync()).map(
-          (result) => result.sessionId,
-        ),
-      );
-      const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
-      const failures: Error[] = [];
-      for (const row of rows) {
-        if (isStopping?.()) {
-          break;
+      scanning = true;
+      const busy = new Set(recovering);
+      const queues = new Map<string, PublicationRow[]>();
+      try {
+        const pendingRows = await listSharedGitHubPublicationsAsync({
+          claimNull: true,
+          pending: true,
+        });
+        const rows = requestId
+          ? pendingRows.filter((row) => row.request_id === requestId)
+          : pendingRows;
+        if (paused() || rows.length === 0) {
+          return;
         }
-        // Step 2: a running turn or an unaccepted worker result publishes later.
-        if (awaitingResults.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
-          continue;
+        const awaitingResults = new Set(
+          (await params.placements.listPendingWorkspaceResultsAsync()).map(
+            (result) => result.sessionId,
+          ),
+        );
+        const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
+        for (const row of rows) {
+          if (
+            busy.has(row.worktree_id) ||
+            awaitingResults.has(row.session_id) ||
+            placements.get(row.session_id)?.turnClaim
+          ) {
+            continue;
+          }
+          const queue = queues.get(row.worktree_id) ?? [];
+          queue.push(row);
+          queues.set(row.worktree_id, queue);
         }
-        try {
-          await processRow(row);
-        } catch (error) {
-          failures.push(
-            new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {
-              cause: error,
-            }),
-          );
-        }
+      } finally {
+        scanning = false;
       }
+      const failures: Error[] = [];
+      const pending = queues.entries();
+      const drain = async () => {
+        for (const [worktree, queue] of pending) {
+          recovering.add(worktree);
+          try {
+            for (const row of queue) {
+              if (paused()) {
+                return;
+              }
+              try {
+                await processRow(row);
+              } catch (error) {
+                failures.push(
+                  new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {
+                    cause: error,
+                  }),
+                );
+                break;
+              }
+            }
+          } finally {
+            recovering.delete(worktree);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: recoveryLimit - recovering.size }, drain));
       if (failures.length > 0) {
         throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
       }

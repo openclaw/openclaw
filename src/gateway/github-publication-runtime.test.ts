@@ -12,6 +12,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
 import * as publicationStore from "./github-publication-store-async.js";
 import {
   claimGitHubPublicationExecutionFixture,
@@ -25,7 +26,10 @@ import {
   installGitHubPublicationTestHarness,
   seedLocalPublication,
 } from "./github-publication.test-support.js";
-import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
+import {
+  insertSharedWorktreeReceipt,
+  sharedPublicationSession,
+} from "./github-shared-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
 function createRecoveryRuntime(
@@ -58,6 +62,57 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("recovers independent worktrees while preserving worktree order", async () => {
+    const placements = withEngineStoreAdmission(() => {
+      for (const [i, id] of ["a1", "a2", "b1", "c1"].entries()) {
+        insertSharedWorktreeReceipt(id, {
+          session: { ...sharedPublicationSession, sessionId: id.charAt(0) },
+          worktreeId: id.charAt(0),
+          createdAtMs: 1000 + i,
+        });
+      }
+      return createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
+    });
+    const gate = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const starts: string[] = [];
+    const { createGitHubPublicationCoordinatorMethods } =
+      await import("./github-publication-coordinator-methods.js");
+    const coordinator = createGitHubPublicationCoordinatorMethods({
+      placements,
+      assertCurrent: vi.fn(),
+      requestForClaimV2: vi.fn(),
+      recordRequestingRun: vi.fn(),
+      signal: new AbortController().signal,
+      getCommittedRuntimeConfig: () => ({}),
+      processRow: async (row) => {
+        starts.push(row.request_id);
+        if (row.request_id === "a1") {
+          await gate.promise;
+        } else if (row.request_id === "b1") {
+          await second.promise;
+        }
+        return projectGitHubPublicationResult(row);
+      },
+    });
+    const sweep = coordinator.resumeSessionRequests();
+    try {
+      await vi.waitFor(() => expect([...starts]).toEqual(["a1", "b1"]), { timeout: 5000 });
+      await Promise.all(Array.from({ length: 10 }, () => coordinator.resumeSessionRequests()));
+      expect(starts).toEqual(["a1", "b1"]);
+      second.resolve();
+      await vi.waitFor(() => expect([...starts]).toEqual(["a1", "b1", "c1"]));
+      withEngineStoreAdmission(() => insertSharedWorktreeReceipt("late", { worktreeId: "late" }));
+      await coordinator.resumeSessionRequests(undefined, "late");
+      expect(starts).toEqual(["a1", "b1", "c1", "late"]);
+    } finally {
+      second.resolve();
+      gate.resolve();
+      await sweep;
+    }
+    expect(starts).toEqual(["a1", "b1", "c1", "late", "a2"]);
+  });
 
   it("reads pending queues serially once during empty startup and still reads unreported results", async () => {
     const placements = withEngineStoreAdmission(() =>
