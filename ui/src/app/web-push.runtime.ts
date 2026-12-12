@@ -3,6 +3,7 @@ import type {
   WebPushDevicePreferences,
   WebPushNotificationPreferences,
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
+import type { WebPushCompletion } from "../../../src/shared/web-push-completion.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
@@ -11,6 +12,7 @@ import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
 import { readWebPushAccess, type WebPushAccess } from "./web-push-access.ts";
+import { createWebPushReadTracker } from "./web-push-read.ts";
 
 const SW_READY_TIMEOUT = 10_000;
 
@@ -54,6 +56,7 @@ export type WebPushCapabilityPatch = Partial<WebPushAccess> & {
 };
 
 export type WebPushCapabilityRuntime = {
+  viewed: (completion: WebPushCompletion, stillPresented: () => boolean) => void;
   readonly pending: boolean;
   run: (action: WebPushCapabilityAction) => Promise<void>;
   dispose: () => void;
@@ -209,6 +212,7 @@ export function createWebPushCapabilityRuntime(params: {
   gateway: ApplicationGateway;
   publish: (patch: WebPushCapabilityPatch) => void;
 }): WebPushCapabilityRuntime {
+  let readTracker: ReturnType<typeof createWebPushReadTracker> | undefined;
   let operation: Promise<void> | null = null;
   let connectedClient: GatewayBrowserClient | null = null;
   let profileId: string | undefined;
@@ -302,6 +306,12 @@ export function createWebPushCapabilityRuntime(params: {
   });
   handleGateway(params.gateway.snapshot);
   return {
+    viewed(completion, stillPresented) {
+      if (!disposed && stillPresented()) {
+        readTracker ??= createWebPushReadTracker(params.gateway);
+        readTracker.viewed(completion, stillPresented);
+      }
+    },
     get pending() {
       return operation !== null;
     },
@@ -392,6 +402,7 @@ export function createWebPushCapabilityRuntime(params: {
     },
     dispose() {
       disposed = true;
+      readTracker?.dispose();
       scope.resolve();
       retire();
       stopGateway();

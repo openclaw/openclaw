@@ -1,0 +1,128 @@
+/* @vitest-environment jsdom */
+import { createSignal } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ApplicationContext } from "../../../app/context-types.ts";
+import { ApplicationProvider } from "../../../lib/reactive/context.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { flush } from "../../../test-helpers/solid-settle.ts";
+import { createChatCompletionReadRef } from "./chat-completion-read.ts";
+import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
+import { TranscriptReadPresentation } from "./chat-transcript-read-presentation.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("admits only a visible final reply from a presented transcript row", () => {
+  const callbacks: Array<(visible: boolean) => void> = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        callbacks.push((visible) =>
+          this.callback(
+            [
+              {
+                target,
+                isIntersecting: visible,
+                intersectionRect: { width: 10, height: 10 },
+              } as IntersectionObserverEntry,
+            ],
+            this as unknown as IntersectionObserver,
+          ),
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    },
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const viewed = vi.fn();
+  const application = { webPush: { viewed } } as unknown as ApplicationContext;
+  let setPresented!: (value: boolean) => void;
+  let setOptions!: (value: Partial<GroupedMessageOptions>) => void;
+  let setMessage!: (value: unknown) => void;
+  const final = {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "Done" }],
+    __openclaw: { runId: "run", idempotencyKey: "final" },
+  };
+  const Bubble = () => {
+    const [message, updateMessage] = createSignal<unknown>(final);
+    const [restrictions, updateOptions] = createSignal<Partial<GroupedMessageOptions>>({});
+    setMessage = updateMessage;
+    setOptions = updateOptions;
+    const ref = createChatCompletionReadRef(message, () => ({
+      agentId: "main",
+      sessionKey: "agent:main:a",
+      presented: true,
+      transcriptVisible: true,
+      isStreaming: false,
+      showReasoning: false,
+      ...restrictions(),
+    }));
+    return <div ref={ref}>Done</div>;
+  };
+  const view = mountSolid(() => {
+    const [presented, update] = createSignal(false);
+    setPresented = update;
+    return (
+      <ApplicationProvider value={application}>
+        <TranscriptReadPresentation value={presented}>
+          <Bubble />
+        </TranscriptReadPresentation>
+      </ApplicationProvider>
+    );
+  });
+  try {
+    flush();
+    expect(callbacks).toHaveLength(0);
+    setPresented(true);
+    flush();
+    callbacks.at(-1)!(true);
+    expect(viewed).toHaveBeenCalledWith(
+      { agentId: "main", sessionKey: "agent:main:a", runId: "run", messageId: "key:final" },
+      expect.any(Function),
+    );
+    const stillPresented = viewed.mock.calls[0][1];
+    callbacks.at(-1)!(false);
+    expect(stillPresented()).toBe(false);
+    viewed.mockClear();
+    for (const restrictions of [
+      { isStreaming: true },
+      { isForwarded: true },
+      { searchResult: true },
+      { transcriptVisible: false },
+    ]) {
+      setOptions(restrictions);
+      flush();
+      callbacks.forEach((callback) => callback(true));
+      expect(viewed).not.toHaveBeenCalled();
+    }
+    setOptions({});
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    flush();
+    callbacks.forEach((callback) => callback(true));
+    expect(viewed).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    setMessage({ ...final, phase: "commentary", stopReason: "toolUse" });
+    flush();
+    callbacks.forEach((callback) => callback(true));
+    expect(viewed).not.toHaveBeenCalled();
+    setMessage(final);
+    setPresented(false);
+    flush();
+    callbacks.forEach((callback) => callback(true));
+    expect(viewed).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});

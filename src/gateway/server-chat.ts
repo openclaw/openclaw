@@ -467,6 +467,7 @@ export function createAgentEventHandler({
                     timestamp,
                     canvasBlocks,
                     idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    messageId: readStringValue(evt.data?.assistantTranscriptMessageId),
                   })
                 : undefined;
             if (terminalState !== "error") {

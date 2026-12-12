@@ -65,6 +65,7 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "errorObservation",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
+  "assistantTranscriptMessageId",
 ] as const;
 
 export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {

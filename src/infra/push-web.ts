@@ -217,6 +217,7 @@ export async function clearBoundWebPushSubscription(params: {
 }
 
 type WebPushPayload = {
+  completion?: import("../shared/web-push-completion.js").WebPushCompletion & { profileId: string };
   title: string;
   body?: string;
   renotify?: boolean;

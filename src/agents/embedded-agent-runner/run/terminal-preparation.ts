@@ -7,6 +7,7 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import { applyPreparedReplyMedia } from "../../../auto-reply/reply/reply-media-paths.js";
+import { readAgentAssistantSource } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { estimateAggregateUsageCost } from "../../../utils/usage-format.js";
@@ -237,6 +238,7 @@ export function prepareEmbeddedRunTerminal(input: {
       effective: effectiveModelRef,
       successfulToolNames: resolveSuccessfulToolNames(attempt),
       assistantTranscriptIdempotencyKey: attempt.assistantTranscriptIdempotencyKey,
+      assistantTranscriptMessageId: readAgentAssistantSource(answerAssistant)?.committedMessageId,
       sourceReplyDelivered: replyDeliveryState === "delivered" ? true : undefined,
       rerouted: isProviderModelRerouted(requestedModelRef, effectiveModelRef, runParams.config),
     } satisfies Omit<AgentRunTerminalReceipt, "terminalDisposition">,

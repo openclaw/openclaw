@@ -117,6 +117,7 @@ export function createWebPushNotificationDestination(
               sessionLabel?: string;
               subscription: BoundWebPushSubscription;
               viaOpenClawId: boolean;
+              profileId: string | null;
             }> = [];
             for (const target of targets) {
               if (recipient && target.userProfileId !== recipientProfileId) {
@@ -169,6 +170,7 @@ export function createWebPushNotificationDestination(
                 sessionLabel: sessionLabel?.value,
                 subscription: target.subscription,
                 viaOpenClawId: Boolean(target.principal),
+                profileId: intent.completion ? target.userProfileId : null,
               });
             }
             const topic = createHash("sha256").update(intent.tag).digest("base64url").slice(0, 32);
@@ -189,6 +191,7 @@ export function createWebPushNotificationDestination(
                 const groups = new Map<
                   string,
                   {
+                    profileId: string | null;
                     title: string;
                     body: string;
                     icon?: string;
@@ -201,6 +204,7 @@ export function createWebPushNotificationDestination(
                   sessionLabel: label,
                   subscription,
                   viaOpenClawId,
+                  profileId,
                 } of recipients) {
                   const copy = renderNotificationCopy(
                     intent,
@@ -213,8 +217,15 @@ export function createWebPushNotificationDestination(
                   const body = copy.body;
                   const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
                   const url = resolveControlUiWebPushUrl(cfg, path, viaOpenClawId);
-                  const key = JSON.stringify({ title, body, icon, url });
-                  const group = groups.get(key) ?? { title, body, icon, url, subscriptions: [] };
+                  const key = JSON.stringify({ title, body, icon, url, profileId });
+                  const group = groups.get(key) ?? {
+                    title,
+                    body,
+                    icon,
+                    url,
+                    profileId,
+                    subscriptions: [],
+                  };
                   group.subscriptions.push(subscription);
                   groups.set(key, group);
                 }
@@ -224,6 +235,9 @@ export function createWebPushNotificationDestination(
                     sender({
                       subscriptions: group.subscriptions,
                       payload: {
+                        ...(intent.completion && group.profileId
+                          ? { completion: { ...intent.completion, profileId: group.profileId } }
+                          : {}),
                         title: group.title,
                         body: group.body,
                         ...(group.icon ? { icon: group.icon } : {}),

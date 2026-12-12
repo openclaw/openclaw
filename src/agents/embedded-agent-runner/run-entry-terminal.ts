@@ -203,6 +203,7 @@ export function buildRunEntryTerminal(params: {
   if (terminalReceipt) {
     metadata.terminalReceipt = terminalReceipt;
     metadata.assistantTranscriptIdempotencyKey = terminalReceipt.assistantTranscriptIdempotencyKey;
+    metadata.assistantTranscriptMessageId = terminalReceipt.assistantTranscriptMessageId;
   }
   if (params.behavior.kind === "channel-delivery" || params.behavior.kind === "followup-delivery") {
     for (const key of [
