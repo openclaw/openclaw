@@ -64,6 +64,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
+    ChatId: queued.originatingChatId,
     ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     ChatType: queued.originatingChatType ?? run.chatType,
