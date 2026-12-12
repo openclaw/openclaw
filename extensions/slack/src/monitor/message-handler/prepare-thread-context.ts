@@ -353,20 +353,24 @@ export async function resolveSlackThreadContextData(params: {
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
-        const { render } = await resolveSlackUserMentions(
-          visibleThreadHistory.map(historyBody),
-          (id) => params.ctx.resolveUserName(id, params.eventScope),
-        );
+        const history = [];
+        for (const entry of visibleThreadHistory) {
+          const body = historyBody(entry);
+          const { render } = await resolveSlackUserMentions([body], (id) =>
+            params.ctx.resolveUserName(id, params.eventScope),
+          );
+          history.push({
+            sender: entry.userId ?? entry.botId ?? "",
+            messageId: entry.ts,
+            timestamp: resolveSlackTimestampMs(entry.ts),
+            body: render(body),
+          });
+        }
         const remaining = await filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           storePath: params.storePath,
-          history: visibleThreadHistory.map((entry) => ({
-            sender: entry.userId ?? entry.botId ?? "",
-            messageId: entry.ts,
-            timestamp: resolveSlackTimestampMs(entry.ts),
-            body: render(historyBody(entry)),
-          })),
+          history,
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
       }

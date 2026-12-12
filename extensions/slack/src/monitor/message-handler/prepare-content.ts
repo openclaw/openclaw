@@ -13,7 +13,7 @@ import type { SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
 const SLACK_MENTION_RESOLUTION_CONCURRENCY = 4;
-const SLACK_MENTION_RESOLUTION_MAX_LOOKUPS = 20;
+const SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE = 20;
 const SLACK_USER_MENTION_RE = /<@([A-Z0-9]+)(?:\|[^>]+)?>/gi;
 const MAX_SLACK_UNAVAILABLE_FILE_TEXT_CHARS = 2000;
 
@@ -145,11 +145,11 @@ export async function resolveSlackUserMentions(
   const renderedMentions = new Map<string, string | null>();
   if (resolveUserName) {
     const mentionIds = collectUniqueSlackMentionIds(textParts);
-    const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS);
+    const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE);
     const skippedLookups = mentionIds.length - lookupIds.length;
     if (skippedLookups > 0) {
       logVerbose(
-        `slack: skipping ${skippedLookups} mention lookup(s) beyond cap (${SLACK_MENTION_RESOLUTION_MAX_LOOKUPS})`,
+        `slack: skipping ${skippedLookups} mention lookup(s) beyond per-message cap (${SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE})`,
       );
     }
     const { results } = await runTasksWithConcurrency({
