@@ -30,6 +30,13 @@ import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
 import { preparesCronSessionEvents } from "./timer-session-route.js";
 
+function isRunningOnceReceiver(job: CronJob): boolean {
+  return (
+    job.trigger?.once === true &&
+    (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id))
+  );
+}
+
 export function resolveDeferredReceiverRunAt(
   job: CronJob,
   nowMs: number,
@@ -221,7 +228,7 @@ export async function wake(
   const waiting = new Map<string, Receiver>();
   const closedRepeating: Receiver[] = [];
   for (const candidate of state.store?.jobs ?? []) {
-    if (opts.hookAction === "wake" && candidate.trigger) {
+    if ((opts.hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
       continue;
     }
     const runAtMs = forecastDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -325,6 +332,7 @@ export async function wake(
       !state.deps.cronEnabled ||
       state.stopped ||
       !currentJob ||
+      isRunningOnceReceiver(currentJob) ||
       forecastDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {

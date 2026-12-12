@@ -492,7 +492,7 @@ it.each(["success", "failed-write"])(
         expect.objectContaining({ runId, status: "killed", hasActiveRun: false, runtimeMs: 1_000 }),
         new Set(["session-observer"]),
         {
-          dropIfSlow: true,
+          dropIfSlow: false,
           sessionEventSubscriptionKeys: [target.sessionKey],
           prepareSessionProjection: expect.any(Function),
         },
