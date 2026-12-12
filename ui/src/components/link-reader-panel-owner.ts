@@ -189,8 +189,8 @@ export function createLinkReaderPanel(
     if (!props.embedded) {
       dockLayout.setSuppressed(props.suppressed);
       dockLayout.restoreOpenState();
-      dockLayout.syncReservation();
     }
+    dockLayout.syncReservation();
     // A menu-opened slot starts with an address draft. Closing its last tab
     // lets the region remove the slot instead of recreating it on every update.
     if (

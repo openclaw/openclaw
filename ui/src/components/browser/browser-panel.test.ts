@@ -264,6 +264,21 @@ describe("Browser panel", () => {
     );
   });
 
+  it("withdraws the open Browser reservation when the same panel becomes embedded", async () => {
+    persistedDock();
+    const { panel } = mountPanel({ embedded: false });
+    await panel.updateComplete;
+    const reserve = () =>
+      document.documentElement.style.getPropertyValue("--oc-browser-reserve-right");
+    expect(reserve()).toBe("560px");
+    panel.embedded = true;
+    await panel.updateComplete;
+    expect(reserve()).toBe("0px");
+    panel.embedded = false;
+    await panel.updateComplete;
+    expect(reserve()).toBe("560px");
+  });
+
   it("keeps an open dock's reservation while an embedded panel renders and unmounts", async () => {
     persistedDock();
     const dock = document.createElement("openclaw-browser-panel");

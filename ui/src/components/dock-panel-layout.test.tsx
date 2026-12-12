@@ -219,6 +219,89 @@ it("keeps the page usable when a second right dock opens and restores the prefer
   }
 });
 
+it.each(["embedded", "fullscreen"])(
+  "releases the viewport when a mounted dock becomes %s",
+  (mode) => {
+    vi.stubGlobal("innerWidth", 1540);
+    setShellSidebarWidth(52);
+    let hosted = false;
+    const layout = createLayout("right", { minWidth: 380 });
+    layout.save({ ...layout.defaults, open: true, width: 1230 });
+    const browser = createDock("browser", {
+      layout,
+      isEmbedded: () => hosted && mode === "embedded",
+      isFullscreen: () => hosted && mode === "fullscreen",
+    });
+    const home = createDock("assistant", {
+      layout: createLayout("bottom"),
+      rightSidebar: () => ({ width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() }),
+    });
+    const root = document.documentElement.style;
+    try {
+      browser.connect();
+      browser.syncReservation();
+      home.connect();
+      home.setOpen(true);
+      expect(reserve("assistant")).toContain("360px");
+      hosted = true;
+      browser.syncReservation();
+      expect(reserve("assistant")).toContain("400px");
+      expect(reserve("browser")).toBe("0px");
+      expect(browser.width).toBe(1230);
+      root.setProperty("--oc-browser-reserve-right", "17px");
+      setShellSidebarWidth(72);
+      window.dispatchEvent(new Event("resize"));
+      expect(reserve("browser")).toBe("17px");
+      hosted = false;
+      browser.syncReservation();
+      expect(reserve("browser")).toBe("588px");
+      hosted = true;
+      browser.dispose();
+      expect(reserve("browser")).toBe("0px");
+    } finally {
+      browser.dispose();
+      home.dispose();
+      setShellSidebarWidth(0);
+    }
+  },
+);
+
+it("only refits peers whose rendered width changes during divider input", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", host);
+  const fit = vi.fn();
+  const terminal = createDock("terminal", {
+    onResize: fit,
+    layout: createLayout("right", { storageKey: "test.terminal", defaultWidth: 460 }),
+  });
+  try {
+    browser.connect();
+    browser.setOpen(true);
+    terminal.connect();
+    terminal.setOpen(true);
+    const { container } = mountResizer(host, browser);
+    const divider = await separatorIn(container);
+    fit.mockClear();
+    keydown(divider, "ArrowLeft");
+    expect(browser.width).toBeCloseTo(550.8);
+    expect(terminal.width).toBe(460);
+    expect(fit).not.toHaveBeenCalled();
+    keydown(await separatorIn(container), "End");
+    expect(terminal.width).toBe(460);
+    keydown(await separatorIn(container), "Home");
+    expect(terminal.width).toBe(320);
+    expect(fit).toHaveBeenCalledOnce();
+    vi.stubGlobal("innerWidth", 1800);
+    window.dispatchEvent(new Event("resize"));
+    expect(terminal.width).toBe(460);
+    expect(reserve("terminal")).toBe("460px");
+  } finally {
+    browser.dispose();
+    terminal.dispose();
+  }
+});
+
 it("resizes and restores a width without reserving the global viewport", async () => {
   const layout = createLayout("right", {
     storageKey: "test.dock-panel.inline",

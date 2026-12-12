@@ -5,7 +5,7 @@ type RightDock = {
   minimum: number;
   preferred: number;
   limit: number;
-  update: () => void;
+  update: (widthChanged: boolean) => void;
 };
 
 const openDocks = new Set<RightDock>();
@@ -21,9 +21,10 @@ function fitDocks(changed?: RightDock) {
     const limit = dock.minimum + Math.max(0, available);
     available -= Math.min(dock.preferred, limit) - dock.minimum;
     if (dock.limit !== limit) {
+      const previous = dock.limit;
       dock.limit = limit;
       if (dock !== changed) {
-        dock.update();
+        dock.update(Math.min(previous, limit) < dock.preferred);
       }
     }
   }

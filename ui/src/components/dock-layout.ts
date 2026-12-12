@@ -22,17 +22,21 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
   let preferredWidth = deps.layout.defaults.width;
+  let ownsReservation = false;
   const reservation = {
     minimum: deps.layout.minWidth,
     preferred: preferredWidth,
     limit: Infinity,
-    update() {
-      publishReservation();
-      deps.onResize?.();
+    update(widthChanged: boolean) {
+      if (widthChanged) {
+        publishReservation();
+        deps.onResize?.();
+      }
       deps.notify();
     },
   };
   const publishReservation = () => {
+    ownsReservation = true;
     const visible = deps.isAvailable() && dock.open;
     const frame = dock.frame;
     const root = document.documentElement.style;
@@ -48,6 +52,16 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
           : frame.size
         : "0px",
     );
+  };
+  const releaseReservation = () => {
+    if (!ownsReservation) {
+      return;
+    }
+    ownsReservation = false;
+    reserveRightDock(reservation, false);
+    const root = document.documentElement.style;
+    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
+    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-right`, "0px");
   };
   const resizeBounds = () => {
     const sidebar = deps.rightSidebar?.();
@@ -130,12 +144,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     dispose() {
       stopResize?.();
       stopResize = undefined;
-      reserveRightDock(reservation, false);
-      if (reservesViewport()) {
-        const root = document.documentElement.style;
-        root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
-        root.setProperty(`--oc-${deps.reservationPrefix}-reserve-right`, "0px");
-      }
+      releaseReservation();
     },
 
     setOpen(open: boolean, persist = true) {
@@ -193,6 +202,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     syncReservation() {
       if (!reservesViewport()) {
+        releaseReservation();
         return;
       }
       const sidebar = deps.rightSidebar?.();
@@ -210,6 +220,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
+      event.stopPropagation();
       const { sidebar, horizontal, min, max, size, current } = resizeBounds();
       const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
       if (!horizontal && Math.abs(next - current) < 1e-6) {
