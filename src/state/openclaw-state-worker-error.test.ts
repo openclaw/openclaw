@@ -11,6 +11,7 @@ import {
   type TranscriptAppendRefusal,
 } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { WorkerSessionAlreadyAttachedError } from "../gateway/worker-environments/session-attachment.js";
+import { StateDatabaseAccessError } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import {
   classifyGatewayStorageFailure,
@@ -745,4 +746,15 @@ describe("shared-state worker error transport", () => {
     });
     expect(hydrateOpenClawStateWorkerError(retained)).toBe(retained);
   });
+});
+
+it("distinguishes owner file exhaustion from denied access across worker replies", () => {
+  const ownerFailure = (code: string) => {
+    const cause = Object.assign(new Error(), { code });
+    return roundTrip(new StateDatabaseAccessError("owner read failed", { cause }));
+  };
+  const exhausted = ownerFailure("EMFILE");
+  expect(classifyGatewayStorageFailure(exhausted)).toBe("SQLITE_IOERR");
+  expect(classifyGatewayStorageFailure(exhausted.cause)).toBeUndefined();
+  expect(classifyGatewayStorageFailure(ownerFailure("EACCES"))).toBeUndefined();
 });

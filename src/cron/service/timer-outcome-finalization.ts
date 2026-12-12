@@ -1,5 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -37,7 +40,13 @@ async function retryContendedFinalization<T>(
     try {
       return await write();
     } catch (error) {
-      if (!isSqliteLockError(error) || !canRetry()) {
+      const storage = classifyGatewayStorageFailure(error);
+      const retryable =
+        isSqliteLockError(error) ||
+        storage === "SQLITE_IOERR" ||
+        storage === "SQLITE_FULL" ||
+        storage === "session_actor_reconciliation";
+      if (!retryable || !canRetry()) {
         throw error;
       }
       await delay(250);
@@ -215,7 +224,11 @@ export async function finalizeCompletedCronRunOutcomes(
     };
     const committed = await retryContendedFinalization(
       () => locked(state, commit),
-      () => !committedSuccessfully && canRetry(),
+      () => {
+        // A lost reply may hide a committed result. Refresh views without replaying the run.
+        noteCronJobsStoreCommit(storeKey);
+        return !committedSuccessfully && canRetry();
+      },
     );
     // Notification failures cannot hold the writer or undo terminal accounting.
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
