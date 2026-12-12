@@ -424,7 +424,8 @@ it.for(["followup", "collect"] as const)(
         ? ["Check the first item.", "Check the second item."]
         : ["/followup Answer this after the current turn."];
     const requests = messages.map((message, index) => ({
-      ...fixture.params,
+      sessionKey: fixture.params.sessionKey,
+      sessionId: fixture.params.sessionId,
       queueMode: mode,
       idempotencyKey: `queued-${mode}-timeout-${index}`,
       message,
@@ -491,12 +492,14 @@ it.for(["followup", "collect"] as const)(
     dispatchInboundMessageMock.mockClear();
     for (const request of requests) {
       const retry = await fixture.send(undefined, undefined, request);
-      expect.soft(retry).toHaveBeenCalledWith(
-        false,
-        expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
-        expect.objectContaining({ code: "UNAVAILABLE" }),
-        expect.objectContaining({ cached: true }),
-      );
+      expect
+        .soft(retry)
+        .toHaveBeenCalledWith(
+          false,
+          expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+          expect.objectContaining({ code: "UNAVAILABLE" }),
+          expect.objectContaining({ cached: true }),
+        );
     }
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     expect(runtime.execute).toHaveBeenCalledOnce();
