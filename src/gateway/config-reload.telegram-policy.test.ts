@@ -73,6 +73,29 @@ it("restarts Slack when plugin approvers are edited", async () => {
   });
 });
 
+// Slack reads media caps from the live config at each download.
+it.each([
+  ["the channel", (mb: number): OpenClawConfig => ({ channels: { slack: { mediaMaxMb: mb } } })],
+  [
+    "a named account",
+    (mb: number): OpenClawConfig => ({
+      channels: { slack: { accounts: { work: { mediaMaxMb: mb } } } },
+    }),
+  ],
+  [
+    "the agent default",
+    (mb: number): OpenClawConfig => ({ agents: { defaults: { mediaMaxMb: mb } } }),
+  ],
+] as const)("keeps Slack running when %s media limit changes", async (_scope, config) => {
+  const { slackSetupPlugin } = await loadBundledPluginFacade<{
+    slackSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
+  );
+  expect(isNoopGatewayReloadPlan(planChange(config(20), config(250)))).toBe(true);
+});
+
 // Linking a personal phone adds its number to the allowlist right after the channel starts.
 it.each([
   [

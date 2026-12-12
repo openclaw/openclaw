@@ -702,6 +702,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.chatReplyTarget = handoff.replyTarget ?? null;
     state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
     state.composerDraftChanged?.();
+    if (handoff.editorAttachmentsIncomplete) {
+      this.showIncompleteEditorRestore();
+    }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
