@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mjs";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
@@ -40,6 +41,7 @@ import {
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
 import * as installationIdentity from "./installation-identity.js";
+import { writeLauncher } from "./launcher.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -353,6 +355,8 @@ it.each(
       const env = Object.fromEntries(
         Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
       );
+      const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+      expect(isReleaseLauncherPathEligible(launcher, await fs.realpath(launcher))).toBe(true);
       expect((await exec(node, [entry, "--version"], { env })).stdout.trim()).toBe(
         "serving-release",
       );
@@ -1589,64 +1593,83 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot"] as const)(
-    "handles a source rollback with %s without adopting the updater",
-    async (state) => {
-      const fixture = await selectedRelease();
-      vi.stubEnv("GIT_COMMIT", fixture.targetSha);
-      let restored = path.join(root, "restored");
-      await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
-      restored = await fs.realpath(restored);
-      await fs.writeFile(
-        path.join(restored, ".openclaw-launcher"),
-        `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
-      );
-      await switchLink(path.relative(fixture.prefix, restored));
-      await writeTrial({
-        v: 2,
-        runId: "rolled-back-update",
-        phase: "rolled-back",
-        target: path.relative(fixture.prefix, fixture.serving),
-        previous: path.relative(fixture.prefix, restored),
-        version: targetVersion,
-        createdAt: 0,
-        attempts: 1,
-      });
-      const previousTrial = await readTrial();
-      if (state === "missing-slot") {
-        await fs.unlink(path.join(fixture.prefix, "openclaw"));
-      }
-      const run = await createUpdateRunAsync({
-        trigger: "cli",
-        before: { version: targetVersion },
-      });
+  it.each([
+    "owned-marker",
+    "owned-alias",
+    "owned-whitespace",
+    "tracked-marker",
+    "foreign-marker",
+    "missing-slot",
+  ] as const)("handles a source rollback with %s without adopting the updater", async (state) => {
+    const fixture = await selectedRelease();
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    let restored = path.join(root, "restored");
+    await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
+    restored = await fs.realpath(restored);
+    const launcher = await writeLauncher(fixture.prefix);
+    let markerTarget =
+      state === "foreign-marker" ? path.join(fixture.prefix, "other-launcher.mjs") : launcher;
+    if (state === "owned-alias") {
+      const alias = path.join(root, "launcher-alias");
+      await fs.symlink(fixture.prefix, alias, "junction");
+      markerTarget = path.join(alias, "openclaw-launcher.mjs");
+    }
+    const markerPath = path.join(restored, ".openclaw-launcher");
+    const markerBytes =
+      state === "owned-whitespace" ? ` \t${markerTarget}\n\n` : `${markerTarget}\n`;
+    await fs.writeFile(markerPath, markerBytes);
+    const markerBefore = await fs.stat(markerPath);
+    if (state === "tracked-marker") {
+      await exec("git", ["-C", restored, "add", ".openclaw-launcher"]);
+    }
+    await switchLink(path.relative(fixture.prefix, restored));
+    await writeTrial({
+      v: 2,
+      runId: "rolled-back-update",
+      phase: "rolled-back",
+      target: path.relative(fixture.prefix, fixture.serving),
+      previous: path.relative(fixture.prefix, restored),
+      version: targetVersion,
+      createdAt: 0,
+      attempts: 1,
+    });
+    const previousTrial = await readTrial();
+    if (state === "missing-slot") {
+      await fs.unlink(path.join(fixture.prefix, "openclaw"));
+    }
+    const run = await createUpdateRunAsync({
+      trigger: "cli",
+      before: { version: targetVersion },
+    });
 
-      const result = await prepareUpdate({
-        runId: run.runId,
-        runningRoot: fixture.updater,
-        runningVersion: targetVersion,
-        channel: "dev",
-        sha: fixture.targetSha,
-        node,
-      });
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture.updater,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: fixture.targetSha,
+      node,
+    });
 
-      if (state === "owned-marker") {
-        expect(result.status).toBe("pending");
-        expect(path.resolve(fixture.prefix, (await readTrial())!.previous)).toBe(restored);
-      } else {
-        expect(result).toMatchObject({
-          status: "failed",
-          reason: state === "foreign-marker" ? "dirty" : "update-failed",
-        });
-        expect(await readTrial()).toEqual(previousTrial);
-      }
-      if (state !== "missing-slot") {
-        expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
-      } else {
-        expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
-      }
-    },
-  );
+    expect(await fs.readFile(markerPath, "utf8")).toBe(markerBytes);
+    expect((await fs.stat(markerPath)).ino).toBe(markerBefore.ino);
+    if (state.startsWith("owned-")) {
+      expect(result.status).toBe("pending");
+      expect(path.resolve(fixture.prefix, (await readTrial())!.previous)).toBe(restored);
+    } else {
+      expect(result).toMatchObject({
+        status: "failed",
+        reason:
+          state === "foreign-marker" || state === "tracked-marker" ? "dirty" : "update-failed",
+      });
+      expect(await readTrial()).toEqual(previousTrial);
+    }
+    if (state !== "missing-slot") {
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
+    } else {
+      expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
+    }
+  });
 
   it("preserves an external selection change instead of publishing a stale rollback target", async () => {
     const fixture = await selectedRelease();

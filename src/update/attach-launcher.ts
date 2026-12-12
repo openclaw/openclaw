@@ -4,14 +4,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mjs";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { readRegularFile, root as fsRoot } from "../infra/fs-safe.js";
+import { root as fsRoot } from "../infra/fs-safe.js";
 import { requireGitCommand } from "../infra/git-exec.js";
 import { stageReleaseService } from "./convert-service.js";
+import { matchesForwardingMarker } from "./forwarding-marker.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
-
-// A marker contains one absolute path; bound malformed input without narrowing long paths.
-const FORWARDING_MARKER_MAX_BYTES = 128 * 1024;
 
 /**
  * Attaches the serving release to the resident launcher once: the slot selects it, and its
@@ -87,37 +85,10 @@ async function resolveForwardingMarker(
   if (canonicalRoot.startsWith(path.join(canonicalPrefix, "releases") + path.sep)) {
     return undefined;
   }
-  const matchesExisting = async (marker: string) => {
-    let cause: unknown;
-    try {
-      const existing = await readRegularFile({
-        filePath: marker,
-        maxBytes: FORWARDING_MARKER_MAX_BYTES,
-      }).catch(ignoreMissingPath);
-      if (!existing) {
-        return false;
-      }
-      const current = existing.buffer.toString("utf8").trim();
-      const canonical = path.isAbsolute(current) ? await fs.realpath(current) : undefined;
-      if (
-        canonical !== undefined &&
-        canonical === (await fs.realpath(launcher)) &&
-        isReleaseLauncherPathEligible(current, canonical)
-      ) {
-        return true;
-      }
-    } catch (error) {
-      cause = error;
-    }
-    throw new Error(
-      `The existing forwarding marker at ${marker} conflicts with this launcher and was preserved. Review that marker before retrying the update.`,
-      { cause },
-    );
-  };
   // The forwarder reads the root marker first. Never overwrite another owner or rewrite
   // a matching marker (which may be tracked or name this launcher through a path alias).
   const rootMarker = path.join(canonicalRoot, ".openclaw-launcher");
-  if (await matchesExisting(rootMarker)) {
+  if (await matchesForwardingMarker(rootMarker, launcher)) {
     return undefined;
   }
   // Main checkouts keep new markers inside `.git`; linked worktrees and packages do not.
@@ -153,7 +124,7 @@ async function resolveForwardingMarker(
   const marker = gitDir?.isDirectory()
     ? path.join(canonicalRoot, ".git", "openclaw-launcher")
     : rootMarker;
-  if (marker !== rootMarker && (await matchesExisting(marker))) {
+  if (marker !== rootMarker && (await matchesForwardingMarker(marker, launcher))) {
     return undefined;
   }
   if (!isReleaseLauncherPathEligible(launcher, await fs.realpath(launcher))) {

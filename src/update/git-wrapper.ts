@@ -32,15 +32,18 @@ export async function retireStandaloneGitWrapper(params: {
   const pathApi = platform === "win32" ? path.win32 : path;
   // A previously stuck wrapper still names the original checkout, not the release worktree
   // recorded by its next update. Keep both spellings, including linked-checkout wrappers.
-  const checkoutRoot = (
-    await fs.stat(path.join(params.previousRoot, ".git")).catch(() => null)
-  )?.isFile()
-    ? await resolveGitReleaseCheckout(
+  let checkoutRoot = params.previousRoot;
+  if ((await fs.stat(path.join(params.previousRoot, ".git")).catch(() => null))?.isFile()) {
+    try {
+      checkoutRoot = await resolveGitReleaseCheckout(
         params.previousRoot,
         params.previousRoot,
         UPDATE_RUNNER_TIMEOUT_MS,
-      )
-    : params.previousRoot;
+      );
+    } catch (error) {
+      return { error: `Could not inspect the installer command's checkout: ${String(error)}` };
+    }
+  }
   const expectedEntries = [
     pathApi.join(params.previousRoot, "dist", "entry.js"),
     pathApi.join(checkoutRoot, "dist", "entry.js"),

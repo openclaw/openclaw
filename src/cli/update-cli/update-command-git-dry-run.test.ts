@@ -5,10 +5,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import * as databaseEngine from "../../infra/database-engine/context.js";
+import { resolveGitReleaseCheckout } from "../../infra/update-git-metadata.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as updateRuns from "../../infra/update-run-ledger.js";
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
-import { readRemoteTagRevisions } from "../../infra/update-runner-git-target.js";
+import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
+import {
+  readGitReleaseSource,
+  readRemoteTagRevisions,
+} from "../../infra/update-runner-git-target.js";
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -33,6 +38,57 @@ it.each([
   `${"a".repeat(40)}\trefs/tags/v2026.9.1\textra`,
 ])("rejects malformed release advertisements (%s)", (record) => {
   expect(readRemoteTagRevisions(record)).toBeNull();
+});
+
+it.each([
+  { stdout: "" },
+  { stdout: "relative/.git" },
+  { stdout: path.resolve("checkout/.git"), code: 128 },
+  { stdout: path.resolve("checkout/.git"), killed: true },
+  { stdout: path.resolve("checkout/.git"), signal: "SIGTERM" as const },
+  { stdout: path.resolve("checkout/.git"), termination: "timeout" as const },
+  { stdout: path.resolve("checkout/.git"), outputLimitExceeded: true },
+])("refuses an incomplete common-directory observation (%j)", async (result) => {
+  await expect(
+    resolveGitReleaseCheckout("/release", "/fallback", 1000, async () =>
+      createCommandResult(result),
+    ),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+});
+
+it.each([true, false])(
+  "resolves a complete common-directory observation (standard=%s)",
+  async (standard) => {
+    const common = path.resolve(standard ? "checkout/.git" : "bare.git");
+    await expect(
+      resolveGitReleaseCheckout("/release", "/fallback", 1000, async () =>
+        createCommandResult({ stdout: `${common}\n` }),
+      ),
+    ).resolves.toBe(standard ? path.dirname(common) : "/fallback");
+  },
+);
+
+it("does not choose another release authority after common-directory inspection fails", async () => {
+  const runCommand = vi.fn(async (_argv: string[]) =>
+    createCommandResult({ code: 128, stderr: "unreadable gitdir" }),
+  );
+  const step = createGitStepFactory("/release", (name, argv, cwd) => ({
+    name,
+    argv,
+    cwd,
+    timeoutMs: 1000,
+    runCommand,
+    stepIndex: 0,
+    totalSteps: 1,
+    results: [],
+  }));
+  await expect(
+    readGitReleaseSource({ root: "/release", channel: "stable", step }),
+  ).rejects.toMatchObject({
+    reason: "git-target-lookup-failed",
+  });
+  expect(runCommand).toHaveBeenCalledTimes(1);
+  expect(runCommand.mock.calls[0]?.[0]).toContain("--git-common-dir");
 });
 
 function git(root: string, ...args: string[]): string {
@@ -548,7 +604,11 @@ it.each([
         run: historicalRun,
         ...(refused
           ? {
-              actions: ["Keep the serving Git release; select an explicit commit to downgrade"],
+              actions: [
+                expect.stringContaining(
+                  sha256 ? "SHA-1 checkout" : `openclaw update --sha ${releasedSha}`,
+                ),
+              ],
               failures: [
                 expect.objectContaining({
                   reason: "downgrade-confirmation-required",
@@ -575,6 +635,7 @@ it.each([
       const printed = log.mock.calls.map(([line]) => line).join("\n");
       expect(printed).toContain("SHA-1 checkout");
       expect(printed).not.toContain(`--sha ${releasedSha}`);
+      expect(printed).not.toContain("explicit Git commit would be required");
     }
     if (opts.sha || channel === "dev") {
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);

@@ -92,7 +92,9 @@ it.skipIf(process.platform === "win32").each([
     launcher,
     `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(witness)}, "executed");`,
   );
-  const markerLauncher = scenario.redundant ? `${root}${path.sep}.${path.sep}launcher.mjs` : launcher;
+  const markerLauncher = scenario.redundant
+    ? `${root}${path.sep}.${path.sep}launcher.mjs`
+    : launcher;
   await fs.writeFile(path.join(packageRoot, ".openclaw-launcher"), `${markerLauncher}\n`);
   metadata.unsafePath = scenario.unsafe === "launcher" ? launcher : root;
   metadata.foreignOwner = scenario.foreignOwner;

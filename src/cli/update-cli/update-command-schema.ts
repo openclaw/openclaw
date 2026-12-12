@@ -189,7 +189,7 @@ export async function previewUpdateCommand(params: {
           : preflight.releaseTag
             ? `Select Git release ${preflight.releaseTag}`
             : gitDowngrade
-              ? "Keep the serving Git release; select an explicit commit to downgrade"
+              ? `Keep the serving Git release. ${gitDowngrade.nextAction}`
               : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
@@ -327,7 +327,7 @@ export async function previewUpdateCommand(params: {
             opts.sha
               ? "  The explicitly requested commit is older than the serving release."
               : gitDowngrade
-                ? "  An explicit Git commit would be required in a real run."
+                ? `  ${gitDowngrade.nextAction}`
                 : "  Downgrade confirmation would be required in a real run.",
           ),
         );

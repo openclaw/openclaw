@@ -371,34 +371,50 @@ export async function updateGitInstall(params: {
     const releaseDriven = !path
       .relative(await realOf(resolveGitReleasePrefix()), await realOf(gitRoot))
       .startsWith("..");
-    const checkoutRoot = releaseDriven
-      ? await resolveGitReleaseCheckout(result.root, gitRoot, effectiveTimeout)
-      : gitRoot;
-    const releaseRoot = result.root;
-    const packageRoots = installTarget?.packageRoot
-      ? [installTarget.packageRoot]
-      : await findGlobalPackagesLinkedTo(checkoutRoot, effectiveTimeout);
-    const warnings = [
-      ...(await Promise.all(
-        packageRoots.map((packageRoot) =>
-          exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
-        ),
-      )),
-      // Historical candidates predate readiness attachment. Retire this caller with that route.
-      (
-        await retireStandaloneGitWrapper({
-          previousRoot: checkoutRoot,
-          replacementRoot: result.root,
-          assertCurrent,
-        })
-      ).error,
-    ].filter((warning): warning is string => Boolean(warning));
+    let checkoutRoot: string | undefined = gitRoot;
+    const warnings: string[] = [];
+    if (releaseDriven) {
+      try {
+        checkoutRoot = await resolveGitReleaseCheckout(result.root, gitRoot, effectiveTimeout);
+      } catch (error) {
+        // Core publication already succeeded. Failed optional discovery must stay visible
+        // without guessing which checkout's installer commands should be changed.
+        checkoutRoot = undefined;
+        warnings.push(
+          `Could not inspect the release checkout for command attachment: ${String(error)}`,
+        );
+      }
+    }
+    if (checkoutRoot) {
+      const verifiedCheckout = checkoutRoot;
+      const releaseRoot = result.root;
+      const packageRoots = installTarget?.packageRoot
+        ? [installTarget.packageRoot]
+        : await findGlobalPackagesLinkedTo(verifiedCheckout, effectiveTimeout);
+      warnings.push(
+        ...[
+          ...(await Promise.all(
+            packageRoots.map((packageRoot) =>
+              exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, verifiedCheckout),
+            ),
+          )),
+          // Historical candidates predate readiness attachment. Retire this caller with that route.
+          (
+            await retireStandaloneGitWrapper({
+              previousRoot: verifiedCheckout,
+              replacementRoot: result.root,
+              assertCurrent,
+            })
+          ).error,
+        ].filter((warning): warning is string => Boolean(warning)),
+      );
+    }
     for (const warning of warnings) {
       defaultRuntime.error(`Warning: ${warning}`);
       steps.push({
         name: "git-release-cli",
         command: "point `openclaw` on PATH at the release launcher",
-        cwd: checkoutRoot,
+        cwd: checkoutRoot ?? gitRoot,
         durationMs: 0,
         exitCode: 0,
         advisory: { kind: "recoverable-maintenance", message: warning },
