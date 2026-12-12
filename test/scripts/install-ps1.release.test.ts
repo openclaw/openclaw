@@ -301,7 +301,7 @@ function Test-ShouldPreferOfflinePnpmInstall { return $false }
 function Add-ToUserPath { param([string]$PathEntry); Add-ToProcessPath $PathEntry; return $false }
 function Get-SavedWindowsPath { return $script:SavedPath }
 function Get-Command {
-    param([string]$Name)
+    param([string]$Name, [switch]$All)
     $nativePath = $env:PATH
     try {
         if ($env:OS -ne 'Windows_NT') {
@@ -312,7 +312,7 @@ function Get-Command {
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) { [IO.File]::SetUnixFileMode($candidate, [IO.UnixFileMode]493) }
             }
         }
-        Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction SilentlyContinue
+        Microsoft.PowerShell.Core\Get-Command $Name -All:$All -ErrorAction SilentlyContinue
     } finally { $env:PATH = $nativePath }
 }
 function Invoke-OpenClawCommand {
@@ -352,7 +352,7 @@ function Invoke-NpmCommand {
         'uninstall -g openclaw' {
             if ($script:UninstallFails) { $global:LASTEXITCODE = 17; return }
             Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
-            Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), (Join-Path $script:NpmPrefix 'openclaw.ps1') -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), $npmPowerShellShim, $npmShellShim -Force -ErrorAction SilentlyContinue
         }
         default { throw "unexpected npm command: $Arguments" }
     }
@@ -382,8 +382,10 @@ try {
         $crlf = [string][char]13 + [char]10
         $npmBytes = @('@ECHO off', 'GOTO start', ':start', 'node "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
         [IO.File]::WriteAllText($npmShim, $npmBytes)
+        $npmShellShim = Join-Path $script:NpmPrefix 'openclaw'
+        [IO.File]::WriteAllText($npmShellShim, '#!/bin/sh' + $crlf + 'exec node "$basedir/node_modules/openclaw/openclaw.mjs" "$@"')
         $npmPowerShellShim = Join-Path $script:NpmPrefix 'openclaw.ps1'
-        [IO.File]::WriteAllText($npmPowerShellShim, '& node "$PSScriptRoot/node_modules/openclaw/openclaw.mjs" @args')
+        [IO.File]::WriteAllText($npmPowerShellShim, '#!/usr/bin/env pwsh' + $crlf + '& "node$exe" "$basedir/node_modules/openclaw/openclaw.mjs" $args')
         $script:SavedCommand = Join-Path $env:USERPROFILE 'saved-task-command'
         [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
         $env:Path = $script:NpmPrefix
@@ -432,6 +434,13 @@ try {
             $null = Main
             if ($script:InstallExitCode -ne 1 -or (Test-Path $gitWrapper) -or -not (Test-Path $npmEntry)) { throw 'Saved Node failure lost npm' }
             $script:SavedNodeFails = $false
+            $script:InstallExitCode = 0
+            $shadow = Join-Path $root 'openclaw.cmd'
+            [IO.File]::WriteAllText($shadow, '@exit /b 19')
+            $script:SavedPath = "$script:NpmPrefix;$root;$gitBin"
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or -not (Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'A shadowed Git command displaced npm' }
+            Remove-Item -LiteralPath $shadow
             $script:InstallExitCode = 0
         }
         if ($layout -eq 'shared') {

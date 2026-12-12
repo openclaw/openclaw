@@ -2468,6 +2468,27 @@ function Test-NpmOpenClawCmdShim {
     return [string]::Equals($resolvedTarget, [System.IO.Path]::GetFullPath($ExpectedLauncher), [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+function Test-GitCommandAfterNpmRemoval {
+    param([string]$GitWrapper, [string]$NpmShim, [object]$SharedBackup)
+    $npmBase = Join-Path (Split-Path -Parent $NpmShim) "openclaw"
+    foreach ($command in (Get-Command openclaw -All -ErrorAction SilentlyContinue)) {
+        $path = $command.Source
+        if ($path -ieq $GitWrapper -or ($SharedBackup -and $path -ieq $SharedBackup.Path)) { return $true }
+        if ($path -ieq $NpmShim) { continue }
+        if ($path -notin @($npmBase, "$npmBase.ps1")) { return $false }
+        $file = Get-Item -LiteralPath $path -Force
+        if ($file.Length -gt 16384 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $text = [IO.File]::ReadAllText($path)
+        if ($path -ieq $npmBase) {
+            if ($text.StartsWith('#!/bin/sh') -and $text -match '(?m)^\s*exec node\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" "\$@"\s*$') { continue }
+        } elseif ($text.StartsWith('#!/usr/bin/env pwsh') -and $text -match '(?m)^\s*& "node\$exe"\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" \$args\s*$') {
+            continue
+        }
+        return $false
+    }
+    return $false
+}
+
 function Restore-NpmShimBackup {
     param([object]$Backup)
     if (-not $Backup -or -not (Test-Path -LiteralPath $Backup.BackupPath -PathType Leaf)) { return }
@@ -2655,6 +2676,9 @@ function Main {
                 $processPath = $env:Path
                 try {
                     $env:Path = Get-SavedWindowsPath
+                    if ($previousNpmRoot -and -not (Test-GitCommandAfterNpmRemoval -GitWrapper $gitWrapper -NpmShim $previousCommand -SharedBackup $npmShimBackup)) {
+                        throw "New terminals would not use the Git command. Check PATH before retrying."
+                    }
                     if (-not (Invoke-OpenClawCommand -CommandPath $gitWrapper --version).Trim()) {
                         throw "Git replacement failed CLI verification."
                     }
