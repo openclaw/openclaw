@@ -4029,6 +4029,9 @@ prepare_stopped_git_gateway() {
     if [[ "${git_gateway_release_seen:-false}" != true && ! -f "$checkout/.git/openclaw-launcher" && ! -f "$checkout/.openclaw-launcher" ]] &&
         ! grep -Fq '/git-install/openclaw-launcher.mjs "$@"' "$HOME/.local/bin/openclaw"; then return 0; fi
 
+    if [[ -s "${gateway_status_before:-}" ]] && [[ "$(macos_gateway_runtime_from_status "$node" < "$gateway_status_before")" == running ]]; then
+        return 0
+    fi
     mktempfile current
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 bounded_probe_output "rebuilt openclaw daemon status" "$node" "$checkout/dist/entry.js" daemon status --no-probe --json > "$current"; then
         ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."
@@ -4057,12 +4060,18 @@ prepare_stopped_git_gateway() {
         local receipt
         mktempfile receipt
         if ! "$node" "$owner/dist/entry.js" update --sha "$revision" --no-restart --yes --json >"$receipt" ||
-            ! "$node" -e '
-                const run = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-                const pending = run.status === "running" && run.phase === "activating" && run.after?.buildId;
-                const current = run.reason === "already-current" && run.before?.sha === process.argv[1];
-                if (run.target?.sha !== process.argv[1] || !(pending || current)) process.exit(1);
-            ' "$revision" < "$receipt"; then
+            ! bounded_probe_output "installed openclaw update status" "$node" "$owner/dist/entry.js" update status --json | "$node" -e '
+                const fs = require("node:fs");
+                const [revision, owner, receipt] = process.argv.slice(1);
+                const run = JSON.parse(fs.readFileSync(receipt, "utf8"));
+                const {releaseStatus} = JSON.parse(fs.readFileSync(0, "utf8"));
+                const trial = releaseStatus?.trial;
+                const pending = trial?.phase === "pending" && run.runId && trial.runId === run.runId &&
+                    run.status === "running" && run.phase === "activating" && trial.buildId && trial.buildId === run.after?.buildId;
+                const current = (!trial || trial.phase === "committed" || trial.phase === "rolled-back") &&
+                    run.reason === "already-current" && run.before?.sha === revision;
+                if (releaseStatus?.selectedRelease?.path !== owner || run.target?.sha !== revision || !(pending || current)) process.exit(1);
+            ' "$revision" "$owner" "$receipt"; then
             ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
             return 1
         fi
