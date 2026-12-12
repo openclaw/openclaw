@@ -498,7 +498,11 @@ export async function sendMessageTelegram(
             return { ...finalMediaResult, meta };
           }
           await recordMediaPromptContext(false);
-          return sender.fail(error);
+          return sender.fail(
+            error,
+            0,
+            isChannelPartialDeliveryError(error) ? undefined : { content: "" },
+          );
         }
         const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();
         const receipt = createMessageReceiptFromOutboundResults({

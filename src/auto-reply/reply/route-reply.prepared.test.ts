@@ -1,6 +1,8 @@
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -8,6 +10,12 @@ import {
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -183,6 +191,108 @@ describe("prepared reply routing", () => {
     );
   });
 
+  it.each(["reorder", "group", "split-caption", "text-progress", "fallback"])(
+    "retains physical evidence after %s",
+    async (mode) => {
+      const files = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+      const caption = "Results";
+      const reordered = mode === "reorder";
+      const refused = () =>
+        new PlatformMessageNotDispatchedError("not dispatched", { cause: new Error("offline") });
+      const accepted = { channel: "matrix", messageId: "first" };
+      const first = async (
+        onDeliveryResult?: Parameters<
+          NonNullable<ChannelOutboundAdapter["sendMedia"]>
+        >[0]["onDeliveryResult"],
+      ) => {
+        await onDeliveryResult?.(accepted);
+        throw createChannelPartialDeliveryError(refused(), {
+          messageIds: ["first"],
+          visibleReplySent: true,
+          content: mode === "split-caption" ? "" : caption,
+          receipt: createMessageReceiptFromOutboundResults({ results: [accepted], kind: "media" }),
+        });
+      };
+      const sent: string[] = [];
+      fixtures.register({
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async ({ onDeliveryResult }) => {
+          if (mode === "fallback") {
+            await onDeliveryResult?.(accepted);
+            throw refused();
+          }
+          const progress = { ...accepted, raw: [{ roomId: "!other:example.invalid" }] };
+          await onDeliveryResult?.(progress);
+          return accepted;
+        },
+        sendPayload:
+          mode === "group" ? async ({ onDeliveryResult }) => first(onDeliveryResult) : undefined,
+        sendMedia:
+          mode === "fallback"
+            ? undefined
+            : async ({ mediaUrl, onDeliveryResult }) => {
+                sent.push(mediaUrl!);
+                if (mode === "split-caption") {
+                  return first(onDeliveryResult);
+                }
+                if (sent.length === 2) {
+                  throw refused();
+                }
+                return accepted;
+              },
+      });
+      if (reordered) {
+        const registry = getActivePluginRegistry();
+        assert(registry, "Missing channel fixture");
+        addTestHook({
+          registry,
+          pluginId: "control",
+          hookName: "reply_payload_sending",
+          handler: () => ({ payload: { text: caption, mediaUrls: [...files].reverse() } }),
+        });
+        initializeGlobalHookRunner(registry);
+      }
+      try {
+        let evidence: FinalDelivery | undefined;
+        const result = await routePreparedReply({
+          ...destination,
+          plan: prepare({
+            text: caption,
+            mediaUrls:
+              mode === "text-progress" ? [] : mode === "split-caption" ? files.slice(0, 1) : files,
+          }),
+          onFinalDelivery: (r) => {
+            evidence = r;
+          },
+        });
+        const skipText = shouldSkipReplyPart(evidence, destination);
+        const skipFiles = files.map((_, i) => shouldSkipReplyPart(evidence, destination, i));
+        if (reordered) {
+          expect(sent).toEqual([...files].reverse());
+        }
+        if (mode === "text-progress") {
+          expect(skipText).toBe(false);
+          return;
+        }
+        expect(result.ok).toBe(false);
+        if (mode === "split-caption") {
+          expect(skipFiles[0]).toBe(true);
+          expect(skipText).toBe(false);
+          return;
+        }
+        expect(skipText).toBe(true);
+        expect(skipFiles).toEqual(
+          mode === "fallback" ? [false, false] : reordered ? [false, true] : [true, false],
+        );
+      } finally {
+        if (reordered) {
+          resetGlobalHookRunner();
+        }
+      }
+    },
+  );
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

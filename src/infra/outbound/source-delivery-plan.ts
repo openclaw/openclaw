@@ -107,10 +107,8 @@ export function shouldSkipReplyPart(
   if (!delivery || delivery.status === "rejected") {
     return delivery?.status === "rejected";
   }
-  if (index !== undefined && "route" in delivery && delivery.textOnly) {
-    return false;
-  }
-  const route = "mediaRoutes" in delivery ? delivery.mediaRoutes[index ?? 0] : delivery.route;
+  const route =
+    index !== undefined && delivery.mediaRoutes ? delivery.mediaRoutes[index] : delivery.route;
   return (
     route === "rejected" ||
     Boolean(

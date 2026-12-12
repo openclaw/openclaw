@@ -24,9 +24,8 @@ export type DeliveryContext = Pick<
   };
 };
 
+type PartRoute = DeliveryContext | "rejected" | undefined;
+
 export type FinalDelivery =
   | { status: "rejected" }
-  | ({ status: "confirmed" | "pending" } & (
-      | { route: DeliveryContext; textOnly?: true }
-      | { mediaRoutes: readonly (DeliveryContext | "rejected" | undefined)[] }
-    ));
+  | { status: "confirmed" | "pending"; route: PartRoute; mediaRoutes?: readonly PartRoute[] };

@@ -5,6 +5,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -371,14 +372,22 @@ export async function deliverOutboundPayloadsCore(
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
     let mediaResults: MediaSendResult[] | undefined;
+    let textOnly = false;
+    let captionMissing = false;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
         effectiveDeliveryKind && outcome.status !== "suppressed"
           ? { ...outcome, deliveryKind: effectiveDeliveryKind }
           : outcome;
-      if (mediaResults) {
-        mediaResultsByOutcome.set(recordedOutcome, mediaResults);
+      if (mediaResults || textOnly || outcome.status === "failed") {
+        mediaResultsByOutcome.set(recordedOutcome, {
+          placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+          media: mediaResults,
+          files: payloadSummary.mediaUrls,
+          textOnly,
+          captionMissing,
+        });
       }
       payloadOutcomes.push(recordedOutcome);
       params.onPayloadDeliveryOutcome?.(recordedOutcome);
@@ -535,6 +544,7 @@ export async function deliverOutboundPayloadsCore(
             "Plugin outbound adapter does not implement sendMedia or sendFormattedMedia and no text fallback is available for media payload",
           );
         }
+        textOnly = true;
         await sendTextChunks(deliveryHandler, fallbackText, sendOverrides);
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
@@ -656,6 +666,30 @@ export async function deliverOutboundPayloadsCore(
       }
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
+      if (isChannelPartialDeliveryError(err) && payloadSummary.mediaUrls.length) {
+        let failure = err.cause;
+        while (isChannelPartialDeliveryError(failure)) {
+          failure = failure.cause;
+        }
+        if (isRetryableDeliveryNotSentError(failure)) {
+          captionMissing = err.deliveryResult.content === "";
+          const parts = err.deliveryResult.receipt?.parts;
+          if (
+            !mediaResults &&
+            parts?.length &&
+            parts.length < payloadSummary.mediaUrls.length &&
+            parts.every(
+              (part, index) =>
+                part.kind === "media" &&
+                part.index === index &&
+                isConcreteDeliveryMessageId(part.platformMessageId),
+            )
+          ) {
+            const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
+            mediaResults = parts.map(() => placement);
+          }
+        }
+      }
       if (effectivePayload && failedPayloadResults.length > 0) {
         await maybeNotifyAfterDeliveredPayload({
           handler: await getDeliveryHandler(buildPayloadSummary(effectivePayload).mediaUrls),

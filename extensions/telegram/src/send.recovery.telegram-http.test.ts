@@ -344,6 +344,25 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it("reports a missing oversized caption without losing the accepted photo", async () => {
+    let dispatch = 0;
+    await expect(
+      sendMessageTelegram("123", "x".repeat(1200), {
+        ...photoOptions(),
+        onPlatformSendDispatch: async () => {
+          if (++dispatch === 2) {
+            throw new PlatformMessageNotDispatchedError("not dispatched", {
+              cause: new Error("offline"),
+            });
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      deliveryResult: { content: "", receipt: { parts: [{ kind: "media", index: 0 }] } },
+    });
+    expectMethods("sendPhoto");
+  });
+
   it.each(["observer", "abort", "revoked"] as const)(
     "keeps an accepted album receipt when the next batch is stopped by %s",
     async (failure) => {
