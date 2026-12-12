@@ -63,10 +63,14 @@ function normalizeFrameImageRoles(value: unknown): Array<"first_frame" | "last_f
 
 function buildOpenRouterVideoModelCapabilities(
   model: Record<string, unknown>,
+  inputImageRoles: VideoGenerationModelCapabilitiesContext["inputImageRoles"] = [],
 ): OpenRouterVideoModelCatalogCapabilities {
   const aspectRatios = normalizeTrimmedStringList(model.supported_aspect_ratios);
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
+  const referenceCount = inputImageRoles.filter(
+    (role) => normalizeOptionalString(role) === "reference_image",
+  ).length;
   const resolutions = normalizeResolutionArray(model.supported_resolutions);
   const sizes = normalizeTrimmedStringList(model.supported_sizes);
   const allowedPassthroughParameters = normalizeTrimmedStringList(
@@ -106,7 +110,7 @@ function buildOpenRouterVideoModelCapabilities(
     imageToVideo: {
       enabled: frameImages.length > 0,
       ...modeCapabilities,
-      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length } : {}),
+      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length + referenceCount } : {}),
     },
     videoToVideo: {
       enabled: false,
@@ -271,5 +275,5 @@ export async function resolveOpenRouterVideoModelCapabilities(
     (row): row is Record<string, unknown> =>
       isRecord(row) && normalizeOptionalString(row.id) === ctx.model,
   );
-  return model ? buildOpenRouterVideoModelCapabilities(model) : undefined;
+  return model ? buildOpenRouterVideoModelCapabilities(model, ctx.inputImageRoles) : undefined;
 }
