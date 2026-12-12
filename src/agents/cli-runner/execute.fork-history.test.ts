@@ -310,7 +310,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     expect((await fresh()).forkImages).toBeUndefined();
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
     const run = context.params.admittedRunContext.operationalRunInstance;
-    for (const steerTargetRunId of [run.runId, "another-run"]) {
+    for (const steerTargetRunId of ["another-run", run.runId]) {
       const saved = await saveMediaBuffer(
         steerTargetRunId === run.runId ? steerPng : png,
         "image/png",
@@ -325,6 +325,11 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       };
       await SessionManager.appendMessageToTranscriptAsync(target, message);
     }
+    const correction = {
+      ...makeUserMessage("Use the revised design", Date.now()),
+      __openclaw: { steerTargetRunId: run.runId },
+    };
+    await SessionManager.appendMessageToTranscriptAsync(target, correction);
     const leafKey = "agent:main:leaf";
     const nested = await forkSessionFromParentTranscript({
       ...target,
@@ -349,7 +354,15 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     });
     const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
     rememberCliForkRequester(requesterTarget, leaf, requester);
-    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
+    const first = await fresh("cwd", leaf, taskId);
+    expect(first.forkImages).toEqual([steered]);
+    expect(first.reseedMessages.slice(-2)).toMatchObject([
+      { content: "[Image message 1]" },
+      { content: "Use the revised design" },
+    ]);
+    expect(first.resumeContext).toContain(
+      '"content":"Look at this screenshot","reference":"[Image message 1]"',
+    );
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual([steered]);
     context.beforeModelRequest = undefined;
