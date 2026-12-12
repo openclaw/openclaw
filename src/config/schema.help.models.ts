@@ -196,6 +196,14 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Maximum automatic goal-continuation turns allowed for an armed goal (default: 12). At the cap OpenClaw stops scheduling automatic turns and surfaces the unresolved criteria once; the goal stays active and incomplete.",
   "agents.defaults.experimental.goalVerificationMaxAttempts":
     "Maximum verifier attempts per goal, including errors and timeouts (default: 6). At the cap OpenClaw stops verifying and surfaces the latest verdict or error once.",
+  "agents.defaults.experimental.goalWait":
+    "Global opt-in for explicit durable session-goal waits (default: false; requires explicit true). When armed, a model can call goal_wait to pause automatic goal turns until a deadline; the goal stays active and exactly one wake resumes it, while update_goal, an operator pause and an ordinary user turn clear the wait. Waits are counted and budgeted per goal and the tool is absent from the catalog while the switch is off. See the Goal tool documentation.",
+  "agents.defaults.experimental.goalWaitDefaultMs":
+    "Default ceiling in milliseconds for a goal wait that does not pass its own max_wait (default: 14400000, 4 hours). A wait is clamped to this ceiling and to a 24-hour hard cap.",
+  "agents.defaults.experimental.goalWaitMaxCount":
+    "Maximum goal waits allowed per goal and automation window (default: 3). Beyond the cap the goal_wait call fails loudly, the goal gets a one-time wait-budget attention marker, and no wait is stored.",
+  "agents.defaults.experimental.goalWaitMaxTotalMs":
+    "Maximum total waited milliseconds allowed per goal and automation window (default: 43200000, 12 hours). Beyond the cap the goal_wait call fails loudly and earns the same wait-budget attention marker.",
   "agents.defaults.startupContext":
     'Runtime-owned first-turn prelude for bare "/new" and "/reset". Use this to control whether recent daily memory files are preloaded into the first prompt instead of asking the model to decide what to read.',
   "agents.defaults.startupContext.enabled":

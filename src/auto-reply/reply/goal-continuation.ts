@@ -1,10 +1,13 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
+import { resolveGoalWaitSettings } from "../../config/sessions/goal-wait-config.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import { clearSessionGoalWait } from "../../config/sessions/goals.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import type { SessionGoalWait } from "../../config/sessions/types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
@@ -38,6 +41,13 @@ import {
   type DecideGoalTurnEndParams,
   type GoalTurnEndDecision,
 } from "./goal-verification-coordinator.js";
+import {
+  buildGoalWaitWakePrompt,
+  cancelGoalWaitTimer,
+  isGoalWaitPending,
+  isWaitBudgetExhausted,
+  resolveDueGoalWait,
+} from "./goal-wait.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
@@ -184,6 +194,26 @@ function isGoalContinuationOutcome(result: EmbeddedAgentRunResult): boolean {
     !result.didSendDeterministicApprovalPrompt &&
     !result.payloads?.some((payload) => payload.isError)
   );
+}
+
+/**
+ * True when this admitted turn is a genuine later user turn that supersedes a
+ * pending wait.
+ *
+ * Arming the wait is part of the turn that called `goal_wait`: its `setAtMs` is
+ * the arming turn's clock, at or after that turn's `enqueuedAt`, so the gate at
+ * the end of that very turn must not clear the wait it just armed. A wait is
+ * cleared only by a turn admitted afterwards. Internal session-event turns (the
+ * wake itself) and automatic goal continuations are never user turns.
+ */
+export function doesTurnSupersedeGoalWait(base: FollowupRun, wait: SessionGoalWait): boolean {
+  if (base.goalContinuation !== undefined) {
+    return false;
+  }
+  if (base.run.internalEventExecution !== undefined || base.run.sessionEventOrigin !== undefined) {
+    return false;
+  }
+  return wait.setAtMs < base.enqueuedAt;
 }
 
 /** Queue custody, not a second scheduler, owns every automatic Goal turn. */
@@ -381,6 +411,45 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   if (!eligible() || !entry?.goal) {
     return false;
   }
+  // Explicit durable wait (opt-in). While the deadline is in the future the gate
+  // enqueues nothing for this goal: waiting is a decision, not a stall, so it is
+  // never recorded as a failure. When the deadline has passed exactly one wake is
+  // enqueued and the wait is cleared in the same write - the conditional clear is
+  // what makes a restart or a second pass harmless.
+  let goalWaitWake: SessionGoalWait | undefined;
+  if (resolveGoalWaitSettings(params.base.run.config ?? {}).enabled && entry.goal.wait) {
+    const waitNow = Date.now();
+    if (doesTurnSupersedeGoalWait(params.base, entry.goal.wait)) {
+      // A genuine later user turn cancels the wait and its armed wake: the person
+      // just changed the situation the wait assumed. The turn that armed the wait
+      // and the internal wake turn are not that, so they leave it in place.
+      await clearSessionGoalWait({
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+        goalId: entry.goal.id,
+        expectedSetAtMs: entry.goal.wait.setAtMs,
+      });
+      cancelGoalWaitTimer(params.sessionKey);
+      delete entry.goal.wait;
+    } else if (isGoalWaitPending(entry.goal, waitNow)) {
+      return false;
+    }
+    const due = resolveDueGoalWait(entry.goal, waitNow);
+    if (due) {
+      const { cleared } = await clearSessionGoalWait({
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+        goalId: entry.goal.id,
+        expectedSetAtMs: due.setAtMs,
+        expectedUntilMs: due.untilMs,
+      });
+      if (!cleared) {
+        // Another pass already claimed this wait: never wake the same wait twice.
+        return false;
+      }
+      goalWaitWake = due;
+    }
+  }
   const codexPlacement =
     entry.agentHarnessId === "codex"
       ? await resolveCodexGoalPlacement({
@@ -455,9 +524,14 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
     return false;
   }
   return enqueueTranscriptSuccessor(params, {
-    prompt:
-      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
-    sourceTool: "session_goal_continue",
+    prompt: goalWaitWake
+      ? buildGoalWaitWakePrompt({
+          goal: entry.goal,
+          wait: goalWaitWake,
+          budgetExhausted: isWaitBudgetExhausted(entry.goal),
+        })
+      : "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
+    sourceTool: goalWaitWake ? "session_goal_wait_wake" : "session_goal_continue",
     goalContinuation: continuation,
     planFollowup: undefined,
     summaryLine: "goal-continuation",

@@ -7,9 +7,12 @@ import { formatTokenCount } from "../../utils/token-format.js";
 import {
   accountSessionGoalUsage,
   buildCreatedSessionGoal,
+  buildSessionGoalWait,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
   resolveSessionGoalRevision,
+  SessionGoalWaitRejectionError,
+  type SessionGoalWaitRejection,
 } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
@@ -49,6 +52,17 @@ type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
 };
 
 export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
+
+/** Duration rendering for the waiting line; bounded and never the objective. */
+function formatWaitDuration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h${rest}m` : `${hours}h`;
+}
 
 const goalLog = createSubsystemLogger("sessions/goal");
 
@@ -93,6 +107,10 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
   const attention = goal.attention
     ? `Needs attention: goal automation stopped (${goal.attention.reason}); /goal resume to continue.`
     : "";
+  // Explicit waits are visible on the operator surface, never the awaited objective.
+  const waiting = goal.wait
+    ? `Waiting until ${new Date(goal.wait.untilMs).toISOString()} — ${goal.wait.reason} (waited: ${goal.waitCount ?? 0}x / total ${formatWaitDuration(goal.totalWaitMs ?? 0)})`
+    : "";
   const commands = resolveGoalCommandHint(goal.status);
   return [
     "Goal",
@@ -102,6 +120,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     ...(budget ? [budget] : []),
     `Settled automatic turns: ${goal.continuationTurns}`,
     ...(note ? [note] : []),
+    ...(waiting ? [waiting] : []),
     ...(attention ? [attention] : []),
     "",
     `Commands: ${commands}`,
@@ -440,6 +459,152 @@ export async function markSessionGoalAttention(
     }
   }
   return { recorded: Boolean(result && recorded) };
+}
+
+type SetSessionGoalWaitOptions = SessionGoalStoreOptions & {
+  goalId?: string;
+  untilMs: number;
+  kind: "until" | "duration";
+  reason: string;
+  expect?: string;
+  maxWaitCount: number;
+  maxTotalWaitMs: number;
+};
+
+export type SetSessionGoalWaitResult =
+  | { status: "armed"; goal: SessionGoal }
+  | {
+      status: "rejected";
+      code: SessionGoalWaitRejection;
+      error: string;
+      /** True when this call stamped the one-time wait-budget marker. */
+      attentionRecorded: boolean;
+      goal?: SessionGoal;
+    };
+
+/**
+ * Arms an explicit, durable wait on the goal through the ordinary goal write
+ * path, so it survives a restart. A refusal is reported loudly with its exact
+ * code; a budget refusal additionally stamps the one-time `wait-budget`
+ * attention marker, and it never stores a wait.
+ */
+export async function setSessionGoalWait(
+  options: SetSessionGoalWaitOptions,
+): Promise<SetSessionGoalWaitResult> {
+  const now = nowMs(options.now);
+  let armed: SessionGoal | undefined;
+  let rejection: SessionGoalWaitRejectionError | undefined;
+  let attentionRecorded = false;
+  const result = await patchSessionEntryCore(
+    { sessionKey: options.sessionKey, storePath: options.storePath },
+    (entry) => {
+      const goal = entry.goal;
+      if (!goal || (options.goalId !== undefined && goal.id !== options.goalId)) {
+        rejection = new SessionGoalWaitRejectionError("goal-not-found", "goal not found");
+        return null;
+      }
+      try {
+        armed = buildSessionGoalWait(
+          entry,
+          {
+            untilMs: options.untilMs,
+            kind: options.kind,
+            reason: options.reason,
+            ...(options.expect ? { expect: options.expect } : {}),
+            maxWaitCount: options.maxWaitCount,
+            maxTotalWaitMs: options.maxTotalWaitMs,
+          },
+          now,
+        );
+      } catch (error) {
+        if (!(error instanceof SessionGoalWaitRejectionError)) {
+          throw error;
+        }
+        rejection = error;
+        // A spent wait budget stops the loop loudly: the marker is stamped in the
+        // same write, and no wait is stored, so the next turn just continues.
+        if ((error.code === "count-budget" || error.code === "time-budget") && !goal.attention) {
+          attentionRecorded = true;
+          return {
+            goal: {
+              ...goal,
+              attention: { reason: "wait-budget" as const, at: now, detail: error.message },
+            },
+          };
+        }
+        return null;
+      }
+      return { goal: armed };
+    },
+    { fallbackEntry: options.fallbackEntry },
+  );
+  if (rejection) {
+    const refused: SessionGoalWaitRejectionError = rejection;
+    return {
+      status: "rejected",
+      code: refused.code,
+      error: refused.message,
+      attentionRecorded: Boolean(result && attentionRecorded),
+      ...(result?.goal ? { goal: result.goal } : {}),
+    };
+  }
+  if (!result || !armed) {
+    return {
+      status: "rejected",
+      code: "goal-not-found",
+      error: "session not found",
+      attentionRecorded: false,
+    };
+  }
+  const cleared = armed;
+  await recordGoalChange(
+    options,
+    result,
+    `goal waiting until ${new Date(cleared.wait?.untilMs ?? now).toISOString()}`,
+  );
+  return { status: "armed", goal: { ...cleared } };
+}
+
+/**
+ * Clears the stored wait. Idempotent: a second pass sees no wait and reports
+ * `false`, which is what keeps a restart from double-waking a goal. Passing the
+ * observed `setAtMs` (or `expectedUntilMs`) confines the clear to that exact
+ * wait, so a concurrent re-arm is never dropped by a stale claim.
+ */
+export async function clearSessionGoalWait(
+  options: SessionGoalStoreOptions & {
+    goalId?: string;
+    expectedSetAtMs?: number;
+    expectedUntilMs?: number;
+  },
+): Promise<{ cleared: boolean }> {
+  let cleared = false;
+  const result = await patchSessionEntryCore(
+    { sessionKey: options.sessionKey, storePath: options.storePath },
+    (entry) => {
+      const goal = entry.goal;
+      if (!goal?.wait) {
+        return null;
+      }
+      if (options.goalId !== undefined && goal.id !== options.goalId) {
+        return null;
+      }
+      if (options.expectedSetAtMs !== undefined && goal.wait.setAtMs !== options.expectedSetAtMs) {
+        return null;
+      }
+      if (options.expectedUntilMs !== undefined && goal.wait.untilMs !== options.expectedUntilMs) {
+        return null;
+      }
+      cleared = true;
+      const { wait: _dropped, ...rest } = goal;
+      return { goal: rest };
+    },
+    { fallbackEntry: options.fallbackEntry },
+  );
+  if (result && cleared) {
+    await recordGoalChange(options, result, "goal wait cleared");
+  }
+  return { cleared: Boolean(result && cleared) };
 }
 
 export async function clearSessionGoal(options: SessionGoalStoreOptions): Promise<boolean> {

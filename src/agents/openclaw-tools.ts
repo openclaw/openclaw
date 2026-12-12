@@ -6,6 +6,7 @@ import {
 } from "../canvas/widget-tool.js";
 import { getRuntimeConfig, selectApplicableRuntimeConfig } from "../config/config.js";
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
+import { isGoalWaitEnabled } from "../config/sessions/goal-wait-config.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
@@ -70,6 +71,7 @@ import { createGitHubPublishTool } from "./tools/github-publish-tool.js";
 import {
   createCreateGoalTool,
   createGetGoalTool,
+  createGoalWaitTool,
   createUpdateGoalTool,
 } from "./tools/goal-tools.js";
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
@@ -485,9 +487,10 @@ function* createOpenClawToolsSteps(
   };
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(
-      options?.installedSkills ?? [], {
-      modelContextWindowTokens: options?.modelContextWindowTokens,
-    },
+      options?.installedSkills ?? [],
+      {
+        modelContextWindowTokens: options?.modelContextWindowTokens,
+      },
       options?.trackSkillExposure ? options.runId : undefined,
     ),
     createDashboardTool({
@@ -614,6 +617,11 @@ function* createOpenClawToolsSteps(
     ...[createGetGoalTool, createCreateGoalTool, createUpdateGoalTool].map((createTool) =>
       createTool({ ...options, sessionAgentId }),
     ),
+    // The explicit wait is opt-in: with the switch off the tool is absent, so the
+    // surface advertises no behavior the gate would not apply.
+    isGoalWaitEnabled(resolvedConfig ?? {})
+      ? createGoalWaitTool({ ...options, sessionAgentId })
+      : null,
     options?.skillLibraryAuthoring ? createSkillLibraryTool(options.skillLibraryAuthoring) : null,
     progressCardTool,
     ...swarmToolGroups.structuredOutput,

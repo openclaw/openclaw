@@ -95,6 +95,14 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       goalVerificationMaxContinuationTurns: z.number().int().positive().optional(),
       /** Verifier attempts allowed per goal, including errors and timeouts. */
       goalVerificationMaxAttempts: z.number().int().positive().optional(),
+      /** Global opt-in for explicit durable goal waits (default: false). */
+      goalWait: z.boolean().optional(),
+      /** Default ceiling for a goal wait that does not pass max_wait, in milliseconds. */
+      goalWaitDefaultMs: z.number().int().positive().optional(),
+      /** Goal waits allowed per goal and automation window. */
+      goalWaitMaxCount: z.number().int().positive().optional(),
+      /** Total waited milliseconds allowed per goal and automation window. */
+      goalWaitMaxTotalMs: z.number().int().positive().optional(),
     })
     .optional(),
   userTimezone: z.string().optional(),

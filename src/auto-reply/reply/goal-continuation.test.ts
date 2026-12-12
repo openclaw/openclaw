@@ -50,6 +50,7 @@ import {
   revokeGoalContinuationReturn,
 } from "./goal-continuation-return.js";
 import {
+  doesTurnSupersedeGoalWait,
   enqueueTurnSuccessor,
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
@@ -78,6 +79,13 @@ vi.mock("./goal-verification-coordinator.js", () => ({
 }));
 
 const children = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+// mock-isolation: the wait gate must be observed without a real session store; only the
+// conditional clear is replaced, every other goal-store export stays the real one.
+const goalStore = vi.hoisted(() => ({ clearWait: vi.fn(async () => ({ cleared: true })) }));
+vi.mock("../../config/sessions/goals.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/goals.js")>()),
+  clearSessionGoalWait: goalStore.clearWait,
+}));
 // mock-isolation: Child custody is supplied without restoring the process registry.
 vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
   listUnsettledRequesterChildren: children,
@@ -134,6 +142,7 @@ beforeEach(() => {
   workerPlacement.supported = true;
   workerPlacement.current.mockReset();
   vi.mocked(enqueueFollowupRun).mockClear();
+  goalStore.clearWait.mockClear();
   vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
   coordinator.decide.mockReset().mockResolvedValue({ queue: true });
 });
@@ -966,4 +975,70 @@ describe("Goal return from committed child custody", () => {
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
     },
   );
+});
+
+// The wait gate must not cancel the wait with the very turn that armed it: this is
+// the central "call goal_wait again in the follow-up turn" flow. Only a genuine
+// later user turn supersedes a pending wait; an internal wake turn never does.
+describe("Goal wait cancellation", () => {
+  const waitFor = (setAtMs: number) => ({
+    untilMs: Date.now() + 600_000,
+    reason: "waiting for CI",
+    kind: "duration" as const,
+    setAtMs,
+    waitCount: 1,
+    totalWaitMs: 60_000,
+  });
+  const armWait = (f: ReturnType<typeof fixture>, setAtMs: number) => {
+    f.params.base.run.config = {
+      agents: { defaults: { experimental: { goalWait: true } } },
+    } as ReturnType<typeof fixture>["params"]["base"]["run"]["config"];
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+      ...entry(),
+      goal: { ...entry().goal!, wait: waitFor(setAtMs), waitCount: 1, totalWaitMs: 60_000 },
+    });
+    return f;
+  };
+
+  it.each([
+    ["the arming turn", 0],
+    ["a later ordinal within the same turn", 500],
+  ])("keeps the wait armed for %s", async (_label, offset) => {
+    const prepared = fixture();
+    const f = armWait(prepared, prepared.params.base.enqueuedAt + offset);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
+  it("cancels the wait for a genuine user turn admitted after it was armed", async () => {
+    const f = armWait(fixture(), 100);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(goalStore.clearWait).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+  });
+
+  it("never cancels the wait on an internal session-event wake turn", async () => {
+    const f = armWait(fixture(), 100);
+    f.params.base.run.internalEventExecution = {};
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+  });
+
+  it("never cancels the wait on an automatic goal continuation", async () => {
+    const f = armWait(fixture(), 100);
+    f.params.base.goalContinuation = { ...identity };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+  });
+
+  it("classifies the turn, not the clock, for internal and automatic turns", () => {
+    const f = fixture();
+    expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(true);
+    f.params.base.run.internalEventExecution = {};
+    expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(false);
+    delete f.params.base.run.internalEventExecution;
+    f.params.base.goalContinuation = { ...identity };
+    expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(false);
+  });
 });

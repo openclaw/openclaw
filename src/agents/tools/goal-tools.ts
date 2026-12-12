@@ -3,15 +3,24 @@ import {
   bindCreatedGoalContinuation,
   releaseCompletedGoalContinuation,
 } from "../../auto-reply/reply/goal-continuation-return.js";
+import { armGoalWaitForSession } from "../../auto-reply/reply/goal-wait.js";
 import {
   isGoalVerificationEnabled,
   resolveGoalCompletionGate,
 } from "../../config/sessions/goal-verification-gate.js";
+import {
+  GOAL_WAIT_MAX_SECONDS,
+  parseGoalWaitDuration,
+  resolveGoalWaitRequest,
+  resolveGoalWaitSettings,
+  resolveGoalWaitTexts,
+} from "../../config/sessions/goal-wait-config.js";
 import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
 import {
   createSessionGoal,
   getSessionGoal,
   MODEL_UPDATABLE_SESSION_GOAL_STATUSES,
+  setSessionGoalWait,
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -158,6 +167,118 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
       });
       bindCreatedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
       return jsonResult({ status: "created", goal });
+    },
+  };
+}
+
+const GoalWaitToolSchema = Type.Object({
+  until: Type.Optional(
+    Type.String({
+      description:
+        "Absolute deadline, ISO-8601 with a UTC offset (for example 2026-12-12T18:00:00+01:00). Pass exactly one of until or seconds.",
+    }),
+  ),
+  seconds: Type.Optional(
+    Type.Union([Type.Integer({ minimum: 1, maximum: GOAL_WAIT_MAX_SECONDS }), Type.Null()], {
+      description:
+        "Relative deadline in seconds (positive integer, at most 86400). Pass exactly one of until or seconds.",
+    }),
+  ),
+  reason: Type.String({
+    description: "Why you are waiting; 1..200 characters on a single line.",
+  }),
+  expect: Type.Optional(
+    Type.String({
+      description:
+        "The external condition being awaited (at most 200 characters); echoed back to you on the wake.",
+    }),
+  ),
+  max_wait: Type.Optional(
+    Type.String({
+      description:
+        'Ceiling for this wait as a duration such as "4h" or "30m"; the wait is clamped to it, to the configured default, and to a 24h hard cap.',
+    }),
+  ),
+});
+
+/**
+ * The explicit, durable wait. Waiting is a deliberate choice, never a way to
+ * dodge a blocker: the goal stays active, exactly one wake resumes it, and the
+ * waits are counted and budgeted per goal.
+ */
+export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
+  return {
+    label: "Wait On Goal",
+    name: "goal_wait",
+    displaySummary: "Wait on purpose for an external condition",
+    description:
+      "Wait on purpose for an external condition instead of polling it. Use this when the goal's next step depends on something that changes outside the session (a deploy, CI, another system or person) and you have real grounds to expect it to change by a stated time. The goal stays active; automatic goal turns are suppressed until the deadline and exactly one wake resumes you with the objective, your reason and what you expect. Then end your turn without further tool calls. Waits are counted and budgeted per goal: call it again only for a NEW reason with new evidence, and never to avoid making progress you can already make. A user turn, update_goal, an operator pause or /goal resume cancels the wait.",
+    parameters: GoalWaitToolSchema,
+    execute: async (_toolCallId, args) => {
+      const params = args as Record<string, unknown>;
+      const scope = resolveGoalSessionScope(options);
+      const settings = resolveGoalWaitSettings(options.config ?? {});
+      if (!settings.enabled) {
+        // Fails loudly instead of silently no-oping: with the switch off the tool
+        // is not in the catalog, so reaching this is already a caller error.
+        return jsonResult({
+          status: "error",
+          error:
+            "goal_wait is disabled: agents.defaults.experimental.goalWait is not true. No wait was stored.",
+          nextAction: "Continue the goal normally; do not wait.",
+        });
+      }
+      const reason = readToolStringParam(params, "reason", { required: true });
+      const texts = resolveGoalWaitTexts({ reason, expect: params.expect });
+      if (!texts.ok) {
+        return jsonResult({ status: "error", error: texts.error });
+      }
+      const maxWaitMs = parseGoalWaitDuration(params.max_wait) ?? settings.defaultMaxWaitMs;
+      const request = resolveGoalWaitRequest({
+        until: params.until,
+        seconds: params.seconds,
+        now: Date.now(),
+        maxWaitMs,
+      });
+      if (!request.ok) {
+        return jsonResult({ status: "error", error: request.error });
+      }
+      const result = await setSessionGoalWait({
+        ...scope,
+        actor: { type: "agent", id: scope.sessionKey },
+        untilMs: request.untilMs,
+        kind: request.kind,
+        reason: texts.reason,
+        ...(texts.expect ? { expect: texts.expect } : {}),
+        maxWaitCount: settings.maxWaitCount,
+        maxTotalWaitMs: settings.maxTotalWaitMs,
+      });
+      if (result.status === "rejected") {
+        return jsonResult({
+          status: "error",
+          error: result.error,
+          code: result.code,
+          ...(result.attentionRecorded ? { attention: "wait-budget" as const } : {}),
+          nextAction:
+            "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
+        });
+      }
+      const until = result.goal.wait?.untilMs ?? request.untilMs;
+      armGoalWaitForSession({
+        sessionKey: scope.sessionKey,
+        storePath: scope.storePath,
+        agentId: scope.agentId,
+        untilMs: until,
+      });
+      return jsonResult({
+        status: "waiting",
+        until: new Date(until).toISOString(),
+        reason: texts.reason,
+        waitCount: result.goal.waitCount ?? 0,
+        totalWaitMs: result.goal.totalWaitMs ?? 0,
+        nextAction:
+          "End your turn now without further tool calls. The goal stays active and exactly one wake resumes it at the deadline. Do not poll and do not busy-loop.",
+      });
     },
   };
 }

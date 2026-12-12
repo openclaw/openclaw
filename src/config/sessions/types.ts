@@ -232,6 +232,7 @@ export type {
   SessionGoalStatus,
   SessionGoalVerification,
   SessionGoalVerificationOutcome,
+  SessionGoalWait,
 } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 
 type SessionEntryCore = SessionEntryProvenance &

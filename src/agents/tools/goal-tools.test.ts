@@ -2,6 +2,7 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { disposeGoalWaitTimers } from "../../auto-reply/reply/goal-wait.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -11,7 +12,12 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
+import {
+  createCreateGoalTool,
+  createGetGoalTool,
+  createGoalWaitTool,
+  createUpdateGoalTool,
+} from "./goal-tools.js";
 
 let clock: ReturnType<typeof sqliteSchedulerClock>;
 beforeAll(() => {
@@ -224,6 +230,75 @@ describe("goal tools", () => {
       goal: { id: "goal-1", objective: "ship", status: "complete" },
       nextAction: expect.stringContaining("provide the requested visible final response"),
     });
+  });
+
+  it("stores an explicit wait for an active goal and reports the stored budget", async () => {
+    const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
+    const tool = createGoalWaitTool({
+      ...options,
+      config: {
+        ...options.config,
+        agents: { defaults: { experimental: { goalWait: true } } },
+      } as OpenClawConfig,
+    });
+    const result = await tool.execute("call-wait", {
+      seconds: 900,
+      reason: "waiting for CI",
+      expect: "CI green",
+    });
+    expect(result.details).toMatchObject({
+      status: "waiting",
+      reason: "waiting for CI",
+      waitCount: 1,
+    });
+    // The stored span is measured by the store's own clock tick, never an exact
+    // echo of the request, so assert the requested order of magnitude instead.
+    expect((result.details as { totalWaitMs: number }).totalWaitMs).toBeGreaterThan(899_000);
+    expect(readGoal()?.wait?.reason).toBe("waiting for CI");
+    expect(readGoal()?.waitCount).toBe(1);
+    disposeGoalWaitTimers();
+  });
+
+  it("fails loudly without storing a wait when the switch is off or the goal is missing", async () => {
+    const enabled = {
+      agents: { defaults: { experimental: { goalWait: true } } },
+    } as OpenClawConfig;
+    const withGoal = await createStoreConfig("global", { goal: makeGoal({}) });
+    const disabled = await createGoalWaitTool({ ...withGoal.options }).execute("call-off", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+    expect(disabled.details).toMatchObject({ status: "error" });
+    expect((disabled.details as { error: string }).error).toContain("goal_wait is disabled");
+    expect(withGoal.readGoal()?.wait).toBeUndefined();
+    const withoutGoal = await createStoreConfig("global");
+    const missing = await createGoalWaitTool({
+      ...withoutGoal.options,
+      config: { ...withoutGoal.options.config, ...enabled },
+    }).execute("call-missing", { seconds: 60, reason: "waiting for CI" });
+    expect(missing.details).toMatchObject({ status: "error", error: "goal not found" });
+  });
+
+  it("refuses the wait once the count budget is spent and marks the goal", async () => {
+    const { options } = await createStoreConfig("global", { goal: makeGoal({}) });
+    const tool = createGoalWaitTool({
+      ...options,
+      config: {
+        ...options.config,
+        agents: { defaults: { experimental: { goalWait: true } } },
+      } as OpenClawConfig,
+    });
+    for (const [index, reason] of ["CI", "deploy", "review"].entries()) {
+      const armed = await tool.execute(`call-${index}`, { seconds: 60, reason });
+      expect(armed.details).toMatchObject({ status: "waiting" });
+    }
+    const refused = await tool.execute("call-fourth", { seconds: 60, reason: "fourth" });
+    expect(refused.details).toMatchObject({
+      status: "error",
+      code: "count-budget",
+      attention: "wait-budget",
+    });
+    disposeGoalWaitTimers();
   });
 
   it("keeps missing-session failures on the generic error path", async () => {

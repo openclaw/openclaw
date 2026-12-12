@@ -6,6 +6,24 @@ export class SessionGoalTransitionError extends Error {
   override name = "SessionGoalTransitionError";
 }
 
+/** Why an explicit wait was refused; every code fails loudly, none is a silent no-op. */
+export type SessionGoalWaitRejection =
+  | "goal-not-found"
+  | "goal-not-active"
+  | "same-reason"
+  | "count-budget"
+  | "time-budget";
+
+export class SessionGoalWaitRejectionError extends Error {
+  override name = "SessionGoalWaitRejectionError";
+  constructor(
+    readonly code: SessionGoalWaitRejection,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function normalizeTokenCount(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
@@ -92,6 +110,9 @@ export function buildCreatedSessionGoal(
     tokensUsed: 0,
     ...(tokenBudget ? { tokenBudget } : {}),
     continuationTurns: 0,
+    // Wait budget of the current automation window; reset by an explicit resume.
+    waitCount: 0,
+    totalWaitMs: 0,
     // Per-goal opt-in only; a later global switch never opts an existing goal in.
     ...(options.verifyCompletion === true ? { verifyCompletion: true as const } : {}),
   };
@@ -147,11 +168,19 @@ export function buildUpdatedSessionGoalStatus(
     ...(options.status === "blocked" ? { blockedAt: now } : {}),
     ...(options.status === "complete" ? { completedAt: accounted.completedAt ?? now } : {}),
   };
+  // Any status transition is an explicit decision: a pending wait never survives
+  // it (complete/blocked/pause end it, resume clears it).
+  delete next.wait;
   if (options.status === "active" && (accounted.status !== "active" || accounted.attention)) {
     // An explicit resume starts fresh automation: no budget carry-over and no
     // stale "needs attention" marker from the run that stopped.
     next.continuationTurns = 0;
     delete next.attention;
+    // A fresh automation window also resets the wait budget and the anti-chain
+    // record, so the resumed pursuit may wait again on a new reason.
+    next.waitCount = 0;
+    next.totalWaitMs = 0;
+    delete next.lastWaitReason;
   }
   if (options.status === "active" && accounted.status !== "active") {
     // An explicit resume also starts a fresh verification episode: the previous
@@ -180,6 +209,77 @@ export function buildUpdatedSessionGoalStatus(
     next.budgetLimitedAt = now;
   }
   return next;
+}
+
+/**
+ * Arms an explicit wait on an active goal, or throws with the exact reason.
+ *
+ * The wait budget is counted `waitCount` times and `totalWaitMs` summed per
+ * automation window; a resume resets both. A wait whose reason repeats the
+ * immediately preceding wait is refused, so a chain needs new evidence.
+ */
+export function buildSessionGoalWait(
+  entry: SessionEntry,
+  options: {
+    untilMs: number;
+    kind: "until" | "duration";
+    reason: string;
+    expect?: string;
+    maxWaitCount: number;
+    maxTotalWaitMs: number;
+  },
+  now: number,
+): SessionGoal {
+  const accounted = accountSessionGoalUsage(entry, now);
+  if (!accounted) {
+    throw new SessionGoalWaitRejectionError("goal-not-found", "goal not found");
+  }
+  if (accounted.status !== "active") {
+    throw new SessionGoalWaitRejectionError(
+      "goal-not-active",
+      `goal is ${accounted.status}, not active; a wait never revives a stopped goal`,
+    );
+  }
+  if (accounted.lastWaitReason && accounted.lastWaitReason === options.reason) {
+    throw new SessionGoalWaitRejectionError(
+      "same-reason",
+      "a wait for the same reason was already used; call goal_wait again only for a NEW reason with new evidence",
+    );
+  }
+  // Goals persisted before the opt-in wait existed carry neither counter.
+  const priorWaitCount = accounted.waitCount ?? 0;
+  const priorTotalWaitMs = accounted.totalWaitMs ?? 0;
+  if (priorWaitCount >= options.maxWaitCount) {
+    throw new SessionGoalWaitRejectionError(
+      "count-budget",
+      `wait budget reached: ${priorWaitCount} of ${options.maxWaitCount} waits already used`,
+    );
+  }
+  const waitMs = Math.max(0, options.untilMs - now);
+  if (priorTotalWaitMs + waitMs > options.maxTotalWaitMs) {
+    throw new SessionGoalWaitRejectionError(
+      "time-budget",
+      `wait budget reached: ${priorTotalWaitMs + waitMs}ms total exceeds the ${options.maxTotalWaitMs}ms cap`,
+    );
+  }
+  const waitCount = priorWaitCount + 1;
+  const totalWaitMs = priorTotalWaitMs + waitMs;
+  return {
+    ...accounted,
+    updatedAt: now,
+    waitCount,
+    totalWaitMs,
+    lastWaitReason: options.reason,
+    wait: {
+      untilMs: options.untilMs,
+      reason: options.reason,
+      ...(options.expect ? { expect: options.expect } : {}),
+      kind: options.kind,
+      setAtMs: now,
+      waitCount,
+      totalWaitMs,
+    },
+  };
 }
 
 export function buildUpdatedSessionGoalObjective(

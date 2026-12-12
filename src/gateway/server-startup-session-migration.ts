@@ -160,6 +160,12 @@ export async function runGatewaySessionStartupMaintenance(params: {
   signal?: AbortSignal;
   log: SessionStartupMigrationLogger;
   startupTrace?: GatewayStartupTrace;
+  /**
+   * Opt-in durable goal waits. When enabled, every admitted store is scanned for
+   * persisted waits so a restart re-arms their timers and wakes a missed
+   * deadline; with the switch off (default) the pass is skipped entirely.
+   */
+  goalWait?: { enabled: boolean };
 }): Promise<void> {
   let reconcile:
     | typeof import("../config/sessions/session-transcript-reconcile.js").reconcileSessionTranscriptIndexes
@@ -189,5 +195,39 @@ export async function runGatewaySessionStartupMaintenance(params: {
   }
   if (reconciledSessions > 0) {
     params.log.info(`session: rebuilt ${reconciledSessions} transcript projection(s)`);
+  }
+  if (params.goalWait?.enabled) {
+    // The process timer for a persisted goal wait does not survive a restart; this
+    // pass is the production reconciler that re-arms it (or wakes a missed deadline).
+    const { reconcileGoalWaitsForStore } = await import("../auto-reply/reply/goal-wait-startup.js");
+    let pending = 0;
+    let woke = 0;
+    for (const { database, assertCurrent: assertDatabaseCurrent } of params.databases) {
+      await nextTurn();
+      const assertCurrent = () => {
+        params.signal?.throwIfAborted();
+        params.assertCurrent?.();
+        assertDatabaseCurrent();
+      };
+      assertCurrent();
+      const result = await measureStartup(
+        params.startupTrace,
+        "startup.maintenance.goal-waits",
+        () =>
+          reconcileGoalWaitsForStore({
+            storePath: database.path,
+            agentId: database.agentId,
+            enabled: true,
+          }),
+      );
+      assertCurrent();
+      pending += result.pending;
+      woke += result.woke;
+    }
+    if (pending > 0 || woke > 0) {
+      params.log.info(
+        `goal: reconciled ${pending + woke} persisted wait(s) at startup (${woke} woken)`,
+      );
+    }
   }
 }

@@ -347,6 +347,41 @@ resume` clears the marker and starts a fresh automation window.
 See the [Goal completion verification spec](/specs/goal-completion-verification)
 for the trigger gates and the full truth table.
 
+## Explicit waits (`goal_wait`, experimental)
+
+An active goal can wait on purpose for an external condition instead of polling it.
+`agents.defaults.experimental.goalWait` (default `false`) arms the feature; with the
+switch off the tool is absent from the catalog and a stored wait is inert.
+
+The model calls `goal_wait` with exactly one deadline (`until`, ISO-8601 with a UTC
+offset, or `seconds`, a positive integer up to 86400) plus a required `reason`
+(1..200 characters, single line), an optional `expect` (the awaited condition) and an
+optional `max_wait` duration such as `4h`. The accepted deadline is clamped to the
+configured ceiling (`goalWaitDefaultMs`, 4h by default) and to the 24h hard cap; the
+tool reports the wait it actually stored.
+
+- The goal stays `active`; automatic goal turns are suppressed until the deadline,
+  and a wait is never recorded as a failure or a stall.
+- At the deadline exactly one wake resumes the goal with the objective, the
+  reason and the expectation; the wait is cleared in the same write, so a
+  restart cannot wake the same wait twice. After a restart the persisted waits are
+  reconciled at gateway startup (one scan per session store) and again on every
+  turn that reaches the continuation gate.
+- A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
+  operator pause or `/goal resume` cancels the wait (the turn that armed the wait and
+  the wake turn itself do not). `/goal resume` also resets the wait budget.
+- Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
+  window, and a wait whose reason repeats the previous one is refused. A refusal
+  fails loudly and marks the goal `wait-budget`; no wait is stored.
+- While a wait is pending, `/goal` shows `Waiting until <time> — <reason>` with the
+  counts. Setting and clearing the wait each record a `goal_changed` session-state
+  event (`goal waiting until <ISO>` / `goal wait cleared`); the objective is never
+  part of the wait's text.
+
+```text
+goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "deploy green")
+```
+
 ## Control UI
 
 Select **Goal** from the command picker with Enter, Tab, or a click, then type

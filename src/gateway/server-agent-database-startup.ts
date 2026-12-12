@@ -2,6 +2,7 @@ import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { isPreparedModelRuntimePluginLifecycleFailure } from "../agents/prepared-model-runtime.errors.js";
 import { getRuntimeConfigSourceSnapshot } from "../config/runtime-snapshot.js";
+import { isGoalWaitEnabled } from "../config/sessions/goal-wait-config.js";
 import {
   isConfiguredAgentDatabaseTarget,
   resolveConfiguredAgentDatabaseTargets,
@@ -159,6 +160,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
                   signal.throwIfAborted(),
                 ),
                 log: params.log,
+                goalWait: { enabled: isGoalWaitEnabled(params.getConfig()) },
               });
               signal.throwIfAborted();
               params.scheduleSessionFactsBackfill?.(databases);
