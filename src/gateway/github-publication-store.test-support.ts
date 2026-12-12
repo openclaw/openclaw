@@ -84,12 +84,7 @@ export function claimRepositoryGitHubPublicationFixture(
     row: claimed,
     updateHead: (headCommit: string) => apply({ operation: "updateHead", headCommit }),
     complete: (result: SessionGitHubPublicationResult) => apply({ operation: "complete", result }),
-    recordEffect(
-      effect: "push" | "pull_request",
-      observed?: { headCommit?: string; url?: string },
-    ): void {
-      apply({ operation: "recordEffect", effect, observed });
-    },
+    recordPush: (headCommit: string) => apply({ operation: "recordPush", headCommit }),
     interrupt: () => apply({ operation: "interrupt" }),
   };
 }

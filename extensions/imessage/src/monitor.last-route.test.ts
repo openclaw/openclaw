@@ -728,7 +728,7 @@ describe("iMessage monitor last-route updates", () => {
 
   it("starts direct typing before dispatching the inbound turn", async () => {
     setAvailablePrivateApiMethods(["watch.subscribe", "send", "typing"]);
-    const watchClient = createIMessageWatchClient({
+    const watchClient = await runMessageCase({
       requests: {
         "watch.subscribe": { subscription: 1 },
         typing: { ok: true },
@@ -739,35 +739,25 @@ describe("iMessage monitor last-route updates", () => {
         guid: "typing-early-guid-12",
         text: "respond after a slow context build",
       }),
-      afterNotify: async () => {
-        await vi.waitFor(() => {
-          expect(earlyTypingClient.request).toHaveBeenCalledWith(
-            "typing",
-            expect.objectContaining({ typing: true, to: "+15550001111" }),
-          );
-          expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
-        });
-      },
+      monitor: { imessage: { sendReadReceipts: false } },
     });
-    const earlyTypingClient = watchClient.auxiliaryClient!;
-    dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async () => {
-      expect(earlyTypingClient.request).toHaveBeenCalledWith(
-        "typing",
-        expect.objectContaining({ typing: true, to: "+15550001111" }),
-      );
-      return EMPTY_DISPATCH_RESULT;
-    });
+    const typing = watchClient.auxiliaryClient!.request;
 
-    await runIMessageMonitor({ imessage: { sendReadReceipts: false } });
-
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
+    expect(typing).toHaveBeenNthCalledWith(
+      1,
+      "typing",
+      expect.objectContaining({ typing: true, to: DEFAULT_SENDER }),
+    );
+    expect(typing).toHaveBeenCalledBefore(dispatchReplyWithBufferedBlockDispatcherMock);
     expect(watchClient.request).not.toHaveBeenCalledWith(
       "typing",
       expect.objectContaining({ typing: true }),
     );
     await vi.waitFor(() => {
-      expect(earlyTypingClient.request).toHaveBeenCalledWith(
+      expect(typing).toHaveBeenCalledWith(
         "typing",
-        expect.objectContaining({ typing: false, to: "+15550001111" }),
+        expect.objectContaining({ typing: false, to: DEFAULT_SENDER }),
       );
     });
   });
