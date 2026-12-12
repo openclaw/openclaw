@@ -264,9 +264,17 @@ export async function openHarnessToolLoopback(params: {
         !isAgentToolRunPolicyDenied(tool) &&
         (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
     );
-    if (params.selection !== undefined && tools.length === 0) {
-      releaseAll();
-      return undefined;
+    if (params.selection !== undefined) {
+      if (tools.length === 0) {
+        releaseAll();
+        return undefined;
+      }
+      // This server presents and serves only its own selection, not the run's stable catalog.
+      const selected = new Set(tools.map((tool) => tool.name));
+      context.excludedToolNames = [
+        ...(context.excludedToolNames ?? []),
+        ...projection.tools.flatMap((tool) => (selected.has(tool.name) ? [] : [tool.name])),
+      ];
     }
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,

@@ -229,7 +229,10 @@ it.for(["global", "shared-project"])(
             );
             const first = await turn(handle, `${agentId}-first`);
             expect(first).toMatchObject({ history: [`${agentId}-first`] });
-            expect(first.mcpServers).toEqual(mcpServers(agentId, expectedSessionKey));
+            // Classic sessions get OpenClaw tool servers only from a turn's own grant.
+            expect(first.mcpServers).toEqual(
+              mcpServers(agentId, expectedSessionKey).filter(({ name }) => name === "user-server"),
+            );
             await manager.setSessionRuntimeMode({ ...target(agentId), runtimeMode: "review" });
             await manager.setSessionConfigOption({
               ...target(agentId),

@@ -12,31 +12,13 @@ import {
 } from "@modelcontextprotocol/client";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { formatErrorMessage } from "../infra/errors.js";
-import {
-  OPENCLAW_MCP_LOOPBACK_HEADERS_ENV,
-  OPENCLAW_MCP_LOOPBACK_URL_ENV,
-} from "./loopback-stdio-bridge-config.js";
+import { readLoopbackStdioBridgeTarget } from "./loopback-stdio-bridge-config.js";
 
-function readLoopbackTarget(env: NodeJS.ProcessEnv) {
-  const url = env[OPENCLAW_MCP_LOOPBACK_URL_ENV]?.trim();
-  const rawHeaders = env[OPENCLAW_MCP_LOOPBACK_HEADERS_ENV];
-  if (!url || !rawHeaders) {
-    throw new Error("OpenClaw tools are unavailable: this server was started without a turn.");
-  }
-  const parsed: unknown = JSON.parse(rawHeaders);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("OpenClaw tools are unavailable: invalid turn headers.");
-  }
-  const headers = Object.fromEntries(
-    Object.entries(parsed).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
-  return { url: new URL(url), headers };
-}
-
-export async function serveLoopbackStdioBridge(env: NodeJS.ProcessEnv = process.env) {
-  const target = readLoopbackTarget(env);
+export async function serveLoopbackStdioBridge(
+  argv: readonly string[] = process.argv,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const target = readLoopbackStdioBridgeTarget(argv, env);
   const upstream = new StreamableHTTPClientTransport(target.url, {
     requestInit: { headers: target.headers },
   });
@@ -58,7 +40,7 @@ export async function serveLoopbackStdioBridge(env: NodeJS.ProcessEnv = process.
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
   upstream.onmessage = (message: JSONRPCMessage) => {
     if (isJSONRPCResultResponse(message) && initializeIds.delete(message.id)) {
-      const version = (message.result as { protocolVersion?: unknown }).protocolVersion;
+      const version = message.result.protocolVersion;
       if (typeof version === "string") {
         upstream.setProtocolVersion(version);
       }

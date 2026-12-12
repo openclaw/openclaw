@@ -174,7 +174,7 @@ it.each([
                   stdio: {
                     command: process.execPath,
                     args: ["loopback-stdio-bridge.js"],
-                    env: { OPENCLAW_MCP_LOOPBACK_HEADERS: grant(tools, index) },
+                    env: { OPENCLAW_MCP_TOKEN: grant(tools, index) },
                   },
                   toolNames: [],
                 };
@@ -200,7 +200,7 @@ it.each([
                   name,
                   command: process.execPath,
                   args: ["loopback-stdio-bridge.js"],
-                  env: [{ name: "OPENCLAW_MCP_LOOPBACK_HEADERS", value: grant(tools!, index) }],
+                  env: [{ name: "OPENCLAW_MCP_TOKEN", value: grant(tools!, index) }],
                 },
           );
         const userServer = mcpServers().filter(({ name }) => name === "user-server");
