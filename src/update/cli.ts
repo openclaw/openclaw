@@ -456,10 +456,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           opts,
           deadline,
           async () => {
-            if (opts.restart) {
-              // Capture configuration and auth while the original schema is still readable.
+            if (opts.restart && (prepareLocally || opts.sha || opts.tag || opts.gitTag)) {
+              // Keep this eligibility in sync with pending and plugin-only restart consumers.
+              // Capture their config/auth while the original schema is still readable.
               restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
             }
+            return restartConnection ?? null;
           },
           expectedChannel,
         );
@@ -779,7 +781,7 @@ async function followRun(
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
-  beforeFirstSwitch: () => Promise<void>,
+  beforePreparation: () => Promise<RestartConnection | null>,
   expectedChannel?: UpdateChannelExpectation,
 ): Promise<{
   record: UpdateRunRecord | undefined;
@@ -788,8 +790,8 @@ async function updateWithoutGateway(
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
     opts.firstDevSwitch.assertOptions?.();
-    await beforeFirstSwitch();
   }
+  const restartConnection = await beforePreparation();
   const installation =
     !opts.firstDevSwitch && (await detectUpdateInstall(opts.runningRoot)).kind === "git"
       ? await readGitUpdateInstallation(opts.runningRoot)
@@ -856,14 +858,16 @@ async function updateWithoutGateway(
     return { record: outcome.record, channelChange: outcome.channelChange };
   }
   if ((opts.tag || opts.gitTag || opts.sha) && opts.restart && outcome.restartRequired) {
-    const restart = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      if (error === deadline.expired) {
-        throw new Error(
-          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
-        );
-      }
-      throw error;
-    });
+    const restart = await requestLocalGatewayRestart(deadline, restartConnection).catch(
+      (error: unknown) => {
+        if (error === deadline.expired) {
+          throw new Error(
+            "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+          );
+        }
+        throw error;
+      },
+    );
     if (restart.status !== "requested") {
       const message =
         restart.status === "unavailable"

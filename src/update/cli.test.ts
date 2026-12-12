@@ -325,6 +325,82 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
   expect(sent).toEqual([]);
 });
 
+it.each([
+  ["pending", true],
+  ["pending", false],
+  ["current", true],
+  ["current", false],
+] as const)(
+  "retains the pre-preparation restart connection (%s, available=%s)",
+  async (status, available) => {
+    install.upstream = undefined;
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        gateway: available
+          ? { mode: "local", port: 18789, auth: { mode: "token", token: "fixture-original" } }
+          : { mode: "remote", remote: { url: "wss://gateway.example.invalid" } },
+      }),
+    );
+    const capture = vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection");
+    prepareReply.mockImplementationOnce(async (params) => {
+      expect(capture).toHaveBeenCalledOnce();
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          gateway: { mode: "local", port: 19876, auth: { mode: "token", token: "fixture-new" } },
+        }),
+      );
+      clearConfigCache();
+      clearRuntimeConfigSnapshot();
+      return status === "pending"
+        ? {
+            status: "pending",
+            record: createUpdateRunRecordFixture(params.runId, {
+              status: "running",
+              phase: "activating",
+            }),
+          }
+        : { status: "current", version: VERSION, pluginsChanged: true, restartRequired: true };
+    });
+    if (available && status === "pending") {
+      runsGet.push(() => ({ run: { status: "succeeded", phase: "finished" } }));
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      sha: "a".repeat(40),
+    });
+    if (!available && status === "current") {
+      await expect(update).rejects.toThrow("no eligible local Gateway");
+    } else {
+      await update;
+    }
+    expect(capture).toHaveBeenCalledOnce();
+    const restarts = sent.filter(
+      (request) => (request as CallGatewayOptions).method === "gateway.restart.request",
+    );
+    expect(restarts).toHaveLength(available ? 1 : 0);
+    if (available) {
+      expect(restarts[0]).toMatchObject({
+        localPortOverride: 18789,
+        token: "fixture-original",
+        skipImplicitAuth: true,
+      });
+    }
+  },
+);
+
+it("does not capture restart credentials for a no-restart local pin", async () => {
+  install.upstream = undefined;
+  const capture = vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection");
+  await runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, sha: "a".repeat(40) });
+  expect(capture).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "returns the published trial record without reopening state (first switch: %s)",
   async (firstSwitch) => {

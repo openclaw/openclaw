@@ -274,7 +274,9 @@ export async function previewUpdateCommand(params: {
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk:
         target.updateInstallKind === "git"
-          ? gitPinDowngradeRisk(currentVersion, targetVersion)
+          ? gitDowngrade
+            ? true
+            : gitPinDowngradeRisk(currentVersion, targetVersion)
           : target.downgradeRisk,
       actions,
       notes,

@@ -39,7 +39,7 @@ export async function resolveGitReleaseCheckout(
 export async function readGitObjectIdLength(
   readGit: (...args: string[]) => Promise<string | null>,
 ): Promise<40 | 64 | null> {
-  const format = await readGit("rev-parse", "--show-object-format");
+  const format = (await readGit("rev-parse", "--show-object-format"))?.trim();
   return format === "sha256" ? 64 : format === "sha1" ? 40 : null;
 }
 
@@ -174,10 +174,20 @@ export async function readGitRemoteFetchRefs(
   const sources = refspecs
     .filter((ref) => !ref.startsWith("^"))
     .map((ref) => ref.replace(/^\+/u, "").split(":", 1)[0]!);
+  const objectIdLength = sources.some(isFullGitObjectId)
+    ? await readGitObjectIdLength(readGit)
+    : undefined;
+  if (objectIdLength === null) {
+    return null;
+  }
   const refs = new Set<string>();
   // Query one configured source at a time: unrelated namespaces cannot consume the output cap,
   // and a large mapping set does not move the fetch argv limit into discovery.
   for (const source of new Set(sources)) {
+    // Exact object sources have no advertised name; Git validates availability during fetch.
+    if (isFullGitObjectId(source)) {
+      continue;
+    }
     const name = !source || source === "@" ? "HEAD" : source;
     const patterns = configured === "" || name.includes("*") ? [name] : gitRefSpellings(name);
     const advertisement = await readGit("ls-remote", "--", remote, ...patterns);
@@ -200,6 +210,9 @@ export async function readGitRemoteFetchRefs(
   }
   const excluded = refspecs.filter((ref) => ref.startsWith("^")).map((ref) => ref.slice(1));
   const selected = sources.flatMap((source) => {
+    if (isFullGitObjectId(source)) {
+      return source.length === objectIdLength ? [source] : [];
+    }
     if (source.includes("*")) {
       return [...refs].filter((name) => matchRefspec(source, name) !== undefined);
     }

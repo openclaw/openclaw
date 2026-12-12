@@ -70,6 +70,32 @@ it.each([
   },
 );
 
+it.each([
+  { format: "sha1", length: 40, expected: true },
+  { format: "sha256", length: 64, expected: true },
+  { format: "sha1", length: 64, expected: false },
+  { format: "sha256", length: 40, expected: false },
+  { format: null, length: 40, expected: null },
+] as const)(
+  "retains only repository-format object fetch sources ($format/$length)",
+  async ({ format, length, expected }) => {
+    const oid = "a".repeat(length);
+    const advertised: string[][] = [];
+    const result = await readGitRemoteFetchRefs(async (...args) => {
+      if (args[0] === "config") {
+        return `+${oid}:refs/status/main\0^refs/heads/main\0`;
+      }
+      if (args[0] === "rev-parse") {
+        return format === null ? null : `${format}\n`;
+      }
+      advertised.push(args);
+      return "";
+    }, "origin");
+    expect(result).toEqual(expected === null ? null : expected ? [oid] : []);
+    expect(advertised).toEqual([]);
+  },
+);
+
 it.each([null, "invalid", ""])(
   "does not invent a source after an unavailable advertisement (%j)",
   async (advertisement) => {

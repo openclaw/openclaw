@@ -25,6 +25,22 @@ it.each([
   expect(selectChannelTag(tags, channel)).toBe(expected);
 });
 
+it.each(["stable", "beta"] as const)(
+  "selects corrections for every mixed-tag ordering on %s",
+  (channel) => {
+    const tags = ["v2026.9.6", "v2026.9.6+build", "v2026.9.6-beta.foo", "v2026.9.6-1"];
+    const permutations = (values: string[]): string[][] =>
+      values.length === 0
+        ? [[]]
+        : values.flatMap((value, index) =>
+            permutations(values.filter((_, i) => i !== index)).map((rest) => [value].concat(rest)),
+          );
+    for (const ordering of permutations(tags)) {
+      expect(selectChannelTag(ordering, channel)).toBe("v2026.9.6-1");
+    }
+  },
+);
+
 it.each([
   ["stable", "sha1"],
   ["beta", "sha1"],
@@ -298,6 +314,63 @@ it.each([
     );
   },
 );
+
+it("fetches a configured object source when a server refuses its unadvertised ancestor", async () => {
+  const base = tempDirs.make("openclaw-object-source-");
+  const source = path.join(base, "source");
+  const checkout = path.join(base, "checkout");
+  const git = async (root: string, ...args: string[]) =>
+    (await exec("git", ["-c", "commit.gpgsign=false", "-C", root, ...args])).stdout.trim();
+  await git(base, "init", "--template=", "--initial-branch=main", source);
+  await git(source, "config", "user.name", "OpenClaw Test");
+  await git(source, "config", "user.email", "test@openclaw.invalid");
+  const commit = async (version: string) => {
+    await fs.writeFile(path.join(source, "package.json"), JSON.stringify({ version }));
+    await git(source, "add", "package.json");
+    await git(source, "commit", "-m", version);
+    return git(source, "rev-parse", "HEAD");
+  };
+  await commit("2026.9.1");
+  await git(base, "clone", "--template=", source, checkout);
+  await git(checkout, "fetch", "origin");
+  const ancestor = await commit("2026.9.2");
+  const tip = await commit("2026.9.3");
+  await git(checkout, "config", "remote.origin.fetch", `+${tip}:refs/status/main`);
+  await git(checkout, "config", "--add", "remote.origin.fetch", "^refs/heads/main");
+  const refs = await git(checkout, "show-ref");
+  const config = await fs.readFile(path.join(checkout, ".git", "config"), "utf8");
+  const fetchHead = await fs.readFile(path.join(checkout, ".git", "FETCH_HEAD"), "utf8");
+  const actual = processExec.runCommandWithTimeout;
+  const attempted: string[] = [];
+  const command = vi
+    .spyOn(processExec, "runCommandWithTimeout")
+    .mockImplementation((argv, options) => {
+      const input = typeof options === "object" ? options.input : undefined;
+      if (argv.includes("fetch") && input) {
+        attempted.push(String(input).trim());
+        if (String(input).trim() === ancestor) {
+          return Promise.resolve(
+            createCommandResult({
+              code: 1,
+              stderr: "Server does not allow request for unadvertised object",
+            }),
+          );
+        }
+      }
+      return actual(argv, options);
+    });
+  try {
+    await expect(
+      resolveTarget({ kind: "git", checkout, channel: "dev", sha: ancestor }),
+    ).resolves.toMatchObject({ sha: ancestor, version: "2026.9.2" });
+    expect(attempted).toEqual([ancestor, tip]);
+    expect(await git(checkout, "show-ref")).toBe(refs);
+    expect(await fs.readFile(path.join(checkout, ".git", "config"), "utf8")).toBe(config);
+    expect(await fs.readFile(path.join(checkout, ".git", "FETCH_HEAD"), "utf8")).toBe(fetchHead);
+  } finally {
+    command.mockRestore();
+  }
+});
 
 it("guides a missing development target toward tracking or an explicit commit", async () => {
   const root = tempDirs.make("openclaw-no-dev-target-");

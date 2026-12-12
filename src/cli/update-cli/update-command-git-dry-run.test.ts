@@ -293,7 +293,15 @@ it.each([
     tracked: true,
     selected: true,
     unknownCurrent: true,
-    risk: null,
+    risk: true,
+  },
+  {
+    channel: "stable",
+    target: "implicit",
+    tracked: true,
+    selected: true,
+    olderCurrent: true,
+    risk: true,
   },
   { channel: "beta", target: "implicit", tracked: true, selected: true, legacy: true },
   { channel: "stable", target: "release-tag", tracked: true, selected: true },
@@ -342,7 +350,13 @@ it.each([
       "version" in scenario ? scenario.version : legacy ? "2026.9.1-2" : "2026.9.1";
     const currentVersion = legacy ? "2026.9.1.beta.1" : "2026.9.3";
     const observedCurrentVersion =
-      "unknownCurrent" in scenario ? null : selected ? currentVersion : VERSION;
+      "unknownCurrent" in scenario
+        ? null
+        : "olderCurrent" in scenario
+          ? "2026.8.1"
+          : selected
+            ? currentVersion
+            : VERSION;
     if (legacy || "version" in scenario) {
       commitFile(
         source,

@@ -450,7 +450,7 @@ it("prepares a stable correction newer than the serving legacy beta", async () =
   expect(build).toHaveBeenCalledOnce();
 });
 
-it.each([false, true])(
+it.each([false, true, "older"] as const)(
   "keeps the selected Git release when its tag is withdrawn (unknown live=%s)",
   async (unknownLive) => {
     const fixture = await selectedRelease();
@@ -473,14 +473,17 @@ it.each([false, true])(
     if (unknownLive) {
       vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
         root: selected,
-        version: null,
+        version: unknownLive === "older" ? "2026.11.19" : null,
       });
     }
-    const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
-      ok: false,
-      reason: "fixture-build-stopped",
-      stderrTail: "Explicit target reached preparation",
-    });
+    const build = vi.spyOn(prepareGitModule, "prepareGit");
+    if (unknownLive !== "older") {
+      build.mockResolvedValue({
+        ok: false,
+        reason: "fixture-build-stopped",
+        stderrTail: "Explicit target reached preparation",
+      });
+    }
     for (const channel of ["stable", "beta"] as const) {
       const { runId } = await createUpdateRunAsync({ trigger: "cli" });
       const outcome = await prepareUpdate({
@@ -495,7 +498,9 @@ it.each([false, true])(
         reason: "downgrade-confirmation-required",
       });
       expect(await getUpdateRunAsync(runId)).toMatchObject({
-        before: { version: unknownLive ? null : targetVersion },
+        before: {
+          version: unknownLive === "older" ? "2026.11.19" : unknownLive ? null : targetVersion,
+        },
         origin: {
           nextAction: expect.stringContaining(`openclaw update --sha ${fixture.servingSha}`),
         },
@@ -510,6 +515,11 @@ it.each([false, true])(
       expect(await readTrial(fixture.prefix)).toBeNull();
       expect(build).not.toHaveBeenCalled();
     }
+    build.mockResolvedValue({
+      ok: false,
+      reason: "fixture-build-stopped",
+      stderrTail: "Explicit target reached preparation",
+    });
     for (const explicit of [
       { gitPin: { tag: `v${servingVersion}`, yes: true, json: true } },
       { sha: fixture.servingSha },

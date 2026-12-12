@@ -779,13 +779,15 @@ export function getImplicitGitDowngrade(params: {
   selectedVersion?: string;
   target: { version: string; sha: string };
 }): UpdatePreMutationError | undefined {
-  // An unreadable live version does not authorize replacing a verified newer selected release.
-  const version = params.currentVersion ?? params.selectedVersion;
-  if (
-    params.explicit ||
-    (params.channel !== "stable" && params.channel !== "beta") ||
-    (compareSemverStrings(version ?? null, params.target.version) ?? 0) <= 0
-  ) {
+  if (params.explicit || (params.channel !== "stable" && params.channel !== "beta")) {
+    return undefined;
+  }
+  // Protect both observed runtime and verified selection; either may be ahead of the other.
+  const downgrade = [
+    { version: params.currentVersion, source: "running" },
+    { version: params.selectedVersion, source: "selected release" },
+  ].find(({ version }) => (compareSemverStrings(version ?? null, params.target.version) ?? 0) > 0);
+  if (!downgrade) {
     return undefined;
   }
   const nextAction =
@@ -794,7 +796,7 @@ export function getImplicitGitDowngrade(params: {
       : "This build supports explicit pins only in a SHA-1 checkout. Use a SHA-1 checkout or a package installation to select an older release.";
   return new UpdatePreMutationError(
     "downgrade-confirmation-required",
-    `The advertised Git release ${params.target.version} is older than the ${params.currentVersion == null ? "selected release" : "running"} ${version}. Nothing was prepared. ${nextAction}`,
+    `The advertised Git release ${params.target.version} is older than the ${downgrade.source} ${downgrade.version}. Nothing was prepared. ${nextAction}`,
     { nextAction },
   );
 }
