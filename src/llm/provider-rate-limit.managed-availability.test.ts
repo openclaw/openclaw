@@ -21,11 +21,14 @@ const withSnapshot = (run: () => Promise<void>) =>
 const accountResetMs = 147_151_000;
 const accountLimit =
   "429 This request would exceed your account's rate limit. Please try again later.";
-const rateLimited = (errorMessage = accountLimit): AssistantMessage =>
+const rateLimited = (
+  errorMessage = accountLimit,
+  retryAfterMs = accountResetMs,
+): AssistantMessage =>
   makeAgentAssistantMessage({
     content: [],
     stopReason: "error",
-    retryAfterMs: accountResetMs,
+    retryAfterMs,
     errorMessage,
   });
 
@@ -69,6 +72,24 @@ it("keeps the full floor for an explicit shared limit on a self-managed provider
     expect(getProviderRateLimitState(managed, options)?.retryAt).toBeGreaterThan(
       Date.now() + 60_000,
     );
+  });
+});
+
+it("keeps a short shared retry floor on a self-managed provider", async () => {
+  await withSnapshot(async () => {
+    const managed = model("litellm");
+    const options = { apiKey: "sk-short-shared", maxRetryDelayMs: 100 };
+    const before = Date.now();
+    createProviderRateLimitRequest(managed, options).observe?.(
+      rateLimited("429 Workspace rate limit reached", 30_000),
+    );
+
+    expect(getProviderRateLimitState(managed, options)?.retryAt).toBeGreaterThanOrEqual(
+      before + 29_000,
+    );
+    await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+      reason: "rate_limit",
+    });
   });
 });
 
