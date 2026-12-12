@@ -84,6 +84,15 @@ describe("applyModelOverrideToSessionEntry", () => {
     expect(entry.updatedAt).toBeGreaterThan(before);
     return entry;
   }
+  it("retries a declined Fast when the current model is chosen again", () => {
+    const entry = makeEntry();
+    applyModelOverrideToSessionEntry({ entry, selection: openai });
+    // Choosing the same model again changes nothing else.
+    expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(false);
+    entry.fastModeDeclined = { ...openai, runtime: "codex-cli", reason: "free" };
+    expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(true);
+    expectCleared(entry, "fastModeDeclined");
+  });
   it("clears stale runtime for an unchanged override", () => {
     const entry = update({ ...override, ...runtime }, { selection: openai });
     expect(entry).toMatchObject(override);
