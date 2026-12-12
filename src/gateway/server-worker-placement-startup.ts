@@ -61,7 +61,6 @@ import type {
 import { createPlacementSessionRetirement } from "./worker-environments/placement-session-retirement.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
-import { createRepositoryPublicationPreparation } from "./worker-environments/repository-publication-preparation.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
@@ -99,7 +98,6 @@ export type GatewayWorkerPlacementRuntimeParams = {
 export function createGatewayGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Pick<WorkerEnvironmentService, "get" | "startTunnel" | "ensureRetainedRunning">;
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   warn: (message: string) => void;
 }) {
@@ -760,15 +758,6 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     },
     placements: params.placements,
     githubPublication,
-    prepareRepositoryPublication: createRepositoryPublicationPreparation({
-      placements: params.placements,
-      environments: params.environments,
-      getConfig: getRuntimeConfig,
-      ensurePlacement: (request) => dispatchService.ensurePlacement(request),
-      resolveDevicePlacementRequirement,
-      waitForNode: runtimeRefresh.wait,
-      reconcileActive: (id) => dispatchService.reconcileActive(id),
-    }),
     repositoryWorkspaceMutationService: createRepositoryWorkspaceMutationService({
       placements: params.placements,
       environments: params.environments,

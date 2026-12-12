@@ -100,6 +100,8 @@ async function disconnect(element: MermaidElement) {
 }
 
 async function expanded(element: MermaidElement, title: string) {
+  await waitForSolid(() => expect(element.querySelector("openclaw-image-lightbox")).not.toBeNull());
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(element.querySelector("openclaw-image-lightbox img")?.getAttribute("alt")).toBe(title),
   );
