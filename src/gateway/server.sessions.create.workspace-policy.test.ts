@@ -57,7 +57,7 @@ function createSession(params: Record<string, unknown>, scope = "operator.admin"
     client: { connect: { scopes: [scope] } } as never,
   });
 }
-function mainSession(params: Record<string, unknown> = {}, scope = "operator.admin") {
+function mainSession(params: Record<string, unknown>, scope = "operator.admin") {
   return createSession(
     { agentId: "main", parentSessionKey: "main", emitCommandHooks: true, ...params },
     scope,
@@ -74,7 +74,7 @@ function expectDetached(result: Awaited<ReturnType<typeof createSession>>) {
 function expectInvalid(result: Awaited<ReturnType<typeof directSessionReq>>, message: unknown) {
   expect(result).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST", message } });
 }
-async function openWorkspaceClient(root: string, scope = "operator.admin", name = "device") {
+async function openWorkspaceClient(root: string, scope: string, name = "device") {
   const client = await openClient({
     scopes: [scope],
     deviceIdentityPath: path.join(root, name, "client", "credentials.sqlite"),
