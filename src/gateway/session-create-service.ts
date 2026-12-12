@@ -822,6 +822,7 @@ async function createGatewaySessionInScope(
                 modelOverrideSource: "user" as const,
                 modelOverrideRouteResolution: "resolved" as const,
                 agentRuntimeOverride: catalogAgentRuntime,
+                agentRuntimeOverrideSource: "user" as const,
                 modelSelectionLocked: true,
                 pluginOwnerId: catalogPluginOwnerId,
               }
