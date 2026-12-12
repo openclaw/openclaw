@@ -176,6 +176,9 @@ async function controlUsage(page: Page) {
       await Promise.all(sockets.splice(0).map((socket) => socket.close({ code: 1012 })));
       await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
     },
+    releaseOne() {
+      state.held.shift()?.();
+    },
     release() {
       state.mode = "pass";
       for (const deliver of state.held.splice(0)) {
@@ -412,9 +415,6 @@ suite.define(() => {
         await expect
           .poll(
             async () => {
-              if (process.env.RING_DEBUG) {
-                console.log(instance.logs().slice(-4000));
-              }
               const history = await client.request<{ messages: unknown[] }>("chat.history", {
                 sessionKey: session.key,
                 limit: 4,
@@ -553,7 +553,11 @@ suite.define(() => {
             await act();
             await openRing(page);
             await firstPaint(page);
-            await page.waitForTimeout(500);
+            await expect
+              .poll(() => usage.state.held.length, { timeout: 30_000 })
+              .toBeGreaterThan(0);
+            await expect(popover(page).locator(".chat-context__legend")).toBeVisible();
+            await expect(popover(page).locator("[data-chat-session-cost]")).toBeVisible();
             if (sample === 0) {
               await shot(page, `${scenario}-held`);
             }
@@ -610,10 +614,14 @@ suite.define(() => {
           if (sample === 0) {
             await shot(page, "run-drift-held");
           }
+          // Only the first reply lands; any follow-up read stays held.
+          await expect.poll(() => usage.state.held.length, { timeout: 30_000 }).toBeGreaterThan(0);
+          const requestsAtRelease = usage.state.requests.length;
           const released = Date.now();
-          usage.release();
-          await popover(page).locator(".chat-context__legend").waitFor({ timeout: 30_000 });
+          usage.releaseOne();
+          await popover(page).locator(".chat-context__legend").waitFor({ timeout: 10_000 });
           const breakdownAfterRelease = Date.now() - released;
+          await expect.poll(() => usage.state.requests.length).toBeGreaterThan(requestsAtRelease);
           if (sample === 0) {
             await shot(page, "run-drift-released");
           }
@@ -628,7 +636,9 @@ suite.define(() => {
           });
           gate.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
+          usage.release();
           await settle(page);
+          await expect(popover(page).locator(".chat-context__legend")).toBeVisible();
           record({
             sample,
             scenario: "run-drift-settled",
