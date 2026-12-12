@@ -1,10 +1,13 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
 import { SessionListViewCache, sessionRowFactEncodingBytes } from "./session-list-view-cache.js";
+import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import type * as records from "./session-row-projection-record.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
+import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 export type SessionRowView = {
@@ -50,18 +53,21 @@ type Publication = {
 export type PublicationView = () => Publication;
 
 type PublicationProjection = Pick<
-  SessionRowProjection,
-  "onSelectionChange" | "onMembershipChange" | "onFactsChange"
-> & {
-  state: Pick<SessionRowProjection["state"], "cfg" | "revision"> & {
-    rowContext: Pick<SessionRowProjection["state"]["rowContext"], "identityProjection">;
+  ReturnType<typeof createSessionRowProjectionRevisions>,
+  "onSelectionChange" | "onFactsChange"
+> &
+  Pick<ReturnType<typeof createSessionMembershipProjection>, "onMembershipChange"> & {
+    state: {
+      cfg: OpenClawConfig;
+      revision: object | undefined;
+      rowContext: Pick<SessionListRowContext, "identityProjection">;
+    };
   };
-};
 const publications = new WeakMap<
   PublicationProjection,
   {
     revision: object | undefined;
-    cfg: SessionRowProjection["state"]["cfg"];
+    cfg: OpenClawConfig;
     identityRevision: object | undefined;
   } & Publication
 >();
