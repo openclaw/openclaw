@@ -156,7 +156,7 @@ type ChatAbortHost = ChatAbortRunState &
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };
 
-const CHAT_STOP_COMMANDS = new Set(["/stop", "stop", "esc", "abort", "wait", "exit"]);
+const CHAT_STOP_COMMANDS = new Set(["/stop", "stop", "esc", "abort", "exit"]);
 
 function setChatError(state: ChatAbortRunState, error: string | null) {
   state.lastError = error;
