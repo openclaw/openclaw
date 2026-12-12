@@ -4,6 +4,7 @@ import {
   asOptionalObjectRecord,
   isStringArray,
 } from "@openclaw/normalization-core/record-coerce";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   extractAssistantPhaseText,
   extractFirstTextBlock,
@@ -49,8 +50,6 @@ export type SessionRecentConversationTurn = SessionRecentConversationText & {
   isCompletedAnswer?: true;
   runId?: string;
   steerTargetRunId?: string;
-  /** Confirmed current-source tool delivery following this raw user turn. */
-  hasCompletedAnswer?: true;
 };
 
 export type ReadRecentSessionConversationTextOptions = {
@@ -84,6 +83,31 @@ function extractRecentConversationText(
 ): ExtractedRecentConversationText | undefined {
   const parsed = asOptionalRecord(event);
   const message = asOptionalRecord(parsed?.message);
+  if (
+    options.includeTurnIdentity &&
+    options.includeMessageToolSourceReplies &&
+    options.role !== "user" &&
+    message?.role === "toolResult" &&
+    message.toolName === "message"
+  ) {
+    const delivery = asOptionalRecord(asOptionalRecord(message.details)?.messageDelivery);
+    if (
+      delivery?.status === "settled" &&
+      delivery.partialDelivery === false &&
+      delivery.sourceReplyDelivered === true
+    ) {
+      return {
+        deliveryOnly: false,
+        entry: {
+          role: "assistant",
+          text: "",
+          timestamp: asFiniteNumber(message.timestamp),
+          runId: readSessionTranscriptRunId(message),
+          isCompletedAnswer: true,
+        },
+      };
+    }
+  }
   if (
     !message ||
     (message.role !== "user" && message.role !== "assistant") ||
@@ -138,8 +162,9 @@ function extractRecentConversationText(
   };
   if (options.includeTurnIdentity) {
     const metadata = asOptionalRecord(message["__openclaw"]);
-    if (typeof metadata?.runId === "string" && metadata.runId.trim()) {
-      entry.runId = metadata.runId;
+    const runId = readSessionTranscriptRunId(message);
+    if (runId) {
+      entry.runId = runId;
     }
     if (
       message.role === "user" &&
@@ -191,7 +216,6 @@ export function readRecentTranscriptConversationText(
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
   let visibleMessages = 0;
-  let completedAnswer = false;
   scan: for (
     let offset = 0;
     offset < maxMessages && (pending ? pending.size > 0 : visibleMessages < limit);
@@ -210,58 +234,33 @@ export function readRecentTranscriptConversationText(
     for (const event of events.toReversed()) {
       // Candidates that never reached this session (other people's channel
       // messages) would otherwise scan the whole bounded tail on every turn.
-      const timestamp = asFiniteNumber(
-        asOptionalRecord(asOptionalRecord(event.event)?.message)?.timestamp,
-      );
-      if (
-        pending &&
-        options.minTimestampMs !== undefined &&
+      const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
+      const timestamp = asFiniteNumber(message?.timestamp);
+      const tooOld =
         timestamp !== undefined &&
-        timestamp < options.minTimestampMs
-      ) {
+        options.minTimestampMs !== undefined &&
+        timestamp < options.minTimestampMs;
+      if (pending && tooOld) {
         break scan;
       }
-      const extracted = extractRecentConversationText(event.event, options);
-      if (options.includeTurnIdentity) {
-        const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
-        if (
-          (options.beforeTimestampMs === undefined ||
-            timestamp === undefined ||
-            timestamp < options.beforeTimestampMs) &&
-          (options.minTimestampMs === undefined ||
-            timestamp === undefined ||
-            timestamp >= options.minTimestampMs)
-        ) {
-          if (
-            options.includeMessageToolSourceReplies &&
-            message?.role === "toolResult" &&
-            message.toolName === "message"
-          ) {
-            const delivery = asOptionalRecord(asOptionalRecord(message.details)?.messageDelivery);
-            // This fact is written by the message tool's source-delivery owner.
-            // A later presentation error cannot undo its confirmed delivery.
-            completedAnswer ||=
-              delivery?.status === "settled" &&
-              delivery.partialDelivery === false &&
-              delivery.sourceReplyDelivered === true;
-          }
-        }
-        if (message?.role === "user") {
-          if (completedAnswer && extracted?.entry.role === "user") {
-            extracted.entry.hasCompletedAnswer = true;
-          }
-          completedAnswer = false;
-        }
-      }
       if (
-        extracted &&
-        (options.beforeTimestampMs === undefined ||
-          extracted.entry.timestamp === undefined ||
-          extracted.entry.timestamp < options.beforeTimestampMs) &&
-        (options.minTimestampMs === undefined ||
-          extracted.entry.timestamp === undefined ||
-          extracted.entry.timestamp >= options.minTimestampMs)
+        tooOld ||
+        (timestamp !== undefined &&
+          options.beforeTimestampMs !== undefined &&
+          timestamp >= options.beforeTimestampMs)
       ) {
+        if (
+          options.includeTurnIdentity &&
+          !options.role &&
+          message?.role === "user" &&
+          recent.at(-1)?.entry.role === "assistant"
+        ) {
+          recent.push({ deliveryOnly: false, entry: { role: "user", text: "" } });
+        }
+        continue;
+      }
+      const extracted = extractRecentConversationText(event.event, options);
+      if (extracted) {
         // Preserve intervening user rows: they prevent unrelated later answers
         // from suppressing an earlier unanswered candidate.
         recent.push(extracted);
