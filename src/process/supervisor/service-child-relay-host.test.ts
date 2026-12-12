@@ -212,10 +212,67 @@ it.each([
   }
 });
 
+it.each(["start", "prepare"])(
+  "consumes argv when the %s path loses ready after launch",
+  async (type) => {
+    const stub = mockWritableRelay();
+    const onInputSubmitted = vi.fn();
+    const writes = vi.spyOn(stub.control, "write");
+    const starting = startRelay({
+      args: ["prompt"],
+      input: "",
+      prepareTargetSpawn: type === "prepare" ? () => {} : undefined,
+      onInputSubmitted,
+    });
+    const { start, emit } = relayPeer(stub);
+    expect(start).toMatchObject({ type, args: ["prompt"] });
+    if (type === "prepare") {
+      emit({ type: "prepared" });
+      await nextTurn();
+      expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+        true,
+      );
+    }
+    closeStub(stub);
+    await expect(starting).rejects.toThrow(/identity lost/);
+    expect(onInputSubmitted).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps the prompt when the relay closes stdin during input preparation", async () => {
+  const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
+  const write = vi.spyOn(stub.child.stdin!, "write");
+  const starting = startRelay({
+    input: "prompt",
+    prepareInput: async () => {
+      emit({ type: "stdin-closed" });
+      await nextTurn();
+    },
+    onInputSubmitted,
+  });
+  const { emit } = relayPeer(stub);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  const [result] = await Promise.allSettled([starting]);
+  expect(write).not.toHaveBeenCalled();
+  expect(onInputSubmitted).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ status: "rejected", reason: { code: "EPIPE" } });
+});
+
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
   const stub = mockWritableRelay("linux");
-  const outcome = startRelay().catch((error: unknown) => error);
-  const { emit } = relayPeer(stub);
+  const onInputSubmitted = vi.fn();
+  const outcome = childAdapter
+    .createChildAdapter({
+      argv: ["synthetic-command", "prompt"],
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+      ownProcessTree: true,
+      input: "",
+      onInputSubmitted,
+    })
+    .then(({ ready }) => ready)
+    .catch((error: unknown) => error);
+  const { start, emit } = relayPeer(stub);
   emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
   // A closing receipt without native extinction cannot certify cleanup.
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
@@ -224,6 +281,8 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
   stub.disconnectMock();
   stub.emitExit(1);
   const error = await outcome;
+  expect(start).toMatchObject({ command: "synthetic-command", args: ["prompt"] });
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
   expect((error as AggregateError).errors).toEqual([
@@ -237,7 +296,9 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
 it("bounds a refused launch when the waiting anchor never answers its cancel", async () => {
   clock();
   const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
   const outcome = startRelay({
+    onInputSubmitted,
     initiateSpawn: () => {
       throw new Error("launch authority revoked");
     },
@@ -246,6 +307,7 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced
   // and its failure follows the refusal that caused it.
   expect(await outcome).toMatchObject({

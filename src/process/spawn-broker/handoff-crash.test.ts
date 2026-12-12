@@ -9,7 +9,9 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { createProcessSupervisor } from "../supervisor/supervisor.js";
 import { signalFixturePid } from "./broker-fixture.test-support.js";
+import { runWithSpawnBroker } from "./context.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -17,9 +19,10 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const skipBrokerTests = !supportsSpawnBrokerCommandTransport();
 
-it.skipIf(skipBrokerTests)(
-  "cleans partial handoff on broker death",
-  async ({ signal }) => {
+it.skipIf(skipBrokerTests).for([false, true])(
+  "cleans partial handoff on broker death (timeout first=%s)",
+  { timeout: 15_000 },
+  async (timeout, { signal }) => {
     const wait = <T>(work: PromiseLike<T>) => withinTest(work, signal);
     const receipts = await openFixtureReceiptChannel();
     onTestFinished(() => receipts.close());
@@ -33,21 +36,41 @@ it.skipIf(skipBrokerTests)(
       await (closeOutcome ?? host.close());
     });
     await wait(host.ready());
-    const child = host.spawn(
-      "/bin/sh",
-      [
-        "-c",
-        'printf "%s" "$$" > "$1"; "$2" --input-type=module -e "$3"; exec sleep 30',
-        "fixture",
-        marker,
-        process.execPath,
-        `${fixtureReceiptClientSource(receipts.endpoint)}
+    const spawn = host.spawn;
+    const started = Promise.withResolvers<ReturnType<typeof spawn>>();
+    using intercepted = vi.spyOn(host, "spawn").mockImplementationOnce((command, args, options) => {
+      const child = spawn(command, args, {
+        ...options,
+        stdio: Array.from({ length: 32 }, () => "pipe" as const),
+      });
+      started.resolve(child);
+      return child;
+    });
+    const onInputSubmitted = vi.fn();
+    const supervisor = createProcessSupervisor();
+    const startup = runWithSpawnBroker(host, () =>
+      supervisor.spawn({
+        mode: "child",
+        runId: "handoff",
+        argv: [
+          "/bin/sh",
+          "-c",
+          'printf "%s" "$$" > "$1"; "$2" --input-type=module -e "$3"; exec sleep 30',
+          "fixture",
+          marker,
+          process.execPath,
+          `${fixtureReceiptClientSource(receipts.endpoint)}
 sendReceipt(${JSON.stringify(marker)}, "ready");
 fixtureReceiptSocket.ref();
 fixtureReceiptSocket.end();`,
-      ],
-      { stdio: Array.from({ length: 32 }, () => "pipe" as const), detached: true },
+        ],
+        input: "",
+        onInputSubmitted,
+      }),
     );
+    void startup.catch(() => {});
+    const child = await wait(started.promise);
+    intercepted.mockRestore();
     const readiness = child.ready().catch((error: unknown) => error);
     const pipeReady = Promise.withResolvers<void>();
     const attachPipe = child.attachPipe.bind(child);
@@ -93,6 +116,13 @@ fixtureReceiptSocket.end();`,
     pid = await readPid();
     expect(pid).toBeTypeOf("number");
     expect(child.pid).toBeUndefined();
+    if (timeout) {
+      supervisor.cancel("handoff", "overall-timeout");
+      await expect((await wait(startup)).wait()).resolves.toMatchObject({
+        reason: "overall-timeout",
+      });
+      expect.soft(onInputSubmitted).toHaveBeenCalledOnce();
+    }
     process.kill(stoppedBroker!, "SIGKILL");
     // Join before yielding so the intentional SIGKILL is observed during shutdown.
     closeOutcome = host.close().catch((error: unknown) => error);
@@ -113,6 +143,10 @@ fixtureReceiptSocket.end();`,
     await wait(child.waitForClose());
     expect(child.stdin?.destroyed).toBe(true);
     expect(isPidDefinitelyDead(pid!)).toBe(true);
+    if (!timeout) {
+      await expect(wait(startup)).rejects.toMatchObject({ code: "ERR_SPAWN_BROKER_UNAVAILABLE" });
+    }
+    await wait(supervisor.shutdown());
+    expect(onInputSubmitted).toHaveBeenCalledOnce();
   },
-  15_000,
 );

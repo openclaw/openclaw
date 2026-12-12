@@ -74,6 +74,7 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  onPendingArgv?: (mayHaveStarted: () => boolean) => void;
   executionIntent?: ProcessExecutionIntent;
   /** Stable session budget identity, independent of command cancellation ownership. */
   executionScopeKey?: string;
@@ -181,6 +182,7 @@ export type SpawnInput =
       input?: string;
       /** Prepare input authority at the adapter's stdin delivery boundary. */
       prepareInput?: () => void | Promise<void>;
+      onInputSubmitted?: () => void;
       /** Prepare async policy after transport setup, before the target starts. */
       prepareTargetSpawn?: () => void | Promise<void>;
       stdinMode?: ChildStdinMode;

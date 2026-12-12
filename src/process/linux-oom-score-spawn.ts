@@ -107,12 +107,12 @@ export function spawnWithInheritedOomScore(
   args: string[],
   options: SpawnOptions,
 ): ChildProcess {
+  const wrappedTarget = isWrapped(command, args) && args[2];
   if (
     process.platform !== "linux" ||
-    !isWrapped(command, args) ||
-    !args[2] ||
     options.shell ||
-    options.argv0 !== undefined
+    options.argv0 !== undefined ||
+    (!wrappedTarget && !shouldAdjustChildOomScore(options))
   ) {
     return spawnOomScoreAdjusted(command, args, options);
   }
@@ -126,11 +126,15 @@ export function spawnWithInheritedOomScore(
     if (scoreFd !== undefined) {
       fs.closeSync(scoreFd);
     }
-    return spawn(command, args, options);
+    return wrappedTarget
+      ? spawn(command, args, options)
+      : spawnOomScoreAdjusted(command, args, options);
   }
   try {
     // No await: only this fork inherits the raised score, including its earliest descendants.
-    return spawn(args[2], args.slice(3), options);
+    return wrappedTarget
+      ? spawn(wrappedTarget, args.slice(3), options)
+      : spawn(command, args, options);
   } finally {
     try {
       // Linux permits restoring the inherited minimum without CAP_SYS_RESOURCE.

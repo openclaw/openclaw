@@ -396,8 +396,9 @@ export async function invokeNodeClaudeSkillRuntime(params: {
         runtime.assertCurrent();
         return !signal.aborted && params.invocation.isDispatchAuthorized?.() !== false;
       }, runtime.assertCurrent),
-      onDispatchReady: (id) => {
+      onDispatchReady: (id, deadlineAtMs) => {
         invokeId = id;
+        params.invocation.onDispatchReady?.(id, deadlineAtMs);
       },
       onProgress: (chunk) => {
         assertCurrent();

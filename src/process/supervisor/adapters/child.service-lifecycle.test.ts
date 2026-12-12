@@ -56,6 +56,48 @@ afterEach(async () => {
 });
 
 describeSpawnTransports("POSIX child lifecycle", (transport) => {
+  it.runIf(process.platform === "linux" && transport === "native")(
+    "protects the Gateway before a scheduled CLI can fork its first helper without a broker",
+    async () => {
+      const run = await createProcessSupervisor().spawn({
+        mode: "child",
+        argv: ["/bin/sh", "-c", 'echo "$PPID"; /bin/cat /proc/self/oom_score_adj & wait', "notice"],
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+        input: "",
+        onInputSubmitted: vi.fn(),
+      });
+      const { stdout, exitCode } = await run.wait();
+      const [owner, score] = stdout.trim().split("\n");
+      expect(exitCode).toBe(0);
+      expect(score).toBe("1000");
+      expect(owner).not.toBe(String(process.pid));
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["argv", "stdin"])(
+    "keeps %s pending when the CLI is missing with OOM adjustment",
+    async (input) => {
+      const onInputSubmitted = vi.fn();
+      const run = await createProcessSupervisor()
+        .spawn({
+          mode: "child",
+          argv: [path.join(tempDirs.make("missing-cli-"), "missing")],
+          env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+          input: input === "stdin" ? "prompt" : "",
+          resolveArgs: () => (input === "argv" ? ["prompt"] : []),
+          onInputSubmitted,
+        })
+        .then(
+          (child) => child.wait(),
+          (error: unknown) => error,
+        );
+      expect({ run, submitted: onInputSubmitted.mock.calls.length }).toMatchObject({
+        run: { code: "ENOENT" },
+        submitted: 0,
+      });
+    },
+  );
+
   it.each(transport === "native" ? ["direct"] : ["direct", "service-managed"])(
     "preserves caller-selected argv0 through the %s path",
     async (mode) => {

@@ -34,6 +34,7 @@ export type ManagedWindowsJob = {
   close: () => void;
   readonly admission: Promise<void>;
   readonly ready: Promise<void>;
+  readonly notStarted: boolean;
   readonly commandPid: number | undefined;
   isControlMessage: (message: unknown) => boolean;
   certify: () => Promise<WindowsJobExtinction>;
@@ -93,6 +94,7 @@ export function spawnWindowsJobChild(
   void ready.promise.catch(() => {});
   let child: ChildProcess | undefined;
   let admitted = false;
+  let spawnRefused = false;
   let exited = false;
   let stopped = false;
   let closed = false;
@@ -104,6 +106,9 @@ export function spawnWindowsJobChild(
   const job: ManagedWindowsJob = {
     admission: admission.promise,
     ready: ready.promise,
+    get notStarted() {
+      return !admitted || spawnRefused;
+    },
     get commandPid() {
       return commandPid;
     },
@@ -268,6 +273,8 @@ export function spawnWindowsJobChild(
           new WindowsJobSetupError("job-admission-failed", new Error(control.error)),
         );
       } else if (control.type === "error") {
+        spawnRefused =
+          control.syscall === "spawn" || control.syscall?.startsWith("spawn ") === true;
         launched.emit(
           "error",
           Object.assign(new Error(control.error), {

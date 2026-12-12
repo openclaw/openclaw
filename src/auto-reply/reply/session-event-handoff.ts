@@ -644,7 +644,16 @@ export function enqueueSessionEventForHost(
           },
           beforeStart: () => prepareStart(),
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
-          onStarted: start,
+          onStarted: () => {
+            if (options.scheduledAutomation && (signal.aborted || operation?.abortSignal.aborted)) {
+              if (!started) {
+                options.scheduledAutomation.onStarted?.();
+                started = true;
+              }
+              return;
+            }
+            start();
+          },
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =
