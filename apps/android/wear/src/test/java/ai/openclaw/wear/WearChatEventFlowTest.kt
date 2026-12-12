@@ -7,7 +7,9 @@ import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.Intent
 import android.graphics.Bitmap
@@ -192,6 +194,56 @@ class WearChatEventFlowTest {
       assertTrue(flow.state.connected)
       assertNull(flow.state.failure)
     }
+
+  @Test
+  fun notificationOpeningKeepsItsDestinationAcrossColdAndWarmLaunches() {
+    for (warm in listOf(false, true)) {
+      withFlow { flow ->
+        val chatB = "agent:main:chat-b"
+        flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"$chatB","displayName":"Chat B"}]"""
+        if (warm) flow.observeMainActivity(WearLaunchTarget.Chat)
+        val app = RuntimeEnvironment.getApplication() as WearApplication
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.cancelAll()
+        val notifier = WearReplyNotifier(app)
+
+        fun post(sessionKey: String) {
+          notifier.show(
+            WearInboundEvent(
+              sourceNodeId = "phone-a",
+              sequence = 1,
+              event = WearEventType.Chat,
+              payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$sessionKey","gatewayRoute":"gateway-a","message":{"id":"reply","role":"assistant","content":"Reply"}}"""),
+            ),
+          )
+        }
+        post(chatB)
+        if (warm) notifier.showReplyFailure(chatB, manager.activeNotifications.single().tag, "phone-a", "gateway-a", "My reply", errorCode = null)
+        val original =
+          manager.activeNotifications
+            .single()
+            .notification.contentIntent
+        post("agent:main:proof")
+        original.send()
+        // The immutable PendingIntent shadow reuses its Intent; Binder delivers a copy to the Activity.
+        val launch = Intent(checkNotNull(shadowOf(app).nextStartedActivity))
+        if (warm) flow.warmLaunch(WearLaunchTarget.Chat, launch) else flow.observeMainActivity(WearLaunchTarget.Chat, launch, coldPhone = true)
+        assertEquals(chatB, flow.state.selectedSession?.key)
+        flow.send()
+        assertEquals(listOf(chatB), flow.sentSessionKeys)
+        assertEquals("gateway-a", flow.sentGatewayRoute)
+
+        // A matching session key on a different Gateway must not become the destination.
+        flow.gatewayRoute = "gateway-b"
+        original.send()
+        flow.warmLaunch(WearLaunchTarget.Chat, Intent(checkNotNull(shadowOf(app).nextStartedActivity)))
+        assertNull(flow.state.selectedSession)
+        assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+        manager.cancelAll()
+      }
+    }
+  }
 
   @Test
   fun reconnectRestoresTheWatchChatOnlyOnTheSamePhone() =
@@ -3490,9 +3542,14 @@ class WearChatEventFlowTest {
     val abortRuns = mutableListOf<String?>()
     private var replyObserver: ActivityController<out ComponentActivity>? = null
     private var reachablePhone: String? = "phone-a"
+    private var discoveryGate: CompletableDeferred<Unit>? = null
     private val client =
       WearProxyClient(
-        nodeResolver = WearNodeResolver { reachablePhone },
+        nodeResolver =
+          WearNodeResolver {
+            discoveryGate?.await()
+            reachablePhone
+          },
         transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
       )
     var vm: WearViewModel
@@ -3573,12 +3630,20 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun observeMainActivity(target: WearLaunchTarget) {
+    fun observeMainActivity(
+      target: WearLaunchTarget,
+      intent: Intent? = null,
+      coldPhone: Boolean = false,
+    ) {
       originalScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
       Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
       owner.viewModelStore.clear()
       idle()
-      val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+      if (coldPhone) {
+        discoveryGate = CompletableDeferred()
+        client.updatePreferredPhoneNodeId(null)
+      }
+      val controller = Robolectric.buildActivity(MainActivity::class.java, intent ?: Intent().putExtra(extraWearLaunchTarget, target.rawValue))
       replyObserver = controller
       controller.create()
       val root = controller.get().window.decorView
@@ -3594,12 +3659,17 @@ class WearChatEventFlowTest {
       val metrics = app.resources.displayMetrics
       root.measure(View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY))
       root.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
+      discoveryGate?.complete(Unit)
+      discoveryGate = null
       settleApp()
       assertTrue("MainActivity connection: $state", state.connected)
     }
 
-    fun warmLaunch(target: WearLaunchTarget) {
-      checkNotNull(replyObserver).newIntent(Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+    fun warmLaunch(
+      target: WearLaunchTarget,
+      intent: Intent? = null,
+    ) {
+      checkNotNull(replyObserver).newIntent(intent ?: Intent().putExtra(extraWearLaunchTarget, target.rawValue))
       settleApp()
     }
 

@@ -449,6 +449,51 @@ it("persists the five-immediate limit, overflow staggering, and pending requests
   ).toEqual(deferred);
 });
 
+it("retains a one-shot retry deadline while startup overflow waits for its batch", () => {
+  const retryAt = now - minute;
+  const attemptedAt = now - 4 * 60 * minute;
+  const scheduler = storedScheduler("retry-overflow", [
+    job("immediate", now - 2 * minute),
+    job("retry", retryAt, {
+      schedule: { kind: "at", at: new Date(attemptedAt).toISOString() },
+      state: { lastRunAtMs: attemptedAt, lastRunStatus: "error", nextRunAtMs: retryAt },
+    }),
+  ]);
+  const started = scheduler.start(now, immediate(1));
+  expect(jobIds(started.launches)).toEqual(["immediate"]);
+  expect(scheduler.tick(now + 6_000, 6_000).launches).toEqual([]);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 6_000);
+  expect(scheduler.tick(now + 10_999, 10_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 11_000, 11_000).launches;
+  expect(jobIds(retried)).toEqual(["retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
+  expect(scheduler.job("retry").enabled).toBe(false);
+});
+
+it("preserves an interrupted one-shot retry while startup admission waits", () => {
+  const retryAt = now - 1_000;
+  const scheduler = singleJobScheduler("interrupted-retry", retryAt, {
+    schedule: { kind: "at", at: new Date(now - 5_000).toISOString() },
+    payload: { kind: "agentTurn", message: "synthetic interrupted task" },
+    state: {
+      lastRunAtMs: now - 4_000,
+      lastRunStatus: "error",
+      lastDurationMs: 1_000,
+      nextRunAtMs: retryAt,
+      startupCatchupAtMs: retryAt,
+    },
+  });
+  expect(scheduler.start(now, { deferAgentWork: true }).launches).toEqual([]);
+  expect(scheduler.job("interrupted-retry").state.nextRunAtMs).toBe(retryAt);
+  expect(scheduler.tick(now + 119_999, 119_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 120_000, 120_000).launches;
+  expect(jobIds(retried)).toEqual(["interrupted-retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 120_001);
+  expect(scheduler.job("interrupted-retry").enabled).toBe(false);
+});
+
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
   const scheduler = storedScheduler("agent-startup", [
     job("agent", now - 3 * minute, {

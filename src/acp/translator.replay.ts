@@ -143,10 +143,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     const chunks: ReplayChunk[] = [];
     for (let message of rows) {
       const id = message["__openclaw"]?.id;
-      if (references.has(id)) {
-        if (!id) {
-          throw new Error("Missing Gateway history reference");
-        }
+      if (id && references.has(id)) {
         if (emitted.has(id)) {
           continue;
         }

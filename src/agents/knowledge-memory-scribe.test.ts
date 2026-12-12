@@ -25,5 +25,8 @@ it("reports only the checkpoint outcomes observed during this Memory import", ()
   expect(rerun.formatReport(stale)).toMatch(/^Scribe status: needs attention.*did not check/);
   rerun.observe({ files, completed });
   expect(rerun.formatReport(stale)).toMatch(/^Scribe status: done.*Nothing new to import.*2 files/);
+  expect(rerun.formatReport("All sources processed. Scribe status: done — 3 files read.")).toBe(
+    rerun.report(),
+  );
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });

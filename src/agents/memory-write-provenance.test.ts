@@ -16,8 +16,67 @@ import {
   withMemoryWriteProvenance,
 } from "./memory-write-provenance.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("classifies pending host bytes while the workspace bridge still serves the old copy", async () => {
+  await withStateDirEnv("openclaw-memory-provenance-pending-copy-", async ({ tempRoot }) => {
+    const target = path.join(tempRoot, "MEMORY.md");
+    const remote = path.join(tempRoot, "remote");
+    await fs.mkdir(remote);
+    await fs.writeFile(path.join(remote, "MEMORY.md"), "owner note");
+    let originClass: "agent" | "untrusted" = "agent";
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveHostPath: (filePath) => filePath,
+      resolveOriginClass: () => originClass,
+    });
+    const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md" };
+    const classes = async () => ({
+      read: (await readMemoryArtifactProvenance(address))?.originClass,
+      listed: (await listMemoryArtifactProvenance({ workspaceDir: tempRoot })).find(
+        (entry) => entry.relativePath === address.relativePath,
+      )?.provenance.originClass,
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "owner note",
+      commit: () => fs.writeFile(target, "owner note"),
+    });
+    const originalHash = (await readMemoryArtifactProvenance(address))?.fileHash;
+    expect(originalHash).toBeDefined();
+    const release = registerAgentWorkspaceAccess(tempRoot, {
+      bridge: {
+        readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    try {
+      originClass = "untrusted";
+      await observer.write({
+        absolutePath: target,
+        contentBefore: "owner note",
+        contentAfter: "external note",
+        commit: async () => {
+          expect(await classes()).toEqual({ read: "agent", listed: "agent" });
+          await fs.writeFile(target, "external note");
+          expect(await classes()).toEqual({ read: "untrusted", listed: "untrusted" });
+          expect(
+            (await readMemoryArtifactProvenance({ ...address, fileHash: originalHash }))
+              ?.originClass,
+          ).toBe("agent");
+        },
+      });
+      expect(await fs.readFile(path.join(remote, "MEMORY.md"), "utf8")).toBe("owner note");
+    } finally {
+      release();
+    }
+  });
+});
 
 it("does not publish host bytes when the provenance namespace rejects a new path", async () => {
   await withStateDirEnv("openclaw-memory-provenance-capacity-", async ({ tempRoot }) => {
@@ -49,7 +108,7 @@ it("does not publish host bytes when the provenance namespace rejects a new path
   });
 });
 
-it("keeps unchanged host content classified while a sandbox write is pending", async () => {
+it("keeps absent and unchanged host content classified while a sandbox write is pending", async () => {
   await withStateDirEnv("openclaw-memory-provenance-pending-", async ({ tempRoot }) => {
     const target = path.join(tempRoot, "MEMORY.md");
     const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md" };
@@ -63,7 +122,12 @@ it("keeps unchanged host content classified while a sandbox write is pending", a
       absolutePath: target,
       contentBefore: "",
       contentAfter: "before",
-      commit: () => fs.writeFile(target, "before"),
+      commit: async () => {
+        expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+        expect(await listMemoryArtifactProvenance({ workspaceDir: tempRoot })).toEqual([]);
+        await fs.writeFile(target, "before");
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+      },
     });
     const original = await readMemoryArtifactProvenance(address);
     const originalList = await listMemoryArtifactProvenance({ workspaceDir: tempRoot });

@@ -560,7 +560,8 @@ Actions log backpressure outside the tests while preserving process and output
 closure checks before resource cleanup. With tests outstanding, the launcher captures
 thread stacks and Swift tasks after five minutes without a completion or when two
 minutes remain in the job, including time spent on setup and compilation. A reported
-600-second test timeout also triggers the same one-time snapshot.
+600-second test timeout also triggers the same one-time snapshot. With less than
+30 seconds left, the launcher saves native stack addresses before resolving symbols.
 The default-profile capture artifact retains each invocation's directory, so
 browser sign-in captures from the bulk suite survive the later Quick Chat run.
 

@@ -25,7 +25,15 @@ const mathSymbols = Object.values(
     "/node_modules/katex/src/symbols.ts",
     { eager: true, import: "default" },
   ),
-).flatMap(({ math }) => Object.entries(math));
+)
+  .flatMap(({ math }) => Object.entries(math))
+  .concat(
+    Object.entries({
+      "\\implies": { replace: "⟹" },
+      "\\neq": { replace: "≠" },
+      "\\ne": { replace: "≠" },
+    }),
+  );
 
 export type TranscriptSearchQuery = {
   query: string;

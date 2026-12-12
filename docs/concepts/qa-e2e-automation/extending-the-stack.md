@@ -111,8 +111,10 @@ selection before starting either cell.
 
 Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
-A live pair counts only when both cells record configured selection and their
-billed assistant turns came from the expected runtimes. If either runtime records
+A live pair counts only when both cells pass, record configured selection, and their
+billed assistant turns came from the expected runtimes. Failed or skipped cells
+appear under **Gate Failures**; their pairs receive no efficiency grade and do not
+enter the aggregate. If either runtime records
 no usage for a required scenario, the report names the scenario and runtime under
 **Gate Failures**. The pair does not count as a saving or enter the aggregate.
 A resumed Codex turn cannot supply the missing usage for a turn that yielded.

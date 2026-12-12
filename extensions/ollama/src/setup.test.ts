@@ -163,7 +163,7 @@ describe("ollama setup", () => {
   });
 
   it.each([
-    { alias: "team-alias", ids: ["gemma4", "llama3:8b"] },
+    { alias: "team-alias", ids: ["llama3:8b"] },
     { alias: "gemma4:latest", ids: ["llama3:8b"] },
   ])("excludes $alias when the host is signed out", async ({ alias, ids }) => {
     const { result, prompter } = await configureInteractive(
@@ -215,7 +215,6 @@ describe("ollama setup", () => {
       );
 
       expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toEqual([
-        "gemma4",
         "gpt-oss:120b-cloud",
         "qwen3:0.6b",
       ]);
@@ -266,7 +265,22 @@ describe("ollama setup", () => {
       contextWindow: 131072,
       compat: { supportsTools: true },
     });
+    expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toEqual([
+      "llama3:8b",
+      "gemma4:e4b",
+    ]);
     expect(result.defaultModel).toBe("ollama/gemma4:e4b");
+  });
+
+  it("keeps the local suggestion for a signed-in Cloud + Local host", async () => {
+    const { result } = await configureInteractive(
+      { tags: ["gemma4:e4b"], capabilities: { "gemma4:e4b": ["tools"] } },
+      { select: vi.fn().mockResolvedValueOnce("cloud-local") },
+    );
+
+    expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toContain(
+      "gemma4",
+    );
   });
 
   it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {

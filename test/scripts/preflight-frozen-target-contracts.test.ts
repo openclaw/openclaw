@@ -161,7 +161,7 @@ function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
   return files;
 }
 
-describe("update-channel refusal contract", () => {
+describe("update-channel switch contracts", () => {
   const target = "src/cli/update-cli/update-command-target.ts";
   const global = "src/infra/update-global.ts";
   const gitRoute = "src/cli/update-cli/update-command-git.ts";
@@ -176,16 +176,20 @@ describe("update-channel refusal contract", () => {
       ownerReport: "",
       packageMode: "switch",
     },
-    {
-      gitMode: "detached",
+    ...["detached", "detached-preflight"].map((gitMode) => ({
+      gitMode,
       route: "await updateGitRelease({});",
       tag: "MAIN",
       condition: "isMainPackageTarget(explicitTag)",
       helper:
         'export function isMainPackageTarget(value: string | null): boolean {\n  return normalizeLowercaseStringOrEmpty(value) === "main";\n}',
-      ownerReport: "throw new Error(`The resident launcher owns this installation. ${route}`);",
-      packageMode: "refuse",
-    },
+      ownerReport:
+        "throw new Error(`The resident launcher owns this installation. ${route}`);" +
+        (gitMode === "detached-preflight"
+          ? '(prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable")'
+          : ""),
+      packageMode: gitMode === "detached-preflight" ? "release" : "refuse",
+    })),
   ])(
     "retains the $tag refusal, $gitMode route and $packageMode Git-to-package switch",
     ({ tag, condition, helper, gitMode, route, ownerReport, packageMode }) => {
@@ -194,6 +198,10 @@ describe("update-channel refusal contract", () => {
         [global]: helper,
         [gitRoute]: route,
         [report]: ownerReport,
+        "src/update/run.ts":
+          gitMode === "detached-preflight"
+            ? 'checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,'
+            : "",
       });
       // Selection follows committed source, not a dirty working-tree replacement.
       writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");

@@ -859,7 +859,7 @@ try {
               viewerProfileId: "interaction-viewer",
               now: 1_800_000_000_000,
               defaults: { model: "model-0", modelProvider: "example", contextTokens: 128_000 },
-              owners: [],
+              owners: scenario.sessionOwners ?? [],
             });
             const boardResponse = createProjectionBoardResponses();
             const defaultRequestHandlers: Record<string, (params: unknown) => unknown> = {

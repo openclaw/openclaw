@@ -108,6 +108,9 @@ recent. Filtering and Slack page limits can also produce a shorter window. A rea
 failure omits automatic history but does not discard the addressed message.
 Recent-window media recovery attempts at most four image attachments, including
 failed attempts. Current-message and explicit-reply media keep their separate limits.
+With thread-scoped history, the first mention in an existing thread also recovers
+images from permitted earlier replies within the initial history window, using the
+same image limits. Root media keeps its separate one-time inheritance behavior.
 
 Set `historyLimit: 0` to disable automatic room history, including initial room
 thread history. Explicit reply and thread-starter context remain separate.

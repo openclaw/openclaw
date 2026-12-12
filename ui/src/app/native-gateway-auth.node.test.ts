@@ -355,6 +355,8 @@ describe("native authenticated Control UI", () => {
   );
 
   it("connects an ingress-authenticated native session without a reusable Gateway credential", async () => {
+    const ready = vi.fn();
+    window.addEventListener("openclaw:native-gateway-auth-ready", ready, { once: true });
     Object.assign(window, {
       OpenClawNativeGatewayAuth: undefined,
       webkit: {
@@ -368,7 +370,10 @@ describe("native authenticated Control UI", () => {
         },
       },
     });
-    const socket = connect();
+    createGateway();
+    expect(ready).toHaveBeenCalledOnce();
+    gateway!.connect();
+    const socket = currentSocket();
     await vi.advanceTimersByTimeAsync(0);
     expect(gateway!.snapshot.lastError).toBeFalsy();
     expect(socket.sent).toHaveLength(1);

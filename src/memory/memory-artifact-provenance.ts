@@ -250,8 +250,11 @@ async function reserveMemoryArtifactWrite(
 
 function provenanceForHash(
   stored: StoredMemoryArtifactProvenance,
-  currentHash: string | undefined,
+  currentHash: string | null | undefined,
 ): MemoryArtifactProvenance | undefined {
+  if (stored.pendingWrite && currentHash === null) {
+    return undefined;
+  }
   if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
     return stored.pendingWrite.previous;
   }
@@ -312,6 +315,14 @@ async function readCurrentBytes(workspaceDir: string, relativePath: string): Pro
     : await fs.readFile(filePath);
 }
 
+function readPendingHostFileHash(workspaceDir: string, relativePath: string) {
+  // Pending reservations describe the Gateway host publication, not a remote workspace copy.
+  // A missing file has no published bytes; other read failures retain the recorded class.
+  return fs
+    .readFile(path.join(workspaceDir, relativePath))
+    .then(sha256Hex, (error: unknown) => (isMissingPathError(error) ? null : undefined));
+}
+
 export async function clearMemoryArtifactProvenance(params: {
   workspaceDir: string;
   relativePath: string;
@@ -356,10 +367,12 @@ export async function readMemoryArtifactProvenance(params: {
     // An unreadable file keeps its recorded class.
     const currentHash =
       params.fileHash ??
-      (await readCurrentBytes(params.workspaceDir, address.relativePath).then(
-        sha256Hex,
-        () => undefined,
-      ));
+      (await (stored.pendingWrite
+        ? readPendingHostFileHash(params.workspaceDir, address.relativePath)
+        : readCurrentBytes(params.workspaceDir, address.relativePath).then(
+            sha256Hex,
+            () => undefined,
+          )));
     return provenanceForHash(stored, currentHash);
   }
   return toPublicProvenance(stored);
@@ -389,10 +402,7 @@ export async function listMemoryArtifactProvenance(params: {
     const provenance = stored.pendingWrite
       ? provenanceForHash(
           stored,
-          await readCurrentBytes(params.workspaceDir, stored.relativePath).then(
-            sha256Hex,
-            () => undefined,
-          ),
+          await readPendingHostFileHash(params.workspaceDir, stored.relativePath),
         )
       : toPublicProvenance(stored);
     if (provenance) {

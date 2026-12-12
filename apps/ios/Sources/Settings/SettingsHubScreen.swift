@@ -470,8 +470,8 @@ struct EmbeddedDashboardContent: View {
             storedOperatorToken: storedOperatorToken,
             authorizationRevision: authorization?.revision)
         Group {
-            if let httpErrorStatus = self.embedCompatibility?.httpErrorStatus {
-                self.httpErrorView(statusCode: httpErrorStatus)
+            if let loadError = self.embedCompatibility?.loadError {
+                self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
                     self.gatewayUpgradeBanner
@@ -568,6 +568,14 @@ struct EmbeddedDashboardContent: View {
             onAccessCookieBoundaryFailure: onAccessCookieBoundaryFailure)
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
+            .toolbar {
+                if accessCookie != nil, let openGateway, self.embedCompatibility?.needsNativeSignInUpgrade != true {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: openGateway) { Image(systemName: "gearshape") }
+                            .accessibilityLabel("Open Gateway settings")
+                    }
+                }
+            }
     }
 
     private var accessUnavailable: some View {
@@ -587,7 +595,9 @@ struct EmbeddedDashboardContent: View {
     }
 
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true {
+        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true,
+           self.embedCompatibility?.needsNativeSignInUpgrade == true
+        {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +
@@ -609,20 +619,19 @@ struct EmbeddedDashboardContent: View {
         }
     }
 
-    /// Replaces the web view so a Gateway error body never renders raw or reads as an outdated Dashboard;
-    /// Reload recreates the web view for a fresh load.
-    private func httpErrorView(statusCode: Int) -> some View {
-        let message = String(
-            format: String(localized: "The Gateway returned HTTP %ld (%@)."),
-            statusCode,
-            HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized)
-        return VStack(spacing: 12) {
+    private func loadErrorView(_ error: DashboardEmbedCompatibility.LoadError) -> some View {
+        VStack(spacing: 12) {
             Text("Web app unavailable")
                 .font(OpenClawType.subheadSemiBold)
-            Text(message)
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if case let .http(statusCode) = error {
+                Text(String(
+                    format: String(localized: "The Gateway returned HTTP %ld (%@)."),
+                    statusCode,
+                    HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized))
+                    .font(OpenClawType.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             Button {
                 self.embedCompatibility?.reload()
             } label: {

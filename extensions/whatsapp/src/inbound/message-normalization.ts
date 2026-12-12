@@ -1,14 +1,15 @@
-import type { WAMessage } from "baileys";
+import { normalizeMessageContent, proto, type WAMessage } from "baileys";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
+import { identitiesOverlap } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
-import { hasInboundUserContent } from "./extract.js";
+import { extractMentionedJids, hasInboundUserContent } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import { isJidGroup } from "./runtime-api.js";
 import type { WhatsAppAttachedSocketSession } from "./socket-session.js";
@@ -23,6 +24,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   cfg: OpenClawConfig;
   loadConfig?: () => OpenClawConfig;
   accountId: string;
+  authDir?: string;
   verbose: boolean;
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
@@ -73,8 +75,25 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
     // Receipts, presence, and protocol messages share the upsert stream. Gate
     // access control on actual user content to avoid unsolicited pairing replies.
+    let mentionEdit: { id: string; message: proto.IMessage } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      return null;
+      const protocol =
+        group && !msg.key.fromMe
+          ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
+          : undefined;
+      if (
+        !protocol ||
+        protocol.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||
+        !protocol.key?.id ||
+        !protocol.editedMessage ||
+        !extractMentionedJids(protocol.editedMessage)?.some((jid) =>
+          identitiesOverlap({ jid }, socketSession.self, options.authDir),
+        ) ||
+        !hasInboundUserContent(protocol.editedMessage)
+      ) {
+        return null;
+      }
+      mentionEdit = { id: protocol.key.id, message: protocol.editedMessage };
     }
 
     const participantJid = msg.key?.participant ?? undefined;
@@ -226,6 +245,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     };
 
     return {
+      mentionEdit,
       id,
       remoteJid,
       group,

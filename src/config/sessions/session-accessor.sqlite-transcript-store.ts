@@ -26,8 +26,11 @@ import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlit
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
   createTranscriptIdentityReader,
   readEventTimestamp,
+  type SqliteTranscriptSnapshotDigest,
 } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -501,8 +504,23 @@ export function replaceSqliteTranscriptEventsInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   events: readonly TranscriptEvent[],
+  options: TranscriptReplacementOptions & { captureSnapshotDigest: true },
+): SqliteTranscriptSnapshotDigest;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
+  options?: TranscriptReplacementOptions,
+): void;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
   options: TranscriptReplacementOptions = {},
-): void {
+): SqliteTranscriptSnapshotDigest | void {
+  let replacementDigest = options.captureSnapshotDigest
+    ? createEmptySqliteTranscriptSnapshotDigest()
+    : undefined;
   return withSqliteDatabaseWriteScope(
     database.db,
     [resolved.sessionKey, sqliteSessionIdWriteScope(resolved.sessionId)],
@@ -554,7 +572,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
             },
           );
         }
-        return;
+        return replacementDigest;
       }
       if (!deleted || options.preserveSessionWindowRecency !== true) {
         ensureTranscriptSessionRoot(
@@ -620,6 +638,12 @@ export function replaceSqliteTranscriptEventsInTransaction(
             });
           }
           options.writtenRows?.push({ seq, eventJson });
+          if (replacementDigest) {
+            replacementDigest = appendSqliteTranscriptSnapshotDigestRow(replacementDigest, {
+              seq,
+              eventJson,
+            });
+          }
           appendToIndex.append({
             preparedPayload: payload,
             serializedBytes: transcriptSerializedBytes(database.db, eventJson),
@@ -669,6 +693,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
           },
         );
       }
+      return replacementDigest;
     },
   );
 }

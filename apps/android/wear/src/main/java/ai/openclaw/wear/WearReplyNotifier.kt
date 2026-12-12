@@ -58,8 +58,11 @@ internal class WearReplyNotifier(
     notify(notificationTag) {
       val replyAction = createReplyAction(sessionKey, notificationTag, inbound.sourceNodeId, event.gatewayRoute)
       val agent = Person.Builder().setName("OpenClaw").build()
-      replyNotification(context.getString(R.string.notification_title), message.text)
-        .setOnlyAlertOnce(true)
+      replyNotification(
+        context.getString(R.string.notification_title),
+        message.text,
+        openSessionIntent(sessionKey, notificationTag, inbound.sourceNodeId, event.gatewayRoute),
+      ).setOnlyAlertOnce(true)
         .setStyle(
           NotificationCompat
             .MessagingStyle(agent)
@@ -88,6 +91,7 @@ internal class WearReplyNotifier(
       replyNotification(
         context.getString(R.string.notification_reply_failed_title),
         context.getString(detail),
+        openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute),
       ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply))
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
         .build()
@@ -97,6 +101,7 @@ internal class WearReplyNotifier(
   private fun replyNotification(
     title: String,
     text: String,
+    openIntent: Intent = Intent(context, MainActivity::class.java),
   ): NotificationCompat.Builder =
     NotificationCompat
       .Builder(context, CHANNEL_ID)
@@ -107,11 +112,24 @@ internal class WearReplyNotifier(
         PendingIntent.getActivity(
           context,
           NOTIFICATION_ID,
-          Intent(context, MainActivity::class.java),
+          openIntent,
           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         ),
       ).setAutoCancel(true)
       .setLocalOnly(true)
+
+  private fun openSessionIntent(
+    sessionKey: String,
+    notificationTag: String,
+    phoneNodeId: String,
+    gatewayRoute: String?,
+  ): Intent =
+    Intent(context, MainActivity::class.java).apply {
+      action = "$notificationTag.open"
+      putExtra(EXTRA_SESSION_KEY, sessionKey)
+      putExtra(EXTRA_PHONE_NODE_ID, phoneNodeId)
+      putExtra(EXTRA_GATEWAY_ROUTE, gatewayRoute)
+    }
 
   private fun createReplyAction(
     sessionKey: String,

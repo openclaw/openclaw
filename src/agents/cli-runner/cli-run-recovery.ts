@@ -1,9 +1,17 @@
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
-import { isCliSessionInvalidatingFailoverReason } from "../cli-session.js";
+import {
+  isCliSessionInvalidatingFailoverReason,
+  resolveCliSessionAuthMismatch,
+} from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
 import { runCliCleanup } from "./cleanup.js";
 import { cliBackendLog } from "./log.js";
+import {
+  buildCliSessionHistoryPrompt,
+  loadCliSessionPromptContext,
+  resolveAutoCliSessionReseedHistoryChars,
+} from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
@@ -67,11 +75,11 @@ export async function runCliRecovery<TAttempt>(params: {
     attempt: TAttempt,
     fallbackCliSessionId?: string,
   ) => Promise<EmbeddedAgentRunResult>;
-  finishDeliveredFailure: (
+  finishDeliveredFailure?: (
     error: unknown,
     bindingReplacedDuringRun: boolean,
   ) => Promise<EmbeddedAgentRunResult | undefined>;
-  onTerminalFailure: (error: unknown) => Promise<void>;
+  onTerminalFailure?: (error: unknown) => Promise<void>;
 }): Promise<EmbeddedAgentRunResult> {
   const { context } = params;
   const runParams = context.params;
@@ -88,13 +96,13 @@ export async function runCliRecovery<TAttempt>(params: {
   const failTerminal = async (error: unknown): Promise<never> => {
     // Record only after every eligible recovery path is exhausted.
     logFailure("terminal", error);
-    await params.onTerminalFailure(error);
+    await params.onTerminalFailure?.(error);
     throw error;
   };
   // A failure after a message-tool send ends the run here instead of in failTerminal,
   // so it needs its own record of the cause.
   const finishDeliveredFailure = async (error: unknown) => {
-    const result = await params.finishDeliveredFailure(
+    const result = await params.finishDeliveredFailure?.(
       error,
       retryableSessionId !== reusableCliSessionId,
     );
@@ -117,6 +125,30 @@ export async function runCliRecovery<TAttempt>(params: {
       return deliveredFailure;
     }
     runParams.assertCurrent?.();
+    if (
+      runParams.controlOperation === "fork" &&
+      runParams.sessionManager &&
+      isFailoverError(err) &&
+      isCliSessionInvalidatingFailoverReason(err.reason)
+    ) {
+      const { reseedMessages } = await loadCliSessionPromptContext({
+        sessionManager: runParams.sessionManager,
+        abortSignal: runParams.abortSignal,
+        rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
+          binding: runParams.cliSessionBinding,
+          authProfileId: context.effectiveAuthProfileId,
+          authEpoch: context.authEpoch,
+          authEpochVersion: context.authEpochVersion,
+        }),
+      });
+      context.openClawHistoryPrompt = buildCliSessionHistoryPrompt({
+        messages: reseedMessages,
+        prompt: runParams.prompt,
+        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+          context.contextWindowInfo?.tokens ?? 0,
+        ),
+      });
+    }
     let recoveryError = err;
     for (const forkResume of [true, false]) {
       if (!isFailoverError(recoveryError) || !retryableSessionId || !runParams.sessionKey) {

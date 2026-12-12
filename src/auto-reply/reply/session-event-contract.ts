@@ -38,6 +38,8 @@ import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js"
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
+  /** This input was committed earlier; not a model-completion or external-delivery receipt. */
+  previouslyCommitted?: true;
   delivered: boolean;
   /** The settled answer was committed by the existing conversation-result writer. */
   conversationResultCommitted?: true;

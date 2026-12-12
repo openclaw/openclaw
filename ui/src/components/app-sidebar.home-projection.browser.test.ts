@@ -431,6 +431,21 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   } finally {
     readNavigation.mockRestore();
   }
+  const route = vi.spyOn(owner, "getRouteSessionKey").mockReturnValue(roster[1]!.key);
+  try {
+    read();
+    route.mockReturnValue(roster[2]!.key);
+    const selected = owner.getSessionNavigationState();
+    const projectPin = vi.spyOn(selected, "toSidebarSession");
+    read();
+    expect(
+      projectPin.mock.calls.filter(
+        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
+      ),
+    ).toHaveLength(0);
+  } finally {
+    route.mockRestore();
+  }
   sessions.publishList({
     result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
   });
