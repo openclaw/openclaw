@@ -42,7 +42,7 @@ export function readLegacyPluginModelCatalog(pathname: string): string | null {
 
 // The in-memory planning key retains the established owner encoding; generated
 // payloads themselves are persisted only in the agent SQLite cache.
-export const PLUGIN_MODEL_CATALOG_FILE = "catalog.json";
+const PLUGIN_MODEL_CATALOG_FILE = "catalog.json";
 
 /** Recognizes canonical catalogs and recoverable atomic migration claims. */
 function isPluginModelCatalogMigrationFile(filename: string): boolean {
