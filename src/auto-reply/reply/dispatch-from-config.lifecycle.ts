@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   combineAgentRunTerminalOutcomes,
@@ -23,6 +24,7 @@ import {
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForReplyOperationSourceRelease } from "../../sessions/session-controller.settlement.js";
+import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import {
@@ -294,19 +296,34 @@ export function createDispatchReplyOperationCoordinator(
       params.operationSessionStoreEntry.entry?.sessionId ??
       crypto.randomUUID();
     const replyTurnKind = resolveReplyTurnKind(params.replyOptions);
-    const activeReplyOperation = input
-      ? input.mailbox.owner.active
-      : getSessionControllerOperation(
-          dispatchOperationSessionKey,
-          params.operationSessionStoreEntry.storePath
-            ? captureSessionTarget({
-                storeScope: params.operationSessionStoreEntry.storePath,
-                sessionKey: dispatchOperationSessionKey,
-                agentId: params.agentId,
-                incarnation: params.operationSessionStoreEntry.entry?.sessionId,
-              })
-            : undefined,
-        );
+    const resolveActiveReplyOperation = () =>
+      input
+        ? input.mailbox.owner.active
+        : getSessionControllerOperation(
+            dispatchOperationSessionKey,
+            params.operationSessionStoreEntry.storePath
+              ? captureSessionTarget({
+                  storeScope: params.operationSessionStoreEntry.storePath,
+                  sessionKey: dispatchOperationSessionKey,
+                  agentId: params.agentId,
+                  incarnation: params.operationSessionStoreEntry.entry?.sessionId,
+                })
+              : undefined,
+          );
+    let activeReplyOperation = resolveActiveReplyOperation();
+    if (
+      replyTurnKind === "visible" &&
+      activeReplyOperation &&
+      getSessionControllerEntryForOperation(activeReplyOperation).attachment
+        ?.projectSessionActive === false
+    ) {
+      // A hidden turn may be optional maintenance, which holds the mailbox claim until it ends,
+      // so this turn could not reach admission's foreground reservation. Reserve it here first:
+      // a no-op unless optional maintenance exists; admission reserves the lane again.
+      // The incumbent's own key: this turn's key may be a transport alias of it.
+      (await beginForegroundSessionMaintenance(activeReplyOperation.key))();
+      activeReplyOperation = resolveActiveReplyOperation();
+    }
     // Queue commands must reach admission while the incumbent is active so their
     // steering or followup outcome can be reported before that turn ends.
     const explicitQueueCommandTurn =

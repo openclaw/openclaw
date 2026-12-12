@@ -5,6 +5,9 @@ import {
   raceWithTimeoutResult,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createSessionMaintenanceOwner } from "../../agents/session-maintenance/coordinator.js";
+import * as diagnosticsTimeline from "../../infra/diagnostics-timeline.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { listActiveSessionRunKeys } from "../../sessions/session-controller.queries.js";
 import * as controllerWait from "../../sessions/session-controller.wait.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
@@ -182,6 +185,110 @@ it.each([
   });
   expect(resolver).not.toHaveBeenCalled();
 });
+
+it.for<{
+  turn: string;
+  body: string;
+  replyOptions?: DispatchFromConfigParams["replyOptions"];
+  alias?: string;
+  cancels: boolean;
+}>([
+  { turn: "a text command", body: "/verbose off", cancels: true },
+  {
+    turn: "a message under a transport alias of the session",
+    body: "Use the corrected approach",
+    replyOptions: { turnAdoptionLifecycle: { onAdopted() {} } },
+    alias: "main",
+    cancels: true,
+  },
+  {
+    turn: "a session event",
+    body: "Background work finished",
+    replyOptions: { internalEventExecution: { onStarted() {}, onTerminal() {} } },
+    cancels: false,
+  },
+])(
+  "optional maintenance holding the session yields to $turn: $cancels",
+  async ({ body, replyOptions, alias, cancels }, { signal }) => {
+    const { key: fixtureKey, start, close } = commandFixture("text", false);
+    const key = alias ? "agent:main:main" : fixtureKey;
+    const teardown = new AbortController();
+    const owner = createSessionMaintenanceOwner({
+      sessionKey: key,
+      preemptible: true,
+      abortSignal: teardown.signal,
+    });
+    const holding = createDeferred();
+    // Holds the session as the post-reply memory flush does: a hidden turn that ends early
+    // only when its owner cancels it.
+    const maintenance = owner.track(
+      owner.run({
+        admit: (run) =>
+          withSessionTurn(
+            {
+              sessionKey: key,
+              sessionId: "maintenance-session",
+              abortSignal: owner.signal,
+              projectSessionActive: false,
+            },
+            () =>
+              run(async () => {
+                holding.resolve();
+                await new Promise<void>((resolve) => {
+                  owner.signal.addEventListener("abort", () => resolve(), { once: true });
+                });
+              }),
+          ),
+      }),
+    );
+    const reply = { text: "Done." };
+    const resolver = vi.fn<Resolver>(async () =>
+      body.startsWith("/") ? markCommandReplyForDelivery(reply) : reply,
+    );
+    const mailboxWait = createDeferred();
+    const observePhases = diagnosticsTimeline.observeDiagnosticsTimelinePhases;
+    vi.spyOn(diagnosticsTimeline, "observeDiagnosticsTimelinePhases").mockImplementation(
+      (phase) => {
+        if (phase === "reply.admission.mailbox_wait") {
+          mailboxWait.resolve();
+        }
+        return observePhases(phase);
+      },
+    );
+    try {
+      await withinTest(holding.promise, signal);
+      const { work } = start(
+        body,
+        resolver,
+        {
+          ...(body.startsWith("/") ? {} : { CommandSource: undefined, CommandTurn: undefined }),
+          ...(alias ? { SessionKey: alias } : {}),
+        },
+        replyOptions,
+      );
+      if (cancels) {
+        await withinTest(work, signal);
+      } else {
+        await withinTest(
+          awaitGateBeforeSettlement(
+            mailboxWait.promise,
+            work,
+            "the turn ran past the maintenance turn",
+          ),
+          signal,
+        );
+      }
+      expect({ replies: resolver.mock.calls.length, cancelled: owner.signal.aborted }).toEqual({
+        replies: cancels ? 1 : 0,
+        cancelled: cancels,
+      });
+    } finally {
+      teardown.abort();
+      await maintenance.catch(() => {});
+      await close();
+    }
+  },
+);
 
 it.each(["/login cancel", "/reset", "/new continue"])(
   "admits %s past a command ticket while executable commands wait",
