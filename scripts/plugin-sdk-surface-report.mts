@@ -359,7 +359,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +7: approved channel command-source types and projection helpers (#214012).
       // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
       // +3: resolveChannelMediaLimit, formatChannelMediaLimitExceeded and ChannelMediaLimit on
-      // media-runtime, so channels read media caps from live config at each transfer.
+      // media-store, so channels read media caps from live config at each transfer.
       3976,
       env,
     ),
@@ -435,7 +435,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
       // +5: the same channel command-source projection helpers (#214012).
       // +1: resolveVendorModelRow for hosted vendor models.
-      // +2: resolveChannelMediaLimit and formatChannelMediaLimitExceeded on media-runtime.
+      // +2: resolveChannelMediaLimit and formatChannelMediaLimitExceeded on media-store.
       2287,
       env,
     ),
