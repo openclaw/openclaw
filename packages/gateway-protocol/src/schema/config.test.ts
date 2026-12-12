@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   validateConfigSchemaLookupResult,
   validateUpdateRunParams,
+  validateUpdateStatusResult,
 } from "../validators/operations.js";
 import {
   ConfigSchemaResponseSchema,
@@ -49,6 +50,27 @@ describe("ConfigSchemaLookupResultSchema", () => {
 });
 
 describe("update protocol schemas", () => {
+  it("accepts host install ownership metadata and rejects invalid owner fields", () => {
+    const owner = {
+      schemaVersion: 1,
+      owner: "macos-app",
+      displayName: "OpenClaw.app",
+      updateHint: "Update OpenClaw.app to update this Gateway.",
+    };
+    const check = (install: unknown) =>
+      validateUpdateStatusResult({
+        sentinel: null,
+        updateAvailable: null,
+        schedule: { channel: "stable", autoEnabled: false, install },
+      });
+    expect(check({ kind: "host", owner })).toBe(true);
+    expect(check({ kind: "host" })).toBe(true);
+    expect(check({ kind: "host", owner: { ...owner, owner: "immutable-deployer" } })).toBe(true);
+    for (const bad of [{ owner: "unknown" }, { displayName: "" }, { extra: true }]) {
+      expect(check({ kind: "host", owner: { ...owner, ...bad } })).toBe(false);
+    }
+  });
+
   it("carries inspect-only immutable retention facts without granting collection", () => {
     const releaseRetention = {
       version: 1,

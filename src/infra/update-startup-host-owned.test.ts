@@ -91,7 +91,11 @@ it.each(["stable", "beta", "dev", "extended-stable"] as const)(
     expect(runCommandWithTimeout).not.toHaveBeenCalled();
     expect(runAutoUpdate).not.toHaveBeenCalled();
     expect(getUpdateAvailable()).toBeNull();
-    expect(getUpdateSchedule()).toEqual({ channel, autoEnabled: false });
+    expect(getUpdateSchedule()).toEqual({
+      channel,
+      autoEnabled: false,
+      install: { kind: "host", owner: JSON.parse(MACOS_APP_INSTALL_OWNER_MARKER) },
+    });
     expect(lifecycle.campaign?.getState()).toBeUndefined();
   },
 );

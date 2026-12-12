@@ -195,9 +195,12 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    // Host ownership is not a package/Git update target in the Gateway protocol.
-    const { install: _install, target: _target, campaign: _campaign, ...rest } = schedule;
-    return { ...rest, autoEnabled: false };
+    const { target: _target, campaign: _campaign, ...rest } = schedule;
+    return {
+      ...rest,
+      autoEnabled: false,
+      install: { kind: "host", ...(update.installOwner ? { owner: update.installOwner } : {}) },
+    };
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;

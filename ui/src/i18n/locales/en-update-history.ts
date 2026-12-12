@@ -92,6 +92,7 @@ const enUpdateHistory = {
       },
       now: {
         upToDate: "Up to date",
+        managedBy: "Managed by {owner}",
         upToDateGit: "No new commits on {branch} since {version}.",
         upToDatePackage: "{version} is the latest {channel} release.",
         newCommits: "{count} new commits on {branch}",

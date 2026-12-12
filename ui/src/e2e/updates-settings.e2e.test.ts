@@ -55,7 +55,19 @@ suite.define(() => {
             "update.status": {
               sentinel: null,
               updateAvailable: null,
-              schedule: { channel: "stable", autoEnabled: false },
+              schedule: {
+                channel: "stable",
+                autoEnabled: false,
+                install: {
+                  kind: "host",
+                  owner: {
+                    schemaVersion: 1,
+                    owner: "macos-app",
+                    displayName: "OpenClaw.app",
+                    updateHint: "Update OpenClaw.app to update this Gateway.",
+                  },
+                },
+              },
             },
           },
         });
@@ -98,8 +110,13 @@ suite.define(() => {
             ),
         ).toBe(true);
         expect(
-          await page.getByRole("button", { name: "Update and restart", exact: true }).count(),
+          await page.getByRole("button", { name: /^Update (and restart|anyway)$/u }).count(),
         ).toBe(0);
+        expect(await section.locator(".updates-event__mark svg").count()).toBe(0);
+        expect(await section.textContent()).toContain(
+          "Managed by OpenClaw.appUpdate OpenClaw.app to update this Gateway.",
+        );
+        expect(await policy.textContent()).toContain("Installed asOpenClaw.app");
         expect(await policy.textContent()).toContain(
           "Updates are managed by the app or host that runs this Gateway.",
         );

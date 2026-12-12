@@ -348,11 +348,15 @@ it("preserves host-managed policy when authored automatic updates are enabled", 
   stalePackageSchedule("stable");
   const config = makeConfig("stable", true);
 
-  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  expect((await status(config)).schedule).toEqual({
+    channel: "stable",
+    autoEnabled: false,
+    install: { kind: "host", owner: createMacosAppInstallOwner() },
+  });
   expect(config.update?.auto?.enabled).toBe(true);
 });
 
-it("omits app-owned install and stale package targets from the protocol schedule", async () => {
+it("reports host install ownership while stripping stale package targets from the protocol schedule", async () => {
   stalePackageSchedule("dev", false);
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", {
@@ -362,7 +366,11 @@ it("omits app-owned install and stale package targets from the protocol schedule
 
   const result = await status(makeConfig(), { refreshCheckout: true });
 
-  expect(result.schedule).toEqual({ channel: "dev", autoEnabled: false });
+  expect(result.schedule).toEqual({
+    channel: "dev",
+    autoEnabled: false,
+    install: { kind: "host", owner: createMacosAppInstallOwner() },
+  });
   expect(result.updateAvailable).toBeNull();
 });
 

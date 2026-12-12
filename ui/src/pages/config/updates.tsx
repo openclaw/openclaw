@@ -230,10 +230,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ? (update?.commits ?? [])
       : [];
   };
+  const canGatewayUpdate = () => props.canUpdate && schedule()?.install?.kind !== "host";
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
-    !props.canUpdate ||
+    !canGatewayUpdate() ||
     confirming() ||
     props.updateBusy ||
     checking();
@@ -370,6 +371,18 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (git?.status === "current" || schedule()?.install?.kind === "package") {
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
+    if (schedule()?.install?.kind === "host") {
+      const owner = schedule()?.install?.owner;
+      return {
+        tone: "muted",
+        available: false,
+        hostManaged: true,
+        title: owner
+          ? t("updates.history.now.managedBy", { owner: owner.displayName })
+          : t("updates.page.hostManaged"),
+        detail: owner?.updateHint,
+      } as const;
+    }
     return { tone: "muted", available: false, title: t("updates.page.statusUnavailable") } as const;
   });
   const statusTitle = () => {
@@ -403,7 +416,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         checking() ||
         !props.connected ||
         !props.canAdmin ||
-        !props.canUpdate ||
+        !canGatewayUpdate() ||
         checkRequired()
       }
       onClick={() => void startUpdate()}
@@ -598,7 +611,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           return Boolean(
             current &&
             current.state !== "applying" &&
-            props.canUpdate &&
+            canGatewayUpdate() &&
             props.canHoldUpdate &&
             !(
               current.holdUntilMs !== undefined && current.holdUntilMs > (props.nowMs ?? Date.now())
@@ -610,6 +623,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         const more = () => {
           const behind = comparison()?.commitsBehind;
           return typeof behind === "number" ? behind - commits().length : 0;
+        };
+        const hostStatus = () => {
+          const status = statusTitle();
+          return "hostManaged" in status ? status : null;
         };
         return (
           <UpdateEvent
@@ -631,7 +648,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   ? "check"
                   : statusTitle().tone === "warn"
                     ? "alertTriangle"
-                    : "download"
+                    : hostStatus()
+                      ? undefined
+                      : "download"
             }
             title={statusTitle().title}
           >
@@ -677,7 +696,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           })}
                     </p>
                   </Show>
-                  <Show when={props.canUpdate}>
+                  <Show when={hostStatus()?.detail}>
+                    {(detail) => <p class="updates-event__body">{detail()}</p>}
+                  </Show>
+                  <Show when={canGatewayUpdate()}>
                     <div class="updates-actions">
                       <UpdateButton label={t("updates.history.now.updateAnyway")} />
                     </div>
@@ -714,7 +736,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   </p>
                 </Show>
                 <div class="updates-actions">
-                  <Show when={props.canUpdate}>
+                  <Show when={canGatewayUpdate()}>
                     <UpdateButton
                       primary={statusTitle().available}
                       label={
@@ -903,7 +925,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           kind: t("updates.installKind.git"),
                           branch: branch(),
                         })
-                      : t(`updates.installKind.${kind()}`)
+                      : kind() === "host"
+                        ? (schedule()?.install?.owner?.displayName ?? t("updates.installKind.host"))
+                        : t(`updates.installKind.${kind()}`)
                   }
                 />
               )}
@@ -932,7 +956,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               onChange={props.onUpdateChecksChange}
             />
             <Show
-              when={props.canUpdate}
+              when={canGatewayUpdate()}
               fallback={
                 <SettingsRow
                   info
