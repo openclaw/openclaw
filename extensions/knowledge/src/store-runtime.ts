@@ -1,8 +1,17 @@
 import type { Worker } from "node:worker_threads";
-import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import type { VaultAccess } from "./access.js";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
+import type { StorageOperations } from "./storage-host.js";
+
+type RecallOperation =
+  | "memoryCandidates"
+  | "memoryIndex"
+  | "gateIndex"
+  | "gateCandidates"
+  | "search";
+type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
 const retired = () =>
   new KnowledgeRestartError(
@@ -18,10 +27,9 @@ export class StoreRuntime {
   readonly client: StorageClient;
   private pending: Promise<void> = Promise.resolve();
   private retiredAt?: Promise<void>;
-  private idleTimer?: NodeJS.Timeout;
   constructor(
     readonly config: StoreConfig,
-    private readonly changed?: () => void,
+    changed?: () => void,
     takePrepared?: () => Worker | undefined,
   ) {
     this.client = new StorageClient(config, changed, takePrepared);
@@ -41,7 +49,6 @@ export class StoreRuntime {
     if (this.retiredAt) {
       return Promise.reject(retired());
     }
-    clearTimeout(this.idleTimer);
     const result = this.pending.then(() => {
       if (this.retiredAt) {
         throw retired();
@@ -50,28 +57,35 @@ export class StoreRuntime {
       return operation();
     });
     // A rejected operation must not poison subsequent reads, writes or recovery.
-    const settled = result.then(
+    this.pending = result.then(
       () => undefined,
       () => undefined,
     );
-    this.pending = settled;
-    if (getResourceProfile() === "lean" && !this.changed) {
-      void settled.then(() => {
-        if (this.pending !== settled || this.retiredAt) {
-          return;
-        }
-        this.idleTimer = setTimeout(() => {
-          if (this.pending !== settled || this.retiredAt) {
-            return;
+    return result;
+  }
+  async recallRead<Op extends RecallOperation>(
+    op: Op,
+    access: VaultAccess,
+    ...input: RecallInput<Op> extends undefined ? [] : [RecallInput<Op>]
+  ) {
+    access.assertCurrent();
+    const result = await this.client.call(
+      op,
+      {
+        agentId: access.agentId,
+        scope: access.scope,
+        assertCurrent: () => {
+          if (this.retired) {
+            throw retired();
           }
-          // Reopening joins termination in the same lane; a multi-RPC operation
-          // owns that lane even while no worker reply is outstanding.
-          this.pending = this.client.close();
-          // Preserve a failed close for the next operation or lifecycle drain.
-          void this.pending.catch(() => {});
-        }, 60_000).unref();
-      });
+        },
+      },
+      ...input,
+    );
+    if (this.retired) {
+      throw retired();
     }
+    access.assertCurrent();
     return result;
   }
   /** Settles once every operation queued so far has finished or failed. */
@@ -82,7 +96,6 @@ export class StoreRuntime {
   /** Stop accepting work, let queued work settle, then release the worker.
    * Resolves once the worker has exited. */
   retire(): Promise<void> {
-    clearTimeout(this.idleTimer);
     this.retiredAt ??= this.pending.then(() => this.client.close());
     return this.retiredAt;
   }

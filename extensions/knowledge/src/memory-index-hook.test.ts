@@ -158,7 +158,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       check();
       return operation();
     },
-    client: { call: async () => ({ text: `index of ${vaultId}` }) },
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
   };
   // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {

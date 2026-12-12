@@ -33,7 +33,7 @@ function idleClock() {
   });
 }
 
-it("unwatched storage keeps a queued multi-RPC upload alive and reopens only after idle exit", async () => {
+it("unwatched storage keeps a queued multi-RPC upload and its verified catalog across idle periods", async () => {
   const base = dirs.make("knowledge-idle-upload-"),
     { config, root } = await createVault(base),
     runtime = new StoreRuntime(config),
@@ -82,24 +82,81 @@ it("unwatched storage keeps a queued multi-RPC upload alive and reopens only aft
   expect(following).not.toHaveBeenCalled();
   release.resolve();
   const receipt = await uploading;
-  await queued;
+  const catalog = await queued;
   expect(receipt.state).toBe("complete");
   expect(receipt.evidence?.sha256).toBe(input.sha256);
   expect(await readFile(path.join(root, "private", receipt.evidence!.path))).toEqual(bytes);
   expect(following).toHaveBeenCalledOnce();
 
-  await vi.advanceTimersByTimeAsync(59_999);
-  expect(workerOf(runtime.client)).toBe(worker);
-  await runtime.enqueue(access.assertCurrent, () => runtime.client.call("catalog", access));
-  await vi.advanceTimersByTimeAsync(59_999);
-  expect(workerOf(runtime.client), "new work resets the deadline").toBe(worker);
-  await vi.advanceTimersByTimeAsync(1);
-  // A demand arriving during termination waits in the same physical-store lane.
+  await vi.advanceTimersByTimeAsync(120_000);
+  const afterIdle = await runtime.enqueue(access.assertCurrent, () =>
+    runtime.client.call("catalog", access),
+  );
+  expect(afterIdle.checkedAt).toBe(catalog.checkedAt);
   expect(await upload()).toEqual(receipt);
-  expect(worker.threadId).toBe(-1);
-  const replacement = workerOf(runtime.client)!;
-  expect(replacement).not.toBe(worker);
-  expect(replacement.threadId).toBeGreaterThan(0);
+  expect(workerOf(runtime.client)).toBe(worker);
+});
+
+it("finishes an admitted project recall while withholding its result from an expired caller", async () => {
+  const { config, root } = await createVault(dirs.make("knowledge-recall-expiry-"), {
+    writesEnabled: false,
+  });
+  const runtime = new StoreRuntime(config);
+  const current = plainAccess();
+  const catalog = () =>
+    runtime.enqueue(current.assertCurrent, () => runtime.client.call("catalog", current));
+  afterTest(() => runtime.retire());
+  const initial = await catalog();
+  const file = path.join(root, "private", "release.md");
+  const raw = `---\n${JSON.stringify({
+    format: "knowledge-record-v1",
+    id: "synthetic_release",
+    title: "Release procedure",
+    kind: "page",
+    type: "note",
+    revision: 1,
+    scope: { visibility: "private" },
+    lifecycle: "active",
+    recorded_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    recall: {
+      summary: "Use the documented release procedure.",
+      projects: ["github.com/synthetic/release"],
+      approved_by: "owner-private",
+      approved_at: "2026-01-01T00:00:00Z",
+    },
+  })}\n---\n\n# Release procedure\n`;
+  await writeFile(file, raw);
+  let active = true;
+  const expired = {
+    ...current,
+    assertCurrent() {
+      if (!active) {
+        throw new Error("caller expired");
+      }
+    },
+  };
+  const worker = workerOf(runtime.client)!;
+  const post = worker.postMessage.bind(worker);
+  const admission = vi.spyOn(worker, "postMessage").mockImplementationOnce((...args) => {
+    post(...args);
+    active = false;
+  });
+  afterTest(() => admission.mockRestore());
+  const request = { kind: "project" as const, limit: 48 };
+  const recall = (access = current) =>
+    runtime.enqueue(access.assertCurrent, () =>
+      runtime.recallRead("memoryCandidates", access, request),
+    );
+  await expect(recall(expired)).rejects.toThrow("caller expired");
+  const settledAt = new Date().toISOString();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const observed = await catalog();
+  expect(observed.checkedAt > initial.checkedAt).toBe(true);
+  expect(observed.checkedAt <= settledAt).toBe(true);
+  expect((await recall()).records.map((record) => record.id)).toEqual(["synthetic_release"]);
+  await writeFile(path.join(root, "private", "duplicate.md"), raw);
+  expect((await recall()).records).toEqual([]);
 });
 
 it("registry retirement preserves facts, excludes pending RPCs and joins exit before demand restart", async () => {

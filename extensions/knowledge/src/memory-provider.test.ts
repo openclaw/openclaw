@@ -130,6 +130,7 @@ async function stubProvider(
   const runtime = {
     vaultId: randomUUID(),
     client: { call: async (op: string) => call(op) },
+    recallRead: async (op: string) => call(op),
     enqueue: (check: any, operation: any) => {
       check();
       return operation();
