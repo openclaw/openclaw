@@ -29,6 +29,7 @@ export async function readLegacyGatewayLockIdentity(
   }
   let state = await resolveGatewayOwnerStatus(payload.pid, payload, process.platform, {
     lockPath: configLockPath,
+    databasePath: path.join(resolveGatewayLockPaths(env).stateDir, "state", "openclaw.sqlite"),
   });
   // April wrote only PID, config path and creation time. The service inspector
   // already matched the registered argv; bind its PID to the actual listener.
