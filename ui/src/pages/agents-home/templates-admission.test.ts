@@ -420,7 +420,7 @@ it("explains a restart-required save and resumes the same chat without a duplica
   await applying;
   await waitForSolid(() =>
     expect(view.getByRole("alert").textContent).toContain(
-      "Workflow Operator was saved. Restart the Gateway, then retry setup in this chat.",
+      "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
     ),
   );
 
