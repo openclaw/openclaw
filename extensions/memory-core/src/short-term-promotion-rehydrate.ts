@@ -16,6 +16,11 @@ import {
 const PROMOTION_LIST_MARKER_RE = /^(?:\d+\.\s+|[-*+]\s+)/;
 const MANAGED_DREAMING_HEADINGS = new Set(["light sleep", "rem sleep"]);
 
+export type PromotionSourceCandidate = Pick<
+  PromotionCandidate,
+  "key" | "path" | "startLine" | "endLine" | "snippet"
+>;
+
 function normalizeRangeSnippet(
   lines: string[],
   startLine: number,
@@ -116,7 +121,7 @@ function compareCandidateWindow(targetSnippet: string, windowSnippet: string): n
 
 function relocateCandidateRange(
   lines: string[],
-  candidate: PromotionCandidate,
+  candidate: PromotionSourceCandidate,
 ): { startLine: number; endLine: number; snippet: string } | null {
   const targetSnippet = normalizeSnippet(candidate.snippet);
   const preferredSpan = Math.max(1, candidate.endLine - candidate.startLine + 1);
@@ -253,13 +258,26 @@ export type RehydratedPromotionCandidate = {
 };
 
 export type PreparedPromotionCandidate = {
-  candidate: PromotionCandidate;
+  candidate: PromotionSourceCandidate;
   source: RehydratedPromotionCandidate | null;
+  invalidUtf8: boolean;
 };
+
+export function promotionSourceCandidateMatches(
+  left: PromotionSourceCandidate,
+  right: PromotionSourceCandidate,
+): boolean {
+  return (
+    left.path === right.path &&
+    left.startLine === right.startLine &&
+    left.endLine === right.endLine &&
+    left.snippet === right.snippet
+  );
+}
 
 export async function rehydratePromotionCandidate(
   workspaceDir: string,
-  candidate: PromotionCandidate,
+  candidate: PromotionSourceCandidate,
   onInvalidUtf8?: (sourcePath: string, error: string) => void,
 ): Promise<RehydratedPromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);

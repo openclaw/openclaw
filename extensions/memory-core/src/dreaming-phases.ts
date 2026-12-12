@@ -1057,7 +1057,7 @@ async function readDreamingPhaseEntries(
   if (params.sourceFiles) {
     const readable: ShortTermRecallEntry[] = [];
     for (const entry of entries) {
-      if (!(await params.sourceFiles.hasInvalidUtf8(entry.path))) {
+      if (!(await params.sourceFiles.isSourceExcluded(entry))) {
         readable.push(entry);
       }
     }

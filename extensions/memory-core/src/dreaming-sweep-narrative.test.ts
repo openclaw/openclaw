@@ -515,13 +515,13 @@ describe("dreaming sweep diary publication", () => {
   });
 
   it.each([false, true])(
-    "selects Deep promotions from the matching legacy source (primary matches: %s)",
+    "selects dreaming inputs from the matching legacy source (primary matches: %s)",
     async (primaryMatches) => {
       const sweep = await createSweep({
         promote: true,
         empty: true,
         promotionLimit: 1,
-        phaseLimit: 0,
+        phaseLimit: 1,
       });
       const legacyPath = "2026-03-01.md";
       const legacySnippet = "Keep the museum reservation under the project account.";
@@ -568,8 +568,57 @@ describe("dreaming sweep diary publication", () => {
       expect(memory).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
       expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
       expect(await fs.readFile(fallback)).toEqual(malformed);
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report).toContain(primaryMatches ? legacySnippet : FRAGMENT);
+        expect(report).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
+      }
+      const modelInputs = JSON.stringify([...sweep.narratives, ...sweep.consolidations]);
+      expect(modelInputs).toContain(primaryMatches ? legacySnippet : FRAGMENT);
+      expect(modelInputs).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
     },
   );
+
+  it("keeps a matched legacy fallback inside file quarantine", async () => {
+    const sweep = await createSweep({
+      promote: true,
+      empty: true,
+      promotionLimit: 1,
+      phaseLimit: 0,
+    });
+    const alias = "2026-03-01.md";
+    const source = `memory/${alias}`;
+    await fs.mkdir(path.join(sweep.workspaceDir, alias));
+    await fs.writeFile(path.join(sweep.workspaceDir, source), `${FRAGMENT}\n`);
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: "legacy quarantine",
+      nowMs: NOW_MS,
+      results: [
+        {
+          path: alias,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: FRAGMENT,
+          source: "memory",
+          provenance: { originClass: "agent", sessionKind: "interactive", observedAt: NOW_MS },
+        },
+      ],
+    });
+    vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
+      {
+        relativePath: source,
+        provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
+      },
+    ]);
+    expectHandled(await sweep.run());
+    await expect(
+      fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(sweep.consolidations).toHaveLength(0);
+    expect(await sweep.readReport("deep")).toContain("origin");
+  });
 
   it("keeps apply-time quarantine inside the nightly rank window and budget", async () => {
     const sweep = await createSweep({

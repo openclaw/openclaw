@@ -25,9 +25,10 @@ import { readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
 import {
-  resolveShortTermSourcePathCandidates,
-  shortTermRecallSourceIsFile,
-} from "./short-term-promotion-record.js";
+  promotionSourceCandidateMatches,
+  rehydratePromotionCandidate,
+  type PreparedPromotionCandidate,
+} from "./short-term-promotion-rehydrate.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -37,7 +38,7 @@ export function createDreamingSourceFiles(
   params: Pick<DreamingSweepParams, "workspaceDir" | "logger">,
 ): DreamingSourceFiles {
   const errors = new Map<string, string>();
-  const checked = new Set<string>();
+  const preparedCandidates = new Map<string, PreparedPromotionCandidate>();
   const relative = (sourcePath: string) =>
     path.relative(params.workspaceDir, sourcePath).replaceAll("\\", "/");
   const recordInvalidUtf8 = (sourcePath: string, error: string) => {
@@ -53,9 +54,7 @@ export function createDreamingSourceFiles(
       return undefined;
     }
     try {
-      const text = await readWorkspaceText(params.workspaceDir, sourcePath);
-      checked.add(key);
-      return text;
+      return await readWorkspaceText(params.workspaceDir, sourcePath);
     } catch (error) {
       if (extractErrorCode(error) === "ENOENT") {
         return undefined;
@@ -71,40 +70,30 @@ export function createDreamingSourceFiles(
     errors,
     readText,
     recordInvalidUtf8,
-    async hasInvalidUtf8(candidatePath) {
-      for (const sourcePath of resolveShortTermSourcePathCandidates(
-        params.workspaceDir,
-        candidatePath,
-      )) {
-        const key = relative(sourcePath);
-        if (errors.has(key)) {
-          return true;
-        }
-        if (checked.has(key)) {
-          return false;
-        }
-        try {
-          if (!(await shortTermRecallSourceIsFile(params.workspaceDir, sourcePath))) {
-            continue;
-          }
-          if ((await readText(sourcePath)) !== undefined) {
-            return false;
-          }
-        } catch (error) {
-          const code = extractErrorCode(error);
-          if (code === "ENOENT" || code === "EISDIR" || code === "ENOTDIR") {
-            continue;
-          }
-          if (code === "EACCES" || code === "EPERM") {
-            return false;
-          }
+    preparedCandidates,
+    async isSourceExcluded(candidate) {
+      const prepared = preparedCandidates.get(candidate.key);
+      if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
+        return prepared.invalidUtf8;
+      }
+      let invalidUtf8 = false;
+      try {
+        const source = await rehydratePromotionCandidate(
+          params.workspaceDir,
+          candidate,
+          (sourcePath, error) => {
+            invalidUtf8 = true;
+            recordInvalidUtf8(sourcePath, error);
+          },
+        );
+        preparedCandidates.set(candidate.key, { candidate, source, invalidUtf8 });
+      } catch (error) {
+        const code = extractErrorCode(error);
+        if (code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") {
           throw error;
         }
-        if (errors.has(key)) {
-          return true;
-        }
       }
-      return false;
+      return invalidUtf8;
     },
   };
 }

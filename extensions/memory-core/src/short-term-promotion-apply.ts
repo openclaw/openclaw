@@ -43,6 +43,7 @@ import {
 } from "./short-term-promotion-metadata.js";
 import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
 import {
+  promotionSourceCandidateMatches,
   rehydratePromotionCandidate,
   type PreparedPromotionCandidate,
   type RehydratedPromotionCandidate,
@@ -177,8 +178,9 @@ function withDailyFileQuarantine(
     string,
     { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number }
   >,
+  sourcePath = candidate.path,
 ): PromotionCandidate {
-  const record = provenanceByPath.get(candidate.path.replaceAll("\\", "/"));
+  const record = provenanceByPath.get(sourcePath.replaceAll("\\", "/"));
   if (record?.originClass !== "untrusted") {
     return candidate;
   }
@@ -334,11 +336,7 @@ export async function applyShortTermPromotions(
   for (const candidate of selected) {
     const prepared = options.rehydratedCandidates?.get(candidate.key);
     const rehydrated =
-      prepared &&
-      prepared.candidate.path === candidate.path &&
-      prepared.candidate.startLine === candidate.startLine &&
-      prepared.candidate.endLine === candidate.endLine &&
-      prepared.candidate.snippet === candidate.snippet
+      prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)
         ? prepared.source
         : await rehydratePromotionCandidate(workspaceDir, candidate, options.onInvalidUtf8);
     // Integrity is guarded by source-fingerprint stability during rehydration,
@@ -348,6 +346,16 @@ export async function applyShortTermPromotions(
     // additionally require the rehydrated text to equal the stored recall.
     if (!rehydrated) {
       reject(candidate.key, "source rehydration", "source rehydration failed");
+    } else if (
+      isPromotionOriginBlocked(
+        withDailyFileQuarantine(
+          candidate,
+          dailyProvenanceByPath,
+          path.relative(workspaceDir, rehydrated.sourcePath),
+        ),
+      )
+    ) {
+      reject(candidate.key, "origin", "origin filter (untrusted)");
     } else if (
       rehydrated.sourceFingerprint !==
       (await promotionSourceFingerprint(workspaceDir, rehydrated.sourcePath))

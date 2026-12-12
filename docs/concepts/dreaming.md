@@ -45,7 +45,7 @@ notes still reach the remaining phases and durable promotion. Cached recalls fro
 malformed sources are excluded from Light, REM, and Deep selection without being
 deleted, including recalled files outside the daily-ingestion window. These
 sources do not consume the nightly promotion limit. For legacy daily-note paths,
-Deep checks the file that still contains the recalled text; an unused malformed
+Each phase checks the file that still contains the recalled text; an unused malformed
 copy does not block a healthy match. Other selection rejections
 keep the original rank window and all-or-nothing memory budget. The sweep keeps
 affected paths and UTF-8 repair guidance in each workspace's phase and Deep reports and

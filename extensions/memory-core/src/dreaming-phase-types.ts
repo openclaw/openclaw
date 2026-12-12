@@ -5,6 +5,10 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { SessionAdmissionPolicy } from "./session-ingestion.js";
+import type {
+  PreparedPromotionCandidate,
+  PromotionSourceCandidate,
+} from "./short-term-promotion-rehydrate.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type NarrativePhaseData = {
@@ -33,7 +37,8 @@ export type DreamingSourceFiles = {
   errors: Map<string, string>;
   readText: (sourcePath: string) => Promise<string | undefined>;
   recordInvalidUtf8: (sourcePath: string, error: string) => void;
-  hasInvalidUtf8: (sourcePath: string) => Promise<boolean>;
+  preparedCandidates: Map<string, PreparedPromotionCandidate>;
+  isSourceExcluded: (candidate: PromotionSourceCandidate) => Promise<boolean>;
 };
 export type DreamingSweepParams = {
   agentId?: string;
