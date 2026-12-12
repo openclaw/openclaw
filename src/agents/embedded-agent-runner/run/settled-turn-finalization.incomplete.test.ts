@@ -30,7 +30,7 @@ import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 
 const providerPluginId = "scripted-finalization-provider";
 const modelId = "fixture-model";
-const summary = "Both files are written: a.txt contains alpha and b.txt contains beta.";
+const followUp = "Now write b.txt containing beta and confirm.";
 const cutoffNotice =
   "The model reached a length limit. The summary above was written afterwards without tools.";
 const prompt =
@@ -91,6 +91,9 @@ it.each([
     label: "finalizes an unanswered steered follow-up while preserving the earlier answer",
   },
 ])("$label", async ({ interrupted, screenshots, steered }) => {
+  const summary = steered
+    ? "I wrote b.txt containing beta."
+    : "Both files are written: a.txt contains alpha and b.txt contains beta.";
   const sessionId = `finalization-${interrupted}-${screenshots}-${steered}`;
   // A session lists its whole tool set, so the run starts the session MCP runtime.
   const scheduler = createTestGatewayScheduler();
@@ -101,6 +104,7 @@ it.each([
     await fs.mkdir(bundled);
     await fs.writeFile(path.join(state.workspaceDir, "shot.png"), screenshotPng());
     const requests: string[] = [];
+    const completedWrites: unknown[] = [];
     let summaryRequestHasPrompt: boolean | undefined;
     let summaryRequestBytes = 0;
     let finalizationPrompt: string | undefined;
@@ -111,7 +115,7 @@ it.each([
       ).length;
       if (!hasTools) {
         const view = JSON.stringify(context.messages);
-        summaryRequestHasPrompt = view.includes(prompt);
+        summaryRequestHasPrompt = view.includes(prompt) && (!steered || view.includes(followUp));
         finalizationPrompt = JSON.stringify(context.messages.at(-1));
         summaryRequestBytes = Buffer.byteLength(view);
       }
@@ -136,7 +140,7 @@ it.each([
         });
       }
       if (steered && hasTools && requests.length === 0) {
-        void steerTestSessionTurn(sessionId, "Now write b.txt containing beta and confirm.");
+        void steerTestSessionTurn(sessionId, followUp);
         const earlier = makeAgentAssistantMessage({
           api: model.api,
           provider: model.provider,
@@ -193,7 +197,7 @@ it.each([
                 content: [
                   {
                     type: "thinking",
-                    thinking: interrupted ? "Next I need to write b.txt" : "Both files are written",
+                    thinking: interrupted ? "Next I need to write b.txt" : summary,
                     thinkingSignature: "opaque-signature",
                   },
                 ],
@@ -299,6 +303,13 @@ it.each([
               cleanupBundleMcpOnRunEnd: true,
               timeoutMs: 60_000,
               onAgentEvent: (event) => {
+                if (
+                  event.stream === "tool" &&
+                  event.data.phase === "result" &&
+                  event.data.name === "write"
+                ) {
+                  completedWrites.push(event.data);
+                }
                 if (event.stream === "lifecycle") {
                   lifecycle.push({ ...event.data });
                 }
@@ -327,6 +338,9 @@ it.each([
               .catch(() => undefined);
             expect(bContent).toBe(interrupted ? undefined : "beta\n");
             if (steered) {
+              expect(completedWrites).toEqual([
+                expect.objectContaining({ toolCallId: "write-b", isError: false }),
+              ]);
               expect(result.payloads).toEqual([
                 expect.objectContaining({ text: "Earlier answer." }),
                 expect.objectContaining({ text: summary }),
