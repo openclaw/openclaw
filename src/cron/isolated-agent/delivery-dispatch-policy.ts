@@ -25,7 +25,7 @@ import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
-import { isDetachedCronSessionTarget } from "../session-target.js";
+import { waitsForCronDestinationReply } from "../session-target.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
@@ -418,7 +418,7 @@ export async function waitForCronDeliveryConversation(
   >,
   timeoutMs = 5 * 60_000,
 ): Promise<"idle" | "waited" | "timed-out"> {
-  if (!params.resolvedDelivery.ok || !isDetachedCronSessionTarget(params.job.sessionTarget)) {
+  if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
     return "idle";
   }
   const pending = pendingRepliesTo(params.resolvedDelivery);

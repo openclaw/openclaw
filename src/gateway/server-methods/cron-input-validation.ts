@@ -9,6 +9,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
+import { callerReplyTargets } from "../../auto-reply/reply/active-reply-destinations.js";
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -45,6 +46,7 @@ import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
   isCronOperatorSourceParent,
+  waitsForCronDestinationReply,
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
@@ -613,7 +615,10 @@ export async function cronRunQueuesBehindCaller(params: {
       { dryRun: true },
     );
     if (resolved.ok) {
-      return isCallerSession(resolved.sessionRoute?.sessionKey);
+      const ownsReply = waitsForCronDestinationReply(job)
+        ? callerReplyTargets(caller, resolved)
+        : undefined;
+      return ownsReply ?? isCallerSession(resolved.sessionRoute?.sessionKey);
     }
     return !requiresExternalCronDelivery(delivery, resolved) && isCallerSession(sourceSessionKey);
   } catch {

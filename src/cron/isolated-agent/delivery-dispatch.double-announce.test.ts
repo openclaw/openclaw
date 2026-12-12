@@ -536,6 +536,22 @@ describe("dispatchCronDelivery", () => {
       }
     });
 
+    it("delivers a one-shot immediately even in a busy room", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      const params = makeBaseParams({ synthesizedText: "Reminder" });
+      params.job.schedule = { kind: "at", at: new Date().toISOString() };
+      params.onLaneWait = vi.fn();
+      try {
+        const pending = dispatchCronDelivery(params);
+        await settle();
+        expect(send).toHaveBeenCalledOnce();
+        expect(params.onLaneWait).not.toHaveBeenCalled();
+        expectDelivered(await pending);
+      } finally {
+        turn.complete();
+      }
+    });
+
     it("sends a current-session announcement once at the five-minute bound", async () => {
       const turn = chatTurn("agent:main:telegram:direct:123456");
       const params = makeBaseParams({ synthesizedText: "Report", sessionTarget: "current" });

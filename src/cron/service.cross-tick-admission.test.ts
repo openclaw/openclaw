@@ -68,6 +68,9 @@ it("starts a ninth due job while eight finished reports wait for their replies",
   const jobs = Array.from({ length: 9 }, (_, i) =>
     dueJob(`report-${i}`, nowMs, nowMs + (i === 8 ? 2000 : 1000)),
   );
+  for (const job of jobs) {
+    job.schedule = { kind: "every", everyMs: 300000, anchorMs: job.state.nextRunAtMs };
+  }
   const store = await seedJobs(jobs);
   const turn = createReplyOperation({
     sessionKey: "agent:main:telegram:direct:123456",
@@ -615,6 +618,85 @@ function holdCronSessions(until: Promise<unknown>) {
     enqueueCommandInLane(CommandLane.CronNested, async () => await until),
   );
 }
+
+it("releases the extra provider slot only when the report enters delivery", async () => {
+  let nowMs = Date.now();
+  const successor = dueJob("successor", nowMs, nowMs + 3000);
+  const report = dueJob("report", nowMs, nowMs + 2000);
+  report.schedule = { kind: "every", everyMs: 300000, anchorMs: nowMs + 2000 };
+  const store = await seedJobs([
+    ...Array.from({ length: 8 }, (_, i) => dueJob(`base-${i}`, nowMs, nowMs + 1000)),
+    report,
+    successor,
+  ]);
+  const finish = createDeferred();
+  const prepared = createDeferred();
+  const turn = createReplyOperation({
+    sessionKey: "agent:main:telegram:direct:123456",
+    sessionId: "busy",
+    resetTriggered: false,
+  });
+  trackReplyDestination(turn, makeResolvedDelivery());
+  const started: string[] = [];
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    runIsolatedAgentJob: async ({ job, providerRunSlot, abortSignal, onLaneWait }) => {
+      if (providerRunSlot && !providerRunSlot.tryStart("stand-in")) {
+        await providerRunSlot.wait("stand-in", expectDefined(abortSignal, "cron run abort signal"));
+      }
+      started.push(job.id);
+      if (job.id === report.id) {
+        await prepared.promise;
+        await waitForCronDeliveryConversation({
+          job,
+          resolvedDelivery: makeResolvedDelivery(),
+          onLaneWait,
+        });
+      } else {
+        await finish.promise;
+      }
+      return { status: "ok" as const };
+    },
+  });
+  const sessions = holdCronSessions(finish.promise);
+  const { wake } = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    nowMs += 1000;
+    await wake(state);
+    await vi.waitFor(() => expect(started).toHaveLength(8));
+    rateLimited();
+    vi.setSystemTime(Date.now() + 60000);
+    expect(captureCronProviderBackoff()?.allowances).toEqual([{ provider: "stand-in", slots: 1 }]);
+    mockCronAvailableMemory(1024 ** 3);
+    nowMs += 1000;
+    await wake(state);
+    await vi.waitFor(() => expect(started).toContain("report"));
+    nowMs += 1000;
+    await wake(state);
+    await vi.waitFor(() => expect(store.receipt(successor)?.receiptId).toBeDefined());
+    expect(started).not.toContain("successor");
+    const receiptId = store.receipt(report)?.receiptId;
+    expect(captureCronProviderBackoff()?.charges).toContainEqual({
+      receiptId,
+      provider: "stand-in",
+    });
+    prepared.resolve();
+    await vi.waitFor(() => expect(started).toContain("successor"));
+    expect(store.receipt(report)?.receiptId).toBe(receiptId);
+    expect(captureCronProviderBackoff()?.charges).toContainEqual({
+      receiptId: store.receipt(successor)?.receiptId,
+      provider: "stand-in",
+    });
+  } finally {
+    prepared.resolve();
+    turn.complete();
+    finish.resolve();
+    stop(state);
+    await Promise.all(sessions);
+    await state.schedulerDrain;
+  }
+});
 
 it("moves an extra slot to the fallback provider and limits new runs on that provider", async () => {
   let nowMs = Date.now();

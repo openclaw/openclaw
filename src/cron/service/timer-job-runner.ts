@@ -33,6 +33,7 @@ import {
   cronAbortErrorClassification,
   isSetupTimeoutErrorText,
 } from "./execution-errors.js";
+import { releaseCronExtraRunCharge } from "./provider-backoff.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import type { CronIdleAdmissionSource, CronServiceState } from "./state.js";
 import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
@@ -409,6 +410,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         opts.runReceipt
       ) {
         opts.activeJobMarker.deliveryReceiptId = opts.runReceipt.receiptId;
+        releaseCronExtraRunCharge(opts.runReceipt.receiptId);
         wakeCronRunQueues(state);
       }
       if (info?.waiting === false) {

@@ -3,14 +3,30 @@ title: Cron announce waits for a turn in its delivery chat
 scenario:
   id: cron-announce-waits-for-busy-chat
   surface: cron
+  gatewayConfigPatch:
+    agents:
+      ownership: explicit
+      entries:
+        main:
+          identity:
+            name: QA Reporter
+    bindings:
+      - agentId: qa
+        match:
+          channel: qa-channel
+          accountId: default
+    commands:
+      ownerAllowFrom: [alice]
   coverage:
     primary: [automation.chat-announce-delivery]
     secondary:
       - automation.isolated-cron-execution
       - channels.qa-channel-final-reply
-  objective: Verify an isolated cron result announced into a chat whose turn is still running arrives after that turn's answer, and that a busy turn in another chat does not delay it.
+  objective: Check recurring announcement order and immediate one-shot delivery while a chat is busy.
   successCriteria:
-    - In the delivery chat, the answer to the running question arrives before the scheduled report.
+    - The chat can force another agent's recurring report back to its room and acknowledge enqueue within 20 seconds.
+    - In the delivery chat, the answer arrives before the recurring report.
+    - A one-shot announcement arrives before the busy chat finishes answering.
     - With the busy turn in a different chat, the report arrives before that chat's answer.
     - The delivery chat receives the report exactly once, and each answer stays in the chat that asked.
     - The job's 4-second timeout, shorter than the busy turn, does not abort the finished report while it waits.
@@ -18,6 +34,7 @@ scenario:
     - docs/automation/cron-jobs/delivery.md
     - docs/channels/qa-channel.md
   codeRefs:
+    - src/gateway/server-methods/cron-input-validation.ts
     - src/cron/isolated-agent/delivery-dispatch.ts
     - src/cron/isolated-agent/delivery-dispatch-policy.ts
     - extensions/qa-lab/src/providers/mock-openai/mock-openai-busy-chat-announce.ts
@@ -28,7 +45,7 @@ scenario:
     channel: qa-channel
     retryCount: 0
     timeoutMs: 240000
-    summary: Run an isolated announce job while a chat turn is busy, once in the same chat and once in another chat, and check message order.
+    summary: Check a chat-initiated force run, same-room and other-room recurring reports, and a one-shot.
     config:
       requiredProviderMode: mock-openai
       reportRoom: qa-busy-report-room
@@ -36,7 +53,7 @@ scenario:
 
 flow:
   steps:
-    - name: runs a report while a turn is busy, in the same chat and in another chat
+    - name: checks chat acknowledgment and announcement order by destination and schedule
       actions:
         - assert:
             expr: "env.providerMode === config.requiredProviderMode"
@@ -55,7 +72,7 @@ flow:
             expr: "[]"
         - forEach:
             items:
-              expr: "['same-chat', 'other-chat']"
+              expr: "['force-chat', 'same-chat', 'other-chat', 'one-shot']"
             item: busyCase
             actions:
               - set: tag
@@ -63,36 +80,22 @@ flow:
                   expr: "`${busyCase}-${randomUUID().slice(0, 8)}`"
               - set: busyRoom
                 value:
-                  expr: "busyCase === 'same-chat' ? config.reportRoom : config.otherRoom"
+                  expr: "busyCase === 'other-chat' ? config.otherRoom : config.reportRoom"
               - set: startIndex
                 value:
                   expr: "state.getSnapshot().messages.length"
-              - sendInbound:
-                  conversation:
-                    id:
-                      ref: busyRoom
-                    kind: channel
-                    title: QA Busy Room
-                  senderId: alice
-                  senderName: Alice
-                  text:
-                    expr: "`Busy chat announce QA question ${tag}`"
-              - call: sleep
-                args:
-                  - 3000
               - call: env.gateway.call
                 saveAs: added
                 args:
                   - cron.add
-                  - agentId: qa
+                  - agentId:
+                      expr: "busyCase === 'force-chat' ? 'main' : 'qa'"
                     name:
                       expr: "`qa-busy-chat-announce-${tag}`"
                     enabled: true
                     deleteAfterRun: false
                     schedule:
-                      kind: at
-                      at:
-                        expr: "new Date(Date.now() + 10 * 60 * 1000).toISOString()"
+                      expr: "busyCase === 'one-shot' ? { kind: 'at', at: new Date(Date.now() + 600000).toISOString() } : { kind: 'every', everyMs: 3600000, anchorMs: Date.now() + 600000 }"
                     sessionTarget: isolated
                     wakeMode: now
                     payload:
@@ -105,18 +108,35 @@ flow:
                       channel: qa-channel
                       to:
                         expr: "`channel:${config.reportRoom}`"
-              - call: env.gateway.call
-                saveAs: runResponse
-                args:
-                  - cron.run
-                  - id:
-                      expr: added.id
-                    mode: force
-                  - timeoutMs: 30000
-              - assert:
-                  expr: "runResponse?.ok === true && runResponse?.ran !== false"
-                  message:
-                    expr: "`${busyCase}: expected one forced cron run, got ${JSON.stringify(runResponse)}`"
+              - set: startedAt
+                value:
+                  expr: "Date.now()"
+              - sendInbound:
+                  conversation:
+                    id:
+                      ref: busyRoom
+                    kind: channel
+                    title: QA Busy Room
+                  senderId: alice
+                  senderName: Alice
+                  text:
+                    expr: "`${busyCase === 'force-chat' ? 'Busy chat announce QA force ' + added.id : 'Busy chat announce QA question'} ${tag}`"
+              - if:
+                  expr: "busyCase !== 'force-chat'"
+                  then:
+                    - call: sleep
+                      args: [3000]
+                    - call: env.gateway.call
+                      saveAs: runResponse
+                      args:
+                        - cron.run
+                        - id:
+                            expr: added.id
+                          mode: force
+                        - timeoutMs: 30000
+                    - assert:
+                        expr: "runResponse?.ok === true && runResponse?.ran !== false"
+                        message: expected one forced cron run
               - call: waitForOutboundMessage
                 args:
                   - ref: state
@@ -145,15 +165,19 @@ flow:
                   expr: "outbound.filter((message) => String(message.text ?? '').includes(`QA-BUSY-CHAT-REPORT-${tag}`))"
               - set: order
                 value:
-                  expr: "outbound.map((message) => `${message.conversation.id}:${String(message.text ?? '').includes('ANSWER') ? 'answer' : String(message.text ?? '').includes('REPORT') ? 'report' : 'other'}`).join(' > ') + ' raw=' + JSON.stringify(outbound.map((message) => ({ id: message.id, at: message.timestamp, replyTo: message.replyToId, thread: message.threadId, text: String(message.text ?? '').slice(0, 160) })))"
+                  expr: "outbound.map((message) => `${message.conversation.id}:${answers.includes(message) ? 'answer' : reports.includes(message) ? 'report' : 'other'}@${message.timestamp - startedAt}ms`).join(' > ')"
+              - assert:
+                  expr: "busyCase !== 'force-chat' || answers[0]?.timestamp - startedAt < 20000"
+                  message:
+                    expr: "`chat force-run did not acknowledge promptly: ${order}`"
               - assert:
                   expr: "answers.length >= 1 && answers.every((message) => message.conversation.id === busyRoom) && reports.length === 1 && reports[0].conversation.id === config.reportRoom"
                   message:
                     expr: "`${busyCase}: expected one answer in ${busyRoom} and one report in ${config.reportRoom}; order=${order}`"
               - assert:
-                  expr: "busyCase === 'same-chat' ? answers.every((message) => outbound.indexOf(message) < outbound.indexOf(reports[0])) : answers.every((message) => outbound.indexOf(reports[0]) < outbound.indexOf(message))"
+                  expr: "['same-chat','force-chat'].includes(busyCase) ? answers.every((message) => outbound.indexOf(message) < outbound.indexOf(reports[0])) : answers.every((message) => outbound.indexOf(reports[0]) < outbound.indexOf(message))"
                   message:
-                    expr: "busyCase === 'same-chat' ? `the report landed before the answer in its own chat: ${order}` : `the report waited for a busy turn in another chat: ${order}`"
+                    expr: "['same-chat','force-chat'].includes(busyCase) ? `the report landed before the answer in its own chat: ${order}` : `unexpected delay in ${busyCase}: ${order}`"
               - set: outcomes
                 value:
                   expr: "[...outcomes, `${busyCase}: ${order}`]"

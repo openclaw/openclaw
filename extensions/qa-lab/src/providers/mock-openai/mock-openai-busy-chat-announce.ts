@@ -1,7 +1,7 @@
 import type { ResponsesInputItem, StreamEvent } from "./mock-openai-contracts.js";
 import { hasToolDefinition } from "./mock-openai-directives.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
-import { countCurrentToolOutputs } from "./mock-openai-input.js";
+import { countCurrentToolOutputs, extractToolOutput } from "./mock-openai-input.js";
 
 const QA_BUSY_CHAT_QUESTION_RE = /Busy chat announce QA question (\S+)/i;
 const QA_BUSY_CHAT_REPORT_RE = /Busy chat announce QA report (\S+)/i;
@@ -13,6 +13,21 @@ export function planBusyChatAnnounceTurn(params: {
   body: Record<string, unknown>;
   buildToolCall: (name: string, args: Record<string, unknown>) => StreamEvent[];
 }): StreamEvent[] | null {
+  const force = /Busy chat announce QA force (\S+) (\S+)/i.exec(params.prompt);
+  if (force) {
+    if (!countCurrentToolOutputs(params.input)) {
+      return params.buildToolCall("automations", {
+        action: "run",
+        jobId: force[1],
+        runMode: "force",
+      });
+    }
+    return buildAssistantEvents(
+      /"enqueued"\s*:\s*true/.test(extractToolOutput(params.input))
+        ? `QA-BUSY-CHAT-ANSWER-${force[2]}`
+        : "QA-FORCE-FAILED",
+    );
+  }
   const report = QA_BUSY_CHAT_REPORT_RE.exec(params.prompt)?.[1];
   if (report) {
     return buildAssistantEvents(`QA-BUSY-CHAT-REPORT-${report}`);
