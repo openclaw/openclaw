@@ -40,6 +40,8 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
+      recallUnavailable:
+        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -54,6 +56,7 @@ const catalog = {
       fallbackSelected: "Selected: {model}",
       fallbackCurrent: "Active: {model}",
       fallbackPrevious: "Previous fallback: {model}",
+      fallbackSpeed: "Speed: {speed}",
       fallbackReason: "Reason: {reason}",
       fallbackAttempts: "Attempts: {attempts}",
       cancelReply: "Cancel reply",
@@ -64,7 +67,7 @@ const catalog = {
       browserAnnotationRegions: "{count} marked regions",
       browserAnnotationRemoved: "Browser annotation removed.",
       browserAnnotationUndoUnavailable:
-        "Undo is unavailable because the browser annotation limit has been reached.",
+        "Couldn’t restore the annotation. It would put this message over the browser annotation limit.",
       preparingAttachments: "Preparing attachments…",
       preparingAttachmentCount: "Preparing {count} attachment",
       preparingAttachmentsCount: "Preparing {count} attachments",
@@ -82,7 +85,7 @@ const catalog = {
         },
         offlineBlocked: "Reconnect to change tools for this session.",
         adminBlocked: "You need admin access to manage MCP servers.",
-        savingBlocked: "Saving… Try again in a moment.",
+        savingBlocked: "OpenClaw is still saving a tool change. Wait for it to finish.",
       },
       contextUsage: {
         title: "Context usage details",
@@ -91,6 +94,11 @@ const catalog = {
         contextWindow: "Context window",
         promptBudget: "Prompt budget",
         latestRun: "Latest run",
+        promptCache: "Prompt cache",
+        cacheWarmFor: "warm for {time}",
+        cacheWarmUntil: "warm until {time}",
+        cacheExpired: "expired",
+        cacheWarmHint: "Prompt cache time left. Replies sent after it runs out cost more.",
         inputShort: "In",
         outputShort: "Out",
         costShort: "Cost",
@@ -114,12 +122,15 @@ const catalog = {
       },
       cameraAccessFailed:
         "Couldn’t access the camera. Check this browser’s camera permission and try again.",
-      cameraBusy: "The camera is busy or unavailable to the browser.",
+      cameraBusy:
+        "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
+      cameraInsecureContext:
+        "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
-      cameraPageInactive: "Cameras are unavailable while this page is inactive.",
+      cameraPageInactive: "The browser couldn’t use the camera from this page. Try again.",
       cameraPermissionBlocked:
         "Camera access is blocked. Allow camera access in browser site settings.",
       cameraPreview: "Camera preview",
@@ -128,18 +139,22 @@ const catalog = {
         "Couldn’t access microphones. Check this browser’s microphone permission and try again.",
       microphoneAccessPending:
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
-      microphoneBusy: "Microphone inputs are busy or unavailable to the browser.",
+      microphoneBusy:
+        "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
+      microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
+      microphoneInsecureContext:
+        "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser cannot list microphone inputs.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
-      microphonePageInactive: "Microphone inputs are unavailable while this page is inactive.",
+      microphonePageInactive: "The browser couldn’t use the microphone from this page. Try again.",
       microphonePermissionBlocked:
-        "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+        "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
@@ -149,21 +164,15 @@ const catalog = {
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
-      dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
-      dictationFailed: "Couldn’t transcribe your voice.",
-      dictationInterruptedRecovery:
-        "Captured text was inserted. Check your connection and try again.",
+      dictationRecovered: "Partial dictation recovered",
+      dictationInsertRecovered: "Insert",
+      dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",
       dictationListening: "Listening…",
       dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
-      realtimeTalkCancellationRejected: "Realtime output cancellation was not accepted.",
-      realtimeTalkMissingTurnIdentity: "Realtime output is missing its turn identity.",
-      realtimeTalkRelayUnresponsive:
-        "Talk ended because the Gateway has not acknowledged microphone audio for 30 seconds. Check the connection and start Talk again.",
       realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
       selectedMicrophoneUnavailable:
         "The selected microphone is unavailable. Choose another input or System default.",
@@ -198,7 +207,7 @@ const catalog = {
       memoryOnlyText: "Message text",
       memoryOnlyDiscard: "Discard local copy and refresh",
       memoryOnlyChanged:
-        "The pending input changed or is being edited. Review it before refreshing. It hasn’t been discarded.",
+        "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
@@ -206,9 +215,8 @@ const catalog = {
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
-      full: "Couldn’t queue this message. Wait for one to send or remove one, then try again.",
-      initialTurnPending:
-        "The first message is unresolved. Reconnect if needed, then review it before sending another.",
+      full: "The message queue is full. Remove a queued message to make room.",
+      initialTurnPending: "Follow-ups are on hold. Check the first message.",
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
@@ -234,6 +242,8 @@ const catalog = {
         pausedByStop: "Queue paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
+        sending: "Sending…",
+        waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },
@@ -248,9 +258,11 @@ const catalog = {
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
-      unavailable: "Could not load people. Try again.",
-      accessDenied: "Mention access denied. Sign in or contact an admin.",
-      profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
+      unavailable: "Couldn’t load people. Try again.",
+      accessDenied:
+        "You don’t have access to search for people here. Sign in or ask an admin for help.",
+      profileUnavailable:
+        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
@@ -331,10 +343,11 @@ const catalog = {
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
-      readFailed: "Could not attach file. Try again.",
+      readFailed: "Couldn’t attach this file. Try adding it again.",
       imagesOnly: "Side chat accepts image attachments only.",
-      tooLarge: "Too large to send: {names}{more}",
-      tooLargeToast: "File too large. Try a smaller file.",
+      tooLarge:
+        "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",
+      tooLargeToast: "Over the size limit. Try a smaller file.",
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",
@@ -349,6 +362,7 @@ const catalog = {
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
+      retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",
@@ -367,7 +381,8 @@ const catalog = {
       video: "Video",
     },
     privateDraftReload: {
-      blocked: "An unsent Incognito draft is keeping this tab open. Review it before refreshing.",
+      blocked:
+        "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
       title: "Unsent Incognito draft",
       description:
@@ -379,8 +394,7 @@ const catalog = {
         "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
       changed:
         "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
-      copyFailed:
-        "The text could not be copied. Select it in the draft field and copy it manually.",
+      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
       attachmentUnavailable:
         "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
       download: "Download {name}",

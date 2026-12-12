@@ -570,11 +570,10 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // The live operator source's admitted grant decides owner tools; the flag alone grants none.
+            // The live operator source's admitted grant decides owner tools.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
-              senderIsOwner: true,
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },

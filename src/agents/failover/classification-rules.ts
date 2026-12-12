@@ -6,11 +6,18 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
   isRateLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
+} from "./signal.js";
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;
 const REDACTION_DESTROYED_BODY_RE =
@@ -180,10 +187,15 @@ export function classifyFailoverReasonFrom402Text(
 export function toReasonClassification(reason: FailoverReason): FailoverClassification {
   return { kind: "reason", reason };
 }
-export function toPluginClassification(reason: FailoverReason): FailoverClassification {
+export function toPluginClassification(
+  classification: ProviderFailoverReason,
+): FailoverClassification {
+  const reason = typeof classification === "string" ? classification : classification.reason;
   return reason === "context_overflow"
     ? { kind: "context_overflow" }
-    : toReasonClassification(reason);
+    : typeof classification === "string"
+      ? toReasonClassification(reason)
+      : { kind: "reason", reason, retryDelaysMs: classification.retryDelaysMs };
 }
 export function failoverReasonFromClassification(
   classification: FailoverClassification | null,
@@ -193,13 +205,37 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+export function classifyAuthWrappedTransientHttpStatusReason(
+  raw: string | undefined,
+): FailoverReason | null {
+  const wrappedStatus = extractAuthWrappedTransientHttpStatus(raw);
+  if (wrappedStatus === undefined) {
+    return null;
+  }
+  if (wrappedStatus === 429) {
+    return "rate_limit";
+  }
+  if (wrappedStatus === 503 || wrappedStatus === 529) {
+    return "overloaded";
+  }
+  if (wrappedStatus === 504 || wrappedStatus === 522 || wrappedStatus === 524) {
+    return "timeout";
+  }
+  return "server_error";
+}
+function classifyAuthWrappedTransientReason(raw: string | undefined): FailoverReason | null {
+  return (
+    classifyAuthWrappedTransientHttpStatusReason(raw) ??
+    (isTooManyConcurrentRequestsErrorMessage(raw) ? "overloaded" : null)
+  );
+}
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: { preserveProviderSignalClassification?: boolean },
+  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
   if (status === undefined || !Number.isFinite(status)) {
@@ -222,11 +258,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification(classify402Message(message));
   }
   if (status === 429) {
-    // Only quota classifications refine HTTP 429. A generic provider fallback
-    // such as timeout must not erase its billing or rate-limit semantics.
     if (
       opts?.preserveProviderSignalClassification &&
-      (messageReason === "billing" || messageReason === "rate_limit")
+      (messageReason === "billing" ||
+        messageReason === "rate_limit" ||
+        messageReason === "route_unavailable")
     ) {
       return messageClassification;
     }
@@ -250,16 +286,29 @@ export function classifyFailoverClassificationFromHttpStatus(
     if (messageReason === "billing") {
       return toReasonClassification("billing");
     }
+    // Auth edges can wrap an upstream 5xx/429 or concurrency overload inside
+    // HTTP 401/403; treat it as transient rather than poisoning the credential.
+    const wrappedTransientReason =
+      classifyAuthWrappedTransientReason(message) ??
+      opts?.details?.reduce<FailoverReason | null>(
+        (found, detail) => found ?? classifyAuthWrappedTransientReason(detail),
+        null,
+      ) ??
+      null;
+    if (wrappedTransientReason) {
+      return toReasonClassification(wrappedTransientReason);
+    }
     return toReasonClassification("auth");
   }
   if (status === 408) {
-    return toReasonClassification("timeout");
+    return messageReason === "timeout" ? messageClassification : toReasonClassification("timeout");
   }
   if (status === 410) {
     // Generic 410/no-body responses behave like transport failures, not session expiry.
     if (
       PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
-      messageReason === "model_not_found"
+      messageReason === "model_not_found" ||
+      messageReason === "timeout"
     ) {
       return messageClassification;
     }
@@ -276,7 +325,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     return toReasonClassification("model_not_found");
   }
   if (status === 529) {
-    return toReasonClassification("overloaded");
+    return messageReason === "overloaded"
+      ? messageClassification
+      : toReasonClassification("overloaded");
   }
   if (status === 499 || (status >= 500 && status < 600)) {
     // Gateways can wrap a deterministic request rejection in a 5xx response.
@@ -288,11 +339,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    return toReasonClassification(
+    const reason =
       status === 499 || status === 504 || status === 522 || status === 524
         ? "timeout"
-        : "server_error",
-    );
+        : "server_error";
+    return messageReason === reason ? messageClassification : toReasonClassification(reason);
   }
   if (status === 400 || status === 422) {
     // 400/422 are ambiguous: inspect the payload first so provider-specific
@@ -318,9 +369,10 @@ export function classifyFailoverClassificationFromHttpStatus(
   }
   return null;
 }
-// Only cross-provider structured codes classify in core; provider-native
+// Cross-provider and host-authored structured codes classify in core; provider-native
 // mappings belong to provider hooks.
 const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
+  ["OPENAI_ACCESS_PROGRAM_UNAVAILABLE", "format"],
   ["UNKNOWN_PARAMETER", "format"],
   ["RESOURCE_EXHAUSTED", "rate_limit"],
   ["RATE_LIMIT", "rate_limit"],

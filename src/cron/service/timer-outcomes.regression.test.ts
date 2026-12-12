@@ -9,15 +9,18 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { runCronCommandJob } from "../command-runner.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
+import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   needsCronTimerMaintenance,
+  recomputeSingleJobForMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
 import { update } from "./ops-mutations.js";
@@ -108,6 +111,37 @@ function restartFailure() {
     endedAt: startedAt + 1,
   } as const;
 }
+
+it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
+  const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 1_000).toISOString() },
+    state: { consecutiveErrors: 0 },
+  });
+  apply(restartFailure());
+  const slot = job.state.nextRunAtMs!;
+  expect(slot).toBeGreaterThan(startedAt);
+  const nowMs = slot + 1;
+  const retryAtMs = nowMs + 120_000;
+  job.state.admissionDeferred = {
+    reason: "Waiting after restart",
+    sinceMs: nowMs,
+    attempts: 1,
+    retryAtMs,
+  };
+  job.state.startupCatchupAtMs = undefined;
+  expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
+  expect(
+    recomputeSingleJobForMaintenance(
+      state,
+      job,
+      { nowMs, recomputeExpired: true, deferredNotifications },
+      { reservations: new Map(), isJobActive: () => false },
+    ),
+  ).toBe(false);
+  expect(job.state.nextRunAtMs).toBe(slot);
+  expect(isRunnableJob({ job, nowMs: retryAtMs - 1 })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
+});
 
 const operatorSource: RestartRecoveryOperatorSource = {
   version: 1,
@@ -576,6 +610,33 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   apply({ status: "error", error: "429 rate limit exceeded" }, { scheduleMode: "preserve" });
   expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
   expect(job.state.oneShotEnded).toBeUndefined();
+});
+
+it.each([
+  { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
+  { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
+])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    payload: { kind: "command", argv },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+  });
+  const result = await runCronCommandJob({ job });
+  expect(result.error).toContain(failure);
+  expect(result.errorClassification?.kind).toBe("permanent");
+  apply(result);
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  const nextJob = { ...structuredClone(job), enabled: true };
+  const now = startedAt + 60_000;
+  finalizeUpdatedJob({
+    job,
+    nextJob,
+    now,
+    schedulingInputsRequested: true,
+    scheduleChanged: false,
+  });
+  expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {

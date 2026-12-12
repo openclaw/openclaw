@@ -79,10 +79,13 @@ openclaw-assistant-panel {
 }
 
 @media (max-width: 640px) {
+  :root {
+    --oc-assistant-sidebar-reserve-right: 0px;
+  }
+
   .assistant-panel--right {
-    right: 0;
+    inset-inline: 0;
     bottom: 0;
-    left: 0;
     width: auto !important;
   }
 }
@@ -99,6 +102,23 @@ openclaw-assistant-panel {
 .assistant-panel-tab[aria-pressed="true"] {
   color: var(--text-strong);
   font-weight: 600;
+}
+
+.assistant-panel-session-link {
+  margin-inline: -6px;
+  padding: calc((var(--rail-header-action-size) - 1lh) / 2) 6px;
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.assistant-panel-session-link:hover {
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.assistant-panel-session-link:focus-visible {
+  outline-offset: 1px;
 }
 
 .assistant-panel[hidden] {

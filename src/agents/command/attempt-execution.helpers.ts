@@ -22,6 +22,7 @@ import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
   resolveClaudeCliHistoryBinding,
+  visitClaudeCliProjectEntries,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
 import {
@@ -35,6 +36,7 @@ import {
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
 } from "../cli-output-records.js";
+import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
@@ -193,41 +195,26 @@ function toToolContentBlocks(content: unknown): ToolContentBlock[] | undefined {
 }
 
 export async function claudeCliSessionTranscriptHasOrphanedToolUse(
-  params: Parameters<typeof claudeCliSessionTranscriptPath>[0],
+  params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & { throughCheckpointId?: string },
 ): Promise<boolean> {
   const expectedPath = claudeCliSessionTranscriptPath(params);
   if (!expectedPath) {
     return false;
   }
   return await readCliTranscriptFile(expectedPath, false, async (fh, size) => {
-    const tailBytes = Math.min(size, CLAUDE_CLI_ORPHAN_PROBE_TAIL_BYTES);
-    const start = size - tailBytes;
-    const buffer = Buffer.alloc(tailBytes);
-    const { bytesRead } = await fh.read(buffer, 0, tailBytes, start);
-    let tailText = buffer.toString("utf-8", 0, bytesRead);
-    if (start > 0) {
-      const firstNewline = tailText.indexOf("\n");
-      tailText = firstNewline === -1 ? "" : tailText.slice(firstNewline + 1);
-    }
     let lastAssistantToolUseIds: Set<string> = new Set();
     let answeredToolResultIds: Set<string> = new Set();
-    for (const line of tailText.split(/\r?\n/)) {
-      if (!line.trim()) {
-        continue;
-      }
-      const rec = safeParseJsonRecord(line);
-      // Only conversation records count. Claude also logs request echoes
-      // (`api-request-blob`) that repeat answered tool calls under role=assistant.
+    const visit = (rec: Record<string, unknown> | undefined) => {
       if (rec?.isSidechain === true || (rec?.type !== "user" && rec?.type !== "assistant")) {
-        continue;
+        return;
       }
-      const message = asOptionalRecord(rec?.message);
+      const message = asOptionalRecord(rec.message);
       const role = message?.role;
       if (role === "assistant") {
         lastAssistantToolUseIds = new Set();
         answeredToolResultIds = new Set();
       } else if (role !== "user") {
-        continue;
+        return;
       }
       for (const block of toToolContentBlocks(message?.content) ?? []) {
         const target =
@@ -241,6 +228,32 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
           if (id) {
             target.add(id);
           }
+        }
+      }
+    };
+    if (params.throughCheckpointId !== undefined) {
+      const found = await visitClaudeCliProjectEntries(
+        expectedPath,
+        params.throughCheckpointId,
+        visit,
+        size,
+      );
+      if (!found) {
+        return false;
+      }
+    } else {
+      const tailBytes = Math.min(size, CLAUDE_CLI_ORPHAN_PROBE_TAIL_BYTES);
+      const start = size - tailBytes;
+      const buffer = Buffer.alloc(tailBytes);
+      const { bytesRead } = await fh.read(buffer, 0, tailBytes, start);
+      let tailText = buffer.toString("utf-8", 0, bytesRead);
+      if (start > 0) {
+        const firstNewline = tailText.indexOf("\n");
+        tailText = firstNewline === -1 ? "" : tailText.slice(firstNewline + 1);
+      }
+      for (const line of tailText.split(/\r?\n/)) {
+        if (line.trim()) {
+          visit(safeParseJsonRecord(line));
         }
       }
     }
@@ -469,11 +482,23 @@ export function resolveCompletionToolPolicy(params: {
   completionNeedsMessageDelivery: boolean;
 }) {
   const { run, completionNeedsMessageDelivery, isSubagentAnnounceHandoff } = params;
+  const cliMcpReplay =
+    params.trustedSubagentAnnounceHandoff &&
+    params.isCliExecutionProvider &&
+    run.opts.privateCompletion &&
+    run.opts.toolsAllow === undefined &&
+    run.opts.trustedInternalHandoff
+      ? readCliMcpReplay(
+          run.opts.trustedInternalHandoff,
+          run.sessionEntry,
+          params.cliExecutionProvider,
+        )
+      : undefined;
   const completionRetainsRequesterTools =
     params.trustedSubagentAnnounceHandoff &&
     !params.isRawModelRun &&
     (!params.isCliExecutionProvider ||
-      (isClaudeCliProvider(params.cliExecutionProvider) &&
+      ((isClaudeCliProvider(params.cliExecutionProvider) || cliMcpReplay !== undefined) &&
         run.sessionEntry?.execHost !== "node" &&
         !run.opts.trustedInternalHandoff?.settleBatch &&
         !messageToolOwnsVisibleReply(run.opts))) &&
@@ -492,5 +517,10 @@ export function resolveCompletionToolPolicy(params: {
     (isSubagentAnnounceHandoff &&
       !completionRetainsRequesterTools &&
       !completionNeedsMessageDelivery);
-  return { completionRetainsRequesterTools, runtimeToolsAllow, disableTools };
+  return {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow,
+    disableTools,
+    cliMcpReplay: completionRetainsRequesterTools ? cliMcpReplay : undefined,
+  };
 }

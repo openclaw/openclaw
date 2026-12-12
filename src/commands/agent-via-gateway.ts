@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -40,6 +41,7 @@ import {
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { routeLogsToStderr } from "../logging/console.js";
 import {
   buildAgentMainSessionKey,
@@ -212,7 +214,8 @@ function shouldRetryGatewayDispatchWithShellEnvFallback(err: unknown): boolean {
   return (
     isGatewayCredentialsRequiredError(err) ||
     isGatewayExplicitAuthRequiredError(err) ||
-    isGatewaySecretRefUnavailableError(err)
+    isGatewaySecretRefUnavailableError(err) ||
+    Boolean(findStartupMaintenanceRequiredError(err))
   );
 }
 
@@ -586,6 +589,7 @@ async function agentViaGatewayCommand(
       async (progress) =>
         await callGateway({
           method: "agent",
+          caps: [GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT],
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
           requiredCapabilities: deferSessionId
             ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]

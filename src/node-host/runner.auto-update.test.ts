@@ -203,6 +203,23 @@ describe("node runner auto-update handoff", () => {
     },
   );
 
+  it("checks for a release again when the Gateway reconnects", async () => {
+    updateMocks.discover.mockResolvedValueOnce({ version: VERSION });
+    await withRunningNodeHost({}, async () => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      await updateMocks.discover.mock.results[0]?.value;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(updateMocks.prepare).not.toHaveBeenCalled();
+
+      receiveHello(undefined, 1);
+      await vi.waitFor(() => expect(updateMocks.prepare).toHaveBeenCalledOnce());
+      expect(updateMocks.discover).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("does not schedule updates for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {
       receiveHello(undefined, 1);

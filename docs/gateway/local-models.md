@@ -333,15 +333,15 @@ It uses vLLM's native scheduler and is disabled by default.
 
 If the model loads cleanly but full agent turns misbehave, check transport first, then inspect tool use and the context budget.
 
-Setup's connection check sends a short prompt without tools, so it can pass on a model whose context window is too small for a real first turn, which also carries the system prompt and tool definitions. When the effective window is below 16,384 tokens, automatic setup skips the model, and a model you choose yourself is accepted with a warning that names the window and what to raise.
+Setup tests a short, tool-free prompt. Real first turns also need room for the system prompt and tool definitions. Below 16,384 effective tokens, automatic setup skips the model; manual selection warns which limit to raise.
 
-1. **Check the local model responds** - no tools, no agent context:
+1. **Test the model without tools or agent context.** `--local` requires the profile’s Gateway to be stopped. If it’s running, skip to step 2.
 
    ```bash
    openclaw infer model run --local --model <provider/model> --prompt "Reply with exactly: pong" --json
    ```
 
-2. **Check Gateway routing** - sends only the prompt. It skips transcript, AGENTS bootstrap, context-engine assembly, tools, and bundled MCP servers. It still exercises Gateway routing, auth, and provider selection:
+2. **Test Gateway routing, authentication, and provider selection.** This sends only the prompt, without agent context, tools, or bundled MCP servers:
 
    ```bash
    openclaw infer model run --gateway --model <provider/model> --prompt "Reply with exactly: pong" --json
@@ -408,8 +408,8 @@ windows), because a context window is not an output limit. Set
 explicit request output cap still wins.
 
 OpenClaw's built-in agent loop checks long text and reasoning blocks it receives
-for repetition. Model size does not turn this check on or off. There is no
-separate setting.
+for repetition. Model size does not turn this check on or off. The default
+`standard` mode preserves the existing detector.
 
 The first check starts around 16,000 characters, with increasing intervals and a
 bounded recent tail. A single repeated line, repeated windows, or a repeated period
@@ -418,6 +418,46 @@ boilerplate lines in distinct multi-line records are not added together to trigg
 the line check. This heuristic can miss loops and can stop legitimate output with
 sufficiently dominant repetition. Output limits still bound requests that the
 detector misses.
+
+A block that keeps growing only whitespace (newlines, spaces or tabs) stops
+sooner: when its trailing whitespace run reaches 4,096 characters, it is stopped
+the same way.
+
+To stop irregular mixtures of repeated lines earlier, opt in for the affected
+model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "local/my-local-model": {
+          params: { repetitionGuard: "aggressive" },
+        },
+      },
+    },
+  },
+}
+```
+
+Replace `local/my-local-model` with the exact provider/model ref. The setting
+follows the usual [model parameter precedence](/gateway/config-agents/models):
+an agent-specific model entry or agent-wide params can override it. Set
+`repetitionGuard: "standard"` to restore the default. Invalid values are ignored
+with a warning and use the standard detector.
+
+Aggressive mode also adds up complete lines repeated at least five times.
+It stops when these lines cover at least 85% of the recent tail's characters
+and 95% of its distinct complete lines. Checkpoint fragments and whitespace
+padding do not add to repeated coverage. It uses the same bounded tail and
+check intervals as standard mode.
+
+**Tradeoff:** intentional repeated records, categorical CSV, or repeated prose
+can also trigger aggressive mode and lose the affected unfinished block.
+Enable it only when stopping runaway output matters more than preserving such
+output. It remains a heuristic, not a guarantee that every loop will be caught.
+This setting applies only to OpenClaw's built-in agent loop; native Codex, Claude,
+and other external harnesses keep their own output handling.
 
 When it triggers, OpenClaw stops the model request and reports a repetition
 failure. The affected unfinished block is replaced with
@@ -438,6 +478,7 @@ start a new turn.
 - **`validation.keys`, or "message entries only allow `role` and `content`"?** Add `compat.strictMessageKeys: true` on that model entry.
 - **Direct `/v1/chat/completions` calls work, but `openclaw infer model run --local` fails on Gemma or another local model?** Check the provider URL, model ref, auth marker, and server logs first. `model run` skips agent tools entirely. If `model run` succeeds but larger agent turns fail, check Tool Search and the allocated context. Use `compat.supportsTools: false` only for a model that cannot reliably call tools.
 - **Tool calls show up as raw JSON/XML/ReAct text, or the provider returns an empty `tool_calls` array?** Do not add a proxy that blindly converts assistant text into tool execution. Fix the server's chat template and parser first. If the model only works when tool use is forced, add the `params.extra_body.tool_choice: "required"` override above. Use that model entry only for sessions where a tool call is expected every turn.
+- **Memory flush or compaction times out during slow prompt processing?** Raise [`agents.defaults.compaction.timeoutSeconds`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents-defaults-compaction) above the time to first output (default: 180 seconds). The provider timeout is separate.
 - **Safety**: local models skip provider-side filters. Keep agents narrow and compaction on to limit the damage from prompt injection.
 
 ### Local model lean mode

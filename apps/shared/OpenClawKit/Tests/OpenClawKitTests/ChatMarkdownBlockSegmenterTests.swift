@@ -724,6 +724,16 @@ struct ChatMarkdownBlockSegmenterTests {
             checkbox: .checked))
     }
 
+    @Test func `nested bullets take a hollow marker`() throws {
+        guard case let .list(list) = try #require(self.segments("- Parent").first) else {
+            Issue.record("expected list block")
+            return
+        }
+
+        #expect(list.marker(for: list.items[0], at: 0).text == "•")
+        #expect(list.marker(for: list.items[0], at: 0, depth: 1).text == "◦")
+    }
+
     @Test func `nested and task lists preserve structure and state`() {
         #expect(self.segments("- Parent\n  1. Child one\n  2. Child two\n- [x] Done\n- [ ] Pending") == [
             .list(ChatMarkdownList(

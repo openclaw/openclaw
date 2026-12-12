@@ -69,6 +69,8 @@ export function createAgentCommandLifecycle(params: {
   state: AgentAttemptLifecycleState;
 }) {
   let lifecycleFinishingEmitted = false;
+  // The subagent registry matches terminal events to the attempt that published start.
+  const startedAt = () => params.state.attemptStartedAt ?? params.startedAt;
   const resolveCompactionRecoveryError = (runResult: AgentAttemptResult) =>
     resolveCompactionRecoveryLifecycleError(runResult, params.state.lifecycleError);
   const shouldReplaceLifecycleErrorObservation = (runResult: AgentAttemptResult) => {
@@ -109,7 +111,7 @@ export function createAgentCommandLifecycle(params: {
       stream: "lifecycle",
       data: {
         phase: "error",
-        startedAt: params.startedAt,
+        startedAt: startedAt(),
         endedAt: Date.now(),
         error: formatLifecycleError(error),
         ...extraData,
@@ -140,7 +142,7 @@ export function createAgentCommandLifecycle(params: {
       stream: "lifecycle",
       data: {
         phase,
-        startedAt: params.startedAt,
+        startedAt: startedAt(),
         endedAt: Date.now(),
         aborted: typeof aborted === "boolean" ? aborted : false,
         stopReason,
@@ -169,6 +171,7 @@ export function createAgentCommandLifecycle(params: {
   return {
     /** The embedded runner publishes its own start; a CLI run gets it here, stamped like its end. */
     emitStart() {
+      params.state.attemptStartedAt = params.startedAt;
       emitAgentEvent({
         runId: params.runId,
         lifecycleGeneration: params.lifecycleGeneration(),

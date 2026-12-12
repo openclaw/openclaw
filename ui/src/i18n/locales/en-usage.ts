@@ -27,6 +27,8 @@ const enUsage = {
     },
     moreActions: "More actions",
     partialShort: "Partial results",
+    refreshingNotice:
+      "Some usage is still being summarized. Totals may be incomplete and update automatically.",
     presets: {
       today: "Today",
       last7d: "7d",
@@ -96,9 +98,10 @@ const enUsage = {
     },
     export: {
       label: "Export",
-      changed: "Session context changed while preparing the export. Refresh usage and try again.",
+      changed:
+        "OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
       incomplete:
-        "Usage data is incomplete. Refresh usage and try again, or narrow the date range.",
+        "OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, narrow the date range, or select a single session. Then export again.",
       sessionsCsv: "Sessions CSV",
       dailyCsv: "Daily CSV",
       json: "JSON",
@@ -151,7 +154,6 @@ const enUsage = {
       toolResults: "tool results",
       avgTokens: "Avg tokens / msg",
       missingCostHint: "Some usage has no cost data.",
-      atLeastCost: "at least {cost}",
       acrossMessages: "Across {count} messages",
       sessions: "Sessions",
       throughput: "Throughput",

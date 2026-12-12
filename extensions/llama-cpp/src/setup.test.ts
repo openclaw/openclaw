@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -139,7 +140,7 @@ function expectPrepared(properties: Record<string, unknown>) {
   expect(mocks.prepareServer).toHaveBeenCalledWith(expect.objectContaining(properties));
 }
 async function expectSkipped(ctx: ProviderAuthContext, reason: string | RegExp) {
-  await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+  await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
   expect(ctx.prompter.note).toHaveBeenCalledWith(
     typeof reason === "string" ? expect.stringContaining(reason) : expect.stringMatching(reason),
     "Setup skipped",
@@ -153,6 +154,39 @@ async function getSetupError(): Promise<Error> {
 }
 
 describe("llama.cpp managed setup", () => {
+  it("selects the downloaded embedding model only after accepting first managed setup", async () => {
+    const declined = authContext(false);
+    await expect(runLlamaCppSetup(declined)).rejects.toThrow(WizardCancelledError);
+    expect(declined.config.memory).toBeUndefined();
+
+    const accepted = authContext(true);
+    const result = await runLlamaCppSetup(accepted);
+    expect(result.configPatch?.memory?.search).toMatchObject({
+      provider: "local",
+      local: { modelPath: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL },
+    });
+    expectConfirmation(accepted, "enable local memory search");
+    expect(accepted.config.memory).toBeUndefined();
+  });
+
+  it.each(["provider", "disabled", "agent", "managed"])(
+    "does not enable local memory over existing %s settings",
+    async (existing) => {
+      const ctx = authContext(true);
+      if (existing === "provider") {
+        ctx.config.memory = { search: { provider: "openai" } };
+      } else if (existing === "disabled") {
+        ctx.config.memory = { search: { enabled: false } };
+      } else if (existing === "agent") {
+        ctx.config.agents = { entries: { main: { memory: { search: { provider: "openai" } } } } };
+      } else {
+        providerFor(ctx.config).localService = localService();
+      }
+      const result = await runLlamaCppSetup(ctx);
+      expect(result.configPatch?.memory?.search?.provider).not.toBe("local");
+      expect(result.configPatch?.memory?.search?.enabled).not.toBe(true);
+    },
+  );
   it("reports embedding download rates before stopping setup progress", async () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(true);
@@ -234,8 +268,8 @@ describe("llama.cpp managed setup", () => {
       },
     });
     const ctx = authContext(false);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
-    expectConfirmation(ctx, "This recommendation uses CPU execution");
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
+    expectConfirmation(ctx, "so models will run on the CPU");
     expectConfirmation(ctx, "verified CPU runtime");
     expect(mocks.prepareServer).not.toHaveBeenCalled();
     expectNoDownload();
@@ -415,7 +449,7 @@ describe("llama.cpp managed setup", () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(false);
     requestUnconfiguredLocalMemory(ctx);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
     expectConfirmation(ctx, "only the local embedding model");
     expectNoDownload();
   });
@@ -468,7 +502,7 @@ describe("llama.cpp managed setup", () => {
 
   it("requires consent before installing and downloading", async () => {
     const ctx = authContext(false);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
     expectConfirmation(ctx, "verified METAL runtime");
     expectNoDownload();
   });

@@ -21,6 +21,7 @@ function createCompleteRuntime(promptStarted: Promise<void> = Promise.resolve())
   const prepareFreshSession = vi.fn(async () => {});
   const runtime: CompleteAcpRuntime = {
     findSession: vi.fn(async () => undefined),
+    advertisesHttpMcp: vi.fn(async () => false),
     setModel: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
     ensureSession: vi.fn(async () => handle),

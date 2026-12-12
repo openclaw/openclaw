@@ -44,6 +44,7 @@ import {
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
+  sidebarSidePanels,
   setSidebarExpanded,
   isSidebarSlotVisible,
   reorderPanel,
@@ -216,7 +217,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined;
     const subagentStopInNotice =
       this.sessionPresentation === "desktop" &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       chatProps.disabledBanner?.presentation === "compact";
     const canShowNewMessages = this.sessionPresentation !== "desktop" || conversationVisible;
     const paneChatProps: ChatProps = merge(chatProps, {
@@ -273,7 +274,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.onBackToSubagents)) && this.presented,
+        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
@@ -543,7 +544,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (slot === "discussion") {
           this.sessionDiscussion.forgetOpenUrl(state.sessionKey.trim());
         }
+        const reviewSource = slot === "detail" ? this.takeReviewReturn(state) : undefined;
         closePanelSlot(slot);
+        if (!mobileHost && sidebarSidePanels(state.sidebarLayout).length === 0) {
+          this.restoreReviewReturn(state, reviewSource, () =>
+            this.headerDetailsRef.value?.focusTrigger(),
+          );
+        }
       },
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
@@ -665,7 +672,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         };
       },
       presentationId: this.presentationId,
-      presentation: this.compact || this.onBackToSubagents ? undefined : this.sessionPresentation,
+      presentation: this.compact || this.subagentReader ? undefined : this.sessionPresentation,
       mobileHost,
       externalPanelsToggle,
       conversationTab: {

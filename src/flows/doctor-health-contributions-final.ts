@@ -123,6 +123,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runGatewayServicesHealth,
     }),
     createDoctorHealthContribution("doctor:host-desktop", "Host desktop", {
+      updateWork: { kind: "standalone" },
       healthChecks: {
         description: "Gateway-host desktop enablement, reachability, and RFB security state.",
         defaultEnabled: false,
@@ -568,6 +569,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       },
     ),
     createDoctorHealthContribution("doctor:shell-completion", "Shell completion", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/shell-completion"],
       async pending(ctx) {
         const { checkShellCompletionRepairPending } =
@@ -650,6 +652,7 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: runDevicePairingHealth,
     }),
     createDoctorHealthContribution("doctor:gateway-daemon", "Gateway daemon", {
+      updateWork: { kind: "standalone" },
       healthCheckIds: ["core/doctor/gateway-daemon"],
       pending: (ctx) => (repairsGatewayDaemon(ctx) ? "work" : "none"),
       run: runGatewayDaemonHealth,

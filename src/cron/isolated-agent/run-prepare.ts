@@ -29,11 +29,13 @@ import {
   waitForAgentInputAdmission,
 } from "../../state/agent-database-preparation-context.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronCreatorActor } from "../creator-actor.js";
 import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../inference-binding.js";
+import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronWorkspaceLease } from "../run-workspace.js";
@@ -334,7 +336,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         ? operatorAuthority.rolePolicy?.sandboxRequired
           ? "required"
           : undefined
-        : resolveCreatorSandbox(runtimeCfg, { actor: cronExecutionActor(input.job) });
+        : resolveCreatorSandbox(runtimeCfg, {
+            actor: await resolveCronCreatorActor(
+              runtimeCfg,
+              input.job,
+              cronExecutionActor(input.job),
+            ),
+          });
       // A child run never runs looser than its parent.
       const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
       const selectedWorkspace = await prepareCronSessionWorkspace({
@@ -599,6 +607,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cronSession,
             sessionKey: agentSessionKey,
             isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
+            transferAuth: transferredCronAuthContext(
+              input.job,
+              operatorAuthority,
+              cronSession.sessionEntry,
+              agentSessionKey,
+              configuredProfileId,
+            ),
           });
         // A missing `model@profile` profile refuses once. A missing profile that an older release
         // recorded is dropped for this run, which then selects its account like a chat turn.

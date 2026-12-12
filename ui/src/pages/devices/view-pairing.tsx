@@ -168,11 +168,10 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
       await Promise.resolve();
       lifecycle = props.lifecycle;
       await presentRefresh(operation, lifecycle);
-    } catch (error) {
+    } catch {
       if (props.open && props.lifecycle === lifecycle) {
         showToast({
           message: t("devices.pairing.failed"),
-          detail: formatUiError(error),
           severity: "error",
         });
       }

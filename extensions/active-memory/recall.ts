@@ -81,6 +81,7 @@ type ActiveRecallParams = {
   storePath: string;
   messageProvider?: string;
   channelId?: string;
+  senderId?: string;
   query: string;
   /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;

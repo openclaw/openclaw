@@ -694,6 +694,7 @@ if (runtimePullRequest && runNodeFull) {
     includeReleaseOnlyRuntimeTests,
     includePrExemptRuntimeTests,
     selectionMode: nodeSelectionMode,
+    preferNamedTestFamilies: ordinaryPullRequest && !releaseGate && !fullUiPullRequest,
     adaptiveMarkdown:
       isCanonicalRepository &&
       compactPullRequest &&
@@ -737,15 +738,21 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
-const onlyUnsharedUiE2eChanges =
+const canSelectExactUiTests =
   ordinaryPullRequest &&
   !fullUiPullRequest &&
   Array.isArray(selectedTestTargets) &&
-  changedPaths !== null &&
+  changedPaths !== null;
+const onlyUnsharedUiE2eChanges =
+  canSelectExactUiTests &&
   typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
   changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
+const onlyUnsharedUiUnitChanges =
+  canSelectExactUiTests &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiUnitTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiUnitTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests && !onlyUnsharedUiE2eChanges,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges && !onlyUnsharedUiUnitChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -1201,7 +1208,16 @@ const postgresConformancePaths = [
   "src/state/openclaw-agent-*",
   "src/config/sessions/**",
   "src/agents/harness/context-engine-turn-outbox*",
-  "src/gateway/server*.ts",
+  // Shared bootstrap/lifecycle, database, cron, and harness inputs can change
+  // what runs against PostgreSQL. Older targets without test ownership keep the fallback.
+  ...(isPostgresConformanceTestTarget && ordinaryPullRequest && !releaseGate && !fullUiPullRequest
+    ? [
+        "src/gateway/server.ts",
+        "src/gateway/server-test-support.ts",
+        "src/gateway/server-{agent-database,agent-deletion,database,cron,start,close,shutdown,run-shutdown,lifecycle,reload,restart,update-sentinel,instance-runtime,runtime,core-runtime,kernel,live-state,shared,public,post-ready,sidecar}*.ts",
+        "src/gateway/server*.{test-support,test-helpers,test-harness,test-fixtures}.ts",
+      ]
+    : ["src/gateway/server*.ts"]),
   "src/gateway/server-methods/cron.ts",
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",

@@ -214,30 +214,44 @@ const BEDROCK_PROVIDER_CFG_WITH_PROFILE = {
 } satisfies OpenClawConfig;
 
 describe("explicit profile provider binding", () => {
-  it("validates personal profile identity without requiring a shared-store credential", async () => {
-    await withAuthState(async (state) => {
-      const owner = ensureProfileForEmail("person@example.test");
-      const { authProfileId } = connectUserModelAccount({
-        ownerProfileId: owner.id,
-        credential: keyCredential("personal-provider", "synthetic-personal-key"),
-        assertCurrent() {},
+  it.each([
+    [
+      "API key",
+      keyCredential("personal-provider", "synthetic-personal-key"),
+      { apiKey: "synthetic-personal-key" },
+    ],
+    [
+      "OAuth",
+      createOAuthRefreshCredential(oauthFixture),
+      { apiKey: oauthFixture.access, accountId: oauthFixture.accountId },
+    ],
+  ] as const)(
+    "resolves personal %s identity without a shared-store credential",
+    async (_mode, credential, expected) => {
+      await withAuthState(async (state) => {
+        const owner = ensureProfileForEmail("person@example.test");
+        const { authProfileId } = connectUserModelAccount({
+          ownerProfileId: owner.id,
+          credential,
+          assertCurrent() {},
+        });
+        const params = {
+          profileId: authProfileId,
+          lockedProfile: true,
+          cfg: {},
+          agentDir: state.agentDir(),
+          store: authStore({}),
+        };
+        await expect(
+          resolveAuth({ ...params, provider: credential.provider }),
+        ).resolves.toMatchObject({ ...expected, profileId: authProfileId });
+        await expect(resolveAuth({ ...params, provider: "foreign-provider" })).rejects.toThrow(
+          `Auth profile "${authProfileId}" is not compatible`,
+        );
+        expect(params.store.profiles).not.toHaveProperty(authProfileId);
       });
-      const params = {
-        profileId: authProfileId,
-        lockedProfile: true,
-        cfg: {},
-        agentDir: state.agentDir(),
-        store: authStore({}),
-      };
-      await expect(
-        resolveAuth({ ...params, provider: "personal-provider" }),
-      ).resolves.toMatchObject({ apiKey: "synthetic-personal-key", profileId: authProfileId });
-      await expect(resolveAuth({ ...params, provider: "foreign-provider" })).rejects.toThrow(
-        `Auth profile "${authProfileId}" is not compatible`,
-      );
-      expect(params.store.profiles).not.toHaveProperty(authProfileId);
-    });
-  });
+    },
+  );
 
   it.each([false, true])(
     "rejects a foreign profile before resolving its secret (locked=%s)",

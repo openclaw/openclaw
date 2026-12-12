@@ -4,6 +4,7 @@ import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
 import "./chat-details-processes.css";
 import type { createProcessesPresentation } from "./chat-processes-presentation.ts";
 
@@ -16,6 +17,7 @@ export function ChatDetailsProcessRow(props: {
   hoverDescription?: boolean;
   disabled?: boolean;
 }) {
+  let button: HTMLButtonElement | undefined;
   const stop = createMemo(() => props.presentation.createStop(() => props.row));
   const status = () => t(`chat.processesPanel.status.${props.row.status}`);
   const description = () => [props.row.name, status()].filter(Boolean).join(". ");
@@ -58,9 +60,17 @@ export function ChatDetailsProcessRow(props: {
           </div>
         }
       >
+        <RestoreProcessDetailsFocus
+          presented={!props.disabled}
+          instanceId={props.row.instanceId}
+          button={() => button}
+        />
         <button
           type="button"
           class="chat-details__process"
+          ref={(element) => {
+            button = element;
+          }}
           title={title()}
           aria-label={description()}
           disabled={props.disabled}

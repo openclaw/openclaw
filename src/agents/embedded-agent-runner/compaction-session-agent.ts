@@ -13,6 +13,7 @@ import { resolveProviderTextTransforms } from "../../plugins/provider-runtime.js
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { readAccessProgramFallback } from "../access-program-fallback.js";
 import { wrapStreamFnTextTransforms } from "../plugin-text-transforms.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
@@ -137,7 +138,12 @@ async function prepareCompactionSessionAgent(params: {
       },
     },
   );
-  return { ...extraParams, transportApiKey, streamFn: params.session.agent.streamFn };
+  return {
+    ...extraParams,
+    cyberAccessProgramFallback: readAccessProgramFallback(preparedRuntimeExtraParams),
+    transportApiKey,
+    streamFn: params.session.agent.streamFn,
+  };
 }
 
 /** Build transport state without constructing an AgentSession or transcript manager. */

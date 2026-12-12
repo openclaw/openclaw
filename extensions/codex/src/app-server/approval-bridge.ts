@@ -446,9 +446,10 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
           ? "file"
           : undefined;
   const title = `Codex app-server ${approvalType ? `${approvalType} ` : ""}approval`;
+  // The concrete network destination is the approval target, not a sampled preview.
   const subject =
     (networkApproval
-      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizePermissionHostValue(networkApproval.host)}`
+      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizeCodexApprovalVisibleText(networkApproval.host)}`
       : undefined) ??
     permissionLines[0] ??
     (command
@@ -908,7 +909,10 @@ function sanitizePermissionHostValue(value: string): string {
   const withoutUserInfo = authority.includes("@")
     ? authority.slice(authority.lastIndexOf("@") + 1)
     : authority;
-  return truncate(withoutUserInfo, PERMISSION_VALUE_MAX_LENGTH);
+  // Samples may be shortened, but retain the domain that identifies the owner.
+  return withoutUserInfo.length > PERMISSION_VALUE_MAX_LENGTH
+    ? `...${sliceUtf16Safe(withoutUserInfo, 3 - PERMISSION_VALUE_MAX_LENGTH)}`
+    : withoutUserInfo;
 }
 
 function sanitizePermissionPathValue(value: string): string {

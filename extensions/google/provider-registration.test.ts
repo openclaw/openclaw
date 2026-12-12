@@ -55,6 +55,7 @@ function normalizeVideo(overrides: Partial<Model>) {
 
 describe("buildGoogleProvider createStreamFn", () => {
   it("keeps transport unloaded through registration and selection until the first stream", async () => {
+    expect(provider.supportsSystemPromptCacheBoundary).toBe(true);
     const vertex = createStream();
     const generativeAi = createStream({
       provider: "google",

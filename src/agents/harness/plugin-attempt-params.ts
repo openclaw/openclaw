@@ -15,17 +15,20 @@ import {
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
-import type { AgentHarness } from "./types.js";
+import type { AgentHarnessImplementation } from "./types.js";
 
-export async function preparePluginHarnessParams(
-  params: import("./types.js").AgentHarnessAttemptParamsV2,
-  harness: AgentHarness,
+export async function preparePluginHarnessParams<
+  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+>(
+  params: T,
+  harness: AgentHarnessImplementation,
   nativePermissionsConsented: boolean,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
   setToolPolicyScope?: (scope: "conversation" | "turn" | undefined) => void,
-): Promise<import("./types.js").AgentHarnessAttemptParamsV2> {
+  setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
+): Promise<T> {
   const boundary = "plugin harness handoff";
   const resolvedApiKey = params.resolvedApiKey
     ? unwrapSecretSentinelsForProviderEgress(params.resolvedApiKey, boundary)
@@ -51,6 +54,7 @@ export async function preparePluginHarnessParams(
         }
       : webSearchModel,
   );
+  setToolPolicies?.(policies);
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);
@@ -85,7 +89,7 @@ export async function preparePluginHarnessParams(
 // (prompt RUNTIME_EVENT_USER_PROMPT) must carry its events there or the model never
 // sees them. Uses the embedded/CLI fragment builder and the steer's projection.
 function foldRuntimeEventContext(
-  params: import("./types.js").AgentHarnessAttemptParamsV2,
+  params: import("./types.js").AgentHarnessAttemptParamsV3,
 ): import("./types.js").AgentHarnessAttemptParamsV2["currentInboundContext"] {
   const fragments = buildAgentInternalEventContext(
     params.internalEvents,
@@ -101,10 +105,9 @@ function foldRuntimeEventContext(
   );
 }
 
-function applyPluginHarnessDenyAllToolPolicy(
-  params: import("./types.js").AgentHarnessAttemptParamsV2,
-  policies: ResolvedPluginHarnessToolPolicies,
-): import("./types.js").AgentHarnessAttemptParamsV2 {
+function applyPluginHarnessDenyAllToolPolicy<
+  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+>(params: T, policies: ResolvedPluginHarnessToolPolicies): T {
   if (isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow)) {
     return params;
   }

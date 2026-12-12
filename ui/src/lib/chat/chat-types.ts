@@ -13,6 +13,7 @@ import type { MessageClientSource } from "../../../../src/chat/message-client-so
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
+import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
 import type { BrowserTabTarget } from "../../components/browser/browser-target.ts";
 import type { IconName } from "../../components/icon-data.ts";
@@ -30,6 +31,8 @@ export type BrowserAnnotationAttachment = {
 
 export type ChatSelectionSource = {
   text: string;
+  /** Markdown for a math selection: literal prose around the original equations. */
+  quoteText?: string;
   messageId?: string;
   entryId?: string;
   /** UTF-16 offsets in the source bubble’s concatenated DOM text nodes. */
@@ -40,6 +43,7 @@ export type ChatSelectionSource = {
 export type ChatSelectionAnnotation = ChatSelectionSource & {
   comment: string;
   sessionKey: string;
+  destinationSessionKey?: string;
 };
 
 export type ChatAttachment = {
@@ -131,13 +135,8 @@ export type ChatGoalDraft = { sessionId?: string } & (
 type ChatGoalAction = "pause" | "resume" | "clear";
 export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
-export type ChatGoalRecovery = {
-  pending: boolean;
-  goalId?: string;
-  action?: ChatGoalAction | "edit" | "replace" | "complete" | "block";
-  retired?: "expired" | "invalid";
-  onCheck: () => Promise<boolean>;
-};
+/** An in-flight goal mutation; there is no saved state once it settles. */
+export type ChatGoalPending = { goalId: string; action: ChatGoalMutationAction["action"] };
 
 export type ChatComposerMemoryFallback = {
   incognito?: boolean;
@@ -273,6 +272,13 @@ export type ChatItem =
       activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;
@@ -577,9 +583,27 @@ export type ToolCard = {
   previewRevision?: string;
   /** Tab actions can identify a route without a previewable page URL. */
   browserTab?: BrowserTabTarget;
-  preview?: NonNullable<ReturnType<typeof extractCanvasFromText>> & {
-    surface: "assistant_message";
-  };
+  preview?:
+    | (NonNullable<ReturnType<typeof extractCanvasFromText>> & {
+        surface: "assistant_message";
+        /** UI-only handoff from the same live tool call, never a document capability. */
+        inputViewId?: string;
+      })
+    | {
+        kind: "canvas";
+        surface: "assistant_message";
+        render: "input";
+        viewId: string;
+        title: string;
+        input: WidgetInputPreview;
+        url?: never;
+        sandbox?: never;
+        mcpApp?: never;
+        boardWidgetName?: never;
+        preferredHeight?: never;
+        className?: never;
+        style?: never;
+      };
 };
 
 export type ToolCardOutcome =

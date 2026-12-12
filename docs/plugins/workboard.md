@@ -422,7 +422,9 @@ or saved board metadata. Each board has a primary
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
 parameters. If a link points to an unavailable board, its address stays in place.
-Choose **View all boards** to open `/workboard`.
+Choose **View all boards** to open `/workboard`. Opening a card adds it to the
+page address, so reloading returns to its details if it is still visible.
+Closing the details removes the card from the address without clearing other filters.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board
@@ -436,7 +438,10 @@ still active, the lifecycle sweep nudges the automation when it records the term
 outcome. The automation's schedule remains the backstop. Disabled and auto-disabled
 automations are never nudged. Deleting
 the board does not delete or otherwise mutate the
-operator-owned automation job.
+operator-owned automation job. To remove just the link, open **Edit board**,
+select **Unlink** beside the automation's name, and save. With
+`workboard.boards.upsert`, send `"automationJobId": null` to unlink; omitting
+the field keeps the link. The automation keeps its own schedule.
 
 Cards are stored in the plugin's own Gateway state and move with the rest of
 that Gateway's OpenClaw state (see [Storage](#storage)).

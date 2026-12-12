@@ -1022,3 +1022,72 @@ describe("compact plugin activity icons", () => {
     });
   });
 });
+
+describe("hard-linked bundled plugin icons", () => {
+  function hardlinkFixture(source: string, name: string): string {
+    const linked = path.join(iconFixtureDir, name);
+    fs.linkSync(source, linked);
+    expect(fs.statSync(linked).nlink).toBeGreaterThan(1);
+    return linked;
+  }
+
+  it("serves a hard-linked bundled plugin icon", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-bundled-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: false },
+    ]);
+
+    const response = await request("/__openclaw__/plugin-icon/local-plugin");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(NORMALIZED_PNG_BYTES);
+    expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
+  });
+
+  it("still rejects hard-linked icons from non-bundled plugin roots", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-global-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: true },
+    ]);
+
+    expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
+  });
+
+  it("keeps rejecting hard links when the source omits the policy flag", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-unflagged-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir },
+    ]);
+
+    expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
+  });
+
+  it("serves a hard-linked bundled activity icon", async () => {
+    const linked = hardlinkFixture(activityIconPath, "hardlinked-bundled-activity.svg");
+    mocks.resolveActivityIconSource.mockResolvedValue({
+      kind: "file",
+      path: linked,
+      rootPath: iconFixtureDir,
+      rejectHardlinks: false,
+    });
+
+    const response = await request(ACTIVITY_ROUTE.pathname);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await response.text()).toBe(ACTIVITY_SVG);
+  });
+
+  it("still rejects hard-linked activity icons from non-bundled plugin roots", async () => {
+    const linked = hardlinkFixture(activityIconPath, "hardlinked-global-activity.svg");
+    mocks.resolveActivityIconSource.mockResolvedValue({
+      kind: "file",
+      path: linked,
+      rootPath: iconFixtureDir,
+      rejectHardlinks: true,
+    });
+
+    expect((await request(ACTIVITY_ROUTE.pathname)).status).toBe(404);
+  });
+});

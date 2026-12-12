@@ -2,7 +2,7 @@
 summary: "Gemini web search with Google Search grounding"
 read_when:
   - You want to use Gemini for web_search
-  - You need a GEMINI_API_KEY or models.providers.google.apiKey
+  - You want to use your Google AI Ultra plan or a Gemini API key for search
   - You want Google Search grounding
   - Your Gemini gateway requires request headers
 title: "Gemini search"
@@ -12,6 +12,35 @@ OpenClaw supports Gemini models with built-in
 [Google Search grounding](https://ai.google.dev/gemini-api/docs/grounding),
 which returns AI-synthesized answers backed by live Google Search results with
 citations.
+
+Use a [Google AI Ultra plan](/providers/google-ai-ultra-plan) sign-in or a Gemini
+API key. Both use the same `gemini` search provider.
+
+## Use your Google AI Ultra plan
+
+[Sign in with Google](/providers/google-ai-ultra-plan#sign-in). Gemini becomes
+available in the normal web-search auto-detection order. To select it explicitly:
+
+```json5
+{
+  tools: {
+    web: {
+      search: {
+        provider: "gemini",
+      },
+    },
+  },
+}
+```
+
+No search API key or additional option is needed. Search uses your plan allowance.
+If a search API key is configured, OpenClaw uses it instead, following the
+precedence below.
+
+Google's [pilot guide](https://ai.dev/connect) currently lists grounding as
+unsupported. OpenClaw uses the plan's Interactions endpoint, which accepts Google
+Search requests. Availability can change during the pilot; use a Gemini API key
+if Google refuses a plan search.
 
 ## Get an API key
 
@@ -68,7 +97,9 @@ citations.
 
 **Credential precedence:** Gemini web search uses
 `plugins.entries.google.config.webSearch.apiKey` first, then `GEMINI_API_KEY`,
-then `models.providers.google.apiKey`. For base URLs, the dedicated
+then `models.providers.google.apiKey`. Without any of these keys, OpenClaw uses
+your configured Google account, including a Google AI Ultra plan sign-in.
+For base URLs, the dedicated
 `plugins.entries.google.config.webSearch.baseUrl` wins before
 `models.providers.google.baseUrl`.
 
@@ -105,6 +136,10 @@ Gemini uses Google Search grounding to produce AI-synthesized answers with
 inline citations. The results include both the synthesized answer and the source
 URLs.
 
+API-key requests use Google's `generateContent` API. Plan requests use Google's
+Interactions API with Google Search grounding and draw from your plan allowance.
+Both paths use the same citation redirect handling:
+
 - Citation URLs from Gemini grounding are automatically resolved from Google
   redirect URLs to direct URLs via a HEAD request through OpenClaw's SSRF-guarded
   fetch path (redirect following, http/https validation).
@@ -113,27 +148,36 @@ URLs.
 
 ## Supported parameters
 
-Gemini search supports `query`, `freshness`, `date_after`, and `date_before`.
+Both sign-in methods support `query` and `day` freshness. Other time filters
+require a Gemini API key.
 
 `count` is accepted for shared `web_search` compatibility, but Gemini grounding
 still returns one synthesized answer with citations rather than an N-result
 list.
 
-`freshness` accepts `day`, `week`, `month`, `year`, and the shared shortcuts
-`pd`, `pw`, `pm`, and `py`. `day`/`pd` adds a recency instruction to the Gemini
-query instead of a hard 24-hour range. `week`, `month`, `year`, and explicit
+`day` freshness (or `pd`) adds a recency instruction to the Gemini query instead
+of a hard 24-hour range. This works with both API keys and plan sign-ins.
+
+With an API key, `week`, `month`, `year` (or `pw`, `pm`, `py`), and explicit
 `date_after`/`date_before` ranges set Gemini Google Search grounding's
-`timeRangeFilter`. `country`, `language`, and `domain_filter` are not supported.
+`timeRangeFilter`. Plan searches reject these filters because Google's
+Interactions API doesn't support them. OpenClaw doesn't silently drop them.
+
+`country`, `language`, and `domain_filter` are not supported with either method.
 
 ## Model selection
 
-The default model is the stable `gemini-3.6-flash`. Omitting
-`plugins.entries.google.config.webSearch.model` uses this default; an explicit
-model stays pinned. You can select any Gemini model that supports grounding and
-is available to your API key.
+The API-key default is `gemini-3.6-flash`. Set
+`plugins.entries.google.config.webSearch.model` to pin another Gemini model that
+supports grounding and is available to your key.
 
-Gemini 3 grounding is billed per search query, while Gemini 2.5 grounding is
-billed per prompt. See [Google Search grounding pricing](https://ai.google.dev/gemini-api/docs/google-search#pricing).
+The plan uses your configured search model when it is
+[supported by the plan](/providers/google-ai-ultra-plan#choose-a-model).
+Otherwise, it uses `gemini-4-hydrogen`, the existing plan default.
+
+For API-key requests, Gemini 3 grounding is billed per search query, while Gemini
+2.5 grounding is billed per prompt. See
+[Google Search grounding pricing](https://ai.google.dev/gemini-api/docs/google-search#pricing).
 
 ## Base URL overrides
 
@@ -147,6 +191,7 @@ as provided after trimming trailing slashes.
 ## Related
 
 - [Web Search overview](/tools/web) -- all providers and auto-detection
+- [Google AI Ultra plan](/providers/google-ai-ultra-plan) -- sign-in, eligibility, and plan allowance
 - [Brave Search](/tools/brave-search) -- structured results with snippets
 - [Perplexity Search](/tools/perplexity-search) -- structured results with domain filtering
 - [Kimi search](/tools/kimi-search) -- Kimi web search via Moonshot

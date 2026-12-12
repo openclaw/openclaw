@@ -6,7 +6,10 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -211,6 +214,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
     { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
+    {
+      name: "rescheduled job",
+      status: "skipped",
+      error: CRON_QUEUED_JOB_RESCHEDULED,
+      notice: false,
+    },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
@@ -542,16 +551,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );

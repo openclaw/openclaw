@@ -139,6 +139,8 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  /** WhatsApp: the last direct message the agent finished handling. */
+  lastDirectDispatchAt?: number | null;
   stateReason?: string;
   /**
    * Legacy channel-authored health label; channel plugins should publish `lifecycle` instead.
@@ -238,6 +240,11 @@ export type ChannelCapabilities = {
   groupManagement?: boolean;
   threads?: boolean;
   media?: boolean;
+  /**
+   * Largest file, in MB, the platform lets a bot download. Applies when neither the
+   * channel/account nor `agents.defaults` sets `mediaMaxMb`.
+   */
+  mediaMaxMb?: { inbound?: number };
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };
@@ -366,6 +373,9 @@ export type ChannelThreadingAdapter = {
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    /** Original destination and session when routing a reply back to its source. */
+    to?: string;
+    sessionKey?: string;
     /** Originating inbound message in this routed channel; not an explicit reply target. */
     currentMessageId?: string;
     threadId?: string | number | null;
@@ -827,7 +837,11 @@ export type ChannelMessageActionAdapter = {
    */
   writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    /** Current action arguments; send arguments are normalized before final dispatch. */
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;

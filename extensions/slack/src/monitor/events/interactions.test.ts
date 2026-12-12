@@ -315,6 +315,48 @@ describe("registerSlackInteractionEvents", () => {
     });
   });
 
+  it.each([
+    ["shortcut", "U_DM", false],
+    ["shortcut", "U_ALLOWED", true],
+    ["shortcut", "U_OWNER", true],
+    ["modal", "U_DM", false],
+    ["modal", "U_ALLOWED", true],
+    ["modal", "U_OWNER", true],
+  ] as const)("applies channel users to %s from %s", async (kind, senderId, allowed) => {
+    const { getShortcutHandler, submit } = setupInteractions({
+      cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+      allowFrom: ["U_DM"],
+      channelsConfig: { C1: { users: ["U_ALLOWED"] } },
+    });
+    if (kind === "shortcut") {
+      await getShortcutHandler()({
+        ack,
+        body: {
+          ...shortcutBody(),
+          type: "message_action",
+          user: { id: senderId, name: senderId, team_id: "T9" },
+          channel: { id: "C1", name: "ops" },
+          response_url: "https://hooks.slack.test/response",
+          message: { type: "message", user: senderId, ts: "200.300", text: "Selected message" },
+          message_ts: "200.300",
+        },
+      });
+    } else {
+      await submit(
+        modalView(
+          { id: "V123", callback_id: "openclaw:deploy_form" },
+          { channelId: "C1", channelType: "channel", userId: senderId },
+        ),
+        senderId,
+      );
+    }
+    expect(ack).toHaveBeenCalledOnce();
+    expect(enqueueEvent).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (!allowed) {
+      expect(dispatchPlugin).not.toHaveBeenCalled();
+    }
+  });
+
   it("acknowledges mismatched shortcuts before dropping them", async () => {
     const order: string[] = [];
     const { getShortcutHandler } = setupInteractions({
@@ -638,26 +680,29 @@ describe("registerSlackInteractionEvents", () => {
 
   it("resolves typed question buttons without enqueueing an agent interaction", async () => {
     const questionId = "ask_0123456789abcdef0123456789abcdef";
-    const { ctx, act } = setupInteractions();
-    await act(
-      actionBody({ text: "Question", blocks: [] }),
-      button(
+    const { ctx, getHandler, handleSlackMessage } = setupRegisteredInteractions();
+    await getHandler()({
+      ack,
+      body: actionBody({ text: "Question", blocks: [] }),
+      action: button(
         "openclaw:question_button:1:2",
         "openclaw_reply_buttons_1",
         `slq1:${questionId}:1`,
         "Production",
       ),
-      { respond },
-    );
+      respond,
+    });
     expect(resolveQuestion).toHaveBeenCalledWith({
       cfg: ctx.cfg,
       questionId,
       optionIndex: 1,
-      senderId: "U123",
+      version: 2,
+      caller: { channelId: "slack", accountId: "default", senderId: "U123" },
       clientDisplayName: "Slack question (default)",
     });
     expectPrivateReply("Answer submitted.");
     expect(enqueueEvent).not.toHaveBeenCalled();
+    expect(handleSlackMessage).not.toHaveBeenCalled();
   });
 
   it("cleans stale typed buttons and shows the canonical first-answer winner", async () => {
@@ -847,6 +892,25 @@ describe("registerSlackInteractionEvents", () => {
 
   it.each([
     ["global allowlist", { allowFrom: ["U_OWNER"] }, "U_ATTACKER", "C1", "250.251", false],
+    [
+      "DM allowlist does not override channel users",
+      { allowFrom: ["U_OWNER"], channelsConfig: { C1: { users: ["U_ALLOWED"] } } },
+      "U_OWNER",
+      "C1",
+      "252.253",
+      false,
+    ],
+    [
+      "configured command owner",
+      {
+        cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+        channelsConfig: { C1: { users: ["U_ALLOWED"] } },
+      },
+      "U_OWNER",
+      "C1",
+      "254.255",
+      true,
+    ],
     [
       "channel allowlist",
       { allowFrom: ["U_OWNER"], channelsConfig: { C1: { users: ["U_ALLOWED"] } } },

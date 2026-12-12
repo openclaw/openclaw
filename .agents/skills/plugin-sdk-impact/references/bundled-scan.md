@@ -12,12 +12,4 @@ node {baseDir}/scripts/scan-bundled.mjs \
   --out /tmp/openclaw-bundled-sdk-usage.json
 ```
 
-The scanner defaults to this skill's checkout; `--root <checkout>` selects
-another. It discovers `extensions/*/openclaw.plugin.json`, never executes
-plugin code, and records the commit, input fingerprint, Inspector version,
-every plugin, and incomplete analyses. A failed or timed-out scan remains a
-gap. Plugins without declared entrypoints also remain coverage gaps, because
-Inspector may miss implicit entrypoints. An interrupted corpus scan cannot be
-used as a finished inventory. Reuse the report for multiple queries while its
-source remains unchanged. A changed commit, plugin roster, or uncommitted source
-invalidates it; rescan instead of editing the receipt.
+Default root: the skill checkout. Override with `--root <checkout>`. The scanner reads `extensions/*/openclaw.plugin.json` without executing plugins. Check commit, fingerprint, Inspector version, roster and incomplete analyses. Count failures, timeouts and missing declared entrypoints as gaps. Never use an interrupted inventory. Reuse only until commit, roster or uncommitted source changes. Rescan rather than edit the receipt.

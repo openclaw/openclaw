@@ -88,6 +88,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
     ...Object.values(metadataFields),
     ...settingsPatches.owners,
   ];
+  const placement: import("./session-mutation-operations.runtime.ts").SessionPlacement = {
+    rowPatches,
+    identity: (row) => pendingRowIdentity(host.snapshot(), row),
+  };
   const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
   const applyPendingRow = (
     row: GatewaySessionRow,
@@ -167,6 +171,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
+      options.previewSidebarRoot ||
       patchParams.category !== undefined ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
@@ -312,6 +317,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     const execution = withSessionMutationOperations(
       (runtime) =>
         runtime.runSessionPatch(host, scope, key, patchParams, options, {
+          placement,
           hasSettingsPatch,
           patchSnapshot,
           pendingTarget: () => pendingTarget,
@@ -466,6 +472,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     patch,
     patchNow,
+    sidebarRootPreview(this: void, row: GatewaySessionRow) {
+      return placement.roots?.preview(row) ?? false;
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;
@@ -521,7 +530,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
     reset,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
-      const target = resolvePendingConversation(host.snapshot(), key);
+      const target = optimisticArchive.hasPending()
+        ? resolvePendingConversation(host.snapshot(), key)
+        : null;
       const pending = target ? optimisticArchive.read(target.identity) : undefined;
       return pending
         ? pending.next.archived

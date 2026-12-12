@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { runBtwSideQuestion } from "../agents/btw.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -10,6 +11,7 @@ import {
   onInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
 } from "../infra/diagnostic-events.js";
+import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
@@ -149,6 +151,29 @@ describe("plugin session forks", () => {
         text: "Looks correct.",
         usage: { inputTokens: 6, outputTokens: 4, cacheReadTokens: 20, totalTokens: 30 },
       });
+    });
+  });
+
+  it("leaves an unavailable side question to its caller and reports other fork failures", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const unavailable = Object.assign(
+        new AgentHarnessPreflightError("Tool policy restricts the fork"),
+        {
+          code: "SIDE_QUESTION_UNAVAILABLE",
+        },
+      );
+      sideQuestion.mockRejectedValueOnce(unavailable);
+      await expect(fork(client)).rejects.toBe(unavailable);
+      expect(logError).not.toHaveBeenCalled();
+
+      const failure = new AgentHarnessPreflightError("The model runtime failed to start");
+      sideQuestion.mockRejectedValueOnce(failure);
+      await expect(fork(client)).rejects.toBe(failure);
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining("lane task error:"),
+        expect.objectContaining({ taskKind: "plugin-session-fork" }),
+      );
     });
   });
 

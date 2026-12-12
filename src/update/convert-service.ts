@@ -3,6 +3,8 @@ import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
 } from "../daemon/runtime-pin-state.js";
+import { resolveTaskName } from "../daemon/schtasks-layout.js";
+import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveServiceEntrypointIndex,
@@ -29,9 +31,12 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
-  // System-owned definitions keep their existing entries, which forward to the launcher.
+  // System-owned definitions and Windows login items (no Scheduled Task) keep their existing
+  // entries, which forward to the launcher.
   const source = command.sourcePath?.replaceAll("\\", "/");
   if (
+    (process.platform === "win32" &&
+      probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
     source?.startsWith("/Library/LaunchDaemons/") ||
     source?.startsWith("/etc/systemd/") ||
     source?.startsWith("/usr/lib/systemd/") ||

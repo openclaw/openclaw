@@ -1,5 +1,7 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, type Result } from "@openclaw/normalization-core/result";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   ErrorCodes,
   MAX_HUMAN_MENTIONS,
@@ -7,15 +9,19 @@ import {
   type ErrorShape,
   type HumanMention,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
+import { pageNotification } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.types.js";
 import { normalizeChatHumanMentions } from "./server-methods/chat-human-mentions.js";
 import {
   injectGatewayAssistantMessage,
   type GatewayAssistantInjectionContext,
 } from "./server-methods/chat-inject.js";
+import type { GatewayClient } from "./server-methods/types.js";
 
 const MAX_IDEMPOTENCY_KEY_LENGTH = 200;
 
@@ -39,6 +45,10 @@ export async function injectAssistantMessageWithHumanMentions(
     /** Exact displayed Markdown; mention spans are UTF-16 offsets into it. */
     text: string;
     mentions: readonly HumanMention[];
+    notification?: {
+      page: MentionPluginPage;
+      client: GatewayClient;
+    };
     /** Human profile the Inbox names as sender, for example the session owner. */
     onBehalfOfProfileId: string;
     /** Stable caller key; a retry replays the same transcript row and Inbox source. */
@@ -73,7 +83,12 @@ export async function injectAssistantMessageWithHumanMentions(
     return invalid("A mention message cannot mention its sender.");
   }
   const sourceId = `assistant-mention:${key}`;
-  let committed: { anchor: TranscriptEntryAnchor; timestamp: number } | undefined;
+  const recipientProfileIds = mentions.map((mention) => mention.profileId);
+  const { notification } = params;
+  const notificationHash = notification
+    ? sha256Hex(stableStringify([sourceId, recipientProfileIds, notification.page]))
+    : undefined;
+  let committed: { anchor: TranscriptEntryAnchor; timestamp: number; excerpt: string } | undefined;
   const injected = await injectGatewayAssistantMessage(
     context,
     {
@@ -82,33 +97,49 @@ export async function injectAssistantMessageWithHumanMentions(
       message: params.text,
       idempotencyKey: sourceId,
       humanMentions: mentions,
+      notificationHash,
       // Mention offsets bind the exact bytes; Gateway-authored text carries no model directives.
       literal: true,
       // Replays reach this callback too, so a retry finishes an interrupted delivery;
       // the Inbox source key and involvement source keep it from alerting twice.
       onMessageCommitted: ({ anchor, message }) => {
-        const timestamp = asOptionalRecord(message)?.timestamp;
-        if (anchor && typeof timestamp === "number") {
-          committed = { anchor, timestamp };
+        const row = asOptionalRecord(message);
+        const timestamp = row?.timestamp;
+        const excerpt = readAssistantDisplayContent(message)[0]?.text;
+        if (
+          notificationHash &&
+          asOptionalRecord(row?.["__openclaw"])?.notificationHash !== notificationHash
+        ) {
+          return;
+        }
+        if (anchor && typeof timestamp === "number" && typeof excerpt === "string") {
+          committed = { anchor, timestamp, excerpt };
         }
       },
     },
     sessionMutationCommitGuard,
   );
   // Deliver after the transcript write admission is released; delivery writes session metadata.
+  if (injected.ok && notification && !committed) {
+    return invalid("The notification does not match the original message.");
+  }
   if (injected.ok && committed) {
-    const { anchor, timestamp } = committed;
-    await mentionInbox.recordCommittedInputAsync({
-      sourceId,
-      committedSource: { generation: anchor.generation, sequence: anchor.rawSeq, timestamp },
-      agentId: anchor.agentId,
-      sessionKey: anchor.sessionKey,
-      sessionId: anchor.sessionId,
-      messageId: anchor.entryId,
-      senderProfileId: params.onBehalfOfProfileId,
-      recipientProfileIds: mentions.map((mention) => mention.profileId),
-      excerpt: params.text,
-    });
+    const { anchor, timestamp, excerpt } = committed;
+    await mentionInbox.recordCommittedInputAsync(
+      {
+        sourceId,
+        committedSource: { generation: anchor.generation, sequence: anchor.rawSeq, timestamp },
+        agentId: anchor.agentId,
+        sessionKey: anchor.sessionKey,
+        sessionId: anchor.sessionId,
+        messageId: anchor.entryId,
+        senderProfileId: params.onBehalfOfProfileId,
+        recipientProfileIds,
+        excerpt,
+        ...(notification ? pageNotification(notification.page) : {}),
+      },
+      notification?.client,
+    );
   }
   return injected;
 }

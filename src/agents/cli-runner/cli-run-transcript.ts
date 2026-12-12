@@ -38,9 +38,16 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliUsage,
+} from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
@@ -57,7 +64,11 @@ import { withSessionManagerWrite } from "../sessions/session-manager-write-admis
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { USAGE_COST_COMPONENTS } from "../usage.js";
-import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import {
+  cliAssistantItemId,
+  cliInterimAssistantItemId,
+  cliUsageItemId,
+} from "./assistant-identity.js";
 import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
@@ -77,12 +88,21 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
 }
 
 /** One attempt's completed Claude text records; a failed attempt still keeps them. */
-export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
+export function collectCliNativeReplies(
+  runParams: RunCliAgentParams,
+  modelId: string,
+  formatReport?: (text: string) => string | undefined,
+) {
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
     callbacks: {
-      onNativeReply: (reply: CliNativeReply) => replies.set(reply.externalId, reply),
+      onNativeReply: (reply: CliNativeReply) => {
+        const report = formatReport?.(reply.text);
+        const earlier = reply.line !== undefined && replies.get(reply.externalId);
+        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
+      },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
     persistFailed: (error: unknown) =>
@@ -246,6 +266,7 @@ function buildCliTranscriptCounters(
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
+  narrationOffset?: number;
   modelId: string;
   /** Priced turn counters from `buildCliAssistantTranscriptUsage`. */
   usage?: Usage;
@@ -259,9 +280,10 @@ export async function persistCliAssistantTranscript(params: {
   /** When the native record was written; it orders this row among native tool records. */
   timestamp?: number;
   /** Completed native text records; each gets its own native-keyed row, final excluded. */
-  nativeReplies?: Iterable<CliNativeReply>;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
 }): Promise<{
   owned: boolean;
+  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
@@ -274,15 +296,14 @@ export async function persistCliAssistantTranscript(params: {
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
   let committedCheckpointId: string | undefined;
-  const nativeMetadata = params.nativeIdentity && {
-    importedFrom: "claude-cli",
-    ...params.nativeIdentity,
-  };
-  if (
-    runParams.currentInboundEventKind !== "room_event" &&
-    runParams.persistAssistantTranscript &&
-    runParams.sessionKey
-  ) {
+  const roomEvent = runParams.currentInboundEventKind === "room_event";
+  const usageOnly = roomEvent || !params.text;
+  const nativeMetadata = !usageOnly &&
+    params.nativeIdentity && {
+      importedFrom: "claude-cli",
+      ...params.nativeIdentity,
+    };
+  if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
       try {
         const bound = await bindCliDeliveryMirrorCheckpoint(
@@ -303,35 +324,56 @@ export async function persistCliAssistantTranscript(params: {
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
-      if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
+      if (
+        !("offset" in reply) &&
+        cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
+      ) {
         continue;
       }
       await persistCliAssistantTranscript({
         runParams,
         text: reply.text,
         modelId: params.modelId,
-        nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-        interim: true,
+        ...("offset" in reply
+          ? { narrationOffset: reply.offset }
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+            }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
       });
     }
   }
-  if (runParams.currentInboundEventKind === "room_event" || !params.text) {
-    const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
-    return {
-      owned: runParams.currentInboundEventKind === "room_event",
-      committedCheckpointId,
-      ...(admission ? { terminalAnchor: admission } : {}),
-    };
+  // Accounting is not a reply commit. Keep the native checkpoint and original turn anchor.
+  const admission = usageOnly
+    ? runParams.userTurnTranscriptRecorder?.getAdmissionReceipt()
+    : undefined;
+  const noReply = {
+    owned: roomEvent,
+    committedCheckpointId,
+    ...(admission ? { terminalAnchor: admission } : {}),
+  };
+  if (
+    !runParams.persistAssistantTranscript ||
+    !runParams.sessionKey ||
+    (usageOnly && !params.usage?.totalTokens)
+  ) {
+    return noReply;
   }
-  if (!runParams.persistAssistantTranscript || !runParams.sessionKey) {
-    return { owned: false };
-  }
-  const idempotencyKey =
-    params.interim && params.nativeIdentity
-      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-      : cliAssistantItemId(runParams.runId);
+  const idempotencyKey = usageOnly
+    ? cliUsageItemId(runParams.runId)
+    : params.narrationOffset !== undefined
+      ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
+      : params.interim && params.nativeIdentity
+        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+        : cliAssistantItemId(runParams.runId);
+  const narration =
+    params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
+  const receipt = usageOnly
+    ? { ...noReply, cliUsageWrite: "recorded" as const }
+    : { owned: true, idempotencyKey };
+  const hidden = usageOnly || runParams.privateCompletion === true;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -345,20 +387,33 @@ export async function persistCliAssistantTranscript(params: {
         committed = true;
       },
       beforeMessageWrite: (write) => {
-        const message = runAgentHarnessBeforeMessageWriteHook({
+        let message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
-            hidden: runParams.privateCompletion === true,
+            hidden,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
+        if (message && narration) {
+          const replacementText = extractAssistantTranscriptSourceText(message);
+          const fallback =
+            replacementText && replacementText !== params.text
+              ? { source: "segment", itemId: idempotencyKey, replacementText }
+              : undefined;
+          message = Object.assign(
+            {},
+            message,
+            narration,
+            fallback && { openclawStreamFallback: fallback },
+          );
+        }
         return message
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
-              hidden: runParams.privateCompletion === true,
+              hidden,
               inputProvenance: runParams.inputProvenance,
               message,
             })
@@ -366,20 +421,21 @@ export async function persistCliAssistantTranscript(params: {
       },
       message: {
         ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...narration,
         ...buildAssistantMessage({
           model: {
             api: "cli",
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: [{ type: "text", text: params.text }],
+          content: usageOnly ? [] : [{ type: "text", text: params.text }],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),
         // A paused turn owns visible progress, not a final answer. Keep the
         // existing keyed-segment contract without hiding narration or media.
-        ...(params.yielded && params.stopReason === "stop"
+        ...(!usageOnly && params.yielded && params.stopReason === "stop"
           ? {
               openclawStreamFallback: {
                 replacementText: params.text,
@@ -392,16 +448,20 @@ export async function persistCliAssistantTranscript(params: {
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
-      return { owned: result.code === "blocked" || result.code === "session-rebound" };
+      if (usageOnly && result.code === "blocked") {
+        return { ...noReply, cliUsageWrite: "blocked" };
+      }
+      return usageOnly
+        ? noReply
+        : { owned: result.code === "blocked" || result.code === "session-rebound" };
     }
     return {
-      owned: true,
-      idempotencyKey,
-      ...(result.anchor ? { terminalAnchor: result.anchor } : {}),
+      ...receipt,
+      ...(!usageOnly && result.anchor ? { terminalAnchor: result.anchor } : {}),
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return committed ? { owned: true, idempotencyKey } : { owned: false };
+    return committed ? receipt : noReply;
   }
 }
 

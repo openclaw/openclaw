@@ -43,6 +43,7 @@ import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { isKnownCoreToolId } from "./core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import {
   createMcpClientElicitationHandler,
@@ -166,8 +167,12 @@ function createPluginToolDelivery(params: {
     sessionKey: policySessionKey,
     sessionId,
   };
-  const messageActionAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
-  if (messageActionAuthorization?.scheduled || messageActionAuthorization?.deliveryAttempt) {
+  const bindingAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
+  const bindingConfig = params.bindingConfig;
+  if (!bindingAuthorization || !bindingConfig) {
+    return undefined;
+  }
+  if (bindingAuthorization.scheduled || bindingAuthorization.deliveryAttempt) {
     // Cron capabilities are consumed by individual message actions. They do not
     // delegate the source conversation's plugin delivery capability.
     return undefined;
@@ -200,11 +205,6 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const bindingAuthorization = resolveAuthorization();
-  const bindingConfig = params.bindingConfig;
-  if (!bindingConfig) {
-    return undefined;
-  }
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
     cfg: bindingConfig,
     agentId,
@@ -269,11 +269,11 @@ function createPluginToolDelivery(params: {
 
 /**
  * A run's personal-library grant also governs the agent's own skills, which plugins author
- * through their manifest `agentSkillsDir`. A personal-default requester (several profiles, or
- * not an administrator) never runs those plugins' tools: a session that lists one tool set
- * keeps them listed and refuses the call; a run without one leaves them out. A
- * workspace-default requester keeps them, rechecked against the grant's current
- * administrator authority before every call.
+ * through their manifest `agentSkillsDir`. A personal-default grant (the turn is not an
+ * administrator's, or its runtime authors only the personal library) never runs those plugins'
+ * tools: a session that lists one tool set keeps them listed and refuses the call; a run without
+ * one leaves them out. A workspace-default grant keeps them; only a grant that carries a
+ * workspace gate checks it before each call.
  */
 function applySkillLibraryGrant(
   tools: AnyAgentTool[],
@@ -304,10 +304,14 @@ function applySkillLibraryGrant(
       copyPluginToolMeta(tool, refused);
       return [refused];
     }
+    const assertWorkspaceCurrent = grant.assertWorkspaceCurrent;
+    if (!assertWorkspaceCurrent) {
+      return [tool];
+    }
     const guarded: AnyAgentTool = {
       ...tool,
       execute: (...args) => {
-        grant.assertWorkspaceCurrent?.({ sandboxed: options?.sandboxed });
+        assertWorkspaceCurrent({ sandboxed: options?.sandboxed });
         return tool.execute(...args);
       },
     };
@@ -498,20 +502,32 @@ function* resolveOpenClawPluginToolSteps(
     ? () => caller.approvalSignals?.forEach((signal) => signal.throwIfAborted())
     : undefined;
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
-  const resolution = {
+  const scopedSandbox = params.options?.pluginToolSandbox;
+  const sandbox = scopedSandbox?.context ?? params.options?.sandbox;
+  const bindExecutionCapabilities = preparePluginToolExecutionCapabilities({
+    sandbox: sandbox?.enabled ? sandbox : undefined,
+    skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
+    signal: params.options?.abortSignal,
+    authority: params.options?.pluginExecutionAuthority,
+    modelContextWindowTokens: params.options?.modelContextWindowTokens,
+    preparedModelRuntime,
+    config: availabilityConfig,
+    agentId: pluginToolInputs.context.agentId,
+    sessionKey: pluginToolInputs.context.sessionKey,
+    sessionId: pluginToolInputs.context.sessionId,
+  });
+  const resolution: Parameters<typeof resolvePluginTools>[0] = {
     ...pluginToolInputs,
-    bindExecutionCapabilities: preparePluginToolExecutionCapabilities({
-      sandbox: params.options?.sandbox?.enabled ? params.options.sandbox : undefined,
-      skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
-      signal: params.options?.abortSignal,
-      authority: params.options?.pluginExecutionAuthority,
-      modelContextWindowTokens: params.options?.modelContextWindowTokens,
-      preparedModelRuntime,
-      config: availabilityConfig,
-      agentId: pluginToolInputs.context.agentId,
-      sessionKey: pluginToolInputs.context.sessionKey,
-      sessionId: pluginToolInputs.context.sessionId,
-    }),
+    bindExecutionCapabilities(assertCurrent, signal, entry) {
+      const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      if (
+        scopedSandbox &&
+        (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))
+      ) {
+        delete capabilities.sandbox;
+      }
+      return capabilities;
+    },
     context: {
       ...pluginToolInputs.context,
       ...(delivery ? { delivery } : {}),
@@ -553,6 +569,7 @@ function* resolveOpenClawPluginToolSteps(
   }
   const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
+  const isTakenToolName = (name: string) => existingNormalized.has(name) || isKnownCoreToolId(name);
   const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
   const denylist = compileGlobPatterns({
     raw: params.options?.pluginToolDenylist,
@@ -576,7 +593,7 @@ function* resolveOpenClawPluginToolSteps(
     let toolName: string | undefined = descriptor.name;
     if (
       (nameCounts.get(entry.normalizedName) ?? 1) !== 1 ||
-      existingNormalized.has(entry.normalizedName)
+      isTakenToolName(entry.normalizedName)
     ) {
       toolName = undefined;
       const prefix = `${sanitizeNodeIdFragment(entry.nodeId)}_`;
@@ -591,7 +608,7 @@ function* resolveOpenClawPluginToolSteps(
         if (
           NODE_PLUGIN_TOOL_NAME_RE.test(candidate) &&
           normalized &&
-          !existingNormalized.has(normalized)
+          !isTakenToolName(normalized)
         ) {
           toolName = candidate;
           break;

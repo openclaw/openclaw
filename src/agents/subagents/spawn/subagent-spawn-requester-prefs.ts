@@ -15,6 +15,7 @@ import {
   resolveConfiguredThinkingDefault,
   resolveThinkingDefault,
 } from "../../model-thinking-default.js";
+import { resolveSessionSpeedModelRef } from "../../session-model-ref.js";
 
 type RequesterPreferencesContext = {
   cfg: OpenClawConfig;
@@ -118,5 +119,6 @@ export function resolveRequesterFastMode(
     model: model.model,
     agentId: params.requesterAgentId,
     sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(params.cfg, entry, params.requesterAgentId),
   }).requestMode;
 }

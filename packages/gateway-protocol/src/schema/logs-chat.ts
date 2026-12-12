@@ -13,6 +13,7 @@ import {
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
+import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
 // Gateway Protocol schema module defines protocol validation shapes.
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -39,6 +40,9 @@ export const LogsTailResultSchema = closedObject({
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
   // Receipts are useful only with the exact retained fields, not the transcript cursor alone.
   knownState: Type.Optional(
@@ -78,6 +82,18 @@ export const ChatStartupParamsSchema = Type.Union([
   }),
 ]);
 
+const ChatQueuedSteerResultSchema = closedObject({
+  status: Type.Literal("queued"),
+  reason: Type.Enum([
+    "no_active_run",
+    "target_ended",
+    "delivery_unavailable",
+    "unavailable",
+    "incompatible",
+    "busy",
+  ]),
+});
+
 /** Accepted input awaiting a turn, separate from canonical model history. */
 export const ChatPendingInputsPageSchema = closedObject({
   items: Type.Array(
@@ -88,6 +104,7 @@ export const ChatPendingInputsPageSchema = closedObject({
       acceptedAt: Type.Number(),
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
+      steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
       endCause: Type.Optional(
         Type.String({
           enum: [
@@ -296,12 +313,12 @@ export const ChatPendingInputsDismissResultSchema = closedObject({
 
 export type ChatPredictParams = Static<typeof ChatPredictParamsSchema>;
 
-/** Interrupt only the tools delaying one already accepted steering input. */
 export const ChatSteerNowParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: NonEmptyString,
   runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  retryQueued: Type.Optional(Type.Literal(true)),
 });
 
 export const ChatSteerNowResultSchema = closedObject({
@@ -309,6 +326,12 @@ export const ChatSteerNowResultSchema = closedObject({
   tools: Type.Array(NonEmptyString),
 });
 
+export const ChatSteerResultSchema = Type.Union([
+  closedObject({ status: Type.Enum(["accepted", "settled"]) }),
+  ChatQueuedSteerResultSchema,
+]);
+
+export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
 export type ChatSteerNowParams = Static<typeof ChatSteerNowParamsSchema>;
 export type ChatSteerNowResult = Static<typeof ChatSteerNowResultSchema>;
 export type ChatPendingInputsDismissParams = Static<typeof ChatPendingInputsDismissParamsSchema>;
@@ -399,6 +422,9 @@ export const ChatSendIntentSchema = closedObject({
   kind: Type.Literal("session-goal-start"),
   version: Type.Literal(1),
   issuedAtMs: Type.Integer({ minimum: 0 }),
+  expectedCompletedGoal: Type.Optional(
+    Type.Pick(SessionGoalSchema, ["id", "updatedAt"], { maxProperties: 2 }),
+  ),
 });
 export type ChatSendIntent = Static<typeof ChatSendIntentSchema>;
 

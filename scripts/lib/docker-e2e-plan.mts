@@ -586,6 +586,9 @@ function expandUpgradeSurvivorBaselineLanes(
               : poolLane.cacheKey
             : name,
           command: `${commandPrefix} ${poolLane.command}`,
+          ...(scenario === "cron-requester-admission"
+            ? { e2eImageKind: "functional" as const }
+            : {}),
           name,
         });
       });
@@ -776,6 +779,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       scenario === "projects-doctor" ||
       scenario === "channel-owner-policy" ||
       scenario === "cron-owner-doctor" ||
+      scenario === "cron-requester-admission" ||
       scenario === "projects-startup-migration" ||
       scenario === "workshop-doctor-recovery" ||
       scenario === "update-report-recovery" ||

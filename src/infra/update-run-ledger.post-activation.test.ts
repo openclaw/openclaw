@@ -15,6 +15,7 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
+  readOwedUpdateSteps,
   recordUpdateRunStep,
 } from "./update-run-ledger.js";
 import { recordUpdateRunStepAsync } from "./update-run-write.async.js";
@@ -140,6 +141,9 @@ it.each(["completed", "failed"] as const)(
         endedAtMs: 200,
         detail,
       }),
+    );
+    expect(readOwedUpdateSteps(options)).toEqual(
+      status === "failed" ? [{ id: "plugin-convergence", runId: run.runId, reason: detail }] : [],
     );
   },
 );

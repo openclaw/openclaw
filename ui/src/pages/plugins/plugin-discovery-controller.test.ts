@@ -228,11 +228,11 @@ it("continues only sparse shelves without blocking the overview or replacing a f
     { intent: "all", pageSize: 100 },
     { intent: "all", category: "models", cursor: "models-more", pageSize: 100 },
   ]);
-  await discovery.selectCategory("tools");
+  await discovery.select({ intent: "all", category: "tools" });
   later.resolve({ items: [extra, ...reserve] });
   await setImmediate();
   expect(read().result?.items).toEqual(healthy);
-  await discovery.selectCategory(null);
+  await discovery.select({ intent: "all", category: null });
   // Keep the fetched candidates: inventory arriving later may hide the first eight.
   expect(read().result?.items).toEqual(expect.arrayContaining([extra, ...reserve]));
   expect(read().featured).toEqual([]);
@@ -299,7 +299,7 @@ it("counts only settled manual searches across refresh, filters and connection i
     items: [entry(1)],
     nextCursor: "unsupported-search-page",
   }));
-  await discovery.selectIntent("official");
+  await discovery.select({ intent: "official", category: null });
   request.mockClear();
   discovery.updateQuery("m");
   expect(read().intent).toBe("all");
@@ -330,9 +330,9 @@ it("counts only settled manual searches across refresh, filters and connection i
 
   request.mockClear();
   await discovery.refresh();
-  await discovery.selectCategory("memory");
+  await discovery.select({ intent: "all", category: "memory" });
   await vi.advanceTimersByTimeAsync(0);
-  await discovery.selectIntent("official");
+  await discovery.select({ intent: "official", category: null });
   await vi.advanceTimersByTimeAsync(0);
   await settleQuery(discovery, "");
   for (const [, params] of request.mock.calls) {
@@ -385,9 +385,9 @@ it.each(["category", "featured"] as const)(
     vi.useFakeTimers();
     const { discovery, request, read } = setup([{ items: [entry(2)] }, { items: [entry(1)] }]);
     if (filter === "category") {
-      await discovery.selectCategory("memory");
+      await discovery.select({ intent: "all", category: "memory" });
     } else {
-      await discovery.selectIntent(filter);
+      await discovery.select({ intent: filter, category: null });
     }
     discovery.updateQuery("test");
     await settleQuery(discovery, "");
@@ -478,7 +478,7 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
     { items: firstPage, nextCursor: "catalog-page-2" },
     { items: [promoted] },
   ]);
-  await discovery.selectCategory("tools");
+  await discovery.select({ intent: "all", category: "tools" });
   expect(read().result?.items).toHaveLength(100);
   expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
@@ -509,7 +509,7 @@ it("replaces a first-page local placeholder with later published Media metadata"
     { items: [placeholder], nextCursor: "catalog-page-2" },
     { items: [published] },
   ]);
-  await discovery.selectCategory("media");
+  await discovery.select({ intent: "all", category: "media" });
   await discovery.loadMore();
   expect(read().result?.items).toEqual([published]);
 });
@@ -529,7 +529,7 @@ it("preserves category navigation when a filtered view reconnects", async () => 
   );
 
   await discovery.refresh();
-  await discovery.selectCategory("channels");
+  await discovery.select({ intent: "all", category: "channels" });
   discovery.invalidate();
   expect(read().categories).toEqual([]);
   await discovery.ensureCategories();

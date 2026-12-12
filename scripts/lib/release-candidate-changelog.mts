@@ -268,16 +268,16 @@ export function inspectCandidateChangelogRange({
   return { candidate: targetSha, commitCount, latestChangeOutsideChangelog, compareUrl, summary };
 }
 
-export function validateCandidateChangelog({
+export function validateCandidateChangelogSource({
   rootDir,
-  repository,
   tag,
   targetSha,
-}: StringFields<"rootDir" | "repository" | "tag" | "targetSha">) {
+  currentLatest,
+}: StringFields<"rootDir" | "tag" | "targetSha"> & { currentLatest?: string }) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const record = releaseChangelog.record ?? releaseChangelog.section;
-  const previous = frozenStableBaseline(tag, record);
+  const previous = frozenStableBaseline(tag, record, currentLatest);
   if (previous) {
     for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
       console.warn(diagnostic);
@@ -285,20 +285,30 @@ export function validateCandidateChangelog({
   }
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
   return {
-    releaseNotesText: releaseChangelog.section,
+    releaseChangelog,
     changelogPaths,
-    releaseNotesCheck: validateCandidateReleaseNotes({
-      changelog: releaseChangelog.section,
-      repository,
-      tag,
-      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-    }),
     releaseNotesProvenance: validateCandidateChangelogProvenance({
       changelog: releaseChangelog.record ?? releaseChangelog.section,
       version,
       tag,
       targetSha,
       rootDir,
+    }),
+  };
+}
+
+export function validateCandidateChangelog(
+  input: StringFields<"rootDir" | "repository" | "tag" | "targetSha"> & { currentLatest?: string },
+) {
+  const { releaseChangelog, ...source } = validateCandidateChangelogSource(input);
+  return {
+    ...source,
+    releaseNotesText: releaseChangelog.section,
+    releaseNotesCheck: validateCandidateReleaseNotes({
+      changelog: releaseChangelog.section,
+      repository: input.repository,
+      tag: input.tag,
+      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
     }),
   };
 }

@@ -301,22 +301,25 @@ describe("openai image generation provider", () => {
     });
   });
 
-  it("uses a model-specific QA image endpoint without changing the text provider route", async () => {
+  it.each([false, true])("uses model image routing and headers for edit=%s", async (edit) => {
     vi.stubEnv("OPENCLAW_QA_ALLOW_LOCAL_IMAGE_PROVIDER", "1");
 
-    await generateOpenAIImage("Draw a QA lighthouse", {
+    const result = await generateOpenAIImage("Draw a QA lighthouse", {
       model: "gpt-image-1",
+      inputImages: edit ? [{ buffer: Buffer.from("input"), mimeType: "image/png" }] : undefined,
       cfg: {
         models: {
           providers: {
             openai: {
               baseUrl: "https://api.openai.com/v1",
+              headers: { "X-Provider-Control": "kept", "X-Route": "provider" },
               models: [
                 {
                   id: "gpt-image-1",
                   name: "gpt-image-1",
                   api: "openai-responses",
                   baseUrl: "http://127.0.0.1:44080/v1",
+                  headers: { "X-Image-Tenant": "tenant-a", "x-route": "model" },
                   reasoning: false,
                   input: ["text"],
                   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -331,8 +334,13 @@ describe("openai image generation provider", () => {
     });
 
     expect(httpConfigCall().baseUrl).toBe("http://127.0.0.1:44080/v1");
-    expect(jsonRequestCall().url).toBe("http://127.0.0.1:44080/v1/images/generations");
-    expect(jsonRequestCall().allowPrivateNetwork).toBe(true);
+    const request = edit ? multipartRequestCall() : jsonRequestCall();
+    expect(request.url).toBe(`http://127.0.0.1:44080/v1/images/${edit ? "edits" : "generations"}`);
+    expect(request.allowPrivateNetwork).toBe(true);
+    expect(request.headers?.get("X-Image-Tenant")).toBe("tenant-a");
+    expect(request.headers?.get("X-Provider-Control")).toBe("kept");
+    expect(request.headers?.get("X-Route")).toBe("model");
+    expect(result.images[0]?.buffer).toEqual(Buffer.from("png-bytes"));
   });
 
   it("serializes a direct JPEG generation request and decodes its image", async () => {
@@ -402,6 +410,65 @@ describe("openai image generation provider", () => {
       expect((jsonRequestCall().body as Record<string, unknown>).model).toBe("gpt-6-astra");
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
+
+    it.each(["explicit", "filtered bare primary", "provider-derived"])(
+      "retries on the selected agent's %s chat model after a Codex host rejection",
+      async (source) => {
+        await rejectCodexHost(
+          "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+        );
+        const result = await generateImage(
+          {
+            cfg:
+              source !== "provider-derived"
+                ? {
+                    agents: {
+                      entries: {
+                        art: {
+                          model:
+                            source === "explicit"
+                              ? "openai/gpt-6-luna"
+                              : {
+                                  primary: "unknown-host",
+                                  fallbacks: ["openai/gpt-6-luna"],
+                                },
+                        },
+                      },
+                    },
+                  }
+                : {
+                    agents: { entries: { art: {} } },
+                    models: {
+                      providers: {
+                        openai: {
+                          baseUrl: "https://chatgpt.com/backend-api/codex",
+                          models: [
+                            {
+                              id: "gpt-6-luna",
+                              name: "GPT-6 Luna",
+                              reasoning: false,
+                              input: ["text"],
+                              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                              contextWindow: 128_000,
+                              maxTokens: 8_192,
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+            agentId: "art",
+            modelOverride: "openai/gpt-image-2",
+            prompt: "Draw a cube",
+            authStore: createCodexOAuthAuthStore(),
+          },
+          { getProvider: () => provider, listProviders: () => [provider] },
+        );
+        expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+        expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
+        expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+      },
+    );
 
     it.each([
       ["", "fast-image-host"],
@@ -685,6 +752,34 @@ describe("openai image generation provider", () => {
     expect(logInfoMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["https://myresource.openai.azure.com/v1", "configured-key", "api-key", "configured-key"],
+    ["https://api.openai.com/v1", "configured-key", "authorization", "Bearer environment-key"],
+    ["https://myresource.openai.azure.com/v1", undefined, "api-key", "environment-key"],
+    ["https://myresource.openai.azure.com/v1", "", "api-key", "environment-key"],
+  ] as const)(
+    "selects image credentials for %s with apiKey %s",
+    async (baseUrl, apiKey, header, expected) => {
+      vi.stubEnv("OPENAI_API_KEY", "environment-key");
+      const store = createCodexApiKeyAuthStore();
+      const realAuth = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+      >("openclaw/plugin-sdk/provider-auth-runtime");
+      resolveApiKeyForProviderMock.mockImplementation((params) =>
+        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
+      );
+      await generateOpenAIImage("Endpoint credentials", {
+        cfg: openAIImageConfig({
+          baseUrl,
+          apiKey,
+          auth: apiKey === undefined ? "api-key" : undefined,
+        }),
+        authStore: store,
+      });
+      expect(jsonRequestCall().headers?.get(header)).toBe(expected);
+    },
+  );
+
   it.each(["https://openai-compatible.example.test/v1", "https://api.openai.com/v1?proxy=1"])(
     "does not send subscription credentials to %s",
     async (baseUrl) => {
@@ -703,25 +798,28 @@ describe("openai image generation provider", () => {
     expect(postJsonRequestMock).not.toHaveBeenCalled();
   });
 
-  it("keeps explicit OpenAI request settings on the native transport", async () => {
-    resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openai-key", mode: "api-key" });
-    await generateOpenAIImage("Explicit settings", {
-      cfg: openAIImageConfig({
-        baseUrl: "https://api.openai.com/v1",
+  it.each(["https://api.openai.com", "https://api.openai.com/v1"])(
+    "keeps explicit OpenAI request settings on the native transport at %s",
+    async (baseUrl) => {
+      resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openai-key", mode: "api-key" });
+      await generateOpenAIImage("Explicit settings", {
+        cfg: openAIImageConfig({
+          baseUrl,
+          api: "openai-responses",
+          headers: { "X-Test-OpenAI": "direct" },
+          request: { allowPrivateNetwork: true },
+        }),
+        authStore: createCodexOAuthAuthStore(),
+      });
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledOnce();
+      expect(httpConfigCall()).toMatchObject({
         api: "openai-responses",
-        headers: { "X-Test-OpenAI": "direct" },
         request: { allowPrivateNetwork: true },
-      }),
-      authStore: createCodexOAuthAuthStore(),
-    });
-    expect(resolveApiKeyForProviderMock).toHaveBeenCalledOnce();
-    expect(httpConfigCall()).toMatchObject({
-      api: "openai-responses",
-      request: { allowPrivateNetwork: true },
-    });
-    expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
-    expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
-  });
+      });
+      expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
+      expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
+    },
+  );
 
   it("uses Azure deployment-scoped JSON requests and its default timeout", async () => {
     await generateOpenAIImage("Transparent Azure sticker", {
