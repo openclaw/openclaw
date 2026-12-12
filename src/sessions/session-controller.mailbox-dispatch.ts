@@ -115,12 +115,12 @@ function selectSessionControllerMailbox(
     const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(first));
     const candidates = isSummary ? summaries : mailbox.items;
     const start = candidates.indexOf(first.source);
-    let previousInput = first;
+    const firstIndex = eligible.indexOf(first);
     for (const candidate of candidates.slice(start + 1)) {
       const input = candidate.controllerInput;
       if (
         !input ||
-        mailbox.entries.indexOf(input) !== mailbox.entries.indexOf(previousInput) + 1 ||
+        eligible[firstIndex + sources.length] !== input ||
         input.retirementRequested ||
         input.phase !== "waiting" ||
         input.injection ||
@@ -135,7 +135,6 @@ function selectSessionControllerMailbox(
         break;
       }
       sources.push(candidate);
-      previousInput = input;
     }
   }
   sources = sources.filter((source) => !isFollowupRunAborted(source));
