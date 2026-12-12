@@ -668,9 +668,9 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const openclawToolTitles = new Set(
+    const openclawToolTitles = new Map(
       loopback?.toolNames.flatMap((name) =>
-        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => [`${prefix}${name}`, name] as const),
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
@@ -719,12 +719,25 @@ export async function runAcpHarnessAttempt(params: {
     };
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
+      openclawToolTitles,
       emit: async (update) => {
         emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
         await input.onAgentEvent?.(update);
         assertActive();
       },
     });
+    const promptStop = new AbortController();
+    const delivered = loopback?.finalSourceReplySignal;
+    const stopPrompt = () => promptStop.abort();
+    const finishDeliveredPrompt = () => {
+      clearTimeout(timer);
+      void loopback?.close().then(stopPrompt, stopPrompt);
+    };
+    if (delivered?.aborted) {
+      finishDeliveredPrompt();
+    } else {
+      delivered?.addEventListener("abort", finishDeliveredPrompt, { once: true });
+    }
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -732,7 +745,7 @@ export async function runAcpHarnessAttempt(params: {
       text: promptText,
       mode: "prompt",
       requestId,
-      signal,
+      signal: AbortSignal.any([signal, promptStop.signal]),
       assertActive,
       onPermissionRequest,
       onElicitation: (request, context) => {
@@ -777,6 +790,9 @@ export async function runAcpHarnessAttempt(params: {
         replaySafe = false;
         assertActive();
         if (event.type === "text_delta") {
+          if (delivered?.aborted) {
+            return;
+          }
           if (event.stream === "thought") {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
@@ -852,6 +868,7 @@ export async function runAcpHarnessAttempt(params: {
       }));
     });
     assertActive();
+    cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (
       params.agent === "antigravity" &&
       !toolMetas.length &&
@@ -881,7 +898,6 @@ export async function runAcpHarnessAttempt(params: {
     clearTimeout(timer);
     toolFacts = await closeLoopback();
     assertActive();
-    cancelled = outcome.terminalStatus === "cancelled";
     await toolCalls.settle();
     if (!text.trim() && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;

@@ -153,6 +153,7 @@ async function plan(
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
+      childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],

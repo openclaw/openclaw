@@ -171,7 +171,7 @@ it.each(["original", "replacement", "unavailable"])(
   },
 );
 
-it("keeps drafts across refreshes, not transcript replacements", async () => {
+it("keeps drafts across refreshes and reconnects, not transcript replacements", async () => {
   const earlier = nativeHistoryMessage(1);
   const incoming = nativeHistoryMessage(3);
   const page = (sessionId: string, messages: (typeof earlier)[]) => ({
@@ -191,17 +191,23 @@ it("keeps drafts across refreshes, not transcript replacements", async () => {
   const press = (key: ChatInputHistoryKeyInput["key"]) =>
     handleChatInputHistoryKey(state, keyInput(key));
   await refresh();
-  state.chatMessage = "Keep my unsent draft";
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  state.handleChatDraftChange(draft, mentions);
   await press("ArrowUp");
   expect(state.chatMessage).toBe("message 1");
+  expect(state.chatMentions).toEqual([]);
+  state.connectionEpoch += 1;
   await refresh();
+  expect(state.chatMessage).toBe("message 1");
   await press("ArrowDown");
-  expect(state.chatMessage).toBe("Keep my unsent draft");
+  expect(state.chatMessage).toBe(draft);
+  expect(state.chatMentions).toEqual(mentions);
   await press("ArrowUp");
   expect(state.chatMessage).toBe("message 3");
   await refresh();
   await press("ArrowDown");
-  expect(state.chatMessage).toBe("Keep my unsent draft");
+  expect(state.chatMessage).toBe(draft);
   await press("ArrowUp");
   await refresh();
   expect(press("ArrowDown")).toBe(false);
