@@ -512,6 +512,7 @@ export async function createServiceChildRelayAdapter(
     ) {
       grantServiceChildLaunch({
         params,
+        initiateLaunch,
         isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
         sendControlMessage,
         onError: (error) => loseIdentity(String(error)),
@@ -592,6 +593,9 @@ export async function createServiceChildRelayAdapter(
         }).catch(recordControlError);
       }
     } else if (message.type === "startup-error") {
+      if (message.anchorPid !== undefined || useWindowsJobAnchor) {
+        refuseLaunch();
+      }
       // A failed command never sends ready. Keep its live anchor's identity for
       // the outside-group extinction join without converting it into kill authority.
       anchorPid ??= message.anchorPid;
@@ -708,7 +712,7 @@ export async function createServiceChildRelayAdapter(
   if (commandOptions) {
     start.detachedPayload = true;
   }
-  const { stdin, ready } = startServiceChildRelayInput({
+  const { stdin, ready, initiateLaunch, refuseLaunch } = startServiceChildRelayInput({
     params,
     preparation,
     child,

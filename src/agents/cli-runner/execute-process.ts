@@ -388,10 +388,13 @@ export async function executeCliProcess(params: {
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
-      onInputSubmitted?.();
+      const { execute } = context.executionTarget;
       result = await executePluginOwnedProcess({
         context,
-        execute: context.executionTarget.execute,
+        execute: (request) => {
+          onInputSubmitted?.();
+          return execute(request);
+        },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],

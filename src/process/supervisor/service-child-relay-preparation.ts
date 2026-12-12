@@ -6,7 +6,7 @@ import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launc
 import { ServiceChildLaunchNotInitiatedError } from "../spawn-broker/relay-integration.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../spawn-secret-input.js";
-import { createManagedChildStdin } from "./adapters/child-stdin.js";
+import { createManagedChildStdin, submitChildInput } from "./adapters/child-stdin.js";
 import { toStringEnv } from "./adapters/env.js";
 import {
   getInheritedNativeProcessOwner,
@@ -103,6 +103,15 @@ export function startServiceChildRelayInput(options: {
   onInputError: (error: Error) => void;
 }) {
   const { params, child } = options;
+  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  let unconfirmedLaunch = false;
+  const initiateLaunch: SpawnInitiation = (launch, settlement) => {
+    const send = () => {
+      unconfirmedLaunch = true;
+      return launch();
+    };
+    return params.initiateSpawn ? params.initiateSpawn(send, settlement) : send();
+  };
   const stdin = createManagedChildStdin(
     child.stdin,
     params.terminateOnHostLoss
@@ -119,6 +128,7 @@ export function startServiceChildRelayInput(options: {
     using delivery = options.preparation.transferSecretInput();
     try {
       assertServiceChildSpawn(params, options.onConstructionAbort);
+      unconfirmedLaunch = options.start.type === "start" && child.connected;
       await Promise.race([
         sendServiceChildMessage(child, options.start),
         options.constructionAbort,
@@ -135,9 +145,8 @@ export function startServiceChildRelayInput(options: {
           options.cleanup,
         );
       }
-      if (!params.input) {
-        params.onInputSubmitted?.();
-      }
+      unconfirmedLaunch = false;
+      onArgvSubmitted?.();
       if (secretDeliveryResult.status === "rejected") {
         throw secretDeliveryResult.reason;
       }
@@ -150,9 +159,10 @@ export function startServiceChildRelayInput(options: {
       }
       params.assertCurrent?.();
       if (params.input !== undefined) {
-        stdin?.write(params.input);
-        if (params.input) {
-          params.onInputSubmitted?.();
+        if (params.input && params.onInputSubmitted) {
+          submitChildInput(stdin, child.stdin, params.input, params.onInputSubmitted);
+        } else {
+          stdin?.write(params.input);
         }
         stdin?.end();
       } else if (params.stdinMode === "pipe-closed") {
@@ -160,12 +170,22 @@ export function startServiceChildRelayInput(options: {
       }
     } catch (error) {
       options.retire();
+      if (unconfirmedLaunch) {
+        onArgvSubmitted?.();
+      }
       throw (await prepareChildRuntimeFailure({ error, started: options.hasCommand() })) ?? error;
     } finally {
       params.abortSignal?.removeEventListener("abort", options.onConstructionAbort);
     }
   })();
-  return { stdin, ready };
+  return {
+    stdin,
+    ready,
+    initiateLaunch: onArgvSubmitted ? initiateLaunch : params.initiateSpawn,
+    refuseLaunch: () => {
+      unconfirmedLaunch = false;
+    },
+  };
 }
 
 /** Prepare transport facts; the host revalidates authority immediately before spawning. */
@@ -307,6 +327,7 @@ export function createServiceChildStart(
 /** Grant a prepared anchor its launch frame after final caller policy checks. */
 export function grantServiceChildLaunch(options: {
   params: ServiceChildRelayParams;
+  initiateLaunch?: SpawnInitiation;
   isStarting: () => boolean;
   sendControlMessage: (
     payload: ServiceChildControlPayload,
@@ -326,7 +347,7 @@ export function grantServiceChildLaunch(options: {
     if (!isStarting()) {
       return;
     }
-    await sendControlMessage({ type: "launch" }, params.initiateSpawn);
+    await sendControlMessage({ type: "launch" }, options.initiateLaunch);
   })().catch((error: unknown) => {
     if (!(error instanceof ServiceChildLaunchNotInitiatedError) || !isStarting()) {
       options.onError(error);

@@ -121,3 +121,32 @@ it.skipIf(process.platform === "win32").for([false, true])(
     expect([tmp, temp]).toEqual([path.dirname(directory), path.dirname(directory)]);
   },
 );
+
+it.each([false, true])(
+  "signals scheduled handoff only at plugin entry (missing=%s)",
+  async (missing) => {
+    const command = missing
+      ? path.join(tempDirs.make("openclaw-plugin-"), "missing")
+      : process.execPath;
+    const context = buildPreparedCliRunContext({ backend: { command } });
+    const events: string[] = [];
+    context.params.jobId = "scheduled";
+    context.params.onExecutionPhase = ({ phase }) => {
+      if (phase === "process_spawned") {
+        events.push("submitted");
+      }
+    };
+    context.backendResolved.bundleMcp = false;
+    context.executionTarget = {
+      kind: "plugin",
+      execute: () => {
+        events.push("execute");
+        throw new Error("plugin entered");
+      },
+    };
+    await expect(executePreparedCliRun(context)).rejects.toThrow(
+      missing ? /executable could not be resolved/ : /plugin entered/,
+    );
+    expect(events).toEqual(missing ? [] : ["submitted", "execute"]);
+  },
+);

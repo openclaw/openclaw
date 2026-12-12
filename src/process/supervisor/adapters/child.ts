@@ -1,7 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
-import { Socket } from "node:net";
 import type { Writable } from "node:stream";
-import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   spawnWindowsJobChild,
   WindowsJobSetupError,
@@ -38,7 +36,7 @@ import type {
   SpawnProcessAdapter,
   SpawnSecretInput,
 } from "../types.js";
-import { createManagedChildStdin } from "./child-stdin.js";
+import { createManagedChildStdin, submitChildInput } from "./child-stdin.js";
 import { toStringEnv } from "./env.js";
 import { createProcessAdapterEvents } from "./process-events.js";
 
@@ -731,14 +729,10 @@ export async function createChildAdapter(
           await params.prepareInput();
           assertCurrent();
         }
-        const firstWrite = childStdin instanceof Socket && childStdin.bytesWritten === 0;
-        childStdin?.write(params.input);
         if (params.input && params.onInputSubmitted) {
-          const failure = childStdin?.errored;
-          if (firstWrite && failure && extractErrorCode(failure) === "EPIPE") {
-            throw failure;
-          }
-          params.onInputSubmitted();
+          submitChildInput(stdin, childStdin, params.input, params.onInputSubmitted);
+        } else {
+          childStdin?.write(params.input);
         }
         stdin?.end();
       } else if (stdinMode === "pipe-closed") {
