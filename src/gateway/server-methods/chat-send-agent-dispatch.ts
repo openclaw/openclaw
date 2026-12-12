@@ -36,6 +36,7 @@ import {
   getRpcSourceIdentity,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -190,7 +191,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     retainWorkAdmission: retainGatewayWorkAdmission,
     armOperatorRunCancellation: admission.armOperatorRunCancellation,
     retireOperatorRunCancellation: admission.retireOperatorRunCancellation,
-    recordUnstartedFailure: (failure) => dispatchErrorLifecycle.recordUnstartedFailure(failure),
+    recordQueuedFailure: ({ error, notice }) =>
+      notice
+        ? dispatchErrorLifecycle.recordUnstartedFailure({ error, notice })
+        : dispatchErrorLifecycle.recordCommittedFailure(),
   });
   const injectionDisposition = createChatSendInjectionDisposition(
     {
@@ -220,6 +224,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     persistUserTurnTranscript: persistGatewayUserTurnTranscript,
     session,
     userTurnRecorder,
+    pendingInput: getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.pendingInput(),
     isReplyDispatchRun: () => replyDispatchRun !== undefined,
   });
   const retryDispatch = createAcceptedChatSendRetry({
