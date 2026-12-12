@@ -595,10 +595,14 @@ The RPC supports Node and OpenClaw's Bun runtime and writes V8-compatible snapsh
 It accepts only an optional `reason` (at most 256 characters),
 recorded in the warning before capture. No configuration switch is needed. It
 writes `<state>/diagnostics/heap-<timestamp>.heapsnapshot` with owner-only file
-permissions and returns `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`
+modes on POSIX and returns `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`
 (bytes), and `elapsedMs` (native capture wall time). Snapshot contents never travel
 over the WebSocket or enter the diagnostics export. Without `threadId`, worker
 isolates are excluded; see [Worker heap snapshot](#worker-heap-snapshot).
+
+On Windows, file modes do not establish owner-only access controls. Before taking
+a snapshot, restrict `<state>/diagnostics` and its inherited file permissions to
+the Gateway account.
 
 **Take snapshots in a quiet window.** A 3 GB heap snapshot can block the main
 thread for tens of seconds. V8 may need roughly twice the heap's memory while
@@ -663,9 +667,13 @@ Do not use an in-process profiler or snapshot inspector in any worker visible to
 Node's relay during capture, including nested workers. The relay attaches to those
 workers, and detaching its sessions can clear their heap-object IDs even when
 they were not selected for capture. These third-party sessions are not discoverable by the admission guards.
-The RPC also refuses Node captures when startup or current `NODE_DEBUG_NATIVE`
-settings enable inspector message logging, which could send unredacted heap
-chunks to service logs.
+The RPC also refuses Node captures when `NODE_DEBUG_NATIVE` enables inspector
+message logging, which could send unredacted heap chunks to service logs. It
+checks the value when OpenClaw's runtime helper first loads and again at capture.
+Disable native inspector logging before launching the Gateway. Clearing the
+variable in a `--require` or `--import` preload does not turn off Node's latched
+logging and can hide it from this check; do not use such preloads for snapshot
+capture.
 
 Only live direct workers in the Gateway's worker registry can be captured. The
 RPC refuses other IDs with an `UNAVAILABLE` reason:

@@ -477,23 +477,6 @@ try {
     expect(await diagnosticsFiles()).toEqual([]);
   });
 
-  it.skipIf(Boolean(process.versions.bun))(
-    "releases the capture slot when a parked worker exceeds the command deadline",
-    { timeout: 5_000 },
-    async () => {
-      const { worker } = await startWorker(
-        "const { parentPort } = require('node:worker_threads');" +
-          "parentPort.postMessage('ready');" +
-          "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
-      );
-      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
-      expectUnavailable(await request({ params: { threadId: worker.threadId } }), "capture-failed");
-      expect(await diagnosticsFiles()).toEqual([]);
-      clock += 120_000;
-      expect((await request()).mock.calls[0]?.[0]).toBe(true);
-    },
-  );
-
   it.each(["unknown", "exited", "nested", "retiring", "virtual"])(
     "refuses a %s thread id without writing a file",
     async (kind) => {

@@ -14,7 +14,6 @@ import {
 import {
   captureDiagnosticProfile,
   createInspectorProfileCapture,
-  type DiagnosticProfileOutcome,
   ProfileFailure,
 } from "./diagnostic-profile.js";
 import { createSubsystemLogger } from "./subsystem.js";
@@ -31,20 +30,6 @@ type CaptureOptions = {
   signal: AbortSignal;
   hasAuthority: () => boolean;
 };
-
-async function removeFailedCapture<Result>(
-  outcome: DiagnosticProfileOutcome<Result>,
-  ownedPath: string | undefined,
-) {
-  if (outcome.status === "unavailable" && ownedPath) {
-    const removalFailed = await fs.unlink(ownedPath).then(
-      () => false,
-      () => true,
-    );
-    outcome.cleanupFailed ||= removalFailed;
-  }
-  return outcome;
-}
 
 /** Owns opt-in main-isolate snapshots; native capture cannot be interrupted. */
 export async function captureDiagnosticHeapSnapshot(options: CaptureOptions) {
@@ -116,7 +101,14 @@ export async function captureDiagnosticHeapSnapshot(options: CaptureOptions) {
       }),
     }),
   );
-  return removeFailedCapture(outcome, ownedPath);
+  if (outcome.status === "unavailable" && ownedPath) {
+    const removalFailed = await fs.unlink(ownedPath).then(
+      () => false,
+      () => true,
+    );
+    outcome.cleanupFailed ||= removalFailed;
+  }
+  return outcome;
 }
 
 function settleUnlessStopped<T>(
@@ -253,7 +245,6 @@ function createWorkerInspectorSnapshot(
 
 async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: number }) {
   const { threadId } = options;
-  let ownedPath: string | undefined;
   let script = "";
   let elapsedMs = 0;
   let heapUsedBefore = 0;
@@ -305,7 +296,6 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
             throw new ProfileFailure("heap-too-large");
           }
           file = await reserveDiagnosticProfileFile("heap", assertActive);
-          ownedPath = file.path;
         },
         start: async () => {
           stopped.throwIfAborted();
@@ -339,7 +329,7 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
             .used_heap_size;
         },
         stop: async () => ({
-          profile: { path: ownedPath!, sizeBytes: (await fs.stat(ownedPath!)).size },
+          profile: { path: file!.path, sizeBytes: (await fs.stat(file!.path)).size },
         }),
         close: async () => {
           try {
