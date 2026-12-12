@@ -226,66 +226,57 @@ export function createWebOnMessageHandler(params: {
 
       return { self, inboundPolicy };
     };
-    const snapshotHistory = (edit?: AdmittedWebInboundMessage) =>
-      snapshotGroupHistory(
-        params.groupHistories,
-        groupHistoryKey,
-        admission.ingress.admission === "dispatch",
-        edit,
-        account.authDir,
-      );
-    if (msg.event.isEdit && msg.wasMentioned === false) {
-      const messageId = msg.event.id;
-      if (
-        !messageId ||
-        conversationKind !== "group" ||
-        admission.ingress.admission !== "dispatch"
-      ) {
+    const editId = msg.event.isEdit ? msg.event.id : undefined;
+    let groupConfig = cfg;
+    if (msg.event.isEdit) {
+      if (!editId || conversationKind !== "group" || admission.ingress.admission !== "dispatch") {
         return;
       }
       const access =
         (await resolveWhatsAppAdmissionChannelIngress(admission, {
           agentId: route.agentId,
           sessionKey: route.sessionKey,
-          messageId,
+          messageId: editId,
           inboundEventKind: "user_request",
         })) ?? admission.channelIngress;
-      if (
-        (access?.ingress ?? admission.ingress).admission !== "dispatch" ||
-        !resolveGroupAccess(params.loadConfig?.() ?? cfg)
-      ) {
+      if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
         return;
       }
-      const pending = editGroupHistory(
+      groupConfig = params.loadConfig?.() ?? cfg;
+    }
+    const groupAccess = conversationKind === "group" ? resolveGroupAccess(groupConfig) : undefined;
+    if (conversationKind === "group" && !groupAccess) {
+      return;
+    }
+    let edit: ReturnType<typeof editGroupHistory>;
+    if (editId) {
+      edit = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,
         getSenderIdentity(msg, account.authDir),
-        messageId,
+        editId,
         msg.payload.body,
       );
-      if (pending) {
-        cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, messageId, {
-          body: msg.payload.body,
-          participant: msg.platform.senderJid,
-        });
-      }
-      return;
-    }
-    const groupAccess = conversationKind === "group" ? resolveGroupAccess(cfg) : undefined;
-    if (conversationKind === "group" && !groupAccess) {
-      return;
-    }
-    using editHistory = msg.event.isEdit ? snapshotHistory(msg) : undefined;
-    if (msg.event.isEdit) {
-      if (!editHistory || !msg.event.id) {
+      if (!edit) {
         return;
       }
-      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
+      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
+      if (msg.wasMentioned === false) {
+        return;
+      }
     }
+    const snapshotHistory = () =>
+      snapshotGroupHistory(
+        params.groupHistories,
+        groupHistoryKey,
+        admission.ingress.admission === "dispatch",
+        edit,
+      );
+    using editHistory = edit ? snapshotHistory() : undefined;
 
     // Share one transcript across broadcast agents, after DM or group admission.
     // Null records a completed attempt; undefined permits a later preflight.
