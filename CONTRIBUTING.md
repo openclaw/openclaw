@@ -239,8 +239,7 @@ Please include in your PR:
 
 - [ ] Include a concise **Evidence** section with the most useful validation. Reviewers will inspect the code, tests, and CI rather than relying on the PR body alone.
 - [ ] Confirm you understand what the code does
-- [ ] Follow the [local review route](https://docs.openclaw.ai/reference/pull-request-review-flow#local-review-before-a-pr), address actionable findings, and record the outcome or unavailable-tool gap
-- [ ] Follow the [pull request review flow](https://docs.openclaw.ai/reference/pull-request-review-flow) after Barnacle, ClawSweeper, or maintainer feedback
+- [ ] After feedback arrives, follow the [pull request review flow](https://docs.openclaw.ai/reference/pull-request-review-flow), address actionable findings, and record the outcome or any review gaps
 
 AI PRs are first-class citizens here and follow the same quality and review standards as any other PR.
 

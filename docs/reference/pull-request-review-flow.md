@@ -1,7 +1,7 @@
 ---
 summary: "How Barnacle and ClawSweeper feedback helps move OpenClaw pull requests through review."
 read_when:
-  - Preparing local review before opening or updating a PR
+  - Choosing hosted or local review for a PR
   - Following up after Barnacle or ClawSweeper feedback
   - Asking ClawSweeper for review
   - Debugging Barnacle, ClawSweeper, stale labels, or auto-closures
@@ -32,13 +32,16 @@ it ready. Passing tests, ordinary code review, reading the skill, or repeating a
 author's completion claim does not establish that the pass happened. Review-only
 authority permits inspection and findings, not edits.
 
-## Local review before a PR
+<a id="local-review-before-a-pr" />
+
+## Choose one ClawSweeper review
 
 Use one ClawSweeper review for the final change. Reuse a complete review of the
 same base, head and relevant context. Check for a queued or running review
 before starting another.
 
-- **Contributors:** use the hosted review. No local reviewer setup is required.
+- **Contributors:** validate the change before opening a PR. Hosted review starts
+  after you open a non-draft PR or mark a draft ready. No local setup is required.
 - **Maintainers:** after focused validation, run local ClawSweeper on the final
   committed range. If it is unavailable, use the hosted review on the PR.
   Do not request a second review just because the first ran elsewhere.
@@ -64,7 +67,7 @@ material you are authorized to share with the configured model service.
 
 ### Report the actual review
 
-In the PR's **Evidence** section, name the tool, reviewed base and head or local
+Once reviewed, update the PR's **Evidence** section with the tool, reviewed base and head or local
 change snapshot, effective priority or coverage, outcome, and remaining findings.
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
