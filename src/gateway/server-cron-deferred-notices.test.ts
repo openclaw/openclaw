@@ -178,6 +178,20 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   }
 });
 
+it("drains accepted notices in order when their combined text no longer fits one check", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "converged" });
+  const older = "a".repeat(1200);
+  const newer = "b".repeat(1200);
+  await adapter.deferSessionEvent(older, job, undefined, () => {}, 200);
+  await adapter.deferSessionEvent(newer, job, undefined, () => {}, 100);
+  await adapter.rescheduleDeferredSessionEvents(job.id, 100, 200);
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(job, 200)).toEqual([older]);
+  expect(await occurrenceNotices(job, 300)).toEqual([newer]);
+  expect(await occurrenceNotices(job, 400)).toEqual([]);
+});
+
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
   const job = cronTestJob({ ...receiver, id: "all-day-reminder" });
   const slot = Date.now() + 60_000;

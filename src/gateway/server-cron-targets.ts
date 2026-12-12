@@ -472,6 +472,7 @@ export function createGatewayCronTargetResolver(
                 notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
+              restored: id !== incoming?.id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
