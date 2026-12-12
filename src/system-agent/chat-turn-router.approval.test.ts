@@ -608,15 +608,12 @@ describe("SystemAgentChatEngine approval", () => {
     expect(engine.getPendingOperatorProposal()).toBeNull();
   });
 
-  it("voids an agent-loop proposal on decline and lets the AI acknowledge", async () => {
-    let observedProposalOnSecondTurn: string | undefined = "sentinel";
+  it("voids an agent-loop proposal on decline without another inference", async () => {
+    let proposalRef: Parameters<SystemAgentTurnRunner>[0]["session"]["proposalRef"] | undefined;
     const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async (params) => {
-      if (runAgentTurn.mock.calls.length === 1) {
-        params.session.proposalRef.current = "registered-operation";
-        return { text: "I can change that after your approval." };
-      }
-      observedProposalOnSecondTurn = params.session.proposalRef.current;
-      return { text: "Okay, leaving it as is." };
+      proposalRef = params.session.proposalRef;
+      proposalRef.current = "registered-operation";
+      return { text: "I can change that after your approval." };
     });
     const engine = createEngine({
       runAgentTurn,
@@ -625,11 +622,12 @@ describe("SystemAgentChatEngine approval", () => {
     await engine.handle("change the model");
     const declined = await engine.handle("no thanks");
 
-    // The decline voids the registered hash before the AI turn, so a later
-    // generic approval can never arm the stale mutation.
-    expect(observedProposalOnSecondTurn).toBeUndefined();
-    expect(declined.text).toContain("leaving it as is");
-    expect(runAgentTurn).toHaveBeenCalledTimes(2);
+    // The host consumes the registered hash without giving the model another
+    // turn that could recreate the declined operation.
+    expect(proposalRef?.current).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(declined.text).toContain("Skipped");
+    expect(runAgentTurn).toHaveBeenCalledOnce();
   });
 
   it("clears a stale host proposal once the agent loop owns the conversation", async () => {

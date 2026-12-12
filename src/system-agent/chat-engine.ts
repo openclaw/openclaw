@@ -220,12 +220,11 @@ export class SystemAgentChatEngine {
   }
 
   /**
-   * Project the live hosted-wizard interaction onto a rejoin reply so a
-   * reconnecting client re-renders the answer controls this session still
-   * awaits; a no-op when no wizard is active.
+   * Project the live interaction onto a rejoin reply so a reconnecting
+   * client can answer the wizard or pending approval this session still awaits.
    */
   decorateRejoinReply(reply: SystemAgentChatReply): SystemAgentChatReply {
-    return this.wizard.decorateReply(reply);
+    return this.decorateReply(reply);
   }
 
   async handle(text: string, options?: SystemAgentChatTurnOptions): Promise<SystemAgentChatReply> {
@@ -285,7 +284,7 @@ export class SystemAgentChatEngine {
     return turn;
   }
 
-  private completeTurn(reply: SystemAgentChatReply, userHistoryText: string): SystemAgentChatReply {
+  private decorateReply(reply: SystemAgentChatReply): SystemAgentChatReply {
     // Every ordinary follow-up, including typed reads, keeps the current host
     // question actionable. Completed actions and wizard/handoff replies keep
     // their own presentation; existing questions are already host-owned.
@@ -300,7 +299,7 @@ export class SystemAgentChatEngine {
     const approval = pending
       ? createSystemAgentApprovalReply(pending.operation, undefined, pending.description)
       : null;
-    const completed = this.wizard.decorateReply(
+    return this.wizard.decorateReply(
       approval
         ? {
             ...reply,
@@ -309,6 +308,10 @@ export class SystemAgentChatEngine {
           }
         : reply,
     );
+  }
+
+  private completeTurn(reply: SystemAgentChatReply, userHistoryText: string): SystemAgentChatReply {
+    const completed = this.decorateReply(reply);
     this.history.appendTurn(userHistoryText, completed.text);
     return completed;
   }
@@ -447,18 +450,14 @@ export class SystemAgentChatEngine {
         }
         return await this.applyPendingProposal(this.pending);
       }
-      if (intent === "decline") {
-        this.clearPendingProposals();
-        this.proposalResolution = "declined";
-        return {
-          text: "Skipped. No barnacles on config today.",
-          action: "none",
-        };
-      }
     }
     if (intent === "decline") {
-      this.inferenceRuntime.session.proposalRef.current = undefined;
-      this.inferenceRuntime.session.proposalRef.operation = undefined;
+      this.clearPendingProposals();
+      this.proposalResolution = "declined";
+      return {
+        text: "Skipped. No barnacles on config today.",
+        action: "none",
+      };
     }
     return await this.resolveAssistantTurn(
       text,

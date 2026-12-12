@@ -9,6 +9,7 @@ import {
 import type { PreparedModelRuntimePluginGeneration } from "../agents/prepared-model-runtime.types.js";
 import * as simpleCompletion from "../agents/simple-completion-runtime.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
+import { buildSystemAgentRejoinResult } from "../gateway/server-methods/system-agent-chat-turn.js";
 import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentSession } from "./agent-turn.js";
 import {
@@ -129,6 +130,97 @@ it.each([
   expect(followUp.text).toBe(staged.text);
   expect(followUp.question).toEqual(staged.question);
 });
+
+it.each(["no", "skip"])("consumes a model-staged proposal at the host for %s", async (decision) => {
+  const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+  const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
+  const infer = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+    if (!params.systemAgentTool) {
+      throw new Error("system agent tool missing");
+    }
+    await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
+      action: "config_set",
+      path: "agents.defaults.userTimezone",
+      value: "Europe/Vienna",
+    });
+    return { meta: { durationMs: 1, finalAssistantVisibleText: "Use Vienna." } };
+  });
+  const engine = await verifiedEngine(config, { runAgentTurn: runSystemAgentTurn });
+  const staged = await engine.handle("use Vienna for my timezone");
+  expect(staged.question?.question).toContain("Europe/Vienna");
+  expect(infer).toHaveBeenCalledTimes(1);
+
+  const declined = await engine.handle(decision);
+
+  expect(declined).toMatchObject({
+    text: "Skipped. No barnacles on config today.",
+    action: "none",
+  });
+  expect(declined.question).toBeUndefined();
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  expect(infer).toHaveBeenCalledTimes(1);
+  expect(runConfigSet).not.toHaveBeenCalled();
+});
+
+it.each(["yes", "no"] as const)(
+  "rejoins with the current pending approval and resolves %s once",
+  async (decision) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
+    const runAgentTurn = vi.fn(async () => ({ text: "No new change." }));
+    const engine = await verifiedEngine(config, { runAgentTurn });
+    await engine.handle("config set agents.defaults.userTimezone America/Chicago");
+    const staged = await engine.handle("config set agents.defaults.userTimezone Europe/Vienna");
+    const proposal = engine.getPendingOperatorProposal();
+    const historyLength = engine.historyLength();
+    const welcomeQuestion = {
+      id: "welcome",
+      header: "Welcome",
+      question: "What would you like to do?",
+      options: [
+        { label: "Setup", reply: "setup" },
+        { label: "Skip", reply: "skip" },
+      ],
+    };
+    const rejoin = () =>
+      buildSystemAgentRejoinResult({
+        sessionId: "same-session",
+        welcome: "Welcome back.",
+        optionalWelcome: true,
+        welcomeQuestion,
+        engine,
+      });
+    const result = rejoin();
+    expect(result).toMatchObject({
+      sessionId: "same-session",
+      optionalWelcome: false,
+      action: "none",
+      question: {
+        question: "Apply this operation: set config agents.defaults.userTimezone to Europe/Vienna?",
+        options: [
+          { label: "Yes", reply: "yes" },
+          { label: "No", reply: "no" },
+        ],
+      },
+    });
+    expect(result.question).toEqual(staged.question);
+    expect(rejoin()).toEqual(result);
+    expect(engine.getPendingOperatorProposal()).toEqual(proposal);
+    expect(engine.historyLength()).toBe(historyLength);
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(runConfigSet).not.toHaveBeenCalled();
+    await engine.handle(decision);
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(rejoin().question).toEqual(welcomeQuestion);
+    if (decision === "yes") {
+      expect(runConfigSet).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ path: "agents.defaults.userTimezone", value: "Europe/Vienna" }),
+      );
+    } else {
+      expect(runConfigSet).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each(["yes", "no"])(
   "discloses the complete replacement and consumes %s once",
