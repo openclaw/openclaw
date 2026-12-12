@@ -16,7 +16,10 @@ import {
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
-import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
+import {
+  AuthProfileNotConfiguredError,
+  createSelectedAuthProfileUnavailableError,
+} from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   getStoredRateLimitReset,
@@ -335,7 +338,7 @@ export function prepareAgentRuntimeAuth(
   }
   const store = params.authProfileStore;
   if (lockedProfileId) {
-    const eligibility = store
+    const { eligible, reasonCode } = store
       ? resolveAuthProfileEligibility({
           cfg: params.config,
           authAliasLookupParams: params,
@@ -344,21 +347,28 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
-    if (!eligibility.eligible) {
+      : { eligible: false, reasonCode: "profile_missing" };
+    if (!eligible) {
+      const error = new AuthProfileNotConfiguredError(
+        lockedProfileId,
+        authProfileSelectionProvider,
+      );
       if (
-        !store?.profiles[lockedProfileId] &&
-        params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
+        params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk" &&
+        (reasonCode === "profile_missing" ||
+          reasonCode === "refresh_failed" ||
+          reasonCode === "expired" ||
+          reasonCode === "missing_credential" ||
+          reasonCode === "unresolved_ref")
       ) {
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,
           provider: authProfileSelectionProvider,
           modelId: params.modelId,
+          cause: reasonCode === "profile_missing" ? undefined : error,
         });
       }
-      throw new Error(
-        `Auth profile "${lockedProfileId}" is not configured for ${authProfileSelectionProvider}.`,
-      );
+      throw error;
     }
   }
 
