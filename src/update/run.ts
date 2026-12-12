@@ -254,7 +254,8 @@ export async function prepareUpdate(params: {
       assertServingReleaseSettled(trial);
       // No Gateway has started a pending trial; publishing this update supersedes it and its run.
       const superseded = trial?.phase === "pending" ? trial.runId : undefined;
-      await checkUpdateInstallationSlot(params.runningRoot, env);
+      const admittedRoot = await fs.realpath(params.runningRoot);
+      await checkUpdateInstallationSlot(admittedRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
       let target: UpdateTarget | undefined;
@@ -264,7 +265,7 @@ export async function prepareUpdate(params: {
           target = await resolveTarget({
             kind: "git",
             channel: params.channel,
-            checkout: params.runningRoot,
+            checkout: admittedRoot,
             tag: pin.tag,
             timeoutMs: remainingMs(),
           });
@@ -272,11 +273,8 @@ export async function prepareUpdate(params: {
           return await noTarget(error);
         }
       }
-      if (
-        !params.firstDevSwitch &&
-        (await detectUpdateInstall(params.runningRoot)).kind === "git"
-      ) {
-        owner = await readGitUpdateInstallation(params.runningRoot, env);
+      if (!params.firstDevSwitch && (await detectUpdateInstall(admittedRoot)).kind === "git") {
+        owner = await readGitUpdateInstallation(admittedRoot, env);
       }
       if (pin) {
         const version = owner ? owner.version : params.runningVersion;
@@ -305,7 +303,7 @@ export async function prepareUpdate(params: {
         }
       }
       serving = await captureServingRelease({
-        runningRoot: owner?.root ?? params.runningRoot,
+        runningRoot: owner?.root ?? admittedRoot,
         // Capture keeps artifact metadata separate from the nullable live version below.
         runningVersion: params.runningVersion,
         prefix,
@@ -438,7 +436,7 @@ export async function prepareUpdate(params: {
         const servingPackage = residentPackage
           ? trial &&
             serving.selection &&
-            runningRoot === (await fs.realpath(params.runningRoot)) &&
+            runningRoot === admittedRoot &&
             (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
               "package"
           : globalPackage;
@@ -729,6 +727,14 @@ export async function prepareUpdate(params: {
       });
       if (target.kind === "git" && target.checkout !== runningRoot) {
         await markForwarding(target.checkout, launcher, prefix);
+      } else if (
+        install.kind === "git" &&
+        target.kind === "package" &&
+        admittedRoot !== runningRoot
+      ) {
+        // The admitted frontend keeps reaching the launcher after conversion; the serving
+        // worktree remains the service and rollback source.
+        await markForwarding(admittedRoot, launcher, prefix);
       }
       if (warnings.length > 0) {
         await recordStep({
@@ -833,7 +839,7 @@ export async function prepareUpdate(params: {
       }
       return await fail(
         "update-failed",
-        "The update failed before anything changed. The current version is still running.",
+        "The update could not be completed. Check update status before retrying.",
         sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
       );
     } finally {
@@ -860,7 +866,7 @@ export async function prepareUpdate(params: {
   } catch (error) {
     return await fail(
       "update-failed",
-      "The update failed before anything changed. The current version is still running.",
+      "The update could not be completed. Check update status before retrying.",
       // Exceptions put the cause first; fail() retains command-output tails.
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );

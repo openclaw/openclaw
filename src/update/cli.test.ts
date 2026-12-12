@@ -438,7 +438,7 @@ it.each([
   { version: "2026.11.7-beta.1", expected: "stable", requested: "stable", stored: undefined },
   { version: "2026.11.7-beta.1", expected: "stable", requested: undefined, stored: "stable" },
 ] as const)(
-  "uses serving facts for a local update ($version, $requested, $stored)",
+  "keeps the admitted root and serving facts for a local update ($version, $requested, $stored)",
   async ({ version, expected, requested, stored }) => {
     const servingRoot = path.join(home.home, "serving");
     await fs.mkdir(servingRoot);
@@ -456,11 +456,12 @@ it.each([
     });
     expect(prepared).toEqual([
       expect.objectContaining({
-        runningRoot: servingRoot,
+        runningRoot: root,
         runningVersion: VERSION,
         channel: expected,
       }),
     ]);
+    expect(installationIdentity.readGitUpdateInstallation).toHaveBeenCalledWith(root);
     expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
   },
 );

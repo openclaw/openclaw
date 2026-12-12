@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
+import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
@@ -34,12 +37,14 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { runReleaseUpdateCli } from "./cli.js";
+import * as serviceConversion from "./convert-service.js";
 import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
-import { node, repository, root } from "./prepare.test-support.js";
+import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
+import * as targets from "./target.js";
 import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
@@ -96,6 +101,158 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
 });
+
+it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
+  "retains the invoking Git frontend through package conversion (%s)",
+  async (outcome) => {
+    const fixture = await selectedRelease();
+    await fs.unlink(path.join(fixture.prefix, "openclaw"));
+    const serving = path.join(root, "serving-checkout");
+    await fixture.git("worktree", "move", fixture.serving, serving);
+    const frontend = outcome === "foreign" ? path.join(root, "foreign-checkout") : fixture.checkout;
+    if (outcome === "foreign") {
+      await fs.mkdir(frontend);
+      await exec("git", ["init", "--template=", frontend]);
+      await fs.writeFile(
+        path.join(frontend, "package.json"),
+        '{"name":"openclaw","version":"2026.11.20"}',
+      );
+    }
+    const frontendMarker = path.join(frontend, ".git", "openclaw-launcher");
+    const servingMarker = path.join(serving, ".openclaw-launcher");
+    const entry = path.join(frontend, "frontend.mjs");
+    await fs.copyFile(
+      new URL("../../release-launcher-forward.mjs", import.meta.url),
+      path.join(frontend, "release-launcher-forward.mjs"),
+    );
+    await fs.writeFile(
+      entry,
+      'import { forwardToReleaseLauncher } from "./release-launcher-forward.mjs"; if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) console.log("old-frontend");',
+    );
+    await fs.writeFile(path.join(serving, "openclaw.mjs"), 'console.log("serving-release");');
+    await fs.writeFile(path.join(serving, "dist", "entry.js"), 'console.log("serving-release");');
+    await fs.writeFile(
+      path.join(serving, "dist", "index.js"),
+      'process.on("message", m => { if (m.type === "openclaw.stop") process.exit(0); }); console.log("serving-ready"); setInterval(() => {}, 1000);',
+    );
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({
+        hasInstalledDefinition: async () => true,
+        readCommand: async () => ({
+          programArguments: [node, path.join(serving, "openclaw.mjs"), "gateway", "run"],
+          environment: { OPENCLAW_STATE_DIR: path.dirname(fixture.prefix) },
+        }),
+      }),
+    );
+    const stageService = vi
+      .spyOn(serviceConversion, "stageReleaseService")
+      .mockImplementation(async ({ runningRoot }) => {
+        expect(runningRoot).toBe(serving);
+      });
+    const packed = path.join(root, "packed", "package");
+    await fs.mkdir(path.join(packed, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(packed, "package.json"),
+      JSON.stringify({ name: "openclaw", version: targetVersion, type: "module" }),
+    );
+    await fs.writeFile(
+      path.join(packed, "openclaw.mjs"),
+      'console.log(process.argv.includes("check-release") ? JSON.stringify({ok:true,surfaces:[]}) : "package-release");',
+    );
+    await fs.writeFile(path.join(packed, "dist", "entry.js"), 'console.log("package-release");');
+    await fs.writeFile(path.join(packed, "dist", "build-info.json"), '{"buildId":"package-build"}');
+    await fs.writeFile(
+      path.join(packed, "dist", "index.js"),
+      outcome === "committed"
+        ? 'process.on("message", m => { if (m.type === "openclaw.stop") process.exit(0); if (m.type === "openclaw.trial" && m.trial?.phase === "committed") console.log("package-ready"); }); process.send({type:"openclaw.ready",buildId:"package-build"}); setInterval(() => {},1000);'
+        : "process.exit(78);",
+    );
+    for (const name of ["check-release", "gateway-trial"]) {
+      await fs.writeFile(path.join(packed, "dist", `${name}-fixture.mjs`), "");
+    }
+    const archive = path.join(root, "candidate.tgz");
+    await exec("tar", ["-czf", archive, "-C", path.dirname(packed), "package"]);
+    await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+      kind: "package",
+      version: targetVersion,
+      spec: archive,
+      engines: {},
+    });
+    if (outcome === "marker-failure") {
+      const write = fs.writeFile.bind(fs);
+      vi.spyOn(fs, "writeFile").mockImplementation(async (file, ...args) => {
+        if (file === frontendMarker) {
+          throw new Error("frontend marker write failed");
+        }
+        return write(file, ...args);
+      });
+    }
+    const update = runReleaseUpdateCli({
+      runningRoot: frontend,
+      channel: "stable",
+      yes: true,
+      json: true,
+      restart: false,
+    });
+    const exitCode = process.exitCode;
+    try {
+      if (outcome === "foreign") {
+        await expect(update).rejects.toThrow("installation");
+        expect(await readTrial()).toBeNull();
+        expect(stageService).not.toHaveBeenCalled();
+        await expect(fs.access(frontendMarker)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.access(servingMarker)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+      await update;
+      const [record] = await listUpdateRunsAsync();
+      if (outcome === "marker-failure") {
+        expect(record).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(JSON.stringify(record)).toContain("frontend marker write failed");
+        expect(renderUpdateRunSummary(record!)).toContain("The update could not be completed");
+        expect(await readTrial()).toBeNull();
+        return;
+      }
+      expect(record).toMatchObject({
+        status: "running",
+        phase: "activating",
+        before: { version: servingVersion },
+      });
+      expect(stageService).toHaveBeenCalledOnce();
+      expect(await fs.readFile(frontendMarker, "utf8")).toBe(
+        `${path.join(fixture.prefix, "openclaw-launcher.mjs")}\n`,
+      );
+      expect(path.resolve(fixture.prefix, (await readTrial())!.previous)).toBe(serving);
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+      );
+      expect((await exec(node, [entry, "--version"], { env })).stdout.trim()).toBe(
+        "serving-release",
+      );
+      const gateway = spawn(node, [entry, "gateway", "run"], {
+        env: { ...env, OPENCLAW_STATE_DIR: path.dirname(fixture.prefix) },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      try {
+        const [output] = await once(gateway.stdout!, "data", {
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect(String(output)).toContain(
+          outcome === "committed" ? "package-ready" : "serving-ready",
+        );
+        expect(await readTrial()).toMatchObject({ phase: outcome });
+        expect((await exec(node, [entry, "--version"], { env })).stdout.trim()).toBe(
+          outcome === "committed" ? "package-release" : "serving-release",
+        );
+      } finally {
+        await stopChildProcess(gateway, 5_000);
+      }
+    } finally {
+      process.exitCode = exitCode;
+    }
+  },
+);
 
 it.each([false, true])(
   "preserves a pending release during plugin-only maintenance (pending=%s)",

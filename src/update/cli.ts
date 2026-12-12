@@ -823,7 +823,7 @@ async function updateWithoutGateway(
     // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
     outcome = await prepareUpdate({
       runId,
-      runningRoot,
+      runningRoot: opts.runningRoot,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,
