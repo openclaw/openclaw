@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { loadPersistedAuthProfileStoreAtDatabasePath } from "../agents/auth-profiles/persisted.js";
@@ -23,6 +24,7 @@ import {
   generateStoredDeviceIdentity,
   storedDeviceIdentityToRow,
 } from "../infra/device-identity-material.js";
+import { toErrorObject } from "../infra/errors.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
 import type {
@@ -37,7 +39,12 @@ import {
   registerOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import { captureEnv } from "../test-utils/env.js";
-import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
+import {
+  WizardCancelledError,
+  WizardNavigationError,
+  type WizardPrompter,
+  type WizardSelectParams,
+} from "./prompts.js";
 
 const mocks = vi.hoisted(() => ({
   canonicalMutateConfigFile: vi.fn(),
@@ -191,8 +198,9 @@ async function createImportFixture() {
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter) =>
+    run: (interactivePrompter?: WizardPrompter, signal?: AbortSignal) =>
       runSetupMigrationImport({
+        ...(signal ? { signal } : {}),
         opts: {
           importSource: source,
           workspace,
@@ -280,6 +288,64 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   await expect(fixture.run()).rejects.toThrow("does not declare retry-safe deferred apply");
   await fixture.unpromoted();
 });
+
+it("ends a pending imported-model verification probe when the setup session is cancelled", async () => {
+  const controller = new AbortController();
+  const inProbe = createDeferred();
+  let probe!: Promise<never>;
+  fixture.install({
+    mutateDuringApply: async (ctx) => {
+      await mutateConfig(ctx, (draft) => {
+        draft.agents ??= {};
+        draft.agents.defaults ??= {};
+        draft.agents.defaults.model = { primary: "openai/gpt-5.6-sol" };
+      });
+    },
+  });
+  // The real offerLiveModelVerification runs; only the provider probe is held open,
+  // and it ends only when the signal it receives aborts.
+  mocks.verify.mockImplementation(offerLiveModelVerification);
+  mocks.runEmbedded.mockImplementation((params: { abortSignal?: AbortSignal }) => {
+    probe = new Promise<never>((_resolve, reject) => {
+      inProbe.resolve();
+      const signal = params.abortSignal;
+      signal?.addEventListener(
+        "abort",
+        () => reject(toErrorObject(signal.reason, "Setup cancelled")),
+        { once: true },
+      );
+    });
+    return probe;
+  });
+  const imported = fixture.run(undefined, controller.signal);
+  await inProbe.promise;
+  controller.abort(new WizardCancelledError());
+  // A bare await would hang until the probe's own timeout, so bound the wait and fail with the cause.
+  expect(await settleWithin(probe, 5_000)).toBeInstanceOf(WizardCancelledError);
+  expect(await settleWithin(imported, 5_000)).not.toBe(stillPending);
+  await fixture.unpromoted();
+});
+
+const stillPending = Symbol("still pending");
+
+// Resolves with the promise's outcome (its value or its rejection), or stillPending after ms.
+async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<unknown> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const timedOut = new Promise<typeof stillPending>((resolve) => {
+    timer = setTimeout(() => resolve(stillPending), ms);
+  });
+  try {
+    return await Promise.race([
+      promise.then(
+        (value) => value,
+        (error: unknown) => error,
+      ),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 it.each([true, false])(
   "verifies a pre-roster import without durable session admission (provider succeeds: %s)",

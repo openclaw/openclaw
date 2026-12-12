@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import {
   applyLocalSetupWorkspaceConfig,
@@ -12,6 +13,7 @@ import { resolvePersistCandidateForWrite } from "../config/io.write-prepare.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { toErrorObject } from "../infra/errors.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { WizardCancelledError } from "./prompts.js";
@@ -258,6 +260,49 @@ describe("runSetupModelAuthStep", () => {
     promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
     applyAuthChoice.mockRejectedValueOnce(new WizardCancelledError());
     await expect(runStep()).rejects.toThrow(WizardCancelledError);
+  });
+
+  it("ends a pending provider sign-in when the setup session is cancelled", async () => {
+    const controller = new AbortController();
+    const inProviderAuth = createDeferred();
+    promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice.mockImplementationOnce(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          inProviderAuth.resolve();
+          signal?.addEventListener(
+            "abort",
+            () => reject(toErrorObject(signal.reason, "Setup cancelled")),
+            { once: true },
+          );
+        }),
+    );
+    const pending = runStep({ signal: controller.signal });
+    await inProviderAuth.promise;
+    controller.abort(new WizardCancelledError());
+    await expect(pending).rejects.toThrow(WizardCancelledError);
+  });
+
+  it("ends a pending model-picker provider sign-in when the setup session is cancelled", async () => {
+    const controller = new AbortController();
+    const inProviderAuth = createDeferred();
+    promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice.mockResolvedValueOnce(candidate({}));
+    promptDefaultModel.mockImplementationOnce(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          inProviderAuth.resolve();
+          signal?.addEventListener(
+            "abort",
+            () => reject(toErrorObject(signal.reason, "Setup cancelled")),
+            { once: true },
+          );
+        }),
+    );
+    const pending = runStep({ signal: controller.signal });
+    await inProviderAuth.promise;
+    controller.abort(new WizardCancelledError());
+    await expect(pending).rejects.toThrow(WizardCancelledError);
   });
 
   it.each([
