@@ -144,6 +144,28 @@ describe("UpdateCampaignController", () => {
     expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
 
+  it("preserves a prepared campaign when admission validation refuses its target", () => {
+    const { controller, apply, onChange, announce } = fixture();
+    announce({ inspect: inspectors({ getQueueSize: () => 1 }) });
+    const before = controller.getState();
+    const failure = new Error("channel inspection unavailable");
+    expect(() =>
+      controller.adopt(undefined, (target) => {
+        expect(target).toEqual(packageTarget());
+        throw failure;
+      }),
+    ).toThrow(failure);
+    expect(controller.getState()).toBe(before);
+    expect(controller.getRunId()).toBeUndefined();
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+    expect(controller.adopt(undefined, () => undefined)).toMatchObject({
+      status: "adopted",
+      target: packageTarget(),
+    });
+    expect(controller.getState()?.state).toBe("applying");
+  });
+
   it("keeps a different Git upstream waiting after mismatched adoption", () => {
     const { controller, apply, onChange, announce } = fixture();
     const matching = {

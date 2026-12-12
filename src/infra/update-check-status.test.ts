@@ -3,11 +3,18 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveVersionFromModuleUrl } from "../version.js";
-import { checkUpdateStatus, resolveUpdateInstallKind } from "./update-check.js";
+import { resolveEffectiveUpdateChannel } from "./update-channels.js";
+import {
+  checkUpdateStatus,
+  resolveUpdateInstallIdentity,
+  resolveUpdateInstallKind,
+} from "./update-check.js";
 import { verifyGitUpdateRecovery } from "./update-git-runtime.js";
 
 const runCommandWithTimeout = processExec.runCommandWithTimeout;
@@ -270,6 +277,114 @@ it.for([
   },
 );
 
+it.for([
+  { lateProbe: "HEAD", cancel: false },
+  { lateProbe: "HEAD", cancel: true },
+  { lateProbe: "describe", cancel: false },
+] as const)(
+  "joins Git reads and preserves late cleanup over an early abort (%j)",
+  async ({ lateProbe, cancel }, { repo }) => {
+    const started = createDeferred();
+    const release = createDeferred();
+    const controller = new AbortController();
+    const abort = cancel
+      ? new Error("operator cancelled inspection")
+      : new DOMException("inspection aborted", "AbortError");
+    const cleanup = new CommandProcessCleanupError();
+    let failures = 0;
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const late =
+        lateProbe === "HEAD"
+          ? argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")
+          : argv.includes("describe");
+      if (late) {
+        started.resolve();
+        await release.promise;
+        failures += 1;
+        throw cleanup;
+      }
+      if (argv.includes("--abbrev-ref")) {
+        await started.promise;
+        if (cancel) {
+          controller.abort(abort);
+        }
+        throw abort;
+      }
+      return actual(argv, options);
+    });
+    const settled = vi.fn();
+    const outcome = inspectStatus(repo, { signal: controller.signal })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(settled);
+    try {
+      await started.promise;
+      await nextEventLoopTurn();
+      expect(settled).not.toHaveBeenCalled();
+      release.resolve();
+      await expect(outcome).resolves.toBe(cleanup);
+      expect(failures).toBe(1);
+    } finally {
+      release.resolve();
+      await outcome;
+    }
+  },
+);
+
+it("preserves native signal outcomes from the initial Git reads", async ({ repo }) => {
+  const actual = processExec.runCommandWithTimeout;
+  let reached = false;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    if (argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")) {
+      reached = true;
+      return Promise.resolve(
+        createCommandResult({ code: null, signal: "SIGTERM", termination: "signal" }),
+      );
+    }
+    return actual(argv, options);
+  });
+  const failure = await inspectStatus(repo).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(reached).toBe(true);
+  expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal" });
+});
+
+it("does not start Git reads for a cancelled inspection", async ({ repo }) => {
+  const controller = new AbortController();
+  const reason = new Error("inspection already cancelled");
+  controller.abort(reason);
+  const commands = vi.spyOn(processExec, "runCommandWithTimeout");
+  await expect(inspectStatus(repo, { signal: controller.signal })).rejects.toBe(reason);
+  expect(commands).not.toHaveBeenCalled();
+});
+
+it("keeps ordinary failed Git reads as partial observations", async ({ repo }) => {
+  const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+  const actual = processExec.runCommandWithTimeout;
+  let reached = false;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    if (argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")) {
+      reached = true;
+      return Promise.reject(new Error("ordinary unavailable observation"));
+    }
+    return actual(argv, options);
+  });
+  const status = await inspectStatus(repo);
+  expect(reached).toBe(true);
+  expect(status.git).toMatchObject({
+    sha: null,
+    commitAtMs,
+    dirty: false,
+    identityKnown: true,
+    error: expect.stringContaining("Git HEAD could not be inspected"),
+  });
+});
+
 it("starts worktree inspection before Git identity resolves", async ({ repo: root }) => {
   const { started, release, commands } = holdGit(
     (argv) => argv.includes("--abbrev-ref") || argv.includes("describe"),
@@ -439,4 +554,240 @@ it("reports a missing dependency marker and accepts an older valid marker", asyn
 
   const installed = await inspectStatus(root, { fetchGit: false, timeoutMs: 1000 });
   expect(installed.deps).toMatchObject({ manager: "pnpm", status: "ok" });
+});
+
+it("settles started Git reads before rejecting failed registry channel inference", async ({
+  repo,
+}) => {
+  const started = createDeferred();
+  const release = createDeferred();
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+    if (argv.includes("show") && argv.includes("--format=%ct")) {
+      started.resolve();
+      await release.promise;
+    }
+    if (argv.includes("--abbrev-ref")) {
+      return createCommandResult({ code: 0, stdout: "main\n", stdoutTruncatedBytes: 1 });
+    }
+    return actual(argv, options);
+  });
+  let settled = false;
+  const pending = checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: (status) => resolveEffectiveUpdateChannel(status).channel,
+  });
+  const rejected = expect(pending).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  void pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  try {
+    await started.promise;
+    await nextEventLoopTurn();
+    expect(settled).toBe(false);
+  } finally {
+    release.resolve();
+  }
+  await rejected;
+  expect(settled).toBe(true);
+});
+
+it.for([null, "git"] as const)(
+  "skips a deliberately unknown registry channel for %s roots",
+  async (kind, { repo }) => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("registry must remain unused"));
+    const result = await checkUpdateStatus({
+      root: kind === null ? null : repo,
+      includeRegistry: true,
+      resolveRegistryChannel: () => null,
+    });
+    expect(result.registry).toBeUndefined();
+    expect(result.installKind).toBe(kind === null ? "unknown" : "git");
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("retains Git inspection failure when registry selection is unknown", async ({ repo }) => {
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("--abbrev-ref")
+      ? Promise.resolve(createCommandResult({ stdout: "main\n", stdoutTruncatedBytes: 1 }))
+      : actual(argv, options),
+  );
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("registry must remain unused"));
+  const status = await checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: ({ git }) => (git?.error ? null : "stable"),
+  });
+  expect(status).toMatchObject({
+    installKind: "git",
+    git: { error: expect.stringContaining("incomplete metadata") },
+  });
+  expect(status.registry).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.for(["HEAD", "commit time", "worktree status"] as const)(
+  "retains complete sibling observations when %s is incomplete",
+  async (probe, { repo }) => {
+    const sha = await runGit(repo, "rev-parse", "HEAD");
+    const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+    await fs.writeFile(path.join(repo, "local-change.txt"), "retained local change");
+    let reached = false;
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const result = await actual(argv, options);
+      const matches =
+        probe === "HEAD"
+          ? argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")
+          : probe === "commit time"
+            ? argv.includes("--format=%ct")
+            : argv.includes("--porcelain");
+      if (matches) {
+        reached = true;
+        return { ...result, stdoutTruncatedBytes: 1 };
+      }
+      return result;
+    });
+    const status = await inspectStatus(repo);
+    expect(reached).toBe(true);
+    expect(status.git).toMatchObject({
+      sha: probe === "HEAD" ? null : sha,
+      commitAtMs: probe === "commit time" ? null : commitAtMs,
+      dirty: probe === "worktree status" ? null : true,
+      identityKnown: true,
+      error: expect.stringContaining(`Git ${probe} returned incomplete metadata`),
+      ahead: null,
+      behind: null,
+    });
+  },
+);
+
+it("preserves completed identity and registry policy after later Git metadata fails", async ({
+  repo,
+}) => {
+  await runGit(repo, "tag", "v2026.12.1");
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("config") && argv.includes("branch.main.remote")
+      ? Promise.resolve(createCommandResult({ stdout: "origin\n", stdoutTruncatedBytes: 1 }))
+      : actual(argv, options),
+  );
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ version: "2026.12.2" }));
+  const result = await checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: (identity) => resolveEffectiveUpdateChannel(identity).channel,
+  });
+  expect(result.git).toMatchObject({
+    tag: "v2026.12.1",
+    branch: "main",
+    identityKnown: true,
+    error: expect.stringContaining("incomplete metadata"),
+  });
+  expect(result.registry).toMatchObject({ latestVersion: "2026.12.2" });
+  expect(resolveEffectiveUpdateChannel(result)).toEqual({ channel: "stable", source: "git-tag" });
+});
+
+it("records completed untagged and detached identity explicitly", async ({ repo }) => {
+  for (const detached of [false, true]) {
+    if (detached) {
+      await runGit(repo, "checkout", "--detach");
+    }
+    const result = await resolveUpdateInstallIdentity({ root: repo });
+    expect(result.git).toMatchObject({
+      identityKnown: true,
+      tag: null,
+      branch: detached ? "HEAD" : "main",
+    });
+  }
+});
+
+it("does not certify Git identity when the tag observation fails", async ({ repo }) => {
+  const sha = await runGit(repo, "rev-parse", "HEAD");
+  const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+  await fs.writeFile(path.join(repo, "local-change.txt"), "retained local change");
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("describe")
+      ? Promise.reject(new Error("tag inspection failed"))
+      : actual(argv, options),
+  );
+  const identity = await resolveUpdateInstallIdentity({ root: repo });
+  expect(identity.git).toMatchObject({ error: expect.stringContaining("tag identity") });
+  expect(identity.git).not.toHaveProperty("identityKnown");
+  expect(() => resolveEffectiveUpdateChannel(identity)).toThrow("tag identity");
+  const status = await inspectStatus(repo);
+  expect(status.git).toMatchObject({
+    sha,
+    commitAtMs,
+    dirty: true,
+    branch: null,
+    tag: null,
+    error: expect.stringContaining("tag identity"),
+  });
+  expect(status.git).not.toHaveProperty("identityKnown");
+  expect(() => resolveEffectiveUpdateChannel(status)).toThrow("tag identity");
+});
+
+it.for([
+  { stdout: "", stderr: "", code: 0, known: true },
+  { stdout: "refs/tags/v2026.12.1\n", stderr: "", code: 0, known: false },
+  { stdout: "", stderr: "warning: broken ref", code: 0, known: false },
+  { stdout: "", stderr: "", code: 1, known: false },
+  { stdout: "", stderr: "", code: 0, stdoutTruncatedBytes: 1, known: false },
+])(
+  "requires independent complete tag absence after failed describe (%j)",
+  async ({ known, ...result }, { repo }) => {
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (argv.includes("describe")) {
+        return Promise.resolve(createCommandResult({ code: 128, stderr: "describe failed" }));
+      }
+      if (argv.includes("for-each-ref")) {
+        expect(argv).toContain("--count=1");
+        return Promise.resolve(createCommandResult(result));
+      }
+      return actual(argv, options);
+    });
+    const identity = await resolveUpdateInstallIdentity({ root: repo });
+    expect(identity.git?.identityKnown).toBe(known ? true : undefined);
+    expect(Boolean(identity.git?.error)).toBe(!known);
+  },
+);
+
+it("preserves describe priority and proves absence when tags point only to an older commit", async ({
+  repo,
+}) => {
+  await runGit(repo, "tag", "light");
+  await runGit(repo, "-c", "tag.gpgsign=false", "tag", "-a", "annotated", "-m", "fixture");
+  const expected = await runGit(repo, "describe", "--tags", "--exact-match");
+  expect((await resolveUpdateInstallIdentity({ root: repo })).git).toMatchObject({
+    identityKnown: true,
+    tag: expected,
+  });
+  await runGit(
+    repo,
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "untagged head",
+  );
+  expect((await resolveUpdateInstallIdentity({ root: repo })).git).toMatchObject({
+    identityKnown: true,
+    tag: null,
+  });
 });

@@ -288,11 +288,12 @@ describe("interactive Dev update discovery", () => {
   );
 
   it.each([
-    { tag: "v2026.10.0-beta.1", channel: "beta", fetchOk: true },
-    { tag: "v2026.9.30", channel: "stable", fetchOk: false },
+    { tag: "v2026.10.0-beta.1", channel: "beta", fetchOk: true, diagnostic: false },
+    { tag: "v2026.9.30", channel: "stable", fetchOk: false, diagnostic: false },
+    { tag: "v2026.9.30", channel: "stable", fetchOk: false, diagnostic: true },
   ])(
     "retires an announced Dev campaign after discovering $channel Git identity (fetchOk=$fetchOk)",
-    async ({ tag, channel, fetchOk }) => {
+    async ({ tag, channel, fetchOk, diagnostic }) => {
       const cfg: OpenClawConfig = { update: { auto: { enabled: true } } };
       const published = vi.fn();
       mockDevGitStatus({ upstreamSha: "obsolete-dev-target" });
@@ -305,7 +306,14 @@ describe("interactive Dev update discovery", () => {
         fetchOk,
         ...(fetchOk ? {} : { upstreamSha: null, ahead: null, behind: null }),
       });
-      vi.mocked(checkUpdateStatus).mockResolvedValue({ ...fresh, git: { ...fresh.git, tag } });
+      vi.mocked(checkUpdateStatus).mockResolvedValue({
+        ...fresh,
+        git: {
+          ...fresh.git,
+          tag,
+          ...(diagnostic ? { identityKnown: true as const, error: "freshness unavailable" } : {}),
+        },
+      });
 
       const refresh = refreshGatewayUpdateStatus(() => cfg);
       if (fetchOk) {

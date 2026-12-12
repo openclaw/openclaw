@@ -70,9 +70,12 @@ export function resolveStatusUpdateChannelInfo(params: {
   updateConfigChannel?: string | null;
   update: {
     installKind?: UpdateCheckResult["installKind"];
+    error?: UpdateCheckResult["error"];
     git?: {
       tag?: string | null;
       branch?: string | null;
+      error?: string | null;
+      identityKnown?: true;
     } | null;
   };
 }) {
@@ -80,8 +83,11 @@ export function resolveStatusUpdateChannelInfo(params: {
     configChannel: normalizeUpdateChannel(params.updateConfigChannel),
     currentVersion: VERSION,
     installKind: params.update.installKind ?? "unknown",
+    installError: params.update.error?.message,
     gitTag: params.update.git?.tag ?? null,
     gitBranch: params.update.git?.branch ?? null,
+    gitError: params.update.git?.error,
+    gitIdentityKnown: params.update.git?.identityKnown,
   });
 }
 

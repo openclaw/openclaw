@@ -11,11 +11,13 @@ import {
   allocateStaging,
   createTrialPending,
   publishStaging,
+  readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
   writeTrial,
   type UpdateLock,
 } from "./store.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -240,6 +242,54 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
     runId: "next",
     attempts: 0,
   });
+});
+
+it.each(["rename", "directory-sync"] as const)(
+  "records the trial writer publication boundary when %s fails",
+  async (phase) => {
+    const dir = await prefix();
+    const input = {
+      runId: "candidate",
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2.0.0",
+    };
+    const prior = await createTrialPending({ ...input, runId: "prior" }, dir);
+    const fault = failTrialPublication(dir, phase);
+    const error = await createTrialPending(input, dir).catch((failure: unknown) => failure);
+    if (phase === "rename") {
+      expect(error).toBe(fault.error);
+      expect(fault.published()).toBe(false);
+      expect(await readTrial(dir)).toEqual(prior);
+    } else {
+      expect(error).toMatchObject({
+        published: true,
+        durability: "unconfirmed",
+        cause: fault.error,
+        trial: { ...input, v: 2, phase: "pending", createdAt: 0, attempts: 0 },
+      });
+      expect(fault.published()).toBe(true);
+      const written = await readTrial(dir);
+      expect(written).toMatchObject(input);
+      expect(written).not.toHaveProperty("published");
+      expect(written).not.toHaveProperty("durability");
+    }
+  },
+);
+
+it("preserves the ordinary trial writer's directory-sync error", async () => {
+  const dir = await prefix();
+  const trial = await createTrialPending(
+    {
+      runId: "trial",
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2.0.0",
+    },
+    dir,
+  );
+  const fault = failTrialPublication(dir, "directory-sync");
+  await expect(writeTrial({ ...trial, phase: "committed" }, dir)).rejects.toBe(fault.error);
 });
 
 it("keeps bundled plugin dependency links resolvable inside the published release", async () => {

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { git } from "../../agents/worktrees/git-fixture.test-support.js";
-import type * as ServiceModule from "../../daemon/service.js";
+import * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime.js";
@@ -11,7 +11,7 @@ import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.
 import type * as ReleaseCliModule from "../../update/cli.js";
 import {
   checkUpdateInstallationSlot,
-  readGitPinInstallation,
+  readGitUpdateInstallation,
 } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
 import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
@@ -42,7 +42,7 @@ const facts = vi.hoisted(() => ({
 const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
-const legacy = vi.hoisted(() => vi.fn(async () => {}));
+const legacy = vi.hoisted(() => vi.fn<typeof AdmittedModule.runAdmittedUpdate>(async () => {}));
 
 // Routing owns these decisions; external preparation and activation do no work in this fixture.
 vi.mock("../../update/cli.js", async (original) => ({
@@ -190,6 +190,27 @@ it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps Doctor source execution with its existing owner (resident=%s)",
+  async (resident) => {
+    facts.kind = "git";
+    facts.storedChannel = "extended-stable";
+    if (resident) {
+      await converted("lib/node_modules/openclaw");
+    }
+    const opts = { ...options(), sourceUpdate: { root: facts.root } };
+    if (resident) {
+      await expect(updateCommand(opts)).rejects.toThrow("resident launcher owns this installation");
+      expect(legacy).not.toHaveBeenCalled();
+    } else {
+      await updateCommand(opts);
+      expect(legacy).toHaveBeenCalledOnce();
+      expect(legacy.mock.calls[0]?.[0]).toMatchObject({ sourceUpdate: { root: facts.root } });
+    }
+    expect(release).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["stable", "beta"] as const)(
   "switches Git to the %s package release without the in-place installer",
   async (channel) => {
@@ -267,12 +288,18 @@ it.each(["1.2.3", "beta", "./openclaw.tgz", "npm:openclaw@1.2.3"])(
   },
 );
 
-it("does not redirect an implicit Git update because a package channel was saved", async () => {
-  facts.kind = "git";
-  await updateCommand(options());
-  expect(release).toHaveBeenCalledOnce();
-  expect(legacy).not.toHaveBeenCalled();
-});
+it.each([undefined, "a".repeat(40)])(
+  "keeps the Git update target %s with a saved package channel",
+  async (sha) => {
+    facts.kind = "git";
+    await updateCommand({ ...options(), sha });
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({ sha, storedChannel: "stable", channel: undefined }),
+    );
+    expect(legacy).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   ["v2026.12.7", "v2026.12.7"],
@@ -323,7 +350,7 @@ it.each(["service", "foreground"])(
   },
 );
 
-it("reads the live Git worktree's version only for pins and preserves an unreadable result", async () => {
+it("reads the live Git update worktree version and preserves an unreadable result", async () => {
   await git(facts.root, "init", "--quiet");
   facts.gateway = false;
   facts.liveRoot = facts.root;
@@ -336,7 +363,7 @@ it("reads the live Git worktree's version only for pins and preserves an unreada
     .mockRejectedValue(new Error("Gateway unavailable"));
   await checkUpdateInstallationSlot(facts.root);
   expect(probe).not.toHaveBeenCalled();
-  await expect(readGitPinInstallation(facts.root)).resolves.toMatchObject({ version: null });
+  await expect(readGitUpdateInstallation(facts.root)).resolves.toMatchObject({ version: null });
 });
 
 it.each(["missing", "existing"])(
@@ -437,3 +464,58 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
     process.argv = argv;
   }
 });
+
+it.each([1000, 30_000])(
+  "caps service inspection within a %s ms budget and rejects expired failure",
+  async (budget) => {
+    const service = ServiceModule.resolveGatewayService();
+    let expired = false;
+    const remainingMs = () => {
+      if (expired) {
+        throw new Error("Update installation inspection timed out.");
+      }
+      return budget;
+    };
+    const readCommand = vi.fn(async () => {
+      expired = true;
+      throw new Error("service unavailable");
+    });
+    vi.spyOn(ServiceModule, "resolveGatewayService").mockReturnValue({ ...service, readCommand });
+    await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
+      "inspection timed out",
+    );
+    expect(readCommand).toHaveBeenCalledWith(process.env, {
+      requireEffective: true,
+      timeoutMs: Math.min(process.platform === "linux" ? 5_000 : Infinity, budget),
+    });
+  },
+);
+
+it.each([1000, 30_000])(
+  "does not replace an expired live probe with an unknown-version success (%s)",
+  async (budget) => {
+    await git(facts.root, "init", "--quiet");
+    facts.gateway = false;
+    facts.liveRoot = facts.root;
+    let expired = false;
+    const remainingMs = () => {
+      if (expired) {
+        throw new Error("Update installation inspection timed out.");
+      }
+      return budget;
+    };
+    const probe = vi.spyOn(gatewayProbe, "confirmGatewayReachable").mockImplementation(async () => {
+      expired = true;
+      throw new Error("probe unavailable");
+    });
+    await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
+      "inspection timed out",
+    );
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeoutMs: Math.min(budget, gatewayProbe.GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+        assertCurrent: expect.any(Function),
+      }),
+    );
+  },
+);

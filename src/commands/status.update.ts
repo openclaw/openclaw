@@ -1,7 +1,9 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.js";
+import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { formatInstallOwnerMessage } from "../infra/install-owner.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -15,20 +17,42 @@ import {
   type UpdateCheckResult,
   type UpdateInstallIdentity,
 } from "../infra/update-check.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { VERSION } from "../version.js";
+
+/** Keep internal identity authority out of public status JSON. */
+export function toPublicUpdateCheckResult<T extends UpdateCheckResult>(update: T) {
+  if (!update.git) {
+    return update;
+  }
+  const { identityKnown: _identityKnown, ...git } = update.git;
+  return { ...update, git };
+}
 
 /** Chooses a registry tag only after the status check has identified the install. */
 export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {
     configChannel?: UpdateChannel | null;
+    currentVersion?: string | null;
   },
-): UpdateChannel {
-  return resolveEffectiveUpdateChannel({
-    configChannel: params.configChannel,
-    currentVersion: VERSION,
-    installKind: params.installKind,
-    git: params.git,
-  }).channel;
+): UpdateChannel | null {
+  try {
+    return resolveEffectiveUpdateChannel({
+      configChannel: params.configChannel,
+      currentVersion: params.currentVersion === undefined ? VERSION : params.currentVersion,
+      installKind: params.installKind,
+      git: params.git,
+    }).channel;
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function getUpdateCheckResult(params: {
@@ -44,6 +68,7 @@ export async function getUpdateCheckResult(params: {
     cwd: process.cwd(),
   });
   let gitProbeTimeoutMs: number | undefined;
+  let retainedControlFailure = false;
   const update = await checkUpdateStatus({
     root,
     timeoutMs: params.timeoutMs,
@@ -58,19 +83,25 @@ export async function getUpdateCheckResult(params: {
         installKind,
         git,
       }),
-  }).catch((error: unknown): UpdateCheckResult => ({
-    root,
-    installKind: "unknown",
-    packageManager: "unknown",
-    error: { status: "failed", message: sanitizeTerminalText(formatErrorMessage(error)) },
-  }));
-  if (gitProbeTimeoutMs !== undefined) {
+  }).catch((error: unknown): UpdateCheckResult => {
+    retainedControlFailure =
+      hasCommandProcessCleanupError(error) ||
+      isAbortError(error) ||
+      readCommandProcessFailure(error)?.termination === "signal";
+    return {
+      root,
+      installKind: "unknown",
+      packageManager: "unknown",
+      error: { status: "failed", message: sanitizeTerminalText(formatErrorMessage(error)) },
+    };
+  });
+  if (gitProbeTimeoutMs !== undefined && !retainedControlFailure) {
     update.error = {
       status: "unknown",
       timeoutMs: gitProbeTimeoutMs,
       message: `git check did not finish within ${gitProbeTimeoutMs / 1000} s (slow host)`,
     };
-  } else if (update.git?.error) {
+  } else if (update.git?.error && !retainedControlFailure) {
     update.error = { status: "failed", message: sanitizeTerminalText(update.git.error) };
   }
   if (update.installKind === "git" && update.git && !params.fetchGit) {
@@ -84,18 +115,46 @@ export async function getUpdateCheckResult(params: {
   return update;
 }
 
-export function resolveUpdateAvailability(update: UpdateCheckResult) {
+export type GitUpdatePreference = {
+  target: { channel: "stable" | "beta"; tag: string; sha: string };
+  eligible: boolean;
+  /** Null means a live owner whose build is unverified; undefined keeps source freshness. */
+  comparisonSha?: string | null;
+};
+/** Undefined keeps legacy lookup; null has no release; dev uses its fetched source counts. */
+export type GitUpdateAvailabilitySource = GitUpdatePreference | "dev" | null;
+
+export function resolveUpdateAvailability(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
+) {
   const latestVersion =
     update.installKind === "host" || update.installKind === "immutable"
       ? null
       : (update.registry?.latestVersion ?? null);
-  const registryCmp = latestVersion ? compareSemverStrings(VERSION, latestVersion) : null;
-  const hasRegistryUpdate = !update.error && registryCmp != null && registryCmp < 0;
+  const registryCmp = latestVersion ? compareSemverStrings(currentVersion, latestVersion) : null;
+  const hasRegistryUpdate =
+    gitSource === undefined && !update.error && registryCmp != null && registryCmp < 0;
   const gitBehind =
     !update.error && update.installKind === "git" && typeof update.git?.behind === "number"
       ? update.git.behind
       : null;
-  const hasGitUpdate = gitBehind != null && gitBehind > 0;
+  // A selected release owns channel availability; branch counts and npm cannot
+  // replace it. Prefer recorded build identity over the existing HEAD freshness fallback.
+  const release = gitSource && gitSource !== "dev" ? gitSource : undefined;
+  const hasGitUpdate = release
+    ? !update.error &&
+      update.installKind === "git" &&
+      update.git?.dirty === false &&
+      (release.comparisonSha === null ||
+        (Boolean(release.comparisonSha ?? update.git.builtSha ?? update.git.sha) &&
+          !gitCommitPrefixesMatch(
+            release.comparisonSha ?? update.git.builtSha ?? update.git.sha ?? "",
+            release.target.sha,
+          ))) &&
+      release.eligible
+    : (gitSource === undefined || gitSource === "dev") && gitBehind != null && gitBehind > 0;
 
   return {
     available: hasGitUpdate || hasRegistryUpdate,
@@ -106,13 +165,20 @@ export function resolveUpdateAvailability(update: UpdateCheckResult) {
   };
 }
 
-export function formatUpdateAvailableHint(update: UpdateCheckResult): string | null {
-  const availability = resolveUpdateAvailability(update);
+export function formatUpdateAvailableHint(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
+): string | null {
+  const availability = resolveUpdateAvailability(update, currentVersion, gitSource);
   if (!availability.available) {
     return null;
   }
 
   const details: string[] = [];
+  if (availability.hasGitUpdate && gitSource && gitSource !== "dev") {
+    details.push(`git ${gitSource.target.tag}`);
+  }
   if (availability.hasGitUpdate && availability.gitBehind != null) {
     details.push(
       `git behind ${availability.gitBehind}${update.git?.countsCached ? " (cached)" : ""}`,
@@ -125,7 +191,11 @@ export function formatUpdateAvailableHint(update: UpdateCheckResult): string | n
   return `Update available${suffix}. Run: ${formatCliCommand("openclaw update")}`;
 }
 
-export function formatUpdateOneLiner(update: UpdateCheckResult): string {
+export function formatUpdateOneLiner(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
+): string {
   if (update.installKind === "host" && update.installOwner) {
     return `Update: ${formatInstallOwnerMessage(update.installOwner)}`;
   }
@@ -149,6 +219,13 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
   if (update.installKind === "git" && update.git) {
     const branch = update.git.branch ? `git ${update.git.branch}` : "git";
     parts.push(branch);
+    if (gitSource && gitSource !== "dev") {
+      parts.push(
+        resolveUpdateAvailability(update, currentVersion, gitSource).hasGitUpdate
+          ? `update ${gitSource.target.tag}`
+          : `release ${gitSource.target.tag}`,
+      );
+    }
     if (update.git.upstream) {
       parts.push(`↔ ${update.git.upstream}`);
     }
@@ -181,7 +258,11 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       parts.push(
         `runtime artifacts missing or unverified; run ${formatCliCommand("openclaw update")}`,
       );
-    } else if (update.git.builtSha && update.git.sha && update.git.builtSha !== update.git.sha) {
+    } else if (
+      update.git.builtSha &&
+      update.git.sha &&
+      !gitCommitPrefixesMatch(update.git.builtSha, update.git.sha)
+    ) {
       parts.push(`stale build (running ${update.git.builtSha.slice(0, 8)}, run pnpm build)`);
     }
   } else {
@@ -193,8 +274,12 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       ? `npm ${update.registry.tag}`
       : "npm latest";
   if (update.registry?.latestVersion) {
-    const cmp = compareSemverStrings(VERSION, update.registry.latestVersion);
-    if (cmp === 0) {
+    const cmp = compareSemverStrings(currentVersion, update.registry.latestVersion);
+    if (gitSource !== undefined) {
+      parts.push(`${registryLabel} ${update.registry.latestVersion}`);
+    } else if (cmp === null) {
+      parts.push(`${registryLabel} ${update.registry.latestVersion} (current version unknown)`);
+    } else if (cmp === 0) {
       if (update.installKind !== "git") {
         parts.push("up to date");
       }

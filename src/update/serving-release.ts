@@ -9,6 +9,7 @@ import {
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -21,14 +22,12 @@ import {
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
 
-export class ServingReleaseError extends Error {
-  constructor(
-    readonly reason: "installation-mismatch" | "release-selection-mismatch",
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export const PENDING_RELEASE_RESTART_GUIDANCE =
+  "Run `openclaw update status` before restarting the Gateway.";
+
+export class ServingReleaseError extends UpdatePreMutationError<
+  "installation-mismatch" | "release-selection-mismatch"
+> {}
 
 export type ServingRelease = {
   root: string;
@@ -42,6 +41,16 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),
   );
+}
+
+/** An active handoff is healthy in-progress state, not a completed-selection mismatch. */
+export function assertServingReleaseSettled(trial: Trial | null): void {
+  if (trial?.phase === "trial" || trial?.phase === "restoring") {
+    throw new UpdatePreMutationError(
+      "update-running",
+      "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+    );
+  }
 }
 
 /** An updater can run from another worktree of the installation it prepares. */

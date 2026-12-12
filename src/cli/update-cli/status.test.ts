@@ -4,7 +4,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as configModule from "../../config/config.js";
+import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type * as GatewayCall from "../../gateway/call.js";
 import { recordDeferredPluginMigrations as recordMigrations } from "../../infra/deferred-plugin-migrations.js";
 import {
@@ -17,6 +18,7 @@ import {
   updateMigrationManifestTarget as updateMigration,
   writeSessionSqliteMigrationManifest as writeMigration,
 } from "../../infra/session-sqlite-migration-manifest.js";
+import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import * as updateCheck from "../../infra/update-check.js";
 import * as immutableInspection from "../../infra/update-immutable-inspection.js";
 import { readUpdateRunDriver } from "../../infra/update-run-driver.js";
@@ -30,6 +32,7 @@ import {
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
 import * as reportHealth from "../../infra/update-run-report-health.js";
+import * as updateRunStatus from "../../infra/update-run-status.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import { captureRetainedNativeWorkerSource } from "../../infra/worker-native-lifecycle.js";
 import {
@@ -39,12 +42,15 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as statePathFor } from "../../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import * as channelContext from "../../update/channel-context.js";
 import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
+import * as releaseInspection from "./status-releases.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
+import * as channelConfig from "./update-command-config.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -118,6 +124,25 @@ function mockImmutable(
     ...(latestVersion ? { registry: { latestVersion } } : {}),
   });
 }
+function mockStatusConfig(config: OpenClawConfig) {
+  vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
+    configSnapshot: createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: null,
+      parsed: config,
+      sourceConfig: config,
+      runtimeConfig: config,
+      valid: true,
+      issues: [],
+      warnings: [],
+      legacyIssues: [],
+    }),
+    configReadFailure: undefined,
+    legacyConfigPlan: undefined,
+    storedChannel: normalizeUpdateChannel(config.update?.channel),
+  });
+}
 async function textStatus() {
   await updateStatus({});
   return outputText();
@@ -138,14 +163,149 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
+it.each([
+  ["stable", "normal"],
+  ["beta", "normal"],
+  ["stable", "notice"],
+  ["stable", "trial"],
+  ["stable", "active"],
+  ["stable", "offline"],
+  ["stable", "deduplicated"],
+  ["stable", "rejected"],
+  ["unknown", "normal"],
+  ["unknown", "notice"],
+  ["unknown", "trial"],
+  ["unknown", "active"],
+  ["unknown", "offline"],
+  ["unknown", "deduplicated"],
+] as const)(
+  "shows retained Git diagnostics for %s in JSON and human status (%s)",
+  async (channel, mode) => {
+    mockStatusConfig(channel === "unknown" ? {} : { update: { channel } });
+    vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      root: "/fixture/openclaw",
+      installKind: "git",
+      currentVersion: "2026.9.1",
+      installation: undefined,
+    });
+    const git = {
+      root: "/fixture/openclaw",
+      sha: null,
+      tag: channel === "unknown" ? null : "v2026.9.1",
+      branch: channel === "unknown" ? null : "main",
+      ...(channel === "unknown" ? {} : { identityKnown: true as const }),
+      error: "fixture metadata unavailable",
+      dirty: false,
+      upstream: null,
+      upstreamSha: null,
+      ahead: null,
+      behind: null,
+      fetchOk: null,
+    };
+    vi.spyOn(updateCheck, "checkUpdateStatus").mockImplementation(async (options) => {
+      if (mode === "rejected") {
+        throw new Error(git.error);
+      }
+      options.resolveRegistryChannel?.({ installKind: "git", git });
+      return { root: git.root, installKind: "git", packageManager: "pnpm", git };
+    });
+    if (mode === "notice" || mode === "trial" || mode === "deduplicated") {
+      vi.spyOn(releaseInspection, "inspectUpdateReleaseStatus").mockResolvedValue({
+        releaseStatus: {
+          cli: { version: "2026.9.1", build: "build", source: "pnpm", path: git.root },
+          registryScope: "cli",
+          selectedRelease: {
+            path: "/fixture/selected",
+            identity: "1:1",
+            version: "2026.9.1",
+            build: "build",
+          },
+          trial:
+            mode === "trial"
+              ? {
+                  v: 2,
+                  runId: "trial",
+                  phase: "pending",
+                  target: "selected",
+                  previous: "previous",
+                  version: "2026.9.1",
+                  createdAt: 1,
+                  attempts: 0,
+                }
+              : null,
+          gateway: { kind: "unavailable" },
+          gatewayScope: "local",
+          split: false,
+          notice: mode === "trial" ? undefined : "resident release summary",
+        },
+        packageActivation: undefined,
+        packageActivationError: undefined,
+        packageReleases: [],
+        releaseRows: [],
+      });
+    }
+    if (mode === "deduplicated") {
+      vi.spyOn(releaseInspection, "readSelectedUpdateRelease").mockRejectedValue(
+        new Error(git.error),
+      );
+    }
+    if (mode === "active") {
+      const run = createUpdateRun({ trigger: "cli" });
+      recordUpdateRunPhase(run.runId, "validating");
+    }
+    if (mode === "offline") {
+      vi.spyOn(updateRunStatus, "readUpdateRunStatusWithOwedSteps").mockImplementation(
+        async (onStatus) => {
+          const status = {
+            runStatusError: "fixture maintenance status",
+            runStatusPending: "offline-maintenance" as const,
+          };
+          onStatus(status);
+          return status;
+        },
+      );
+    }
+    expect(await jsonStatus()).toMatchObject({
+      channel: { value: channel === "unknown" ? null : channel },
+      update: {
+        ...(mode === "rejected" ? {} : { git: { error: git.error } }),
+        error: { status: "failed", message: git.error },
+      },
+      availability: { available: false },
+    });
+    const output = await textStatus();
+    expect(output).toContain(git.error);
+    expect(output.split(git.error)).toHaveLength(2);
+  },
+);
+
+it.each([
+  { raw: "{ invalid: ", expected: "JSON5" },
+  { raw: '{ "$include": "missing-status-config.json" }', expected: "missing-status-config.json" },
+])("retains invalid configuration snapshot diagnostics (%j)", async ({ raw, expected }) => {
+  const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+  await fs.writeFile(configPath, raw);
+  const read = vi.spyOn(channelConfig, "readUpdateChannelConfig");
+  const status = await jsonStatus();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith(false, { dryRun: true });
+  expect(status.configWarnings.join("\n")).toContain(expected);
+  expect(status.configWarnings).toContain("Run openclaw doctor --fix to repair the configuration.");
+  const output = await textStatus();
+  expect(output).toContain(expected);
+  expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+});
+
 it("names the service-account write refusal and the selected root update command", async () => {
-  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+  mockStatusConfig({
     update: { channel: "beta", auto: { enabled: true } },
   });
   vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
 
   await textStatus();
 
+  expect(channelConfig.readUpdateChannelConfig).toHaveBeenCalledTimes(1);
+  expect(channelConfig.readUpdateChannelConfig).toHaveBeenCalledWith(false, { dryRun: true });
   expectOutput(
     "Automatic core updates cannot apply",
     "package is not writable by the service account",
@@ -157,6 +317,7 @@ it.each([
   { name: "newer npm", selected: "0.0.1", build: "resident-build" },
   { name: "older npm", selected: "9999.0.0", build: "resident-build" },
   { name: "unknown build", selected: VERSION, build: undefined },
+  { name: "same version, different build", selected: VERSION, build: "resident-build" },
   { name: "pending", selected: VERSION, build: "cli-build", phase: "pending" },
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
@@ -172,7 +333,13 @@ it.each([
     await fs.mkdir(path.join(root, "dist"), { recursive: true });
     await fs.writeFile(
       path.join(root, "package.json"),
-      JSON.stringify({ name: "openclaw", version }),
+      JSON.stringify({
+        name: "openclaw",
+        version,
+        ...(fixture.name === "same version, different build" && root === cli
+          ? { packageManager: "pnpm@12.0.0" }
+          : {}),
+      }),
     );
     await fs.writeFile(path.join(root, "dist", "build-info.json"), JSON.stringify({ buildId }));
   }
@@ -195,6 +362,14 @@ it.each([
     await fs.writeFile(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
+  if (fixture.name === "same version, different build") {
+    vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      root: selected,
+      currentVersion: VERSION,
+      installKind: "git",
+      installation: { root: selected, version: VERSION },
+    });
+  }
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
     // The handshake identifies the serving build even without health-RPC scope.
     reachable: false,
@@ -205,7 +380,7 @@ it.each([
     channelProbeErrors: [],
   });
   if (fixture.remote) {
-    vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    mockStatusConfig({
       gateway: { mode: "remote" },
     });
   }
@@ -213,7 +388,11 @@ it.each([
 
   const result = await jsonStatus();
   expect(result.releaseStatus).toMatchObject({
-    cli: { version: VERSION, build: "cli-build", source: "npm" },
+    cli: {
+      version: VERSION,
+      build: "cli-build",
+      source: fixture.name === "same version, different build" ? "pnpm" : "npm",
+    },
     selectedRelease: { version: fixture.selected, build: fixture.build ?? null },
     trial,
     gateway: {
@@ -223,6 +402,15 @@ it.each([
           : "responding",
     },
   });
+  if (fixture.name === "same version, different build") {
+    expect(result.releaseStatus.cli.path).toBe(cli);
+    expect(result.releaseStatus.registryScope).toBe("installation");
+    expect(result.releaseStatus.split).toBe(true);
+    expect(result.releaseStatus.notice).toContain("builds differ");
+  }
+  expect(result.releaseStatus.registryScope).toBe(
+    fixture.name === "same version, different build" ? "installation" : "cli",
+  );
   await textStatus();
   expectOutput("Active release", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);
@@ -294,7 +482,7 @@ it.each([
     completedAtMs,
   );
   if (remote) {
-    vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    mockStatusConfig({
       agents: { defaults: { model: { primary: "openai/gpt-5" } } },
       gateway: { mode: "remote" },
     });

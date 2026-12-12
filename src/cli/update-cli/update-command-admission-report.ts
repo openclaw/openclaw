@@ -23,6 +23,7 @@ import { SystemPackageOwnershipError } from "../../infra/update-system-package-o
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
+import { ServingReleaseError } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
@@ -137,7 +138,7 @@ export async function tryRunReleaseUpdateCommand(
       }
       return false;
     };
-    if (!releaseRoute) {
+    if (opts.sourceUpdate || !releaseRoute) {
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
@@ -203,6 +204,7 @@ export async function tryRunReleaseUpdateCommand(
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
+      admittedInstallKind: prepared.installKind,
       operatorEnv,
       firstDevSwitch: switching
         ? {
@@ -264,9 +266,15 @@ export async function withUpdateAdmissionReporting<T>(
     if (
       !(error instanceof GatewayServiceUpdateOwnershipError) &&
       !(error instanceof SystemPackageOwnershipError) &&
+      !(error instanceof ServingReleaseError) &&
       !(
         error instanceof UpdatePreMutationError &&
-        (error.reason === "config-read-failed" || error.reason === "invalid-config")
+        (error.reason === "config-read-failed" ||
+          error.reason === "invalid-config" ||
+          error.reason === "update-running" ||
+          (!hasCommandProcessCleanupError(error) &&
+            (error.reason === "git-target-lookup-failed" ||
+              error.reason === "installation-mismatch")))
       ) &&
       !ownershipFailure
     ) {

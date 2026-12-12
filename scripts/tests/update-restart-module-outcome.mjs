@@ -294,7 +294,7 @@ async function fixture({
     "../../infra/update-run-step-key",
     "../../infra/update-preflight-details",
     "../../infra/update-recovery",
-    "../daemon-cli/restart-health.types",
+    "../daemon-cli/restart-wait-outcomes",
     "../../daemon/service-inspection-error",
     "../../plugins/clawhub-error-codes",
     "../../plugins/install-types",

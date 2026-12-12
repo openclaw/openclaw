@@ -18,6 +18,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { inspectors } from "../../infra/gateway-suspend-coordinator.test-support.js";
+import { UpdateCampaignController } from "../../infra/update-campaign.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
@@ -38,10 +40,16 @@ vi.mock("../../version.js", async (importOriginal) => ({
 }));
 
 const prepareUpdate = vi.hoisted(() => vi.fn(async () => ({ status: "failed" })));
-const install = vi.hoisted((): { root: string; kind: "git" | "package" | "unknown" } => ({
-  root: "/tmp/openclaw-checkout",
-  kind: "git",
-}));
+const install = vi.hoisted(
+  (): {
+    root: string;
+    kind: "git" | "package" | "unknown";
+    git?: { tag: null; branch: null; error: string };
+  } => ({
+    root: "/tmp/openclaw-checkout",
+    kind: "git",
+  }),
+);
 vi.mock("../../update/run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../update/run.js")>()),
   prepareUpdate,
@@ -55,7 +63,12 @@ vi.mock("../../infra/update-install-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-install-status.js")>()),
   resolveStartupInstallStatus: async () => ({
     root: install.root,
-    status: { root: install.root, installKind: install.kind, packageManager: "pnpm" },
+    status: {
+      root: install.root,
+      installKind: install.kind,
+      packageManager: "pnpm",
+      git: install.git,
+    },
     installReceipt: null,
   }),
 }));
@@ -89,6 +102,7 @@ beforeEach(async () => {
   lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
   install.root = "/tmp/openclaw-checkout";
   install.kind = "git";
+  install.git = undefined;
   scheduleGatewayRestart.mockClear();
   policyHost.context = undefined;
   policyHost.payload = undefined;
@@ -213,8 +227,9 @@ it.each([
 });
 
 it.each([
-  { outcome: { status: "current", pluginsChanged: true }, restart: true },
-  { outcome: { status: "current", pluginsChanged: false }, restart: false },
+  { outcome: { status: "current", pluginsChanged: true, restartRequired: true }, restart: true },
+  { outcome: { status: "current", pluginsChanged: false, restartRequired: false }, restart: false },
+  { outcome: { status: "current", pluginsChanged: true, restartRequired: false }, restart: false },
   { outcome: { status: "failed" }, restart: false },
 ])("restarts only a changed prepared runtime: $outcome", async ({ outcome, restart }) => {
   prepareUpdate.mockResolvedValueOnce(outcome as never);
@@ -301,11 +316,10 @@ it.each(["git", "package"] as const)(
         : { kind: "package", version };
     const bindRun = vi.fn();
     lifecycle.campaign = {
-      adopt: () => ({
-        status: "adopted",
-        campaignId: "campaign-1",
-        target,
-      }),
+      adopt: (_expected: unknown, validate?: (value: typeof target) => void) => {
+        validate?.(target);
+        return { status: "adopted", campaignId: "campaign-1", target };
+      },
       bindRun,
       clear: vi.fn(),
     } as unknown as NonNullable<UpdateCheckLifecycle["campaign"]>;
@@ -410,7 +424,11 @@ it("retains package identity across release roots and forwards consent", async (
   expect(payload).toMatchObject({ ok: true });
   await vi.waitFor(() =>
     expect(prepareUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ runningRoot: install.root, acceptCapabilities: true }),
+      expect.objectContaining({
+        runningRoot: install.root,
+        admittedInstallKind: install.kind,
+        acceptCapabilities: true,
+      }),
     ),
   );
 });
@@ -709,4 +727,72 @@ it.each([
       sessionKey,
     );
   }
+});
+
+it("refuses unknown implicit Git identity before admission or acknowledgement", async () => {
+  install.git = { tag: null, branch: null, error: "incomplete Git response" };
+  const { respond, broadcast } = await invoke({});
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    true,
+    expect.objectContaining({
+      runId: null,
+      ok: false,
+      code: "git-target-lookup-failed",
+      message: expect.stringContaining("incomplete Git response"),
+    }),
+  );
+  expect(await listUpdateRunsAsync()).toEqual([]);
+  expect(prepareUpdate).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
+it.each(["config", "pin"] as const)(
+  "uses explicit %s despite unavailable Git inference",
+  async (source) => {
+    install.git = { tag: null, branch: null, error: "incomplete Git response" };
+    const { payload } = await invoke(
+      source === "pin"
+        ? { target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "a".repeat(40) } }
+        : {},
+      null,
+      {
+        getRuntimeConfig: () => (source === "config" ? { update: { channel: "stable" } } : {}),
+        broadcast: vi.fn(),
+      },
+    );
+    expect(payload).toMatchObject({ ok: true });
+    await vi.waitFor(() =>
+      expect(prepareUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: source === "config" ? "stable" : "dev" }),
+      ),
+    );
+  },
+);
+
+it("keeps a scheduled package target waiting when its channel cannot be admitted", async () => {
+  install.git = { tag: null, branch: null, error: "incomplete Git response" };
+  const campaign = new UpdateCampaignController(lifecycle.scheduler);
+  lifecycle.campaign = campaign;
+  campaign.announce({
+    target: { kind: "package", version: "2026.12.2" },
+    inspect: inspectors({ getQueueSize: () => 1 }),
+    apply: async () => "applied",
+    onChange: () => undefined,
+  });
+  const before = campaign.getState();
+  const { respond } = await invoke({});
+  expect(respond).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({ runId: null, ok: false, code: "git-target-lookup-failed" }),
+  );
+  expect(campaign.getState()).toBe(before);
+  expect(campaign.getRunId()).toBeUndefined();
+  expect(await listUpdateRunsAsync()).toEqual([]);
+  expect(prepareUpdate).not.toHaveBeenCalled();
+  const { payload } = await invoke({}, null, {
+    getRuntimeConfig: () => ({ update: { channel: "stable" } }),
+    broadcast: vi.fn(),
+  });
+  expect(payload).toMatchObject({ ok: true });
+  expect(campaign.getState()?.state).toBe("applying");
 });

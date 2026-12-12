@@ -8,11 +8,13 @@ import {
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
+  isFullGitObjectId,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../../infra/update-dev-target.js";
 import {
   readGitUpdateFetchTarget,
+  resolveGitReleaseCheckout,
   resolveGitUpdateTrackingRef,
 } from "../../infra/update-git-metadata.js";
 import {
@@ -31,8 +33,8 @@ import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schem
 import {
   readBranchName,
   readGitReleaseSource,
-  readRemoteTagRevisions,
-  selectChannelTag,
+  readGitRemoteChannelTarget,
+  readGitTargetCommit,
 } from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
@@ -48,7 +50,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
-import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import {
   ensureGitCheckout,
   resolveGitInstallDir,
@@ -120,7 +122,7 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
     .map((line) => line.trim().split(/\s+/u))
     .filter((parts) => parts.length === 2 && parts[1] === ref)
     .map((parts) => parts[0] ?? "")
-    .filter((sha) => /^[0-9a-f]{40,64}$/iu.test(sha));
+    .filter(isFullGitObjectId);
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
@@ -129,56 +131,31 @@ async function resolveCurrentRemoteTagRevision(
     channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
     releaseTag?: string;
   },
-): Promise<{ revision?: string; metadataUnreadable?: string }> {
+): Promise<{ root: string; revision?: string; metadataUnreadable?: string }> {
+  const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
+    name,
+    argv,
+    cwd,
+    runCommand: params.runCommand,
+    timeoutMs: params.timeoutMs,
+    stepIndex: 0,
+    totalSteps: 0,
+  }));
+  const source = await readGitReleaseSource({ ...params, step, tag: params.releaseTag });
+  const root = source?.root ?? params.root;
   if (params.releaseTag) {
-    const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
-      name,
-      argv,
-      cwd,
-      runCommand: params.runCommand,
-      timeoutMs: params.timeoutMs,
-      stepIndex: 0,
-      totalSteps: 0,
-    }));
-    const source = await readGitReleaseSource(step, params.releaseTag);
     return source?.revision
-      ? { revision: source.revision }
-      : { metadataUnreadable: "could not resolve the selected Git release tag" };
+      ? { root, revision: source.revision }
+      : { root, metadataUnreadable: "could not resolve the selected Git release tag" };
   }
-  const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
-  if (remoteList?.code !== 0) {
-    return { metadataUnreadable: "could not inspect configured Git remotes" };
+  const remote = source?.remote;
+  if (!remote) {
+    return { root, metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
-  const remotes = remoteList.stdout
-    .split("\n")
-    .map((value) => value.trim())
-    .filter(Boolean);
-  if (remotes.length === 0) {
-    return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
-  }
-  const tagRevisions = new Map<string, string>();
-  for (const remote of remotes) {
-    const result = await runReadOnlyGitCommand({
-      ...params,
-      args: ["ls-remote", "--tags", "--", remote, "refs/tags/v*"],
-    });
-    const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
-    if (!remoteTags) {
-      return { metadataUnreadable: `could not inspect current release tags from ${remote}` };
-    }
-    for (const [tag, revision] of remoteTags) {
-      const existing = tagRevisions.get(tag);
-      if (existing && existing !== revision) {
-        return { metadataUnreadable: `release tag ${tag} resolves differently across remotes` };
-      }
-      tagRevisions.set(tag, revision);
-    }
-  }
-  const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
-  const revision = tag && tagRevisions.get(tag);
-  return revision
-    ? { revision }
-    : { metadataUnreadable: "could not resolve the selected Git release tag" };
+  const selected = await readGitRemoteChannelTarget({ ...params, root, remote });
+  return selected
+    ? { root, revision: selected.sha }
+    : { root, metadataUnreadable: "could not resolve the selected Git release tag" };
 }
 
 export async function inspectGitDryRunTargetSchemaVersions(params: {
@@ -189,6 +166,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   releaseTag?: string;
 }): Promise<{
   version?: string;
+  sha?: string;
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
   metadataUnreadable?: string;
@@ -200,67 +178,84 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
       ...options,
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
     });
-  let revision: string | null = null;
-  if (params.channel === "extended-stable") {
-    return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
-  }
-  const root = params.releaseTag
-    ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
-    : params.root;
-  const tagChannel = params.releaseTag ? "stable" : params.channel;
-  if (tagChannel !== "dev") {
-    const resolved = await resolveCurrentRemoteTagRevision({
-      runCommand,
-      root,
-      timeoutMs: params.timeoutMs,
-      channel: tagChannel,
-      releaseTag: params.releaseTag,
-    });
-    if (resolved.metadataUnreadable) {
-      return { metadataUnreadable: resolved.metadataUnreadable };
+  try {
+    let root = params.root;
+    let revision: string | null = null;
+    if (params.channel === "extended-stable") {
+      return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
     }
-    revision = resolved.revision ?? null;
-  } else if (params.devTarget) {
-    const selected = resolveDevUpdateTargetRevision(params.devTarget);
-    if (!/^[0-9a-f]{40,64}$/iu.test(selected)) {
-      return { metadataUnreadable: "the explicit symbolic Git target requires a fetch to verify" };
-    }
-    revision = selected;
-  } else {
-    const branch = await readBranchName(runCommand, root, params.timeoutMs);
-    const resolved = await resolveCurrentRemoteBranchRevision({
-      runCommand,
-      root,
-      timeoutMs: params.timeoutMs,
-      useDevDefault: branch !== DEV_BRANCH,
-    });
-    if (resolved.status === "ok") {
-      revision = resolved.revision;
-    } else if (resolved.status === "unreadable") {
-      return { metadataUnreadable: resolved.reason, failureCode: resolved.failureCode };
-    }
-  }
-  if (!revision) {
-    return { metadataUnreadable: "could not resolve the selected Git target" };
-  }
-  const target = await readGitTargetSchemaVersions({
-    runCommand,
-    root,
-    revision,
-    timeoutMs: params.timeoutMs,
-  });
-  return target.status === "ok"
-    ? {
-        version: target.version,
-        schemaVersions: target.schemaVersions,
-        nodeEngine: target.nodeEngine,
+    const tagChannel = params.releaseTag ? "stable" : params.channel;
+    if (params.devTarget && !params.releaseTag) {
+      const selected = resolveDevUpdateTargetRevision(params.devTarget);
+      if (!isFullGitObjectId(selected)) {
+        return {
+          metadataUnreadable: "the explicit symbolic Git target requires a fetch to verify",
+        };
       }
-    : {
-        metadataUnreadable: target.reason,
-        ...(target.reason.startsWith("git show ")
-          ? { failureCode: "target-git-cache-stale" as const }
-          : {}),
-      };
+      revision = selected;
+    } else if (tagChannel !== "dev") {
+      const resolved = await resolveCurrentRemoteTagRevision({
+        runCommand,
+        root,
+        timeoutMs: params.timeoutMs,
+        channel: tagChannel,
+        releaseTag: params.releaseTag,
+      });
+      if (resolved.metadataUnreadable) {
+        return { metadataUnreadable: resolved.metadataUnreadable };
+      }
+      root = resolved.root;
+      revision = resolved.revision ?? null;
+    } else {
+      const branch = await readBranchName(runCommand, root, params.timeoutMs);
+      const resolved = await resolveCurrentRemoteBranchRevision({
+        runCommand,
+        root,
+        timeoutMs: params.timeoutMs,
+        useDevDefault: branch !== DEV_BRANCH,
+      });
+      if (resolved.status === "ok") {
+        revision = resolved.revision;
+      } else if (resolved.status === "unreadable") {
+        return { metadataUnreadable: resolved.reason, failureCode: resolved.failureCode };
+      }
+    }
+    if (!revision) {
+      return { metadataUnreadable: "could not resolve the selected Git target" };
+    }
+    // Implicit release selection already verified its commit; pins use the same owner.
+    if (params.releaseTag || params.devTarget || params.channel === "dev") {
+      revision = await readGitTargetCommit({ ...params, root, sha: revision, runCommand });
+    }
+    const target = await readGitTargetSchemaVersions({
+      runCommand,
+      root,
+      revision,
+      timeoutMs: params.timeoutMs,
+    });
+    return target.status === "ok"
+      ? {
+          version: target.version,
+          sha: revision,
+          schemaVersions: target.schemaVersions,
+          nodeEngine: target.nodeEngine,
+        }
+      : {
+          sha: revision,
+          metadataUnreadable: target.reason,
+          ...(target.reason.startsWith("git show ")
+            ? { failureCode: "target-git-cache-stale" as const }
+            : {}),
+        };
+  } catch (error) {
+    if (!(error instanceof UpdatePreMutationError)) {
+      throw error;
+    }
+    return {
+      metadataUnreadable: error.message,
+      ...(error.reason === "target-git-cache-stale" ? { failureCode: error.reason } : {}),
+    };
+  }
 }
 
 export async function updateGitInstall(params: {
@@ -376,34 +371,50 @@ export async function updateGitInstall(params: {
     const releaseDriven = !path
       .relative(await realOf(resolveGitReleasePrefix()), await realOf(gitRoot))
       .startsWith("..");
-    const checkoutRoot = releaseDriven
-      ? await resolveGitReleaseCheckout(result.root, gitRoot, effectiveTimeout)
-      : gitRoot;
-    const releaseRoot = result.root;
-    const packageRoots = installTarget?.packageRoot
-      ? [installTarget.packageRoot]
-      : await findGlobalPackagesLinkedTo(checkoutRoot, effectiveTimeout);
-    const warnings = [
-      ...(await Promise.all(
-        packageRoots.map((packageRoot) =>
-          exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
-        ),
-      )),
-      // Historical candidates predate readiness attachment. Retire this caller with that route.
-      (
-        await retireStandaloneGitWrapper({
-          previousRoot: checkoutRoot,
-          replacementRoot: result.root,
-          assertCurrent,
-        })
-      ).error,
-    ].filter((warning): warning is string => Boolean(warning));
+    let checkoutRoot: string | undefined = gitRoot;
+    const warnings: string[] = [];
+    if (releaseDriven) {
+      try {
+        checkoutRoot = await resolveGitReleaseCheckout(result.root, gitRoot, effectiveTimeout);
+      } catch (error) {
+        // Core publication already succeeded. Failed optional discovery must stay visible
+        // without guessing which checkout's installer commands should be changed.
+        checkoutRoot = undefined;
+        warnings.push(
+          `Could not inspect the release checkout for command attachment: ${String(error)}`,
+        );
+      }
+    }
+    if (checkoutRoot) {
+      const verifiedCheckout = checkoutRoot;
+      const releaseRoot = result.root;
+      const packageRoots = installTarget?.packageRoot
+        ? [installTarget.packageRoot]
+        : await findGlobalPackagesLinkedTo(verifiedCheckout, effectiveTimeout);
+      warnings.push(
+        ...[
+          ...(await Promise.all(
+            packageRoots.map((packageRoot) =>
+              exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, verifiedCheckout),
+            ),
+          )),
+          // Historical candidates predate readiness attachment. Retire this caller with that route.
+          (
+            await retireStandaloneGitWrapper({
+              previousRoot: verifiedCheckout,
+              replacementRoot: result.root,
+              assertCurrent,
+            })
+          ).error,
+        ].filter((warning): warning is string => Boolean(warning)),
+      );
+    }
     for (const warning of warnings) {
       defaultRuntime.error(`Warning: ${warning}`);
       steps.push({
         name: "git-release-cli",
         command: "point `openclaw` on PATH at the release launcher",
-        cwd: checkoutRoot,
+        cwd: checkoutRoot ?? gitRoot,
         durationMs: 0,
         exitCode: 0,
         advisory: { kind: "recoverable-maintenance", message: warning },

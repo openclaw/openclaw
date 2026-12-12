@@ -3,13 +3,20 @@ import { parse as parseSemver, type SemVer } from "semver";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
+import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 
 const UPDATE_CHANNELS = ["stable", "extended-stable", "beta", "dev"] as const;
 
 /** Release stream used to choose registry tags and update policy defaults. */
 export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 /** Evidence source that decided the effective update channel. */
-type UpdateChannelSource = "config" | "git-tag" | "git-branch" | "installed-version" | "default";
+type UpdateChannelSource =
+  | "config"
+  | "git-tag"
+  | "git-branch"
+  | "installed-version"
+  | "target"
+  | "default";
 
 /** Default channel for npm/package installs when no config or version signal overrides it. */
 export const DEFAULT_PACKAGE_CHANNEL: UpdateChannel = "stable";
@@ -25,6 +32,14 @@ export const DEFAULT_GIT_CHANNEL: UpdateChannel = "dev";
 export const UPDATE_EFFECTIVE_CHANNEL_ENV = "OPENCLAW_UPDATE_EFFECTIVE_CHANNEL";
 /** Git branch that represents the development update stream. */
 export const DEV_BRANCH = "main";
+
+/** Explicit Git targets already define the acquisition path without checkout inference. */
+export function getGitTargetChannel(target: {
+  sha?: string;
+  tag?: string;
+}): UpdateChannel | undefined {
+  return target.sha ? "dev" : target.tag ? "stable" : undefined;
+}
 
 /** Normalizes config or CLI channel input to a supported update channel. */
 export function normalizeUpdateChannel(value?: string | null): UpdateChannel | null {
@@ -117,7 +132,13 @@ export function resolveEffectiveUpdateChannel(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
   installKind: UpdateInstallKind;
-  git?: { tag?: string | null; branch?: string | null };
+  git?: {
+    tag?: string | null;
+    branch?: string | null;
+    identityKnown?: true;
+    error?: string | null;
+  };
+  gitTarget?: Parameters<typeof getGitTargetChannel>[0];
 }): { channel: UpdateChannel; source: UpdateChannelSource } {
   // A one-off package tag does not replace the operator's saved update policy.
   if (params.configChannel) {
@@ -139,6 +160,16 @@ export function resolveEffectiveUpdateChannel(params: {
   }
 
   if (params.installKind === "git") {
+    if (params.git?.error && !params.git.identityKnown) {
+      const targetChannel = params.gitTarget && getGitTargetChannel(params.gitTarget);
+      if (targetChannel) {
+        return { channel: targetChannel, source: "target" };
+      }
+      throw new UpdatePreMutationError(
+        "git-target-lookup-failed",
+        `The Git update channel could not be determined: ${params.git.error}. Retry Git inspection or select an explicit update channel.`,
+      );
+    }
     const tag = params.git?.tag;
     if (tag) {
       if (isExtendedStableReleaseVersion(tag)) {
@@ -164,18 +195,37 @@ export function resolveUpdateChannelDisplay(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
   installKind: UpdateInstallKind;
+  installError?: string | null;
   gitTag?: string | null;
   gitBranch?: string | null;
-}): { channel: UpdateChannel; source: UpdateChannelSource; label: string } {
-  const channelInfo = resolveEffectiveUpdateChannel({
-    configChannel: params.configChannel,
-    currentVersion: params.currentVersion,
-    installKind: params.installKind,
-    git:
-      params.gitTag || params.gitBranch
-        ? { tag: params.gitTag ?? null, branch: params.gitBranch ?? null }
-        : undefined,
-  });
+  gitError?: string | null;
+  gitIdentityKnown?: true;
+}): { channel: UpdateChannel | null; source: UpdateChannelSource | "unknown"; label: string } {
+  let channelInfo: ReturnType<typeof resolveEffectiveUpdateChannel>;
+  try {
+    channelInfo = resolveEffectiveUpdateChannel({
+      configChannel: params.configChannel,
+      currentVersion: params.currentVersion,
+      installKind: params.installKind,
+      git:
+        params.gitTag || params.gitBranch || params.gitError
+          ? {
+              tag: params.gitTag ?? null,
+              branch: params.gitBranch ?? null,
+              identityKnown: params.gitIdentityKnown,
+              error: params.gitError,
+            }
+          : undefined,
+    });
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return { channel: null, source: "unknown", label: `unknown (${error.message})` };
+    }
+    throw error;
+  }
+  if (channelInfo.source === "default" && params.installKind === "unknown" && params.installError) {
+    return { channel: null, source: "unknown", label: `unknown (${params.installError})` };
+  }
   const sourceLabel =
     channelInfo.source === "git-tag"
       ? params.gitTag || "tag"

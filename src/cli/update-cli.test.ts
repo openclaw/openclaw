@@ -4,12 +4,19 @@ import { afterAll, aroundEach, describe, expect, it, vi } from "vitest";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
+import * as channelContext from "../update/channel-context.js";
 import * as release from "../update/cli.js";
 import { withConsoleLogsRoutedToStderrForJson } from "./json-output-mode.js";
 import * as check from "./update-cli-assertions.test-support.js";
 import { createUpdateCliFixture } from "./update-cli-fixture.test-support.js";
 import * as mocks from "./update-cli-mocks.test-support.js";
 import * as cli from "./update-cli-modules.test-support.js";
+
+// Keep channel-inference cases independent of the version of the build running this suite.
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
@@ -25,8 +32,13 @@ describe("update-cli", () => {
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());
-  const { createCaseDir, mockPackageInstallAtCaseDir, setTty, setupNonInteractiveDowngrade } =
-    createUpdateCliFixture();
+  const {
+    createCaseDir,
+    mockPackageInstallAtCaseDir,
+    setTty,
+    setupNonInteractiveDowngrade,
+    configSnapshot,
+  } = createUpdateCliFixture();
 
   it("disarms legacy launchd updater jobs before refusing mutating updates in Nix mode", async () => {
     await withEnvAsync({ OPENCLAW_NIX_MODE: "1" }, async () => {
@@ -80,7 +92,9 @@ describe("update-cli", () => {
         update: { channel: "dev" as const },
         meta: { lastTouchedVersion: "2026.7.35", lastTouchedAt: "2026-07-31T12:00:00.000Z" },
       };
-      vi.mocked(cli.readSourceConfigBestEffort).mockResolvedValue(sourceConfig);
+      vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(
+        configSnapshot(sourceConfig, { valid: false }),
+      );
 
       await cli.updateStatusCommand({ json });
 
@@ -105,8 +119,8 @@ describe("update-cli", () => {
       expect(cli.checkUpdateStatus).toHaveBeenCalledWith(
         expect.objectContaining({ useDetachedDevUpstream: true }),
       );
-      expect(cli.readSourceConfigBestEffort).toHaveBeenCalledOnce();
-      expect(cli.readConfigFileSnapshot).not.toHaveBeenCalled();
+      expect(cli.readSourceConfigBestEffort).not.toHaveBeenCalled();
+      expect(cli.readConfigFileSnapshot).toHaveBeenCalledOnce();
       expect(sourceConfig.meta.lastTouchedAt).toBe("2026-07-31T12:00:00.000Z");
     },
   );
@@ -212,6 +226,134 @@ describe("update-cli", () => {
       check.expectNoSideEffects(gitUpdate, mocks.sourceRuntimeCompletion);
     },
   );
+
+  it("omits internal identity authority from update status JSON", async () => {
+    vi.mocked(cli.checkUpdateStatus).mockResolvedValue({
+      root: "/fixture",
+      installKind: "git",
+      packageManager: "pnpm",
+      git: {
+        root: "/fixture",
+        sha: null,
+        tag: "v2026.12.1",
+        branch: "HEAD",
+        identityKnown: true,
+        error: "later metadata unavailable",
+        upstream: null,
+        dirty: false,
+        ahead: null,
+        behind: null,
+        fetchOk: null,
+      },
+    });
+    await cli.updateStatusCommand({ json: true });
+    const output = check.requireValue(check.lastWriteJsonCall(), "update status JSON output");
+    expect(output).toMatchObject({
+      channel: { value: "stable" },
+      update: { git: { tag: "v2026.12.1" } },
+    });
+    expect(JSON.stringify(output)).not.toContain("identityKnown");
+  });
+
+  it.each(["package", "unknown", "host", "immutable", "missing Git"] as const)(
+    "does not offer Keep after a captured Git context becomes %s",
+    async (kind) => {
+      vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+        installKind: "git",
+        root: "/fixture/serving",
+        currentVersion: "2026.12.1",
+        installation: undefined,
+      });
+      vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+        installKind: kind === "missing Git" ? "git" : kind,
+      });
+      setTty(true);
+      mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+      const command = await import("./update-cli/update-command.js");
+      const updateCommand = vi.spyOn(command, "updateCommand");
+      await cli.updateWizardCommand();
+      const options = mocks.select.mock.lastCall?.[0].options;
+      expect(options).toBeDefined();
+      expect(options?.some(({ value }: { value: unknown }) => value === "keep")).toBe(false);
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("Choose a channel explicitly"),
+      );
+      expect(updateCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the serving channel context for the wizard and update status", async () => {
+    const context = vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      installKind: "git",
+      root: "/fixture/serving",
+      currentVersion: "2026.12.3-beta.1",
+      installation: { root: "/fixture/serving", version: "2026.12.3-beta.1" },
+    });
+    vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+      installKind: "git",
+      git: { tag: "v2026.12.1", branch: "HEAD", identityKnown: true },
+    });
+    setTty(true);
+    mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+    await cli.updateWizardCommand();
+    expect(cli.resolveUpdateInstallIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({ root: "/fixture/serving" }),
+    );
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.arrayContaining([
+          expect.objectContaining({ value: "keep", label: "Keep current (beta)" }),
+        ]),
+      }),
+    );
+    vi.mocked(cli.checkUpdateStatus).mockResolvedValue({
+      root: "/fixture/serving",
+      installKind: "git",
+      packageManager: "pnpm",
+      registry: { latestVersion: "2026.12.2" },
+      git: {
+        root: "/fixture/serving",
+        sha: null,
+        tag: "v2026.12.1",
+        branch: "HEAD",
+        identityKnown: true,
+        upstream: null,
+        dirty: false,
+        ahead: null,
+        behind: null,
+        fetchOk: null,
+      },
+    });
+    await cli.updateStatusCommand({ json: true });
+    expect(cli.checkUpdateStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ root: "/fixture/serving" }),
+    );
+    expect(check.lastWriteJsonCall()).toMatchObject({
+      currentVersion: "2026.12.3-beta.1",
+      channel: { value: "beta" },
+      availability: { available: false },
+    });
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(new Set(context.mock.calls.map(([params]) => params.root)).size).toBe(1);
+    expect(context.mock.calls[0]?.[0].root).not.toBe("/fixture/serving");
+  });
+
+  it("shows an unknown channel and requires an explicit wizard choice after Git inference fails", async () => {
+    setTty(true);
+    vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+      installKind: "git",
+      git: { tag: null, branch: null, error: "Git inspection failed" },
+    });
+    mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+    await cli.updateWizardCommand();
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValue: "stable",
+        options: expect.not.arrayContaining([expect.objectContaining({ value: "keep" })]),
+      }),
+    );
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Git inspection failed"));
+  });
 
   it("update wizard forwards explicit consent before the subcommand", async () => {
     await mockPackageInstallAtCaseDir();

@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
+import {
+  forwardToReleaseLauncher,
+  isReleaseLauncherPathEligible,
+} from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
@@ -31,11 +34,55 @@ afterEach(() => {
 });
 
 it.skipIf(process.platform === "win32").each([
-  { unsafe: "launcher", foreignOwner: true, writable: false, forwards: false },
-  { unsafe: "parent", foreignOwner: true, writable: false, forwards: false },
-  { unsafe: "parent", foreignOwner: false, writable: true, forwards: false },
-  { unsafe: "none", foreignOwner: false, writable: false, forwards: true },
-])("root forwards only a root-controlled launcher tree: $unsafe", async (scenario) => {
+  {
+    uid: 0,
+    unsafe: "launcher",
+    foreignOwner: true,
+    writable: false,
+    redundant: false,
+    forwards: false,
+  },
+  {
+    uid: 0,
+    unsafe: "parent",
+    foreignOwner: true,
+    writable: false,
+    redundant: false,
+    forwards: false,
+  },
+  {
+    uid: 0,
+    unsafe: "parent",
+    foreignOwner: false,
+    writable: true,
+    redundant: false,
+    forwards: false,
+  },
+  {
+    uid: 0,
+    unsafe: "none",
+    foreignOwner: false,
+    writable: false,
+    redundant: false,
+    forwards: true,
+  },
+  {
+    uid: 0,
+    unsafe: "none",
+    foreignOwner: false,
+    writable: false,
+    redundant: true,
+    forwards: false,
+  },
+  {
+    uid: 1000,
+    unsafe: "parent",
+    foreignOwner: true,
+    writable: true,
+    redundant: true,
+    forwards: true,
+  },
+])("enforces launcher eligibility for uid $uid: $unsafe/$redundant", async (scenario) => {
   const root = dirs.make("root-launcher-authority-");
   const packageRoot = path.join(root, "package");
   const launcher = path.join(root, "launcher.mjs");
@@ -45,15 +92,19 @@ it.skipIf(process.platform === "win32").each([
     launcher,
     `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(witness)}, "executed");`,
   );
-  await fs.writeFile(path.join(packageRoot, ".openclaw-launcher"), `${launcher}\n`);
+  const markerLauncher = scenario.redundant
+    ? `${root}${path.sep}.${path.sep}launcher.mjs`
+    : launcher;
+  await fs.writeFile(path.join(packageRoot, ".openclaw-launcher"), `${markerLauncher}\n`);
   metadata.unsafePath = scenario.unsafe === "launcher" ? launcher : root;
   metadata.foreignOwner = scenario.foreignOwner;
   metadata.writable = scenario.writable;
-  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.spyOn(process, "geteuid").mockReturnValue(scenario.uid);
   vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
   const warning = vi.spyOn(console, "error").mockImplementation(() => {});
   const argv = [...process.argv];
   try {
+    expect(isReleaseLauncherPathEligible(markerLauncher, launcher)).toBe(scenario.forwards);
     expect(await forwardToReleaseLauncher(pathToFileURL(packageRoot + path.sep))).toBe(
       scenario.forwards,
     );
@@ -63,7 +114,7 @@ it.skipIf(process.platform === "win32").each([
     } else {
       await expect(fs.stat(witness)).rejects.toMatchObject({ code: "ENOENT" });
       expect(warning).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining(`Not forwarding to release launcher ${launcher}`),
+        expect.stringContaining(`Not forwarding to release launcher ${markerLauncher}`),
       );
       expect(warning).toHaveBeenCalledWith(
         expect.stringContaining("Continuing with this installed package"),

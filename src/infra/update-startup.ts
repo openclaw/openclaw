@@ -32,6 +32,7 @@ import {
   channelToNpmTag,
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
+  resolveUpdateChannelDisplay,
   DEFAULT_PACKAGE_CHANNEL,
   type UpdateChannel,
 } from "./update-channels.js";
@@ -70,13 +71,23 @@ type UpdateCheckState = {
   autoLastAttemptAt?: string;
 };
 
-export async function getUpdateEffectiveChannel(): Promise<UpdateChannel> {
-  const { status } = await currentUpdateCheckLifecycle().initialize();
-  return resolveEffectiveUpdateChannel({
-    currentVersion: VERSION,
-    installKind: status.installKind,
-    git: status.git,
-  }).channel;
+// Status reuses captured failures without retrying discovery; callers without
+// a snapshot retain the lifecycle owner's initialization and retry behavior.
+export async function getUpdateEffectiveChannel(
+  capturedStatus?: UpdateCheckResult,
+): Promise<UpdateChannel | undefined> {
+  const status = capturedStatus ?? (await currentUpdateCheckLifecycle().initialize()).status;
+  return (
+    resolveUpdateChannelDisplay({
+      currentVersion: VERSION,
+      installKind: status.installKind,
+      installError: status.error?.message,
+      gitTag: status.git?.tag,
+      gitBranch: status.git?.branch,
+      gitError: status.git?.error,
+      gitIdentityKnown: status.git?.identityKnown,
+    }).channel ?? undefined
+  );
 }
 
 const UPDATE_CHECK_STATE_KEY = "update.checkState";
@@ -360,6 +371,7 @@ async function runGatewayUpdateCheckOwned(
             return "failed";
           }
           return runCampaignUpdate({
+            admittedInstallKind: status.installKind,
             channel,
             mode: admittedTarget.kind === "git" ? "git" : status.packageManager,
             version:

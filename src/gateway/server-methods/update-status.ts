@@ -136,7 +136,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         (currentConfig ? undefined : normalizeUpdateChannel(getUpdateSchedule()?.channel));
       if (!effectiveChannel) {
         try {
-          effectiveChannel = await getUpdateEffectiveChannel();
+          effectiveChannel = await getUpdateEffectiveChannel(lifecycle.installStatus?.status);
         } catch (err) {
           warn("install identity", err);
         }
@@ -145,9 +145,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           normalizeUpdateChannel(currentConfig?.update?.channel) ?? effectiveChannel;
       }
       const schedule = currentConfig
-        ? effectiveChannel
-          ? getGatewayUpdateSchedule(currentConfig, effectiveChannel)
-          : undefined
+        ? getGatewayUpdateSchedule(currentConfig, effectiveChannel ?? undefined)
         : getUpdateSchedule();
       mark("response");
       const result: UpdateStatusResult = {

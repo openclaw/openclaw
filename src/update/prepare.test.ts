@@ -3,13 +3,14 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as fsSafe from "../infra/fs-safe.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
@@ -59,6 +60,7 @@ import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -280,6 +282,7 @@ process.exit(result.status ?? 1);
           await prepareUpdate({
             runId: run.runId,
             runningRoot: checkout,
+            admittedInstallKind: "git",
             runningVersion,
             channel: "dev",
             node,
@@ -364,6 +367,7 @@ process.exit(result.status ?? 1);
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
+          admittedInstallKind: "git",
           runningVersion: VERSION,
           channel: "dev",
           node,
@@ -533,6 +537,12 @@ if (args[0] === 'pack') {
 });
 
 describe("package release conversion", () => {
+  beforeEach(() => {
+    // Conversion fixtures include a Gateway; the node-only case overrides this owner.
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({ hasInstalledDefinition: async () => true }),
+    );
+  });
   const gitTargets = [true, false, "unreadable"] as const;
   it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -556,6 +566,7 @@ describe("package release conversion", () => {
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot: target.checkout,
+        admittedInstallKind: "git",
         runningVersion: "2026.11.6",
         channel: "dev",
         node,
@@ -578,6 +589,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: retry.runId,
             runningRoot: target.checkout,
+            admittedInstallKind: "git",
             runningVersion: "2026.11.6",
             channel: "dev",
             node,
@@ -595,6 +607,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: after.runId,
             runningRoot: target.checkout,
+            admittedInstallKind: "git",
             runningVersion: "2026.11.6",
             channel: "dev",
             node,
@@ -660,6 +673,7 @@ describe("package release conversion", () => {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: kind,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
@@ -707,6 +721,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: run.runId,
             runningRoot,
+            admittedInstallKind: "package",
             runningVersion: "2026.11.6",
             channel: "stable",
             node: requireNodeTool("node"),
@@ -738,6 +753,7 @@ describe("package release conversion", () => {
     // An explicit artifact rebuilt at the installed version is still a new release.
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
+    { releaseAware: true, runtime: "node", build: "rebuilt", publicationError: true },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
@@ -751,8 +767,12 @@ describe("package release conversion", () => {
       build,
       nodeOnly,
       gitChannel,
+      publicationError,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      if (publicationError) {
+        failTrialPublication(resolvePrefix(), "directory-sync");
+      }
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
       const activate = Boolean(gitChannel && build === "installed");
       const runningRoot = adopt
@@ -906,13 +926,21 @@ if (process.argv[2] !== 'install') {
           createMockGatewayService({ hasInstalledDefinition: async () => true }),
         );
       }
+      let readOnlyFailureReached = false;
       if (readOnly) {
-        const writeFile = fs.writeFile.bind(fs);
-        vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
-          if (file === path.join(frontend, ".openclaw-launcher")) {
-            throw Object.assign(new Error("Read-only npm package"), { code: "EACCES" });
-          }
-          await writeFile(file, data, options);
+        const marker = path.join(await fs.realpath(frontend), ".openclaw-launcher");
+        const makeRoot = fsSafe.root;
+        vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
+          const owner = await makeRoot(...args);
+          const create = owner.create.bind(owner);
+          vi.spyOn(owner, "create").mockImplementation(async (...input) => {
+            if (path.join(args[0], input[0]) === marker) {
+              readOnlyFailureReached = true;
+              throw Object.assign(new Error("Read-only npm package"), { code: "EACCES" });
+            }
+            return Reflect.apply(create, owner, input);
+          });
+          return owner;
         });
       }
       try {
@@ -924,6 +952,7 @@ if (process.argv[2] !== 'install') {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: gitChannel ? "git" : "package",
           runningVersion,
           channel: "stable",
           requestedChannel: gitChannel,
@@ -991,12 +1020,13 @@ if (process.argv[2] !== 'install') {
         if (adopt) {
           expect(serviceConversion.stageReleaseService).not.toHaveBeenCalled();
           if (readOnly) {
+            expect(readOnlyFailureReached).toBe(true);
             await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
               code: "ENOENT",
             });
             expect(preparedRun?.steps.find(({ step }) => step === "forwarding")).toMatchObject({
               status: "failed",
-              detail: expect.stringContaining("It remains a separate CLI"),
+              detail: expect.stringContaining("could not be confirmed"),
             });
           } else {
             expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(

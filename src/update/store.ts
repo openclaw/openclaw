@@ -42,6 +42,22 @@ export type Trial = {
   };
   reported?: boolean;
 };
+/** The exact trial was renamed into place; its successor owns it despite the sync error. */
+export class TrialPublicationError extends Error {
+  readonly published = true;
+  readonly durability = "unconfirmed";
+
+  constructor(
+    readonly trial: Trial,
+    cause: unknown,
+  ) {
+    super("The pending release was published, but its directory sync could not be confirmed.", {
+      cause,
+    });
+    this.name = "TrialPublicationError";
+  }
+}
+
 export type Staging = { id: string; path: string; releaseRoot: string };
 export type UpdateLock = {
   runId: string;
@@ -126,7 +142,10 @@ async function readJson<T>(file: string): Promise<T | null> {
   }
 }
 
-async function atomicJson(file: string, value: unknown): Promise<void> {
+async function atomicJson(
+  file: string,
+  value: unknown,
+): Promise<{ durability: "accepted" } | { durability: "unconfirmed"; cause: unknown }> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
   const handle = await fs.open(temporary, "wx", 0o600);
@@ -137,15 +156,23 @@ async function atomicJson(file: string, value: unknown): Promise<void> {
     await handle.close();
   }
   await fs.rename(temporary, file);
-  await syncDirectoryIfSupported(path.dirname(file));
+  try {
+    await syncDirectoryIfSupported(path.dirname(file));
+    return { durability: "accepted" };
+  } catch (cause) {
+    return { durability: "unconfirmed", cause };
+  }
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJson<Trial>(path.join(prefix, "releases", ".trial"));
 }
 
-export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
+export async function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
+  const publication = await atomicJson(path.join(prefix, "releases", ".trial"), trial);
+  if (publication.durability === "unconfirmed") {
+    throw publication.cause;
+  }
 }
 
 export async function createTrialPending(
@@ -167,7 +194,10 @@ export async function createTrialPending(
     attempts: 0,
     config: resolveConfigPath(process.env),
   };
-  await writeTrial(trial, prefix);
+  const publication = await atomicJson(path.join(prefix, "releases", ".trial"), trial);
+  if (publication.durability === "unconfirmed") {
+    throw new TrialPublicationError(trial, publication.cause);
+  }
   return trial;
 }
 

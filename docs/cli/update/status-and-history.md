@@ -86,6 +86,8 @@ Local Git discovery uses the managed Gateway startup allowance (45 seconds, or
 timeout. If both attempts time out, it logs one
 initialization warning and the `update.status` RPC reports
 `schedule.install.git.status: "unavailable"` with reason `"git-unavailable"`.
+With no current or cached channel, `update.status` omits `effectiveChannel` and reports
+`schedule.channel: "unknown"`, while retaining the authored automatic-update policy.
 Status reads reuse that result; an explicit Dev checkout refresh can recover it.
 Package directories without Git metadata skip the Git discovery subprocess.
 
@@ -96,13 +98,13 @@ the notification. The watcher also waits for a detached updater's late terminal
 notification for up to 30 minutes, then logs a warning if it remains pending.
 Run history continues to report the recorded outcome independently.
 
-For a clean source checkout configured with `update.channel: "stable"` or `"beta"`, `update status --json` can include `update.git.preferredTarget` with `channel`, `tag`, and the exact commit `sha`.
+For a clean source checkout whose effective channel is `"stable"` or `"beta"` (configured or inferred), `update status --json` can include `update.git.preferredTarget` with `channel`, `tag`, and the exact commit `sha`.
 This uses the updater's release selector and fetches into a temporary private Git repository, preserving the installed refs and checkout.
 The selected tag must still resolve to that commit at the release remote; retained local-only tags do not count as fresh targets.
 
 An absent field means unknown.
-Default/dev targets, explicit refs, unsupported channels, dirty checkouts, and unsuccessful inspections do not produce this fact.
-It describes the preferred selection for the observed configured channel, not candidate build success, downgrade approval, service readiness, or safe state recovery.
+Unknown or Dev channels, explicit refs, unsupported channels, dirty checkouts, and unsuccessful inspections do not produce this fact.
+It describes the preferred selection for the observed effective channel, not candidate build success, downgrade approval, service readiness, or safe state recovery.
 An explicit update invocation can select a different target or install method.
 Older installed status commands cannot acquire this observation from candidate code.
 
@@ -456,8 +458,10 @@ the Gateway broadcasts `update.run.changed` with `runId`, `phase`, `status`, and
 The Gateway's `update.status` reports current automatic-update policy and any live
 campaign independently of checkout discovery. Installation details can arrive
 later; reading status does not start scheduling or clear an active campaign. If
-the update channel cannot be resolved, `schedule` remains absent rather than
-claiming the scheduler is idle.
+the update channel cannot be resolved, captured installation and schedule facts
+remain visible without an `effectiveChannel`; a cold observation uses
+`schedule.channel: "unknown"`. The schedule remains absent when no installation,
+schedule, or campaign facts are available.
 
 A recent cached check can skip another registry lookup, but still publishes the
 installation details already discovered at startup. A current package install

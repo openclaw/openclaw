@@ -354,6 +354,20 @@ it.each([
 
 it("previews unreadable Git target metadata with its reason and next step", async () => {
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+  execFileSync("git", ["-C", fixture.root, "add", "package.json"]);
+  execFileSync("git", [
+    "-C",
+    fixture.root,
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=test@openclaw.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "valid source identity",
+  ]);
   vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
 
@@ -378,8 +392,9 @@ it.each([
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
     vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
       version: expected.targetVersion ?? undefined,
+      sha: "a".repeat(40),
     });
-    vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue(
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(
       noOwner ? undefined : { root: fixture.root, version: expected.currentVersion },
     );
     await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });

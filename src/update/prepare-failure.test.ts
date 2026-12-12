@@ -41,10 +41,14 @@ import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
 
 it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => true }),
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
@@ -55,6 +59,7 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
+      admittedInstallKind: "package",
       runningVersion: VERSION,
       channel: "stable",
       tag: path.join(root, "target.tgz"),
@@ -75,6 +80,9 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
 });
 
 it("removes a published package when staging its service fails", async () => {
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => true }),
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { source } = await repository(false, ">=1", true);
   const runningRoot = path.join(root, "global-package");
@@ -102,6 +110,7 @@ it("removes a published package when staging its service fails", async () => {
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
+      admittedInstallKind: "package",
       runningVersion: "2026.11.20",
       channel: "stable",
       node,
@@ -114,7 +123,7 @@ it("removes a published package when staging its service fails", async () => {
     expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: "The update could not be completed. Check update status before retrying.",
       record,
     });
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
@@ -129,11 +138,7 @@ it("removes a published package when staging its service fails", async () => {
 it("keeps a published release when the pending trial write reports a post-publication error", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { checkout } = await repository(false, ">=1", true);
-  const createPending = updateStore.createTrialPending;
-  vi.spyOn(updateStore, "createTrialPending").mockImplementation(async (...args) => {
-    await createPending(...args);
-    throw Object.assign(new Error("fixture trial directory sync failed"), { code: "EIO" });
-  });
+  failTrialPublication(resolvePrefix(), "directory-sync");
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
@@ -141,11 +146,12 @@ it("keeps a published release when the pending trial write reports a post-public
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
       }),
-    ).toMatchObject({ status: "failed", reason: "update-failed" });
+    ).toMatchObject({ status: "pending" });
     const trial = await readTrial();
     expect(trial).toMatchObject({ runId: run.runId, phase: "pending" });
     const release = await fs.realpath(path.resolve(resolvePrefix(), trial!.target));
@@ -226,6 +232,7 @@ it.each(["refused", "remaining", "exhausted"])(
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot: target.checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -281,6 +288,7 @@ it.each(["normal", "bare"])(
         await prepareUpdate({
           runId: run.runId,
           runningRoot: root,
+          admittedInstallKind: "unknown",
           runningVersion: VERSION,
           channel: "dev",
         }),
@@ -319,13 +327,14 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
       }),
     ).toMatchObject({
       status: "failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: "The update could not be completed. Check update status before retrying.",
     });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",
@@ -375,6 +384,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   const preparing = prepareUpdate({
     runId: first.runId,
     runningRoot: checkout,
+    admittedInstallKind: "git",
     runningVersion: VERSION,
     channel: "dev",
     node,
@@ -398,6 +408,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       await prepareUpdate({
         runId: second.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -435,6 +446,7 @@ it.each(["trial", "restoring"] as const)(
         await prepareUpdate({
           runId: preparingRun.runId,
           runningRoot: root,
+          admittedInstallKind: "unknown",
           runningVersion: VERSION,
           channel: "dev",
         }),
@@ -496,6 +508,7 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
             return prepareUpdate({
               runId: run.runId,
               runningRoot: checkout,
+              admittedInstallKind: "git",
               runningVersion: VERSION,
               channel: "dev",
               node,
@@ -580,6 +593,7 @@ it.each([
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -657,6 +671,7 @@ it.each([
         prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: "package",
           runningVersion: VERSION,
           channel: "stable",
           node,

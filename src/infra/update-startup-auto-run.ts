@@ -10,6 +10,7 @@ import type { UpdateCampaignController } from "./update-campaign.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "./update-control-plane-sentinel.js";
 import type { TrackedDevUpdateTarget } from "./update-dev-target.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
+import type { UpdateInstallKind } from "./update-install-kind.js";
 import { buildUpdateRestartSentinelPayload } from "./update-restart-sentinel-payload.js";
 import { getUpdateRunAsync as getUpdateRun, listUpdateRunsAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
@@ -30,6 +31,7 @@ export type AutoUpdateRunResult =
 
 export type AutoUpdateRunParams = {
   runId: string;
+  admittedInstallKind: UpdateInstallKind;
   channel: "stable" | "beta" | "dev";
   mode: UpdateRunResult["mode"];
   timeoutMs: number;
@@ -85,6 +87,7 @@ export async function runAutoUpdateCommand(
     const outcome = await prepareUpdate({
       runId: params.runId,
       runningRoot: params.root,
+      admittedInstallKind: params.admittedInstallKind,
       runningVersion: VERSION,
       channel: params.channel,
       ...(params.devTarget ? { sha: params.devTarget.upstreamSha } : {}),
@@ -93,12 +96,12 @@ export async function runAutoUpdateCommand(
     });
     if (outcome.status === "current") {
       // Changed plugins load in a new process, as after a core update.
-      if (outcome.pluginsChanged) {
+      if (outcome.restartRequired) {
         scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
-        `OpenClaw ${outcome.version} is already current.`,
+        outcome.restartDeferred ?? `OpenClaw ${outcome.version} is already current.`,
         "skipped",
       );
     }
@@ -171,6 +174,7 @@ const AUTOMATIC_FAILURE_HISTORY = 6;
 
 // The owner joins handoff readiness, never the helper's subsequent wait for Gateway exit.
 export async function runCampaignUpdate(params: {
+  admittedInstallKind: UpdateInstallKind;
   channel: "stable" | "beta" | "dev";
   mode: UpdateRunResult["mode"];
   version: string;
@@ -287,6 +291,7 @@ export async function runCampaignUpdate(params: {
 
     const outcome = await params.runAuto({
       runId,
+      admittedInstallKind: params.admittedInstallKind,
       channel: params.channel,
       mode: params.mode,
       timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,

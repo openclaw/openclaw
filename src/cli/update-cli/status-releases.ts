@@ -1,13 +1,19 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
+import { detectPackageManager } from "../../infra/detect-package-manager.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { listPackageReleases } from "../../infra/package-release-retention.js";
-import { readPackageReleaseIdentity } from "../../infra/package-release-slot.js";
+import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
+import {
+  capturePackageReleaseSlot,
+  readPackageReleaseIdentity,
+} from "../../infra/package-release-slot.js";
 import { readPackageActivationReceipt } from "../../infra/package-update-activation.js";
 import type { UpdateCheckResult } from "../../infra/update-check.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
@@ -15,6 +21,36 @@ import { readTrial, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { confirmGatewayReachable } from "../daemon-cli/restart-health-probe.js";
+
+export async function readSelectedUpdateRelease() {
+  const slot = path.join(resolvePrefix(), "openclaw");
+  const entry = await fs.lstat(slot).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  });
+  // An existing link with a missing target is broken selection, not an absent slot.
+  if (!entry) {
+    return undefined;
+  }
+  const qualified = readPackageReleaseSlotSync(slot);
+  const captured = await capturePackageReleaseSlot(slot);
+  const selection =
+    qualified &&
+    captured.kind === "link" &&
+    captured.target === qualified.target &&
+    captured.release.path === qualified.releaseRoot &&
+    captured.release.version
+      ? {
+          root: captured.release.path,
+          version: captured.release.version,
+          buildId: captured.release.build,
+        }
+      : undefined;
+  // Plain directories and outside-layout rollback links carry identity, not build certainty.
+  return { release: captured.release, selection };
+}
 
 /** Read-only projection of resident and legacy package-release facts for update status. */
 export async function inspectUpdateReleaseStatus({
@@ -25,6 +61,8 @@ export async function inspectUpdateReleaseStatus({
   inspect,
   remainingMs,
   safeMessage,
+  registryScope = "cli",
+  selectedRelease: selectedReleasePromise,
 }: {
   root: string | null;
   config: OpenClawConfig;
@@ -33,6 +71,8 @@ export async function inspectUpdateReleaseStatus({
   inspect: <T>(section: string, operation: () => T | Promise<T>, fallback: T) => Promise<T>;
   remainingMs: () => number;
   safeMessage: (message: string) => string;
+  registryScope?: "cli" | "installation";
+  selectedRelease?: ReturnType<typeof readSelectedUpdateRelease>;
 }) {
   let packageActivation;
   let packageActivationError: string | undefined;
@@ -48,23 +88,16 @@ export async function inspectUpdateReleaseStatus({
     : [];
 
   // The selected state slot is independent of the package that invoked this command.
-  const selectedRelease = await inspect(
-    "resident release",
-    () =>
-      readPackageReleaseIdentity(path.join(resolvePrefix(), "openclaw")).catch((error: unknown) => {
-        if (hasErrnoCode(error, "ENOENT")) {
-          return undefined;
-        }
-        throw error;
-      }),
-    undefined,
-  );
+  const selectedRelease = (
+    await (selectedReleasePromise ??
+      inspect("resident release", readSelectedUpdateRelease, undefined))
+  )?.release;
   const releaseStatus = selectedRelease
     ? await inspect(
         "resident status",
         async () => {
           const localGateway = await isImplicitLocalGatewayTarget({ config });
-          const [cliIdentity, trial, gateway] = await Promise.all([
+          const [cliIdentity, trial, gateway, cliSource] = await Promise.all([
             root
               ? inspect("CLI identity", () => readPackageReleaseIdentity(root), undefined)
               : undefined,
@@ -79,11 +112,20 @@ export async function inspectUpdateReleaseStatus({
                     ? { kind: "responding" as const, version, ...(buildId ? { buildId } : {}) }
                     : { kind: "unavailable" as const },
                 ),
+            registryScope === "cli"
+              ? update.packageManager
+              : root
+                ? inspect(
+                    "CLI install source",
+                    async () => (await detectPackageManager(root)) ?? "unknown",
+                    "unknown",
+                  )
+                : "unknown",
           ]);
           const cli = {
             version: VERSION,
             build: cliIdentity?.build ?? null,
-            source: update.packageManager,
+            source: cliSource,
             path: root,
           };
           const comparison = selectedRelease.version
@@ -114,7 +156,7 @@ export async function inspectUpdateReleaseStatus({
                 ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
                 : `CLI and selected release builds differ or could not be verified.${action}`
             : gateway.kind !== "responding"
-              ? "Gateway version is not verified; registry freshness describes the CLI only."
+              ? `Gateway version is not verified; registry freshness describes ${registryScope === "cli" ? "the CLI" : "the inspected installation"} only.`
               : gateway.version !== selectedRelease.version ||
                   !gateway.buildId ||
                   gateway.buildId !== selectedRelease.build
@@ -122,7 +164,7 @@ export async function inspectUpdateReleaseStatus({
                 : undefined;
           return {
             cli,
-            registryScope: "cli",
+            registryScope,
             selectedRelease,
             trial,
             ...(trialCheckout ? { trialCheckout } : {}),

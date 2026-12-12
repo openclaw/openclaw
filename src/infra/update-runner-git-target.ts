@@ -2,7 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
+import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
+import { isAbortError } from "./abort-signal.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   executeGitCommand,
@@ -10,22 +15,24 @@ import {
   normalizeGitPathForFilesystem,
   quoteGitConfig,
 } from "./git-exec.js";
-import { compareSemverStrings } from "./npm-registry-spec.js";
-import {
-  DEV_BRANCH,
-  isBetaTag,
-  isStableTag,
-  selectNpmChannelVersion,
-  type UpdateChannel,
-} from "./update-channels.js";
+import { compareSemverStrings, isExactSemverVersion } from "./npm-registry-spec.js";
+import { normalizeLegacyDotBetaVersion } from "./semver.js";
+import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update-channels.js";
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
+  assertCompleteGitCommand,
+  settleGitReadPreparations,
+  isUnsetGitConfigRead,
   readGitRefFetchTarget,
+  readGitRemoteFetchRefs,
   readGitUpdateFetchTarget,
+  resolveGitReleaseCheckout,
   type GitFetchTarget,
 } from "./update-git-metadata.js";
 import { cleanupUpdateTemporaryDirectory } from "./update-maintenance.js";
+import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "./update-run-timeouts.js";
 import { runStep } from "./update-runner-command.js";
 import {
   createGitStepFactory,
@@ -34,9 +41,21 @@ import {
 } from "./update-runner-git-commands.js";
 import { runGitCandidatePreflight } from "./update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
-import { runClassifiedGitStep, runGitConfigReadStep } from "./update-runner-git-steps.js";
+import { runClassifiedGitStep, runGitMetadataStep } from "./update-runner-git-steps.js";
 import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
+
+const RELEASE_FETCH_ARGS = ["fetch", "--no-tags", "--no-prune", "--no-prune-tags"] as const;
+const EXPLICIT_FETCH_ARGS = [
+  "--no-write-fetch-head",
+  "--no-recurse-submodules",
+  "--refmap=",
+  "--",
+] as const;
+const RELEASE_REMOTE_UNAVAILABLE =
+  "Cannot determine the release remote. Set branch.main.remote to the remote that publishes releases.";
+const NON_COMMIT_TARGET =
+  "The selected Git target does not point to a commit. Check the release tag or select a known commit with openclaw update --sha.";
 
 const UNVERIFIED_GIT_CORRUPTION =
   /(?:in the commit graph file but not in the object database|probably due to repo corruption)/iu;
@@ -143,11 +162,10 @@ export async function withGitTargetInspectionRoot<T>(
       terminateOnOutputLimit: true,
       ...options,
     });
+    assertCompleteGitCommand(result);
     if (
-      result.killed ||
-      result.signal ||
-      (result.termination && result.termination !== "exit") ||
-      (result.code !== 0 && !(allowMissing && result.code === 1))
+      result.code !== 0 &&
+      !(allowMissing && (args[0] === "config" ? isUnsetGitConfigRead(result) : result.code === 1))
     ) {
       // Configuration can contain credentials; never include its output in errors.
       throw new Error(`Git target inspection ${args[0]} failed (exit ${result.code})`);
@@ -331,21 +349,26 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
+    releaseRemote?: string;
   },
 ) {
-  const tag =
-    params.channel === "dev"
-      ? undefined
-      : await resolveChannelTag(
-          params.runCommand,
-          params.gitRoot,
-          params.timeoutMs,
-          params.channel,
-        );
-  if (params.channel !== "dev" && !tag) {
+  const target =
+    (params.channel === "stable" || params.channel === "beta") && params.releaseRemote
+      ? await readGitRemoteChannelTarget({
+          root: params.gitRoot,
+          remote: params.releaseRemote,
+          channel: params.channel,
+          runCommand: params.runCommand,
+          timeoutMs: params.timeoutMs,
+        })
+      : undefined;
+  if (params.channel !== "dev" && !target) {
     return { status: "error" as const, reason: "no-release-tag" };
   }
-  return runGitCandidatePreflight({ ...params, targetRevision: tag ?? undefined });
+  if (target) {
+    await assertGitRemoteTargetSnapshot({ ...params, root: params.gitRoot }, target);
+  }
+  return runGitCandidatePreflight({ ...params, targetRevision: target?.sha });
 }
 
 export async function readBranchName(
@@ -359,55 +382,79 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-async function resolveChannelTag(
-  runCommand: CommandRunner,
-  root: string,
-  timeoutMs: number,
-  channel: Exclude<UpdateChannel, "dev">,
-): Promise<string | null> {
-  const result = await runCommand(["git", "-C", root, "tag", "--list", "v*", "--sort=-v:refname"], {
-    timeoutMs,
-  }).catch(() => null);
-  const tags = result?.code === 0 ? result.stdout.split("\n") : [];
-  return selectChannelTag(tags, channel);
-}
-
-export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+export function readRemoteTagRevisions(
+  stdout: string,
+): Map<string, { objectId: string; sha: string }> | null {
   const direct = new Map<string, string>();
   const peeled = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
-    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      if (line.trim()) {
-        return null;
-      }
+  for (const line of stdout.split(/\r?\n/u)) {
+    if (!line) {
       continue;
     }
-    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
+    // Git uses tabs between fields; Unicode spaces can belong to a tag name.
+    const [sha = "", ref = "", extra] = line.split("\t");
+    if (extra !== undefined || !isFullGitObjectId(sha)) {
+      return null;
+    }
+    const match = /^refs\/tags\/(.+?)(\^\{\})?$/su.exec(ref);
     if (!match) {
       return null;
     }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
+    // ls-remote also matches ref tails, so a release query can include unrelated tags.
+    if (!match[1]!.startsWith("v")) {
+      continue;
+    }
+    const revisions = match[2] ? peeled : direct;
+    if (revisions.has(match[1]!)) {
+      return null;
+    }
+    revisions.set(match[1]!, sha);
   }
-  return new Map([...direct, ...peeled]);
+  if ([...peeled.keys()].some((tag) => !direct.has(tag))) {
+    return null;
+  }
+  return new Map(
+    [...direct].map(([tag, objectId]) => [tag, { objectId, sha: peeled.get(tag) ?? objectId }]),
+  );
 }
 
-export async function readGitReleaseSource(
-  step: ReturnType<typeof createGitStepFactory>,
-  tag?: string,
-) {
-  const listed = await runStep(step("git-remote", "remote"));
-  if (isFailedUpdateStep(listed)) {
-    return null;
-  }
-  const tracked = await runGitConfigReadStep(
-    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+export async function readGitReleaseSource(params: {
+  root: string;
+  channel: UpdateChannel;
+  tag?: string;
+  sourceFallback?: string;
+  step: ReturnType<typeof createGitStepFactory>;
+}) {
+  const probe = params.step("git-release-root");
+  // Release authority belongs to the common checkout; development keeps its invoking branch.
+  const root =
+    params.tag || params.channel === "stable" || params.channel === "beta"
+      ? await resolveGitReleaseCheckout(
+          params.root,
+          params.sourceFallback ?? params.root,
+          probe.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+          probe.runCommand,
+        )
+      : params.root;
+  const step: typeof params.step = (name, ...args) => ({
+    ...params.step(name, ...args),
+    argv: ["git", "-C", root, ...args],
+    cwd: root,
+  });
+  const { tag } = params;
+  const remotes = await runGitMetadataStep(step("git-remote", "remote"), (result, stdout) =>
+    isFailedUpdateStep(result) ? null : normalizeStringEntries(stdout.split("\n")),
   );
-  if (isFailedUpdateStep(tracked)) {
+  if (!remotes) {
     return null;
   }
-  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
-  const preferred = tracked.stdoutTail?.trim();
+  const preferred = await runGitMetadataStep(
+    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+    (inspection, stdout) => (isFailedUpdateStep(inspection) ? null : stdout.trim()),
+  );
+  if (preferred === null) {
+    return null;
+  }
   const remote =
     preferred && remotes.includes(preferred)
       ? preferred
@@ -417,10 +464,10 @@ export async function readGitReleaseSource(
           ? remotes[0]
           : undefined;
   if (!tag || !remote) {
-    return { remotes, remote };
+    return { root, remotes, remote };
   }
   const ref = `refs/tags/${tag}`;
-  const advertised = await runStep(
+  const revision = await runGitMetadataStep(
     step(
       "git-resolve-target",
       "ls-remote",
@@ -431,9 +478,10 @@ export async function readGitReleaseSource(
       ref,
       `${ref}^{}`,
     ),
+    (result, stdout) =>
+      isFailedUpdateStep(result) ? undefined : readRemoteTagRevisions(stdout)?.get(tag)?.sha,
   );
-  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
-  return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
+  return revision ? { root, remotes, remote, revision } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -450,16 +498,16 @@ export async function fetchGitUpdateTarget(params: {
   refreshedRemotes: string[];
   releaseRemote?: string;
   releaseRevision?: string;
+  releaseRoot?: string;
   reason?: "tracked-upstream-invalid";
   devSource?: GitFetchTarget & { revision?: string };
 }> {
-  const { root, channel, devTarget, name, step: targetStep, workStep, steps } = params;
-  const step = createGitStepFactory(root, targetStep);
-  const work = createGitStepFactory(root, workStep);
+  const { channel, devTarget, name, step: targetStep, workStep, steps } = params;
+  let root = params.root;
+  let step = createGitStepFactory(root, targetStep);
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
-  let missingPin: { sha: string; probe: () => RunStepOptions } | undefined;
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
     // A pinned commit needs no remote freshness. Avoid promised-object hydration
     // when Git supports it; candidate/transfer owners still verify its contents.
@@ -469,42 +517,157 @@ export async function fetchGitUpdateTarget(params: {
       timeoutMs: probe.timeoutMs,
       env: probe.env,
     });
-    const options = () =>
-      step(
+    const inspectTarget = () => {
+      const options = step(
         "git-resolve-target",
         ...noLazyFetchArgs,
         "cat-file",
         "--batch-check=%(objectname) %(objecttype)",
       );
-    const cachedTarget = await runClassifiedGitStep(
-      { ...options(), input: `${devTarget.ref}\n` },
-      (cached) => {
-        const interrupted =
-          cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
-        const available =
-          !isFailedUpdateStep(cached) &&
-          !cached.signal &&
-          !interrupted &&
-          cached.stdoutTail?.trim() === `${devTarget.ref.toLowerCase()} commit`;
-        if (!interrupted && isFailedUpdateStep(cached)) {
-          cached.advisory = {
-            kind: "recoverable-maintenance",
-            message: `Could not inspect the cached target; continuing remote discovery. ${cached.stderrTail ?? ""}`,
-          };
-        } else if (cached.stdoutTail?.trim() === `${devTarget.ref} missing`) {
-          missingPin = { sha: devTarget.ref.toLowerCase(), probe: options };
+      return runGitMetadataStep(
+        { ...options, input: `${devTarget.ref}^{}\n` },
+        (cached, stdout) => {
+          const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)$/u.exec(
+            stdout.trim(),
+          );
+          if (!isFailedUpdateStep(cached) && object?.[2] === "commit") {
+            return { interrupted: false, available: true };
+          }
+          if (!isFailedUpdateStep(cached) && stdout.trim() === `${devTarget.ref}^{} missing`) {
+            return { interrupted: false, available: false };
+          }
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            !isFailedUpdateStep(cached) && object
+              ? NON_COMMIT_TARGET
+              : "Git could not inspect the cached commit. Check repository access and retry the update.",
+          );
+        },
+      );
+    };
+    const cachedTarget = await inspectTarget();
+    if (cachedTarget.available) {
+      return result(true);
+    }
+    const shallow = await runGitMetadataStep(
+      step("git-resolve-target", "rev-parse", "--is-shallow-repository"),
+      (inspection, stdout) => {
+        const value = stdout.trim();
+        if (isFailedUpdateStep(inspection) || (value !== "true" && value !== "false")) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "Git could not inspect the checkout's shallow boundary. Check repository access and retry the update.",
+          );
         }
-        return { interrupted, available };
+        return value === "true";
       },
     );
-    if (cachedTarget.interrupted || cachedTarget.available) {
-      return result(cachedTarget.available);
+    const source = await readGitReleaseSource({ root, channel: "stable", step });
+    const remotes = source
+      ? [
+          ...(source.remote ? [source.remote] : []),
+          ...source.remotes.filter((remote) => remote !== source.remote),
+        ]
+      : [];
+    const fetchRefs = async (remote: string, refs: string[], depthOne = false) => {
+      const transferred = await runClassifiedGitStep(
+        {
+          ...createGitStepFactory(source!.root, workStep)(
+            name,
+            ...RELEASE_FETCH_ARGS,
+            ...(depthOne ? ["--depth=1"] : []),
+            "--stdin",
+            ...EXPLICIT_FETCH_ARGS,
+            remote,
+          ),
+          // Configured advertisements can exceed argv limits; Git accepts exact refs per line.
+          input: `${refs.join("\n")}\n`,
+        },
+        (fetch) => {
+          const interrupted =
+            fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
+          const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
+          if (!available && !interrupted) {
+            fetch.advisory = {
+              kind: "recoverable-maintenance",
+              message:
+                "The selected commit could not be fetched directly; checking configured advertised sources and remaining remotes.",
+            };
+          }
+          return { interrupted, available };
+        },
+      );
+      return transferred.interrupted || !transferred.available ? transferred : inspectTarget();
+    };
+    const fetchAdvertised = async (remote: string) => {
+      let interrupted = false;
+      const advertised = await readGitRemoteFetchRefs(async (...args) => {
+        const options = createGitStepFactory(source!.root, workStep)("git-resolve-target", ...args);
+        return runGitMetadataStep(options, (inspection, stdout) => {
+          interrupted ||=
+            inspection.termination === "signal" ||
+            inspection.exitCode === 130 ||
+            inspection.exitCode === 143;
+          if (isFailedUpdateStep(inspection)) {
+            if (!interrupted) {
+              inspection.advisory = {
+                kind: "recoverable-maintenance",
+                message: "Could not inspect configured fetch sources on this remote.",
+              };
+            }
+            return null;
+          }
+          return stdout;
+        });
+      }, remote);
+      if (interrupted || !advertised?.length) {
+        return { interrupted, available: false };
+      }
+      return fetchRefs(remote, advertised);
+    };
+    // Preserve connectivity for newer pins before deepening a missing older pin.
+    // All transfers still avoid installed refs and FETCH_HEAD.
+    if (shallow) {
+      for (const remote of remotes) {
+        const fetched = await fetchAdvertised(remote);
+        if (fetched.interrupted) {
+          return result(false);
+        }
+        if (fetched.available) {
+          return { ...result(true), releaseRoot: source!.root };
+        }
+      }
     }
+    for (const remote of remotes) {
+      let fetched = await fetchRefs(remote, [devTarget.ref], shallow);
+      if (fetched.interrupted) {
+        return result(false);
+      }
+      if (fetched.available) {
+        return { ...result(true), releaseRoot: source!.root };
+      }
+      if (!shallow) {
+        fetched = await fetchAdvertised(remote);
+        if (fetched.interrupted) {
+          return result(false);
+        }
+        if (fetched.available) {
+          return { ...result(true), releaseRoot: source!.root };
+        }
+      }
+    }
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The selected commit is unavailable from the configured remotes. Check remote access or fetch the commit from its intended source, then retry openclaw update --sha.",
+    );
   }
-  const source = await readGitReleaseSource(step, params.releaseTag);
+  const source = await readGitReleaseSource({ root, channel, step, tag: params.releaseTag });
   if (!source) {
     return result(false);
   }
+  root = source.root;
+  step = createGitStepFactory(root, targetStep);
+  const work = createGitStepFactory(root, workStep);
   const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
@@ -520,8 +683,9 @@ export async function fetchGitUpdateTarget(params: {
     : undefined;
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
-    const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
-    return !isFailedUpdateStep(probe) ? (probe.stdoutTail?.trim() ?? "") : null;
+    return runGitMetadataStep(options, (probe, stdout) =>
+      !isFailedUpdateStep(probe) ? stdout.trim() : null,
+    );
   };
   devSource =
     channel !== "dev" || devTarget?.mode === "detached"
@@ -549,34 +713,38 @@ export async function fetchGitUpdateTarget(params: {
             ? remotes.filter((candidate) => candidate === "origin")
             : remotes;
   const fetchConfigKey = `remote.${devSource?.remote}.fetch`;
-  const exclusions = devSource
-    ? await runGitConfigReadStep(
+  const negatives = devSource
+    ? await runGitMetadataStep(
         step("git-config-update-upstream", "config", "--get-all", fetchConfigKey),
+        (inspection, stdout) =>
+          isFailedUpdateStep(inspection)
+            ? null
+            : stdout.split("\n").filter((ref) => ref.startsWith("^")),
       )
-    : undefined;
-  if (exclusions && isFailedUpdateStep(exclusions)) {
+    : [];
+  if (!negatives) {
     return result(false);
   }
-  const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
-  const fetchFrom = (fetchRemote: string, sha?: string) => {
+  for (const fetchRemote of fetchRemotes) {
+    if (fetchRemote === ".") {
+      continue;
+    }
     const options = work(
       authority ? name : `${name}:${fetchRemote}`,
       "fetch",
       fetchRemote,
-      devSource || sha ? "--no-prune" : "--prune",
+      devSource ? "--no-prune" : "--prune",
       "--no-tags",
       "--no-prune-tags",
+      // Keep configured refs literal; an option-shaped source could fetch all branches.
       ...(devSource ? ["--no-recurse-submodules", "--", devSource.mergeRef, ...negatives] : []),
-      ...(sha ? ["--depth=1", "--no-write-fetch-head", "--no-recurse-submodules", "--", sha] : []),
     );
-    return runClassifiedGitStep(options, (fetch) => {
+    const fetchOutcome = await runClassifiedGitStep(options, (fetch) => {
       const interrupted =
         fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
       const fetchedSuccessfully = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
       if (fetchedSuccessfully && !interrupted) {
-        if (!sha) {
-          refreshedRemotes.push(fetchRemote);
-        }
+        refreshedRemotes.push(fetchRemote);
         if (authority && remotes.some((candidate) => candidate !== authority)) {
           fetch.warnings = [
             `Fetched only the update remote ${authority}; unrelated remotes were left untouched.`,
@@ -590,40 +758,18 @@ export async function fetchGitUpdateTarget(params: {
       }
       return { interrupted, fetchedSuccessfully };
     });
-  };
-  const remoteNames = fetchRemotes.filter((remote) => remote !== ".");
-  for (const remote of remoteNames) {
-    const fetchOutcome = await fetchFrom(remote);
     if (fetchOutcome.interrupted || (!fetchOutcome.fetchedSuccessfully && authority)) {
       return result(false);
-    }
-  }
-  const shallow = missingPin && (await readGit("rev-parse", "--is-shallow-repository"));
-  if (shallow === null) {
-    return result(false);
-  }
-  if (missingPin && shallow === "true") {
-    const refreshed = await runStep({ ...missingPin.probe(), input: `${missingPin.sha}\n` });
-    if (isFailedUpdateStep(refreshed)) {
-      return result(false);
-    }
-    if (refreshed.stdoutTail?.trim() === `${missingPin.sha} missing`) {
-      for (const remote of remoteNames) {
-        const pinned = await fetchFrom(remote, missingPin.sha);
-        if (pinned.interrupted || pinned.fetchedSuccessfully) {
-          return result(!pinned.interrupted);
-        }
-      }
     }
   }
   if (channel === "dev") {
     // FETCH_HEAD proves freshness; an excluded source can otherwise look current.
     if (devSource && devSource.remote !== ".") {
-      const fetched = await runStep(
+      const revision = await runGitMetadataStep(
         step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
+        (inspection, stdout) => (isFailedUpdateStep(inspection) ? null : stdout.trim()),
       );
-      const revision = fetched.stdoutTail?.trim();
-      if (isFailedUpdateStep(fetched) || !revision) {
+      if (!revision) {
         return result(false);
       }
       // An explicit source fetch need not have a configured remote-tracking mapping.
@@ -638,11 +784,12 @@ export async function fetchGitUpdateTarget(params: {
       cwd: root,
       durationMs: 0,
       exitCode: 1,
-      stderrTail:
-        "Cannot determine the release remote. Set branch.main.remote to the remote that publishes releases.",
+      stderrTail: RELEASE_REMOTE_UNAVAILABLE,
     });
     return result(false);
   }
+  // Only the release authority may replace shared tag refs. Disable pruning
+  // even when Git config enables it, so operator-only tags survive.
   let tagArgs = [tagRemote, "+refs/tags/*:refs/tags/*"];
   if (params.releaseTag) {
     const ref = `refs/tags/${params.releaseTag}`;
@@ -650,23 +797,20 @@ export async function fetchGitUpdateTarget(params: {
     if (localTag === null) {
       return result(false);
     }
+    // An absent explicit tag must remain identifiable as a release after pinning it.
     tagArgs = [
-      "--no-write-fetch-head",
-      "--no-recurse-submodules",
-      "--refmap=",
       ...(localTag ? [] : ["--update-shallow"]),
-      "--",
+      ...EXPLICIT_FETCH_ARGS,
       tagRemote,
       localTag ? ref : `${ref}:${ref}`,
     ];
   }
-  const tags = await runStep(
-    work("git-fetch-tags", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", ...tagArgs),
-  );
+  const tags = await runStep(work("git-fetch-tags", ...RELEASE_FETCH_ARGS, ...tagArgs));
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
     releaseRevision: source.revision,
+    releaseRoot: root,
   };
 }
 
@@ -676,13 +820,276 @@ type PreferredGitChannelTarget = {
   sha: string;
 };
 
+export type GitTagUpdate = { ref: string; before?: string; after: string };
+
+/** Read complete direct tag objects; peeled commits cannot preserve annotated tags. */
+export async function readGitTagSnapshot(params: {
+  root: string;
+  runCommand: CommandRunner;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<Map<string, string>> {
+  params.signal?.throwIfAborted();
+  const result = await params.runCommand(
+    ["git", "-C", params.root, "for-each-ref", "--format=%(objectname)%00%(refname)", "refs/tags"],
+    {
+      cwd: params.root,
+      timeoutMs: params.timeoutMs,
+      terminateOnOutputLimit: true,
+      ...(params.signal ? { signal: params.signal } : {}),
+    },
+  );
+  params.signal?.throwIfAborted();
+  assertCompleteGitCommand(result);
+  const refs = new Map<string, string>();
+  const invalid = () =>
+    new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not capture complete release tags. Check repository access and retry the update.",
+    );
+  if (result.code !== 0 || result.stderr) {
+    throw invalid();
+  }
+  for (const line of result.stdout.split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const [oid, ref, extra] = line.split("\0");
+    if (
+      !oid ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid) ||
+      !ref ||
+      !ref.startsWith("refs/tags/") ||
+      ref.length === "refs/tags/".length ||
+      Array.from(ref).some(
+        (character) => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f,
+      ) ||
+      extra !== undefined ||
+      refs.has(ref)
+    ) {
+      throw invalid();
+    }
+    refs.set(ref, oid);
+  }
+  if (new Set([...refs.values()].map((oid) => oid.length)).size > 1) {
+    throw invalid();
+  }
+  return refs;
+}
+
+/** Publish only the accepted snapshot; a concurrent tag writer aborts the whole transaction. */
+export async function publishGitTagUpdates(params: {
+  root: string;
+  updates: readonly GitTagUpdate[];
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<void> {
+  if (!params.updates.length) {
+    return;
+  }
+  const input =
+    "start\0" +
+    params.updates
+      .map(({ ref, before, after }) =>
+        before === after
+          ? `verify ${ref}\0${before}\0`
+          : before
+            ? `update ${ref}\0${after}\0${before}\0`
+            : `create ${ref}\0${after}\0`,
+      )
+      .join("") +
+    "prepare\0commit\0";
+  const result = await params.runCommand(
+    ["git", "-C", params.root, "update-ref", "--no-deref", "--stdin", "-z"],
+    { cwd: params.root, timeoutMs: params.timeoutMs, input, terminateOnOutputLimit: true },
+  );
+  assertCompleteGitCommand(result);
+  if (result.code !== 0) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Release tags could not be refreshed; another Git operation may have changed them. The accepted release remains available.",
+    );
+  }
+}
+
+/** Selection and preview share the same rule; explicit pins keep their existing behavior. */
+export function getImplicitGitDowngrade(params: {
+  channel: UpdateChannel;
+  explicit: boolean;
+  currentVersion?: string | null;
+  selectedVersion?: string;
+  target: { version: string; sha: string };
+}): UpdatePreMutationError | undefined {
+  if (params.explicit || (params.channel !== "stable" && params.channel !== "beta")) {
+    return undefined;
+  }
+  // Protect both observed runtime and verified selection; either may be ahead of the other.
+  const downgrade = [
+    { version: params.currentVersion, source: "running" },
+    { version: params.selectedVersion, source: "selected release" },
+  ].find(({ version }) => (compareSemverStrings(version ?? null, params.target.version) ?? 0) > 0);
+  if (!downgrade) {
+    return undefined;
+  }
+  const nextAction =
+    params.target.sha.length === 40
+      ? `To select it explicitly, run: openclaw update --sha ${params.target.sha}`
+      : "This build supports explicit pins only in a SHA-1 checkout. Use a SHA-1 checkout or a package installation to select an older release.";
+  return new UpdatePreMutationError(
+    "downgrade-confirmation-required",
+    `The advertised Git release ${params.target.version} is older than the ${downgrade.source} ${downgrade.version}. Nothing was prepared. ${nextAction}`,
+    { nextAction },
+  );
+}
+
+function preserveGitInspectionFailure(error: unknown, signal?: AbortSignal): never {
+  if (
+    hasCommandProcessCleanupError(error) ||
+    isAbortError(error) ||
+    readCommandProcessFailure(error)?.termination === "signal"
+  ) {
+    throw error;
+  }
+  signal?.throwIfAborted();
+  if (error instanceof UpdatePreMutationError) {
+    throw error;
+  }
+  throw new UpdatePreMutationError(
+    "git-target-lookup-failed",
+    "Git target inspection could not be completed. Check repository access and retry the update.",
+    { cause: error },
+  );
+}
+
+/** Resolve pins and advertised tags to one commit identity before reading their manifests. */
+export async function readGitTargetCommit(params: {
+  root: string;
+  sha: string;
+  runCommand: CommandRunner;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  params.signal?.throwIfAborted();
+  const result = await params
+    .runCommand(
+      ["git", "-C", params.root, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      {
+        timeoutMs: params.timeoutMs,
+        terminateOnOutputLimit: true,
+        input: `${params.sha}^{}\n`,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
+    )
+    .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
+  params.signal?.throwIfAborted();
+  if (result) {
+    assertCompleteGitCommand(result);
+  }
+  const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
+    result?.stdout ?? "",
+  );
+  if (result.code === 0 && result.stdout.trim() === `${params.sha}^{} missing`) {
+    throw new UpdatePreMutationError(
+      "target-git-cache-stale",
+      "The selected Git target could not be read from the checkout. Check Git remote access and retry openclaw update; a dry-run does not fetch missing objects.",
+    );
+  }
+  if (result.code !== 0 || !object) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not inspect the selected commit. Check repository access and retry the update.",
+    );
+  }
+  if (object[2] !== "commit") {
+    throw new UpdatePreMutationError("git-target-lookup-failed", NON_COMMIT_TARGET);
+  }
+  return object[1]!;
+}
+
+/** Local tags are preserved operator state, not the release remote's advertised candidates. */
+export async function readGitRemoteChannelTarget(params: {
+  root: string;
+  remote: string;
+  channel: PreferredGitChannelTarget["channel"];
+  runCommand: CommandRunner;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<(PreferredGitChannelTarget & { objectId: string }) | undefined> {
+  params.signal?.throwIfAborted();
+  const result = await params
+    .runCommand(
+      ["git", "-C", params.root, "ls-remote", "--tags", "--", params.remote, "refs/tags/v*"],
+      {
+        timeoutMs: params.timeoutMs,
+        terminateOnOutputLimit: true,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
+    )
+    .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
+  params.signal?.throwIfAborted();
+  if (result) {
+    assertCompleteGitCommand(result);
+  }
+  const revisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
+  if (!revisions) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not inspect the advertised release commits. Check access to the release remote and retry the update.",
+    );
+  }
+  const tag = selectChannelTag([...revisions.keys()], params.channel);
+  const revision = tag ? revisions.get(tag) : undefined;
+  if (!tag || !revision) {
+    return undefined;
+  }
+  return {
+    channel: params.channel,
+    tag,
+    objectId: revision.objectId,
+    sha: await readGitTargetCommit({ ...params, sha: revision.sha }),
+  };
+}
+
+/** Acquisition requires the fetched ref and peel; a read-only preview needs only cached commit data. */
+export async function assertGitRemoteTargetSnapshot(
+  params: { root: string; runCommand: CommandRunner; timeoutMs: number; signal?: AbortSignal },
+  target: PreferredGitChannelTarget & { objectId: string },
+): Promise<void> {
+  const snapshot = await readGitTagSnapshot(params);
+  if (snapshot.get(`refs/tags/${target.tag}`) !== target.objectId) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The advertised release tag changed during inspection. Retry the update to select a consistent release.",
+    );
+  }
+  const sha = await readGitTargetCommit({ ...params, sha: target.objectId });
+  if (sha !== target.sha) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The advertised release tag does not match its commit. Retry the update to select a consistent release.",
+    );
+  }
+}
+
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
 export async function readPreferredGitChannelTarget(params: {
   root: string;
+  sourceFallback?: string;
   channel: PreferredGitChannelTarget["channel"];
   sha: string;
   timeoutMs: number;
-}): Promise<PreferredGitChannelTarget | undefined> {
+  currentVersion?: string | null;
+  selectedVersion?: string | null;
+  signal?: AbortSignal;
+}): Promise<(PreferredGitChannelTarget & { eligible: boolean }) | undefined> {
+  params.signal?.throwIfAborted();
+  const selectedVersion = params.selectedVersion;
+  if (selectedVersion === null) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The selected release version could not be read. Repair the release selection before updating.",
+    );
+  }
   const runGit: CommandRunner = async (argv, options) => {
     const root = argv[2];
     if (argv[0] !== "git" || argv[1] !== "-C" || !root) {
@@ -690,23 +1097,44 @@ export async function readPreferredGitChannelTarget(params: {
     }
     const result = await executeGitCommand(root, argv.slice(3), {
       ...options,
+      ...(params.signal ? { signal: params.signal } : {}),
       killProcessTree: true,
       terminateOnOutputLimit: true,
+      env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
     });
-    if (
-      result.killed ||
-      result.signal ||
-      result.outputLimitExceeded ||
-      (result.termination && result.termination !== "exit")
-    ) {
-      throw new Error("Git target observation did not complete");
-    }
+    params.signal?.throwIfAborted();
+    assertCompleteGitCommand(result);
     return result;
   };
+  const source = await readGitReleaseSource({
+    ...params,
+    step: createGitStepFactory(params.root, (name, argv, cwd) => ({
+      name,
+      argv,
+      cwd,
+      runCommand: runGit,
+      timeoutMs: params.timeoutMs,
+      stepIndex: 0,
+      totalSteps: 0,
+    })),
+  });
+  if (source === null) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The Git release source could not be inspected. Check repository access and retry update status.",
+    );
+  }
+  if (!source.remote) {
+    if (source.remotes.length > 1) {
+      throw new UpdatePreMutationError("git-target-lookup-failed", RELEASE_REMOTE_UNAVAILABLE);
+    }
+    return undefined;
+  }
   let cleanupFailed = false;
   const target = await withGitTargetInspectionRoot(
     {
       ...params,
+      root: source.root,
       runCommand: runGit,
       onWarning: () => {
         cleanupFailed = true;
@@ -731,66 +1159,162 @@ export async function readPreferredGitChannelTarget(params: {
         steps: [],
       });
       if (!fetched.ok || !fetched.releaseRemote) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The Git release source could not be fetched. Check repository access and retry update status.",
+        );
+      }
+      const releaseRemote = fetched.releaseRemote;
+      const candidate = await readGitRemoteChannelTarget({
+        root,
+        remote: releaseRemote,
+        channel: params.channel,
+        runCommand,
+        timeoutMs: params.timeoutMs,
+        signal: params.signal,
+      });
+      if (!candidate) {
         return undefined;
       }
-      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel);
-      if (!tag) {
-        return undefined;
+      await assertGitRemoteTargetSnapshot({ ...params, root, runCommand }, candidate);
+      // Only the root tree and package manifest may hydrate, into this private
+      // repository. Other promised history stays untouched by status inspection.
+      const requireObject = async (oid: string, type: "tree" | "blob") => {
+        const available = await runCommand(
+          ["git", "-C", root, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+          { timeoutMs: params.timeoutMs, input: `${oid}\n` },
+        );
+        assertCompleteGitCommand(available);
+        if (available.code === 0 && available.stdout.trim() === `${oid} ${type}`) {
+          return;
+        }
+        if (available.code !== 0 || available.stdout.trim() !== `${oid} missing`) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "The advertised Git release manifest could not be inspected.",
+          );
+        }
+        const fetchedObject = await runCommand(
+          [
+            "git",
+            "-C",
+            root,
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            ...RELEASE_FETCH_ARGS,
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            `--filter=${type === "tree" ? "tree:0" : "blob:none"}`,
+            "--refmap=",
+            "--",
+            releaseRemote,
+            oid,
+          ],
+          { timeoutMs: params.timeoutMs },
+        );
+        assertCompleteGitCommand(fetchedObject);
+        if (fetchedObject.code !== 0) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "The advertised Git release manifest could not be fetched.",
+          );
+        }
+      };
+      const commit = await runCommand(["git", "-C", root, "cat-file", "-p", candidate.sha], {
+        timeoutMs: params.timeoutMs,
+      });
+      assertCompleteGitCommand(commit);
+      const treeOid = /^tree ([0-9a-f]+)\r?\n/u.exec(commit.stdout)?.[1];
+      if (commit.code !== 0 || !treeOid || !isFullGitObjectId(treeOid)) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release tree could not be located.",
+        );
       }
-      const ref = `refs/tags/${tag}`;
-      const resolved = await runCommand(
-        ["git", "-C", root, "rev-parse", "--verify", `${ref}^{commit}`],
-        {
-          timeoutMs: params.timeoutMs,
-        },
-      );
-      const sha = resolved.code === 0 ? resolved.stdout.trim() : "";
-      if (!isFullGitObjectId(sha)) {
-        return undefined;
-      }
-      // Fetch preserves operator-only tags. A selected cached tag is not a fresh remote fact.
-      const advertised = await runCommand(
-        ["git", "-C", root, "ls-remote", "--tags", "--", fetched.releaseRemote, ref, `${ref}^{}`],
+      await requireObject(treeOid, "tree");
+      const manifest = await runCommand(
+        ["git", "-C", root, "rev-parse", "--verify", `${candidate.sha}:package.json`],
         { timeoutMs: params.timeoutMs },
       );
-      if (advertised.code !== 0) {
-        return undefined;
+      assertCompleteGitCommand(manifest);
+      const manifestOid = manifest.stdout.trim();
+      if (manifest.code !== 0 || !isFullGitObjectId(manifestOid)) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release manifest could not be located.",
+        );
       }
-      return readRemoteTagRevisions(advertised.stdout)?.get(tag) === sha
-        ? { channel: params.channel, tag, sha }
-        : undefined;
+      await requireObject(manifestOid, "blob");
+      const metadata = await readGitTargetSchemaVersions({
+        root,
+        revision: candidate.sha,
+        runCommand,
+        timeoutMs: params.timeoutMs,
+        signal: params.signal,
+      });
+      if (metadata.status !== "ok" || !metadata.version) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release manifest could not be read. Retry update status before selecting this release.",
+        );
+      }
+      return {
+        ...candidate,
+        eligible: !getImplicitGitDowngrade({
+          channel: params.channel,
+          explicit: false,
+          currentVersion: params.currentVersion,
+          selectedVersion,
+          target: { ...candidate, version: metadata.version },
+        }),
+      };
     },
   );
-  if (!target || cleanupFailed) {
+  if (cleanupFailed) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git target inspection cleanup did not complete. Retry update status before selecting a release.",
+    );
+  }
+  if (!target) {
     return undefined;
   }
-  const [head, dirty] = await Promise.all([
-    runGit(["git", "-C", params.root, "rev-parse", "HEAD"], { timeoutMs: params.timeoutMs }).catch(
-      () => null,
-    ),
-    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(() => null),
-  ]);
-  return head?.code === 0 &&
-    head.stdout.trim() === params.sha &&
-    dirty?.code === 0 &&
-    !dirty.stdout.trim()
-    ? target
-    : undefined;
+  const [head, dirty] = await settleGitReadPreparations(
+    [
+      runGit(["git", "-C", params.root, "rev-parse", "HEAD"], {
+        timeoutMs: params.timeoutMs,
+      }).catch((error: unknown) => preserveGitInspectionFailure(error, params.signal)),
+      runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(
+        (error: unknown) => preserveGitInspectionFailure(error, params.signal),
+      ),
+    ],
+    params.signal,
+  );
+  if (head.code !== 0 || dirty.code !== 0) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The Git checkout could not be rechecked after release inspection. Retry update status before selecting a release.",
+    );
+  }
+  const changes = await filterOwnedForwardingMarker(
+    dirty.stdout.trim().split("\n").filter(Boolean),
+    params.root,
+  );
+  return head.stdout.trim() === params.sha && changes.length === 0 ? target : undefined;
 }
 
 export function selectChannelTag(
   tags: readonly string[],
   channel: Exclude<UpdateChannel, "dev">,
 ): string | null {
-  const orderedTags = normalizeStringEntries(tags).toSorted((left, right) => {
+  const releases = tags.filter(
+    (tag) => tag === tag.trim() && isExactSemverVersion(normalizeLegacyDotBetaVersion(tag)),
+  );
+  const orderedTags = normalizeStringEntries(releases).toSorted((left, right) => {
     const comparison = compareSemverStrings(left, right);
     return comparison == null ? right.localeCompare(left) : -comparison;
   });
-  if (channel === "beta") {
-    return selectNpmChannelVersion(
-      { version: orderedTags.find(isBetaTag) ?? null },
-      { version: orderedTags.find(isStableTag) ?? null },
-    ).version;
-  }
-  return orderedTags.find(isStableTag) ?? null;
+  return (
+    orderedTags.find((tag) => isStableTag(tag) || (channel === "beta" && isBetaTag(tag))) ?? null
+  );
 }

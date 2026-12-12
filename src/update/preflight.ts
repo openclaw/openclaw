@@ -14,7 +14,7 @@ import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
 import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
@@ -25,6 +25,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { filterOwnedForwardingMarker } from "./forwarding-marker.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -141,17 +142,11 @@ export async function preflight(params: {
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      let changes = status.stdout.trim().split("\n").filter(Boolean);
-      if (changes.includes("?? .openclaw-launcher")) {
-        const marker = await fs
-          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
-          .catch(ignoreMissingPath);
-        // A rolled-back linked source keeps the forwarding marker written by this owner.
-        // Never exempt a tracked edit or a marker naming another installation.
-        if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
-          changes = changes.filter((line) => line !== "?? .openclaw-launcher");
-        }
-      }
+      const changes = await filterOwnedForwardingMarker(
+        status.stdout.trim().split("\n").filter(Boolean),
+        checkout,
+        path.join(params.prefix, "openclaw-launcher.mjs"),
+      );
       if (status.code !== 0 || changes.length > 0) {
         return refuse(
           reason,

@@ -53,6 +53,12 @@ vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => (
   readDeferredPluginMigrationsAsync: async () => [],
   formatDeferredPluginMigration: () => "",
 }));
+vi.mock("./update-command-config.js", async (original) => ({
+  ...(await original<typeof import("./update-command-config.js")>()),
+  readUpdateChannelConfig: async () => ({
+    configSnapshot: { sourceConfig: { gateway: { mode: "remote" } }, valid: true },
+  }),
+}));
 vi.mock("../../config/config.js", () => ({
   readSourceConfigBestEffort: async () => ({ gateway: { mode: "remote" } }),
 }));

@@ -119,3 +119,22 @@ it("rejects a build that changes the candidate workspace during isolation", asyn
   );
   expect(await fs.readFile(path.join(target.checkout, workspaceFile), "utf8")).toBe(workspace);
 });
+
+it("does not announce a successful native inspection when its target classifier refuses a blob", async () => {
+  const target = await repository();
+  const sha = (
+    await exec("git", ["-C", target.checkout, "rev-parse", "HEAD:package.json"])
+  ).stdout.trim();
+  const onStep = vi.fn();
+  const result = await prepareGit({
+    ...target,
+    sha,
+    staging: path.join(root, "staging"),
+    node,
+    timeoutMs: 30_000,
+    onStep,
+  });
+  expect(result).toMatchObject({ ok: false, reason: "fetch-failed" });
+  expect(onStep).toHaveBeenCalledWith("git-resolve-target", "in_progress");
+  expect(onStep).not.toHaveBeenCalledWith("git-resolve-target", "completed");
+});

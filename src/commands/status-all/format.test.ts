@@ -1,11 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { baseStatusOverviewSurface, getStatusOverviewRowValue } from "../status.test-support.ts";
 import { createMacosAppInstallOwner } from "../test-runtime-config-helpers.js";
 import {
   buildStatusOverviewSurfaceRows,
   buildStatusUpdateSurface,
   redactStatusSecrets,
+  resolveStatusUpdateChannelInfo,
 } from "./format.js";
+
+// Unknown-channel cases require a stable runtime; beta remains an independent policy signal.
+vi.mock("../../version.js", async (original) => ({
+  ...(await original<typeof import("../../version.js")>()),
+  VERSION: "2026.12.1",
+}));
 
 function row(item: string, overrides: Parameters<typeof getStatusOverviewRowValue>[1]) {
   return expect(getStatusOverviewRowValue(item, overrides));
@@ -232,5 +239,35 @@ describe("status-all format", () => {
       { Item: "Agents", Value: "2 total" },
       { Item: "Secrets", Value: "none" },
     ]);
+  });
+});
+
+it("keeps unknown Git channel evidence in the status projection", () => {
+  expect(
+    resolveStatusUpdateChannelInfo({
+      update: {
+        installKind: "git",
+        git: { tag: null, branch: null, error: "Git inspection failed" },
+      },
+    }),
+  ).toMatchObject({
+    channel: null,
+    source: "unknown",
+    label: expect.stringContaining("Git inspection failed"),
+  });
+});
+
+it("retains unknown installation discovery errors in the status channel label", () => {
+  expect(
+    resolveStatusUpdateChannelInfo({
+      update: {
+        installKind: "unknown",
+        error: { status: "failed", message: "classification timed out" },
+      },
+    }),
+  ).toMatchObject({
+    channel: null,
+    source: "unknown",
+    label: expect.stringContaining("classification timed out"),
   });
 });

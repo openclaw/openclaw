@@ -1,11 +1,16 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { prerelease as parseSemverPrerelease, valid as validSemver } from "semver";
+import {
+  compareBuild,
+  parse as parseSemver,
+  prerelease as parseSemverPrerelease,
+  valid as validSemver,
+} from "semver";
 import {
   compareOpenClawReleaseVersions,
-  compareValidSemver,
   isOpenClawCorrectionSemver,
   normalizeLegacyDotBetaVersion,
   parseOpenClawReleaseVersion,
+  toOpenClawComparableVersion,
 } from "./semver.js";
 
 export { compareOpenClawReleaseVersions };
@@ -165,15 +170,23 @@ export function resolveOpenClawReleaseCohortVersion(value: string): string {
 
 /** Compares update versions, preserving monthly corrections and legacy dot-beta tags. */
 export function compareSemverStrings(a: string | null, b: string | null): number | null {
-  if (a && b) {
-    const openClawReleaseCmp = compareOpenClawReleaseVersions(a, b);
-    if (openClawReleaseCmp != null) {
-      return openClawReleaseCmp;
+  const comparable = (value: string | null): string | null => {
+    const normalized = value ? normalizeLegacyDotBetaVersion(value) : null;
+    const parsed = normalized
+      ? (parseSemver(normalized) ?? parseOpenClawReleaseVersion(normalized.replace(/^v/iu, "")))
+      : null;
+    if (!parsed) {
+      return null;
     }
-  }
-  const normalizedA = a ? normalizeLegacyDotBetaVersion(a) : null;
-  const normalizedB = b ? normalizeLegacyDotBetaVersion(b) : null;
-  return normalizedA && normalizedB ? compareValidSemver(normalizedA, normalizedB) : null;
+    // Classify each version once. Pairwise calendar fallbacks make mixed release sorts cyclic.
+    // SemVer.version discards real build metadata; only calendar corrections get a synthetic rank.
+    return parseOpenClawReleaseVersion(parsed.version)
+      ? toOpenClawComparableVersion(parsed)
+      : parsed.version;
+  };
+  const left = comparable(a);
+  const right = comparable(b);
+  return left && right ? compareBuild(left, right) : null;
 }
 
 /** Returns whether an exact semver value is a prerelease, excluding stable correction releases. */

@@ -22,10 +22,45 @@ it.each([
   ["2026.5.3", "2026.5.3-1", -1],
   ["2026.5.3-1", "2026.5.3", 1],
   ["2026.5.3-2", "2026.5.3-1", 1],
+  ["v2026.5.3-2", "2026.5.3", 1],
+  ["2026.5.3.beta.1", "2026.5.3-2", -1],
+  ["v2026.5.3-2", "v2026.5.3.beta.1", 1],
   ["1.0", "1.0.0", null],
   ["latest", "1.0.0", null],
+  ["V2026.5.3-2", "V2026.5.3", 1],
+  ["V2026.5.3.beta.1", "2026.5.3-2", -1],
+  ["V1.2.3", "1.2.3", null],
+  ["V2026.5.3+build", "2026.5.3", null],
+  ["V2026.13.1", "2026.13.1", null],
+  ["V2026.5.3-beta.foo", "2026.5.3", null],
 ] as const)("compares %s against %s as %s", (a, b, expected) => {
   expect(compareSemverStrings(a, b)).toBe(expected);
+});
+
+it("orders update versions transitively across build metadata and calendar corrections", () => {
+  const versions = [
+    "2026.9.6-beta.1",
+    "2026.9.6-beta.foo",
+    "2026.9.6",
+    "v2026.9.6+build",
+    "2026.9.6-1",
+    "2026.9.6-1+build",
+    "2026.9.6-2",
+    "V2026.9.6-2",
+  ];
+  for (const left of versions) {
+    for (const right of versions) {
+      expect(compareSemverStrings(left, right)! + compareSemverStrings(right, left)!).toBe(0);
+      for (const last of versions) {
+        if (compareSemverStrings(left, right)! <= 0 && compareSemverStrings(right, last)! <= 0) {
+          expect(compareSemverStrings(left, last)).toBeLessThanOrEqual(0);
+        }
+      }
+    }
+  }
+  expect(compareSemverStrings("2026.9.6+build", "2026.9.6-1")).toBe(-1);
+  expect(compareSemverStrings("2026.9.6-1+build", "2026.9.6-1")).toBe(0);
+  expect(compareSemverStrings("1.2.3-1", "1.2.3")).toBe(-1);
 });
 
 function parseSpecOrThrow(spec: string) {

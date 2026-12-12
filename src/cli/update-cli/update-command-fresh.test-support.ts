@@ -42,7 +42,7 @@ export function expectFreshStatePreserved(fixture: { root: string; databasePath:
   expect(fs.readdirSync(fixture.root)).toEqual(["package.json"]);
 }
 
-export function installFreshUpdateFixture() {
+export function installFreshUpdateFixture(directoryRoot?: string) {
   const dirs = createTempDirTracker();
   const fixture: { root: string; databasePath: string; managedServiceNodeRunner?: string } = {
     root: "",
@@ -50,7 +50,7 @@ export function installFreshUpdateFixture() {
   };
   beforeEach(() => {
     fixture.managedServiceNodeRunner = undefined;
-    const home = dirs.make("openclaw-update-fresh-preview-");
+    const home = dirs.make("openclaw-update-fresh-preview-", directoryRoot);
     fixture.root = path.join(home, "installation");
     fs.mkdirSync(fixture.root);
     writeFreshJson(path.join(fixture.root, "package.json"), {

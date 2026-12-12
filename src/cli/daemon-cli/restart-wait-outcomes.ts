@@ -1,0 +1,15 @@
+export const GATEWAY_RESTART_WAIT_OUTCOMES = [
+  "healthy",
+  "auth-rejected",
+  "connected-no-operator-scope",
+  "channel-errors",
+  "version-mismatch",
+  "build-id-mismatch",
+  "stale-pids",
+  "stopped-free",
+  "port-held",
+  "service-definition-refused",
+  "timeout",
+  "still-starting",
+  "generation-changed",
+] as const;

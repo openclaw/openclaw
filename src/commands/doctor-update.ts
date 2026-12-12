@@ -7,6 +7,7 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-owner.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { hasReleaseUpdateOwner } from "../update/store.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
 import { isServiceRepairDeferred } from "./doctor-service-repair-policy.js";
 
@@ -62,6 +63,23 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
     if (isServiceRepairDeferred()) {
       note(
         "Update through the external supervisor's stop/update/finalize/restart workflow. Continuing Doctor without updating OpenClaw.",
+        "Update",
+      );
+      return false;
+    }
+    let releaseOwned: boolean;
+    try {
+      releaseOwned = await hasReleaseUpdateOwner();
+    } catch {
+      note(
+        "Release ownership could not be verified. Continuing Doctor without a source update.",
+        "Update",
+      );
+      return false;
+    }
+    if (releaseOwned) {
+      note(
+        `Prepared releases own this installation. Run \`${formatCliCommand("openclaw update")}\` to update it. Continuing Doctor without a source update.`,
         "Update",
       );
       return false;

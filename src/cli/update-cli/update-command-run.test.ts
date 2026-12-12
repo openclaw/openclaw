@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -417,6 +417,25 @@ it.skipIf(process.platform === "win32").each([
   "disposes only the owned unchanged preview before $signal exit ($mode)",
   async ({ signal, mode }) => {
     const root = dirs.make("update-preview-signal-");
+    if (mode.startsWith("resolved")) {
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+      git("init", "-q");
+      git(
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "user.name=Update Fixture",
+        "-c",
+        "user.email=update@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "preview identity",
+      );
+    }
     const caller = path.join(root, "preview.mjs");
     fs.writeFileSync(
       caller,

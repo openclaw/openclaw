@@ -2,12 +2,24 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { resolveUpdateAvailability } from "../commands/status.update.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { createCommandResult } from "../test-utils/process-result.js";
+import * as gitExecution from "./git-exec.js";
 import { checkUpdateStatus } from "./update-check.js";
+import { readGitRemoteFetchRefs } from "./update-git-metadata.js";
 import { withUpdateInstallStatus } from "./update-install-status.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 async function git(root: string, ...args: string[]) {
   const result = await runCommandWithTimeout(["git", "-C", root, ...args], { timeoutMs: 5000 });
@@ -33,6 +45,80 @@ const commit = (root: string, message: string) =>
 const oneBehind = { ahead: 0, behind: 1, fetchOk: true };
 const failedFetch = { fetchOk: false, upstreamSha: null, ahead: null, behind: null };
 
+it.each([
+  ["+refs/heads/*:refs/remotes/origin/*\0^refs/heads/private/*\0", ["refs/heads/main"]],
+  ["+refs/heads/main:refs/cache/main\0", ["refs/heads/main"]],
+  ["main:refs/cache/main\0", ["refs/tags/main"]],
+  ["HEAD:refs/cache/head\0", ["HEAD"]],
+  ["", ["HEAD"]],
+  ["\0", ["HEAD"]],
+  ["\0^HEAD\0", []],
+  ["\0\0", ["HEAD"]],
+  ["\0^refs/heads/main\0", ["HEAD"]],
+  ["^refs/heads/main\0\0", ["HEAD"]],
+  ["\0^refs/heads/private/*\0", ["HEAD"]],
+  ["\0+refs/heads/main:refs/cache/main\0", ["HEAD", "refs/heads/main"]],
+  ["^refs/heads/private/*\0", []],
+  [null, null],
+] as const)(
+  "resolves only configured advertised fetch sources (%j)",
+  async (configured, expected) => {
+    const advertisement = [
+      "HEAD",
+      "refs/heads/main",
+      "refs/heads/private/work",
+      "refs/tags/main",
+      "refs/tags/main^{}",
+    ]
+      .map((ref) => `${"a".repeat(40)}\t${ref}`)
+      .join("\n");
+    expect(
+      await readGitRemoteFetchRefs(
+        async (...args) => (args[0] === "config" ? configured : advertisement),
+        "origin",
+      ),
+    ).toEqual(expected);
+  },
+);
+
+it.each([
+  { format: "sha1", length: 40, expected: true },
+  { format: "sha256", length: 64, expected: true },
+  { format: "sha1", length: 64, expected: false },
+  { format: "sha256", length: 40, expected: false },
+  { format: null, length: 40, expected: null },
+] as const)(
+  "retains only repository-format object fetch sources ($format/$length)",
+  async ({ format, length, expected }) => {
+    const oid = "a".repeat(length);
+    const advertised: string[][] = [];
+    const result = await readGitRemoteFetchRefs(async (...args) => {
+      if (args[0] === "config") {
+        return `+${oid}:refs/status/main\0^refs/heads/main\0`;
+      }
+      if (args[0] === "rev-parse") {
+        return format === null ? null : `${format}\n`;
+      }
+      advertised.push(args);
+      return "";
+    }, "origin");
+    expect(result).toEqual(expected === null ? null : expected ? [oid] : []);
+    expect(advertised).toEqual([]);
+  },
+);
+
+it.each([null, "invalid", ""])(
+  "does not invent a source after an unavailable advertisement (%j)",
+  async (advertisement) => {
+    expect(
+      await readGitRemoteFetchRefs(
+        async (...args) => (args[0] === "config" ? "" : advertisement),
+        "origin",
+      ),
+    ).toEqual(advertisement === "" ? [] : null);
+  },
+);
+
 const inspect = (root: string, options: Partial<Parameters<typeof checkUpdateStatus>[0]> = {}) =>
   checkUpdateStatus({
     root,
@@ -52,6 +138,105 @@ function withRemote(run: (source: string, receiver: string, initial: string) => 
     });
 }
 
+it(
+  "preserves native signals from a private source fetch",
+  withRemote(async (source, receiver) => {
+    await git(source, "clone", source, receiver);
+    const before = await git(receiver, "show-ref");
+    const execute = gitExecution.executeGitCommand;
+    let reached = false;
+    vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+      if (args[1].some((arg) => arg.startsWith("--git-dir=")) && args[1].includes("fetch")) {
+        reached = true;
+        return {
+          ...createCommandResult({ code: null, termination: "signal", signal: "SIGTERM" }),
+          timeoutMs: 5000,
+        };
+      }
+      return execute(...args);
+    });
+    const failure = await inspect(receiver, {
+      preparationSourceRoot: receiver,
+      resolveRegistryChannel: () => "dev",
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(reached).toBe(true);
+    expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal", code: null });
+    expect(await git(receiver, "show-ref")).toBe(before);
+  }),
+);
+
+it("joins shallow ancestry siblings before propagating late cleanup", async ({ signal }) => {
+  await withRemote(async (source, receiver) => {
+    await git(source, "clone", "--depth=1", pathToFileURL(source).href, receiver);
+    expect(await git(receiver, "rev-parse", "--is-shallow-repository")).toBe("true");
+    const execute = gitExecution.executeGitCommand;
+    const started = createDeferred();
+    const release = createDeferred();
+    const cleanup = new CommandProcessCleanupError();
+    let probes = 0;
+    let inspectionRoot: string | undefined;
+    vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+      const gitDir = args[1].find((arg) => arg.startsWith("--git-dir="));
+      if (gitDir) {
+        inspectionRoot = gitDir.slice("--git-dir=".length);
+      }
+      if (args[1].includes("--ancestry-path")) {
+        probes += 1;
+        if (probes === 1) {
+          throw new Error("first ancestry observation failed");
+        }
+        started.resolve();
+        await release.promise;
+        throw cleanup;
+      }
+      return execute(...args);
+    });
+    let settled = false;
+    const outcome = inspect(receiver, {
+      preparationSourceRoot: receiver,
+      resolveRegistryChannel: () => "dev",
+    })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          started.promise,
+          outcome,
+          "Ancestry inspection ended before its sibling started",
+        ),
+        signal,
+      );
+      await nextEventLoopTurn();
+      expect(probes).toBe(2);
+      expect(inspectionRoot).toBeDefined();
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await outcome).toBe(cleanup);
+      if (inspectionRoot) {
+        expect((await fs.stat(inspectionRoot)).isDirectory()).toBe(true);
+      }
+    } finally {
+      release.resolve();
+      await outcome;
+      // No child was launched for the injected failure; release its retained fixture only.
+      if (inspectionRoot) {
+        const temporary = path.dirname(inspectionRoot);
+        expect(path.basename(temporary)).toMatch(/^openclaw-git-admission-/u);
+        await fs.rm(temporary, { recursive: true, force: true });
+      }
+    }
+  })();
+});
+
 async function objectStorageKiB(root: string) {
   const counts = await git(root, "count-objects", "-v");
   return [...counts.matchAll(/^size(?:-pack)?: (\d+)$/gm)].reduce(
@@ -59,6 +244,71 @@ async function objectStorageKiB(root: string) {
     0,
   );
 }
+
+it.each([false, true])(
+  "compares the private dev fetch without a tracking destination (excluded=%s)",
+  (excluded) =>
+    withRemote(async (source, receiver, initial) => {
+      await git(source, "branch", "other");
+      await git(source, "clone", source, receiver);
+      await git(
+        receiver,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/other:refs/remotes/origin/other",
+      );
+      await git(receiver, "update-ref", "-d", "refs/remotes/origin/main");
+      if (excluded) {
+        await git(receiver, "config", "--add", "remote.origin.fetch", "^refs/heads/main");
+      }
+      await commit(source, "new main commit");
+      const target = await git(source, "rev-parse", "HEAD");
+      const fetchHead = path.join(receiver, ".git", "FETCH_HEAD");
+      await fs.writeFile(fetchHead, "retained fetch record\n");
+      const refs = await git(receiver, "show-ref");
+      const config = await fs.readFile(path.join(receiver, ".git", "config"));
+      const result = await inspect(receiver, {
+        preparationSourceRoot: receiver,
+        resolveRegistryChannel: () => "dev",
+      });
+      expect(result.git).toMatchObject({
+        sha: initial,
+        upstream: null,
+        upstreamSha: excluded ? null : target,
+        fetchOk: !excluded,
+        ahead: excluded ? null : 0,
+        behind: excluded ? null : 1,
+      });
+      expect(await git(receiver, "show-ref")).toBe(refs);
+      expect(await fs.readFile(path.join(receiver, ".git", "config"))).toEqual(config);
+      expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch record\n");
+    })(),
+);
+
+it.each(["stdoutTruncatedBytes", "stderrTruncatedBytes"] as const)(
+  "does not select or fetch a fallback after incomplete status metadata (%s)",
+  (field) =>
+    withRemote(async (source, receiver) => {
+      await git(source, "clone", source, receiver);
+      const execute = gitExecution.executeGitCommand;
+      let fetches = 0;
+      vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+        if (args[1][0] === "fetch") {
+          fetches++;
+        }
+        const result = await execute(...args);
+        return args[1].includes("branch.main.remote") ? { ...result, [field]: 1 } : result;
+      });
+      const before = await git(receiver, "show-ref");
+      expect((await inspect(receiver)).git).toMatchObject({
+        error: expect.stringContaining("incomplete metadata"),
+        upstream: null,
+        fetchOk: null,
+      });
+      expect(fetches).toBe(0);
+      expect(await git(receiver, "show-ref")).toBe(before);
+    })(),
+);
 
 it(
   "refreshes a shallow detached Dev checkout without importing unrelated objects or tags",

@@ -154,7 +154,10 @@ export class UpdateCampaignController {
     }
   }
 
-  adopt(expectedTarget?: TrackedDevUpdateTarget): UpdateCampaignAdoptionResult {
+  adopt(
+    expectedTarget?: TrackedDevUpdateTarget,
+    validateTarget?: (target: UpdateCampaignTarget) => void,
+  ): UpdateCampaignAdoptionResult {
     const campaign = this.campaign;
     const target = this.target;
     if (!campaign || !target) {
@@ -171,6 +174,8 @@ export class UpdateCampaignController {
     ) {
       return { status: "mismatch" };
     }
+    // Admission must accept the owner-held target before the countdown becomes applying.
+    validateTarget?.(target);
     this.beginApplying(false, false);
     return { status: "adopted", campaignId: campaign.id, target: { ...target } };
   }

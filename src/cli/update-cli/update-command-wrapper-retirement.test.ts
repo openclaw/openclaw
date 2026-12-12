@@ -6,11 +6,13 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { gitReleaseSlot, resolveGitReleasePrefix } from "../../infra/git-release-paths.js";
 import { createGitReleaseDirs, publishGitRelease } from "../../infra/git-release.js";
 import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
+import * as gitMetadata from "../../infra/update-git-metadata.js";
 import * as globalInstall from "../../infra/update-global.js";
 import * as gitReleaseRunner from "../../infra/update-runner-git-release.js";
 import * as exec from "../../process/exec.js";
+import { defaultRuntime } from "../../runtime.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
-import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import { exposeGlobalPackageThroughRelease, updateGitInstall } from "./update-command-git.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -68,7 +70,66 @@ it("keeps a historical Git update's installer command on the shared release laun
   }
 });
 
+it("keeps a successful core update when optional command attachment cannot find its checkout", async () => {
+  const { base, wrapper, original } = await fixture(process.platform);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
+  const slot = gitReleaseSlot(resolveGitReleasePrefix());
+  await fs.mkdir(slot, { recursive: true });
+  using _ = vi.spyOn(gitReleaseRunner, "updateGitRelease").mockResolvedValue({
+    status: "ok",
+    mode: "git",
+    root: slot,
+    steps: [],
+    durationMs: 0,
+  });
+  using lookup = vi
+    .spyOn(gitMetadata, "resolveGitReleaseCheckout")
+    .mockRejectedValue(new Error("common directory unavailable"));
+  using warning = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+  try {
+    const result = await updateGitInstall({
+      root: slot,
+      switchToGit: false,
+      installKind: "git",
+      timeoutMs: 10_000,
+      startedAt: Date.now(),
+      progress: {},
+      channel: "dev",
+      beforeGitMutation: async () => {},
+      validateCandidate: async () => {},
+      inspectGitTarget: async () => {},
+    });
+    expect(result.status).toBe("ok");
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.steps).toContainEqual(
+      expect.objectContaining({
+        advisory: {
+          kind: "recoverable-maintenance",
+          message: expect.stringContaining("common directory unavailable"),
+        },
+      }),
+    );
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("common directory unavailable"));
+    expect(await fs.readFile(wrapper, "utf8")).toBe(original);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("retireStandaloneGitWrapper", () => {
+  it("reports failed optional checkout inspection without changing the wrapper", async () => {
+    const { root, wrapper, original, retire } = await fixture();
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, ".git"), "gitdir: unavailable\n");
+    using _ = vi
+      .spyOn(gitMetadata, "resolveGitReleaseCheckout")
+      .mockRejectedValue(new Error("common directory unavailable"));
+    await expect(retire()).resolves.toEqual({
+      error: expect.stringContaining("common directory unavailable"),
+    });
+    expect(await fs.readFile(wrapper, "utf8")).toBe(original);
+  });
+
   it.each([
     ...["replacement", "content change", "oversized file", "directory", "revoked finalizer"].map(
       (change) => ({ change, stage: "pkg inspection" }),
@@ -287,7 +348,9 @@ describe.skipIf(process.platform === "win32")("resolveGitReleaseCheckout", () =>
     const release = path.join(base, "state", "git-install", "releases", "r1", "openclaw");
     expect(git(checkout, "worktree", "add", "-q", "--detach", release).status).toBe(0);
 
-    await expect(resolveGitReleaseCheckout(release, release, 10_000)).resolves.toBe(checkout);
+    await expect(gitMetadata.resolveGitReleaseCheckout(release, release, 10_000)).resolves.toBe(
+      checkout,
+    );
   });
 });
 

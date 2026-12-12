@@ -1,7 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
+import { isAbortError } from "./abort-signal.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
@@ -17,9 +23,15 @@ import {
 } from "./update-channels.js";
 import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
 import {
+  assertCompleteGitMetadata,
+  assertGitCommandNotSignaled,
+  settleGitObservations,
+  settleGitReadPreparations,
+  isUnsetGitConfigRead,
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
   resolveGitRepositoryMetadata,
+  resolveGitReleaseCheckout,
   type GitUpdateSourceHint,
 } from "./update-git-metadata.js";
 import { readBuiltRuntimeCommit, readGitRuntimeArtifactStatus } from "./update-git-runtime.js";
@@ -30,10 +42,12 @@ import { updateInstallRootsMatch } from "./update-install-root.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 import { resolveServingNpmFrontend } from "./update-npm-frontend.js";
+import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
 import { describeUpdateInstallRoot } from "./update-runner-install-surface.js";
+import type { CommandRunner as GitCommandRunner } from "./update-runner-types.js";
 
 type PackageManager = "pnpm" | "bun" | "npm" | "unknown";
 type GitUpdateOptions = {
@@ -48,6 +62,8 @@ type GitUpdateStatus = {
   sha: string | null;
   tag: string | null;
   branch: string | null;
+  /** A completed identity read remains valid when later freshness inspection fails. */
+  identityKnown?: true;
   upstream: string | null;
   upstreamSource?: "tracking" | "receipt";
   upstreamSha?: string | null;
@@ -68,7 +84,7 @@ export type UpdateInstallIdentity = {
   installKind: UpdateInstallKind;
   immutable?: UpdateImmutableInstall;
   installOwner?: InstallOwner;
-  git?: Pick<GitUpdateStatus, "branch" | "tag" | "error">;
+  git?: Pick<GitUpdateStatus, "branch" | "tag" | "identityKnown" | "error">;
 };
 
 type DepsStatus = {
@@ -303,9 +319,28 @@ export async function resolveUpdateInstallIdentity(params: {
   return { ...identity, git };
 }
 
+/** A refreshed installation class must still belong to the admitted Git route. */
+export function requireGitUpdateIdentity(
+  identity: UpdateInstallIdentity,
+): NonNullable<UpdateInstallIdentity["git"]> {
+  if (identity.installKind !== "git") {
+    throw new UpdatePreMutationError(
+      "installation-mismatch",
+      "The Git installation changed during update inspection. Retry the update from the intended checkout.",
+    );
+  }
+  return (
+    identity.git ?? {
+      branch: null,
+      tag: null,
+      error: "Git identity could not be inspected. Retry the update.",
+    }
+  );
+}
+
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
-  // Keep cancellation non-throwing until parallel probes join. Public discovery
-  // boundaries then raise the owner signal without leaving sibling Git processes behind.
+  // Avoid new processes after cancellation; callers join every already-started read
+  // before propagating control failures or using partial observations.
   if (options.signal?.aborted) {
     return null;
   }
@@ -313,8 +348,22 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
   const result = await executeGitCommand(root, args, {
     ...commandOptions,
     operation: "update.inspect",
+    env: { GIT_OPTIONAL_LOCKS: "0" },
     killProcessTree: true,
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    options.signal?.throwIfAborted();
+    if (isAbortError(error) || readCommandProcessFailure(error)?.termination === "signal") {
+      throw error;
+    }
+    return null;
+  });
+  options.signal?.throwIfAborted();
+  if (result) {
+    assertGitCommandNotSignaled(result);
+  }
   if (result?.termination === "timeout" && args[0] !== "fetch") {
     onGitProbeTimeout?.(result.timeoutMs);
   }
@@ -325,16 +374,52 @@ async function readGitUpdateIdentity(
   root: string,
   options: GitUpdateOptions = {},
 ): Promise<NonNullable<UpdateInstallIdentity["git"]>> {
-  const [branch, tag] = await Promise.all(
+  const commandOptions = { ...options, timeoutMs: options.timeoutMs ?? 6000 };
+  const [branchObservation, tagObservation] = await settleGitObservations(
     [
-      ["rev-parse", "--abbrev-ref", "HEAD"],
-      ["describe", "--tags", "--exact-match"],
-    ].map((args) =>
-      runUpdateGitCommand(root, args, { ...options, timeoutMs: options.timeoutMs ?? 6000 }),
-    ),
+      runUpdateGitCommand(root, ["rev-parse", "--abbrev-ref", "HEAD"], commandOptions),
+      runUpdateGitCommand(root, ["describe", "--tags", "--exact-match"], commandOptions),
+    ] as const,
+    options.signal,
   );
+  const branch = branchObservation.status === "fulfilled" ? branchObservation.value : null;
+  const tag = tagObservation.status === "fulfilled" ? tagObservation.value : null;
+  try {
+    for (const result of [branch, tag]) {
+      if (result) {
+        assertCompleteGitMetadata(result);
+      }
+    }
+    if (branch?.code === 0 && tag && (tag.code !== 0 || !tag.stdout.trim())) {
+      // Describe failures do not prove absence. A bounded ref query must independently
+      // confirm that no tag points here; warnings can mean Git skipped broken refs.
+      const refs = await runUpdateGitCommand(
+        root,
+        ["for-each-ref", "--format=%(refname)", "--count=1", "--points-at", "HEAD", "refs/tags"],
+        { ...options, timeoutMs: options.timeoutMs ?? 6000 },
+      );
+      if (refs) {
+        assertCompleteGitMetadata(refs);
+      }
+      if (!refs || refs.code !== 0 || refs.stdout.trim() || refs.stderr.trim()) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "Git tag identity could not be inspected",
+        );
+      }
+    }
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return { branch: null, tag: null, error: error.message };
+    }
+    throw error;
+  }
+  if (!tag) {
+    return { branch: null, tag: null, error: "Git tag identity could not be inspected" };
+  }
   return branch?.code === 0
     ? {
+        identityKnown: true,
         branch: branch.stdout.trim() || null,
         tag: tag?.code === 0 ? tag.stdout.trim() || null : null,
       }
@@ -350,19 +435,19 @@ async function checkGitUpdateStatus(params: {
   fetch?: boolean;
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
+  sourceChannel?: Promise<UpdateChannel | null | undefined>;
+  sourceFallback?: string;
 }): Promise<GitUpdateStatus> {
   const timeoutMs = params.timeoutMs ?? (params.fetch ? UPDATE_NETWORK_TIMEOUT_MS : 6000);
   const root = path.resolve(params.root);
-  const runGit = (...args: string[]) =>
-    runUpdateGitCommand(root, args, {
+  const deadline = performance.now() + timeoutMs;
+  const runGitAt = (gitRoot: string, args: string[]) =>
+    runUpdateGitCommand(gitRoot, args, {
       timeoutMs,
       signal: params.signal,
       onGitProbeTimeout: params.onGitProbeTimeout,
     });
-  const readGit = async (...args: string[]) => {
-    const result = await runGit(...args);
-    return result?.code === 0 ? result.stdout.trim() : null;
-  };
+  const runGit = (...args: string[]) => runGitAt(root, args);
 
   const base: GitUpdateStatus = {
     root,
@@ -377,133 +462,330 @@ async function checkGitUpdateStatus(params: {
     behind: null,
     fetchOk: null,
   };
-  const [{ branch, tag, error }, sha, commitAtRaw, dirtyRes] = await Promise.all([
-    params.identity,
-    readGit("rev-parse", "HEAD"),
-    readGit("show", "-s", "--format=%ct", "HEAD"),
-    runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
-  ]);
-  if (error) {
-    return { ...base, error };
-  }
-  const trackingBranch =
-    branch === "HEAD"
-      ? params.useDetachedDevUpstream || params.gitSourceHint?.upstreamRef
-        ? DEV_BRANCH
-        : null
-      : branch;
-  const fetchTarget = trackingBranch
-    ? await readGitUpdateFetchTarget(
-        readGit,
-        trackingBranch,
-        branch === "HEAD" && Boolean(params.useDetachedDevUpstream),
-        {
-          root,
-          sha,
-          receipt: params.gitSourceHint ?? null,
-          fetchRemote: Boolean(params.fetch),
-        },
-      )
-    : null;
-
-  const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
-  const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
-
-  const dirty = dirtyRes && dirtyRes.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
-  let fetchOk: boolean | null = null;
-  let fetchedCommit: string | null = null;
-  if (params.fetch && fetchTarget) {
-    if (fetchTarget.remote === ".") {
-      fetchOk = true;
-    } else {
-      const exclusions =
-        (await readGit("config", "--get-all", `remote.${fetchTarget.remote}.fetch`))
-          ?.split("\n")
-          .filter((refspec) => refspec.startsWith("^")) ?? [];
-      // Select one source; Git retains configured destination/force policy. Explicit
-      // exclusions and FETCH_HEAD prevent an unfetched old ref from looking fresh.
-      const fetched = await runGit(
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-prune",
-        "--no-prune-tags",
-        "--no-recurse-submodules",
-        "--",
-        fetchTarget.remote,
-        fetchTarget.mergeRef,
-        ...exclusions,
-      );
-      fetchedCommit =
-        fetched?.code === 0 ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}") : null;
-      fetchOk = fetched?.code === 0 && fetchedCommit !== null;
-    }
-  }
-  const trackingRevision =
-    fetchTarget && trackingBranch
-      ? await resolveGitUpdateTrackingRef(readGit, trackingBranch, fetchTarget)
-      : null;
-  const upstream =
-    fetchTarget?.upstreamSource === "receipt"
-      ? params.gitSourceHint?.upstreamRef?.trim() || null
-      : trackingRevision
-        ? await readGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", trackingRevision)
-        : null;
-  const upstreamRevision = `${trackingRevision}^{commit}`;
-  let upstreamCommit =
-    (!params.fetch || fetchOk === true) && upstream && sha
-      ? await readGit("rev-parse", "--verify", upstreamRevision)
-      : null;
-  if (params.fetch && fetchTarget?.remote !== "." && upstreamCommit !== fetchedCommit) {
-    upstreamCommit = null;
-  }
-
-  const mergeBases =
-    sha && upstreamCommit ? await readGit("merge-base", "--all", sha, upstreamCommit) : null;
-  let counts =
-    sha && upstreamCommit && mergeBases
-      ? await readGit("rev-list", "--left-right", "--count", `${sha}...${upstreamCommit}`)
-      : null;
-  if (counts && mergeBases && (await readGit("rev-parse", "--is-shallow-repository")) !== "false") {
-    // A shallow common ancestor can hide commits exposed by another merge parent.
-    // Exact counts require every exclusive commit to descend from every visible
-    // merge base. Hidden ancestry is then common and cannot change the difference.
-    for (const mergeBase of mergeBases.split("\n")) {
-      // Use the argument-free form for compatibility with Git before 2.38.
-      const ancestryCounts = await Promise.all(
-        [
-          [sha, upstreamCommit],
-          [upstreamCommit, sha],
-        ].map(([tip, opposite]) =>
-          readGit("rev-list", "--count", "--ancestry-path", `${mergeBase}..${tip}`, `^${opposite}`),
-        ),
-      );
-      if (ancestryCounts.join("\t") !== counts) {
-        counts = null;
-        break;
+  let identity: NonNullable<UpdateInstallIdentity["git"]> | undefined;
+  try {
+    const observations = await settleGitObservations(
+      [
+        params.identity,
+        runGit("rev-parse", "HEAD"),
+        runGit("show", "-s", "--format=%ct", "HEAD"),
+        runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
+      ] as const,
+      params.signal,
+    );
+    const [identityResult, shaResult, commitAtResult, dirtyResult] = observations;
+    identity =
+      identityResult.status === "fulfilled"
+        ? identityResult.value
+        : { branch: null, tag: null, error: "Git identity could not be inspected." };
+    const observedIdentity = identity;
+    const { branch, tag } = observedIdentity;
+    const diagnostics = observedIdentity.error ? [observedIdentity.error] : [];
+    const readObservation = (
+      observation: PromiseSettledResult<Awaited<ReturnType<typeof runGit>>>,
+      label: string,
+    ): string | undefined => {
+      if (observation.status === "rejected" || !observation.value) {
+        diagnostics.push(`Git ${label} could not be inspected.`);
+        return undefined;
+      }
+      const result = observation.value;
+      try {
+        assertCompleteGitMetadata(result);
+      } catch (error) {
+        if (!(error instanceof UpdatePreMutationError)) {
+          throw error;
+        }
+        diagnostics.push(`Git ${label} returned incomplete metadata.`);
+        return undefined;
+      }
+      if (result.code !== 0) {
+        diagnostics.push(`Git ${label} could not be inspected.`);
+        return undefined;
+      }
+      return result.stdout;
+    };
+    const sha = readObservation(shaResult, "HEAD")?.trim() || null;
+    const commitAtRaw = readObservation(commitAtResult, "commit time");
+    const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
+    const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
+    const porcelain = readObservation(dirtyResult, "worktree status");
+    let dirty = porcelain === undefined ? null : porcelain.trim().length > 0;
+    // Keep each complete observation even when a sibling or marker qualification fails.
+    Object.assign(base, { sha, commitAtMs, dirty });
+    if (porcelain !== undefined) {
+      try {
+        dirty =
+          (await filterOwnedForwardingMarker(porcelain.trim().split("\n").filter(Boolean), root))
+            .length > 0;
+        base.dirty = dirty;
+      } catch (qualificationError) {
+        if (hasCommandProcessCleanupError(qualificationError)) {
+          throw qualificationError;
+        }
+        params.signal?.throwIfAborted();
+        if (
+          isAbortError(qualificationError) ||
+          readCommandProcessFailure(qualificationError)?.termination === "signal"
+        ) {
+          throw qualificationError;
+        }
+        diagnostics.push(
+          qualificationError instanceof Error
+            ? qualificationError.message
+            : String(qualificationError),
+        );
       }
     }
+    if (diagnostics.length) {
+      return { ...base, ...identity, error: [...new Set(diagnostics)].join(" ") };
+    }
+    const selectedChannel = params.sourceChannel ? await params.sourceChannel : undefined;
+    const preparationSource = selectedChannel === "dev";
+    // Release-channel availability belongs to release selection, not an unrelated
+    // branch followed by the serving worktree. Preserve its local facts only.
+    if (params.sourceChannel && !preparationSource) {
+      return {
+        ...base,
+        ...identity,
+        builtSha: await readBuiltRuntimeCommit(root),
+        artifacts: await readGitRuntimeArtifactStatus({ root, sha }),
+      };
+    }
+    const inspectSource = async (
+      sourceRoot: string,
+      sourceCommand?: GitCommandRunner,
+    ): Promise<GitUpdateStatus> => {
+      const runSourceGit = (...args: string[]) =>
+        sourceCommand
+          ? sourceCommand(["git", "-C", sourceRoot, ...args], { timeoutMs, signal: params.signal })
+          : runGitAt(sourceRoot, args);
+      const readGit = async (...args: string[]) => {
+        const result = await runSourceGit(...args);
+        if (result) {
+          assertCompleteGitMetadata(result);
+        }
+        if (
+          sourceCommand &&
+          args[0] === "config" &&
+          (!result || (result.code !== 0 && !isUnsetGitConfigRead(result)))
+        ) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "Git source configuration could not be inspected. Check repository access and retry update status.",
+          );
+        }
+        return result?.code === 0 ? result.stdout.trim() : null;
+      };
+      const trackingBranch = preparationSource
+        ? DEV_BRANCH
+        : branch === "HEAD"
+          ? params.useDetachedDevUpstream || params.gitSourceHint?.upstreamRef
+            ? DEV_BRANCH
+            : null
+          : branch;
+      const fetchTarget = trackingBranch
+        ? await readGitUpdateFetchTarget(
+            readGit,
+            trackingBranch,
+            preparationSource || (branch === "HEAD" && Boolean(params.useDetachedDevUpstream)),
+            {
+              root: sourceRoot,
+              sha,
+              receipt: params.gitSourceHint ?? null,
+              fetchRemote: Boolean(params.fetch),
+            },
+          )
+        : null;
+
+      let fetchOk: boolean | null = null;
+      let fetchedCommit: string | null = null;
+      if (params.fetch && fetchTarget) {
+        if (fetchTarget.remote === ".") {
+          fetchOk = true;
+        } else {
+          const exclusions =
+            (await readGit("config", "--get-all", `remote.${fetchTarget.remote}.fetch`))
+              ?.split("\n")
+              .filter((refspec) => refspec.startsWith("^")) ?? [];
+          // Select one source; Git retains configured destination/force policy. Explicit
+          // exclusions and FETCH_HEAD prevent an unfetched old ref from looking fresh.
+          const fetched = await runSourceGit(
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-recurse-submodules",
+            "--",
+            fetchTarget.remote,
+            fetchTarget.mergeRef,
+            ...exclusions,
+          );
+          if (preparationSource && fetched) {
+            assertCompleteGitMetadata(fetched);
+          }
+          fetchedCommit =
+            fetched?.code === 0
+              ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+              : null;
+          fetchOk = fetched?.code === 0 && fetchedCommit !== null;
+        }
+      }
+      const trackingRevision =
+        fetchTarget && trackingBranch
+          ? await resolveGitUpdateTrackingRef(readGit, trackingBranch, fetchTarget)
+          : null;
+      const upstream =
+        fetchTarget?.upstreamSource === "receipt"
+          ? params.gitSourceHint?.upstreamRef?.trim() || null
+          : trackingRevision
+            ? await readGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", trackingRevision)
+            : null;
+      const upstreamRevision = `${trackingRevision}^{commit}`;
+      // Preparation consumes the fetched commit even when the configured source
+      // has no tracking destination. A missing local ref must not erase that fact.
+      let upstreamCommit =
+        preparationSource && fetchOk === true && fetchTarget?.remote !== "."
+          ? fetchedCommit
+          : (!params.fetch || fetchOk === true) && upstream && sha
+            ? await readGit("rev-parse", "--verify", upstreamRevision)
+            : null;
+      if (params.fetch && fetchTarget?.remote !== "." && upstreamCommit !== fetchedCommit) {
+        upstreamCommit = null;
+      }
+
+      const mergeBases =
+        sha && upstreamCommit ? await readGit("merge-base", "--all", sha, upstreamCommit) : null;
+      let counts =
+        sha && upstreamCommit && mergeBases
+          ? await readGit("rev-list", "--left-right", "--count", `${sha}...${upstreamCommit}`)
+          : null;
+      if (
+        counts &&
+        mergeBases &&
+        (await readGit("rev-parse", "--is-shallow-repository")) !== "false"
+      ) {
+        // A shallow common ancestor can hide commits exposed by another merge parent.
+        // Exact counts require every exclusive commit to descend from every visible
+        // merge base. Hidden ancestry is then common and cannot change the difference.
+        for (const mergeBase of mergeBases.split("\n")) {
+          // Use the argument-free form for compatibility with Git before 2.38.
+          const ancestryCounts = await settleGitReadPreparations(
+            [
+              [sha, upstreamCommit],
+              [upstreamCommit, sha],
+            ].map(([tip, opposite]) =>
+              readGit(
+                "rev-list",
+                "--count",
+                "--ancestry-path",
+                `${mergeBase}..${tip}`,
+                `^${opposite}`,
+              ),
+            ),
+            params.signal,
+          );
+          if (ancestryCounts.join("\t") !== counts) {
+            counts = null;
+            break;
+          }
+        }
+      }
+
+      const parsed = counts?.match(/^(\d+)\s+(\d+)$/u);
+
+      return {
+        root,
+        sha,
+        tag,
+        branch,
+        ...(observedIdentity.identityKnown ? { identityKnown: true as const } : {}),
+        upstream,
+        ...(fetchTarget ? { upstreamSource: fetchTarget.upstreamSource } : {}),
+        upstreamSha: upstreamCommit,
+        ...(await resolveGitRepositoryMetadata(readGit, fetchTarget)),
+        commitAtMs,
+        dirty,
+        ahead: parsed ? Number(parsed[1]) : null,
+        behind: parsed ? Number(parsed[2]) : null,
+        fetchOk,
+        builtSha: await readBuiltRuntimeCommit(root),
+        artifacts: await readGitRuntimeArtifactStatus({ root, sha }),
+      };
+    };
+    if (!preparationSource) {
+      return await inspectSource(root);
+    }
+    const sourceCommand: GitCommandRunner = async (argv, options) => {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "Git source inspection timed out. Retry update status.",
+        );
+      }
+      const cwd = argv[2];
+      if (argv[0] !== "git" || argv[1] !== "-C" || !cwd) {
+        throw new Error("Expected a Git source inspection command");
+      }
+      const result = await executeGitCommand(cwd, argv.slice(3), {
+        ...options,
+        timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, remaining),
+        signal: params.signal,
+        killProcessTree: true,
+        env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
+      });
+      params.signal?.throwIfAborted();
+      assertGitCommandNotSignaled(result);
+      return result;
+    };
+    const sourceRoot = await resolveGitReleaseCheckout(
+      root,
+      params.sourceFallback ?? root,
+      timeoutMs,
+      sourceCommand,
+    );
+    const { withGitTargetInspectionRoot } = await import("./update-runner-git-target.js");
+    let cleanupFailed = false;
+    const result = await withGitTargetInspectionRoot(
+      {
+        root: sourceRoot,
+        timeoutMs,
+        runCommand: sourceCommand,
+        onWarning: () => {
+          cleanupFailed = true;
+        },
+      },
+      inspectSource,
+    ).catch((inspectionError: unknown) => {
+      if (hasCommandProcessCleanupError(inspectionError)) {
+        throw inspectionError;
+      }
+      params.signal?.throwIfAborted();
+      if (
+        inspectionError instanceof UpdatePreMutationError ||
+        isAbortError(inspectionError) ||
+        readCommandProcessFailure(inspectionError)?.termination === "signal"
+      ) {
+        throw inspectionError;
+      }
+      throw new UpdatePreMutationError(
+        "git-target-lookup-failed",
+        "Git source inspection could not be completed. Check repository access and retry update status.",
+        { cause: inspectionError },
+      );
+    });
+    return cleanupFailed
+      ? { ...result, error: "Git status inspection cleanup did not complete. Retry update status." }
+      : result;
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      params.signal?.throwIfAborted();
+      return { ...base, ...identity, error: error.message };
+    }
+    throw error;
   }
-
-  const parsed = counts?.match(/^(\d+)\s+(\d+)$/u);
-
-  return {
-    root,
-    sha,
-    tag,
-    branch,
-    upstream,
-    ...(fetchTarget ? { upstreamSource: fetchTarget.upstreamSource } : {}),
-    upstreamSha: upstreamCommit,
-    ...(await resolveGitRepositoryMetadata(readGit, fetchTarget)),
-    commitAtMs,
-    dirty,
-    ahead: parsed ? Number(parsed[1]) : null,
-    behind: parsed ? Number(parsed[2]) : null,
-    fetchOk,
-    builtSha: await readBuiltRuntimeCommit(root),
-    artifacts: await readGitRuntimeArtifactStatus({ root, sha }),
-  };
 }
 
 async function checkDepsStatus(params: {
@@ -606,8 +888,10 @@ export async function checkUpdateStatus(params: {
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
+  /** Keep serving observations local while dev source policy follows release preparation. */
+  preparationSourceRoot?: string;
   includeRegistry?: boolean;
-  resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
+  resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel | null;
 }): Promise<UpdateCheckResult> {
   params.signal?.throwIfAborted();
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
@@ -627,7 +911,10 @@ export async function checkUpdateStatus(params: {
   const root = params.root ? path.resolve(params.root) : null;
   if (!root) {
     const registryChannel = params.resolveRegistryChannel?.({ installKind: "unknown" });
-    const registry = params.includeRegistry ? await fetchRegistry(registryChannel) : undefined;
+    const registry =
+      params.includeRegistry && registryChannel !== null
+        ? await fetchRegistry(registryChannel)
+        : undefined;
     params.signal?.throwIfAborted();
     return {
       root: null,
@@ -693,12 +980,11 @@ export async function checkUpdateStatus(params: {
         onGitProbeTimeout: params.onGitProbeTimeout,
       })
     : undefined;
-  const registryPromise = Promise.resolve(identity).then((git) => {
-    if (params.signal?.aborted) {
-      return undefined;
-    }
-    const registryChannel = params.resolveRegistryChannel?.({ installKind, git });
-    return params.includeRegistry
+  const sourceChannel = Promise.resolve(identity).then((git) =>
+    params.signal?.aborted ? null : params.resolveRegistryChannel?.({ installKind, git }),
+  );
+  const registryPromise = sourceChannel.then((registryChannel) => {
+    return params.includeRegistry && registryChannel !== null
       ? registryChannel === "extended-stable" && isGit
         ? {
             latestVersion: null,
@@ -709,7 +995,7 @@ export async function checkUpdateStatus(params: {
         : fetchRegistry(registryChannel)
       : undefined;
   });
-  const [git, deps, registry] = await Promise.all([
+  const preparations = [
     identity
       ? checkGitUpdateStatus({
           root,
@@ -720,13 +1006,16 @@ export async function checkUpdateStatus(params: {
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
           gitSourceHint: params.gitSourceHint,
+          sourceChannel: params.preparationSourceRoot ? sourceChannel : undefined,
+          sourceFallback: params.preparationSourceRoot,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),
     registryPromise,
-  ]);
-
-  params.signal?.throwIfAborted();
+  ] as const;
+  // Prioritize lifecycle failures only after all owned reads settle. Reawaiting
+  // the same promises preserves ordinary result typing without starting new work.
+  const [git, deps, registry] = await settleGitReadPreparations(preparations, params.signal);
 
   return {
     root,
