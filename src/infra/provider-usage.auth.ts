@@ -15,6 +15,7 @@ import { isStoredCredentialCompatibleWithAuthProvider } from "../agents/auth-pro
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -25,6 +26,7 @@ import {
   passesManifestOwnerBasePolicy,
 } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { resolveProviderUsageAuthWithPlugin } from "../plugins/provider-runtime.js";
 import type { ProviderUsageAuthToken } from "../plugins/provider-runtime.types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -61,7 +63,32 @@ type UsageAuthState = {
   allowAuthProfileStore: boolean;
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
+  managedApiKeys?: Map<string, string>;
 };
+
+function retainManagedUsageAuth(auth: ProviderAuth, state: UsageAuthState): ProviderAuth {
+  // Hooks may encode credential candidates in their returned token. Retain the
+  // managed inputs' owner checks independently of that provider-owned encoding.
+  const managedApiKeys = state.managedApiKeys;
+  return attachProviderAuthAuthority(
+    auth,
+    managedApiKeys?.size
+      ? () => {
+          for (const [provider, apiKey] of managedApiKeys) {
+            const current = resolveManagedSecretRefRuntimeProviderAuth({
+              cfg: state.cfg,
+              provider,
+            });
+            if (current?.apiKey !== apiKey) {
+              throw new Error(
+                "Managed provider credential is no longer current. Refresh the usage report and retry with the current credentials.",
+              );
+            }
+          }
+        }
+      : undefined,
+  );
+}
 
 async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> {
   state.store ??= await (state.getStore?.() ??
@@ -86,6 +113,14 @@ function resolveProviderApiKeyFromConfig(params: {
     const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
     if (envKey) {
       return envKey;
+    }
+    const runtimeKey = resolveManagedSecretRefRuntimeProviderAuth({
+      cfg: params.state.cfg,
+      provider: providerId,
+    })?.apiKey;
+    if (runtimeKey) {
+      params.state.managedApiKeys?.set(providerId, runtimeKey);
+      return runtimeKey;
     }
     const key = resolveUsableCustomProviderApiKey({
       cfg: params.state.cfg,
@@ -477,6 +512,7 @@ export async function resolveProviderAuths(params: {
       const state: UsageAuthState = {
         ...authProfileSourceState,
         allowAuthProfileStore,
+        managedApiKeys: new Map(),
       };
       if (allowAuthProfileStore || configuredCliBackends.length > 0) {
         // Legacy callbacks are synchronous, so capture the caller-owned store before invocation.
@@ -522,14 +558,21 @@ export async function resolveProviderAuths(params: {
         params.signal?.throwIfAborted();
         if (pluginAuth) {
           if (!("handled" in pluginAuth)) {
-            auths.push({
-              provider,
-              ...projectUsageAuthToken(pluginAuth),
-            });
+            auths.push(
+              retainManagedUsageAuth(
+                {
+                  provider,
+                  ...projectUsageAuthToken(pluginAuth),
+                },
+                state,
+              ),
+            );
           }
           continue;
         }
       }
+      // An unhandled hook's candidates do not authorize the fallback credential.
+      state.managedApiKeys?.clear();
       let fallbackAuth = await resolveOAuthToken({ state, provider });
       if (!fallbackAuth && !isOAuthOnlyUsageProvider(provider)) {
         const apiKey = (
@@ -544,7 +587,7 @@ export async function resolveProviderAuths(params: {
       }
       params.signal?.throwIfAborted();
       if (fallbackAuth) {
-        auths.push(fallbackAuth);
+        auths.push(retainManagedUsageAuth(fallbackAuth, state));
       }
     } catch (error) {
       params.signal?.throwIfAborted();
