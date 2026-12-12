@@ -82,6 +82,7 @@ type PreparedNodeRun = {
 type NodeApprovalAnalysis = {
   analysisOk: boolean;
   allowlistSatisfied: boolean;
+  remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
   nodeSecurity?: ExecSecurity;
@@ -379,6 +380,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string,
     cwd: string | undefined,
     allowlist: ExecAllowlistEntry[] = [],
+    remoteAbsolutePaths = false,
   ) =>
     evaluateShellAllowlistWithAuthorization({
       command,
@@ -387,6 +389,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       cwd,
       env: analysisEnv,
       platform: params.target.platform,
+      remoteAbsolutePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);
@@ -434,6 +437,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
+  let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
@@ -484,6 +488,14 @@ export async function analyzeNodeApprovalRequirement(params: {
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
+            const allowlistEligible =
+              !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
+            const remoteMatch =
+              allowlistEligible &&
+              !allowlistEval.allowlistSatisfied &&
+              params.hostSecurity === "full" &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
               commandText: entry.command,
@@ -520,8 +532,8 @@ export async function analyzeNodeApprovalRequirement(params: {
                 expectedPatterns.every((pattern) => matchingEntries.has(pattern));
             }
             return {
-              allowlistEligible:
-                !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim(),
+              allowlistEligible,
+              remoteMatch,
               exactDurableApprovalSatisfied,
               nodeCommandDurableApprovalSatisfied,
               allowlistEval,
@@ -543,6 +555,7 @@ export async function analyzeNodeApprovalRequirement(params: {
         allowlistSatisfied = allowlistEvals.some(
           (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
         );
+        remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
       }
     } catch {
@@ -582,6 +595,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   return {
     analysisOk,
     allowlistSatisfied,
+    remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,
