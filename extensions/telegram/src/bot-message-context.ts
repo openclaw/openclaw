@@ -320,7 +320,7 @@ export const buildTelegramMessageContext = async ({
     (threadSpec.scope === "dm" &&
       (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
     resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
-  route = applyTelegramTargetSession({
+  const { route: targetRoute, modelParentSessionKey } = applyTelegramTargetSession({
     cfg,
     route,
     bindingMode,
@@ -330,6 +330,7 @@ export const buildTelegramMessageContext = async ({
     dmThreadId,
     botHasTopicsEnabled,
   });
+  route = targetRoute;
   const { sessionKey } = route;
   const activationOverride = await resolveGroupActivation({
     sessionKey,
@@ -442,6 +443,7 @@ export const buildTelegramMessageContext = async ({
       botHasTopicsEnabled,
     }),
     route,
+    modelParentSessionKey,
     bodyResult,
     historyLimit,
     dmHistoryLimit,
