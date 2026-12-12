@@ -8,6 +8,7 @@ import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.j
 import { shellEscapeBackslash } from "../shared/shell-quote.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveGatewayStateDir } from "./paths.js";
+import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 
 export async function resolveMacosAppCliBinDir(params: {
   root: string | null;
@@ -58,7 +59,7 @@ export async function resolveMacosAppCliBinDir(params: {
         servingGitReleaseSlot(path.join(state, "git-install")),
       );
       const branch = [
-        `if [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
+        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
         '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
         `    export OPENCLAW_SQLITE_LIBRARY=${shellEscapeBackslash(path.join(current, "lib/libsqlite3.dylib"))}`,
         "  fi",
@@ -97,7 +98,11 @@ export async function resolveMacosAppServicePath(
   params: Parameters<typeof resolveMacosAppCliBinDir>[0] & { servicePath?: string },
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
-  return !bin
+  if (!bin || params.servicePath?.split(":").includes(bin)) {
+    return params.servicePath;
+  }
+  const servicePath = params.servicePath?.trim()
     ? params.servicePath
-    : [bin, ...(params.servicePath?.split(":").filter((entry) => entry !== bin) ?? [])].join(":");
+    : getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env }).join(":");
+  return [bin, servicePath].filter(Boolean).join(":");
 }

@@ -152,7 +152,7 @@ extension BundledRuntime {
         return """
         #!/bin/sh
         \(Self.shimSignature)
-        \(profileLine)if [ -f \(Self.shellQuote(launcher.path)) ]; then
+        \(profileLine)if [ "${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x \(Self.shellQuote(current.serviceBun.path)) ] && [ -f \(Self.shellQuote(launcher.path)) ]; then
           if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
             export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
           fi

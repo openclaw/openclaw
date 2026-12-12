@@ -381,6 +381,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         environment: {
           ...env,
           OPENCLAW_SERVICE_MARKER: "openclaw",
+          OPENCLAW_SERVICE_KIND: "gateway",
           PATH: "/usr/bin:/bin",
           CUSTOM: "retained",
         },
@@ -394,7 +395,10 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       const restarted = await readLaunchAgentProgramArguments(env);
       expect(restarted?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
       expect(
-        spawnSync("openclaw", [], { env: restarted?.environment, encoding: "utf8" }),
+        spawnSync("openclaw", [], {
+          env: { ...restarted?.environment, OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
+          encoding: "utf8",
+        }),
       ).toMatchObject({
         status: 0,
         stdout: "default",
@@ -414,6 +418,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
       expect(saved?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
       expect(saved?.environment?.CUSTOM).toBe("retained");
+      await writePlist(plistPath, {
+        ...definition,
+        environment: { ...definition.environment, PATH: undefined },
+      });
+      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+      const defaultPath = (await readLaunchAgentProgramArguments(env))?.environment?.PATH?.split(
+        ":",
+      );
+      expect(defaultPath?.[0]).toBe(bin);
+      expect(defaultPath).toEqual(expect.arrayContaining(["/usr/bin", "/bin"]));
     },
   );
 

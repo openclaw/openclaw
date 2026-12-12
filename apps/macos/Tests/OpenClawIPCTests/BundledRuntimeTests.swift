@@ -282,10 +282,18 @@ struct BundledRuntimeTests {
         let selected = await ShellExecutor.runDetailed(
             command: [cli.path, "argument with spaces"],
             cwd: nil,
-            env: ["OPENCLAW_SQLITE_LIBRARY": "saved-library", "OPENCLAW_RELEASE_LAUNCHER_FORWARDED": "1"],
+            env: [
+                "OPENCLAW_SQLITE_LIBRARY": "saved-library",
+                "OPENCLAW_SERVICE_MARKER": "openclaw",
+                "OPENCLAW_SERVICE_KIND": "gateway",
+                "OPENCLAW_RELEASE_LAUNCHER_FORWARDED": "1",
+            ],
             timeout: 5)
         #expect(selected.success)
         #expect(selected.stdout == "selected\nsaved-library\nargument with spaces\n")
+        let terminal = await ShellExecutor.runDetailed(command: [cli.path], cwd: nil, env: [:], timeout: 5)
+        #expect(terminal.success)
+        #expect(terminal.stdout == result.stdout)
         try FileManager.default.removeItem(at: resident)
         let operatorScript = "#!/bin/sh\nexec /custom/openclaw \"$@\"\n"
         try operatorScript.write(to: cli, atomically: true, encoding: .utf8)

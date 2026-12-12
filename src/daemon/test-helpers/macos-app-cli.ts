@@ -30,7 +30,7 @@ export function createMacosAppCliFixture(state: string, profile = "default") {
     "#!/bin/sh",
     "# OpenClaw.app managed CLI (bundled runtime)",
     `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"`,
-    `if [ -f ${quote(releaseLauncher)} ]; then`,
+    `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${quote(path.join(state, "runtime/service/bun"))} ] && [ -f ${quote(releaseLauncher)} ]; then`,
     '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
     `    export OPENCLAW_SQLITE_LIBRARY=${quote(path.join(current, "lib/libsqlite3.dylib"))}`,
     "  fi",
