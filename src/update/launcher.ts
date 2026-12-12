@@ -197,7 +197,7 @@ if (!gatewayRun) {
       .catch(() => false);
     const stored = readTrial();
     let owned = readOwnTrial(stored);
-    if (!stored || owned?.phase === "pending") {
+    if (!stored || owned) {
       try {
         followLegacySlot();
       } catch (error) {

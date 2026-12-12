@@ -19,25 +19,32 @@ function followLegacySlot() {
   const legacySlot = path.join(prefix, "lib", "node_modules", "openclaw");
   if (fs.lstatSync(legacySlot, { throwIfNoEntry: false })?.isSymbolicLink()) {
     const selected = path.resolve(path.dirname(legacySlot), fs.readlinkSync(legacySlot));
-    const id = path.relative(path.join(prefix, "releases"), selected).split(path.sep)[0];
-    if (!id || id.startsWith(".") || selected !== path.join(prefix, "releases", id, "lib", "node_modules", "openclaw")) return;
-    const temporary = legacySlot + ".follow-" + process.pid;
-    const followText = process.platform === "win32" ? slot : path.relative(path.dirname(legacySlot), slot);
-    fs.symlinkSync(followText, temporary, "junction");
-    if (process.platform === "win32") {
-      fs.rmSync(legacySlot, { force: true });
+    if (selected !== slot) {
+      const id = path.relative(path.join(prefix, "releases"), selected).split(path.sep)[0];
+      if (!id || id.startsWith(".") || selected !== path.join(prefix, "releases", id, "lib", "node_modules", "openclaw")) return;
+      const temporary = legacySlot + ".follow-" + process.pid;
+      const followText = process.platform === "win32" ? slot : path.relative(path.dirname(legacySlot), slot);
+      fs.symlinkSync(followText, temporary, "junction");
+      if (process.platform === "win32") {
+        fs.rmSync(legacySlot, { force: true });
+      }
+      fs.renameSync(temporary, legacySlot);
     }
-    fs.renameSync(temporary, legacySlot);
     try {
-      const gitdir = fs.readFileSync(path.join(selected, ".git"), "utf8").trim().match(/^gitdir: (.+)$/)?.[1];
+      const release = fs.realpathSync(slot);
+      const gitdir = fs.readFileSync(path.join(release, ".git"), "utf8").trim().match(/^gitdir: (.+)$/)?.[1];
       if (!gitdir) return;
-      const worktree = path.resolve(selected, gitdir);
+      const worktree = path.resolve(release, gitdir);
       const common = path.resolve(worktree, fs.readFileSync(path.join(worktree, "commondir"), "utf8").trim());
       if (path.basename(common) === ".git" && fs.statSync(common).isDirectory()) {
-        fs.writeFileSync(path.join(common, "openclaw-launcher"), path.join(prefix, "openclaw-launcher.mjs") + "\n");
+        const marker = path.join(common, "openclaw-launcher");
+        const forwarding = path.join(prefix, "openclaw-launcher.mjs") + "\n";
+        let current;
+        try { current = fs.readFileSync(marker, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (current !== forwarding) fs.writeFileSync(marker, forwarding);
       }
     } catch (error) {
-      if (error.code !== "ENOENT") console.warn("openclaw: could not forward the checkout to the selected release: " + error.message);
+      if (error.code !== "ENOENT") throw error;
     }
   }
 }

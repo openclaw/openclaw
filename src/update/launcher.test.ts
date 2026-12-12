@@ -248,6 +248,14 @@ describe("resident update launcher", () => {
     await fs.mkdir(path.dirname(legacy), { recursive: true });
     await fs.mkdir(path.dirname(nested), { recursive: true });
     expect(git("worktree", "add", "-q", "--detach", nested).status).toBe(0);
+    for (const id of ["old", "new"]) {
+      const release = path.join(prefix, "releases", id, "openclaw");
+      const contents = release + "-fixture";
+      await fs.rename(release, contents);
+      expect(git("worktree", "add", "-q", "--detach", release).status).toBe(0);
+      await fs.cp(contents, release, { recursive: true });
+      await fs.rm(contents, { recursive: true });
+    }
     await fs.symlink(nested, legacy, "junction");
     const marker = path.join(checkout, ".git", "openclaw-launcher");
     if (switching) {
@@ -268,6 +276,17 @@ describe("resident update launcher", () => {
     }
     blocked.child.kill("SIGTERM");
     await blocked.exited;
+    await fs.mkdir(marker);
+    const blockedMarker = start(launcher);
+    await output(blockedMarker.child, "READY", blockedMarker.stdout);
+    expect(blockedMarker.stdout()).toContain("OLD");
+    expect(blockedMarker.stderr()).toContain("EISDIR");
+    if (switching) {
+      expect(await readTrial(prefix)).toMatchObject({ phase: "pending", attempts: 0 });
+    }
+    blockedMarker.child.kill("SIGTERM");
+    await blockedMarker.exited;
+    await fs.rmdir(marker);
     const run = start(launcher, [
       "--profile",
       "test",
