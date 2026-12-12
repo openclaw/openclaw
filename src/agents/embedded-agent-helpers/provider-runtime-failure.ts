@@ -82,6 +82,9 @@ export function classifyProviderRuntimeFailureKind(
   if (!message && typeof status !== "number" && !hasStructuredErrorSignal) {
     return "empty_response" as const;
   }
+  if (normalizedSignal.code === "MCP_AUTHORIZATION_UNAVAILABLE") {
+    return "auth_unavailable" as const;
+  }
   if (
     normalizedSignal.code === "refresh_contention" ||
     (message && isOAuthRefreshContentionMessage(message))

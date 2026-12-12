@@ -76,6 +76,7 @@ const MODEL_NOT_FOUND_USER_TEXT =
 const RUNTIME_FAILURE_COPY: Partial<
   Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>
 > = {
+  auth_unavailable: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
   auth_refresh:
     "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
   refresh_contention: OAUTH_REFRESH_CONTENTION_USER_TEXT,
