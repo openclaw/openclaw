@@ -628,13 +628,17 @@ describe("refresh", () => {
 
   it("classifies malformed success and an unrotated refresh token as unknown", async () => {
     reply({ issued_tokens: [], refresh_token: REFRESH_2 });
-    const malformed = await refreshKilocodeOAuthCredential(storedCredential()).catch((c: unknown) => c);
+    const malformed = await refreshKilocodeOAuthCredential(storedCredential()).catch(
+      (c: unknown) => c,
+    );
     expect(malformed).toMatchObject({
       oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
     });
 
     reply(issuedTokens({ refresh_token: REFRESH_1 }));
-    const unrotated = await refreshKilocodeOAuthCredential(storedCredential()).catch((c: unknown) => c);
+    const unrotated = await refreshKilocodeOAuthCredential(storedCredential()).catch(
+      (c: unknown) => c,
+    );
     expect(unrotated).toMatchObject({
       oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
     });

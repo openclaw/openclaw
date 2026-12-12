@@ -962,10 +962,7 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
     return undefined;
   }
   const headers = ctx.model.headers;
-  if (
-    headers &&
-    Object.keys(headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
-  ) {
+  if (headers && Object.keys(headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)) {
     throw new Error(
       "Kilo Gateway OAuth sign-in does not allow an X-KiloCode-OrganizationId header.",
     );
@@ -978,4 +975,3 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
   assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
   return undefined;
 }
-
