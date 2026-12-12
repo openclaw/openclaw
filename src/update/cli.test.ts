@@ -13,6 +13,7 @@ import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import type { UpdateRunResult } from "../infra/update-run-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
@@ -1139,4 +1140,233 @@ it("waits for activation of an old pending trial instead of expiring its prepara
     .mockResolvedValue({ ...trial, phase: "committed" });
   expect(await waitForReleaseUpdateFailure()).toBeUndefined();
   expect(readTrial).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  {
+    name: "succeeded",
+    run: {
+      status: "succeeded" as const,
+      phase: "finished" as const,
+      target: { kind: "git" as const, upstreamRef: "origin/main", upstreamSha: "b".repeat(40) },
+      before: { version: "2026.11.6", sha: "a".repeat(40) },
+      after: { version: "2026.11.7", sha: "b".repeat(40) },
+    },
+    expected: { status: "ok", mode: "git", reason: undefined },
+    exitCode: 0,
+  },
+  {
+    name: "skipped already-current",
+    run: {
+      status: "skipped" as const,
+      phase: "finished" as const,
+      reason: "already-current",
+      target: { kind: "git" as const, upstreamRef: "origin/main", upstreamSha: "a".repeat(40) },
+      before: { version: "2026.11.6", sha: "a".repeat(40) },
+    },
+    expected: { status: "skipped", mode: "git", reason: "already-current" },
+    exitCode: 0,
+  },
+  {
+    name: "failed",
+    run: {
+      status: "failed" as const,
+      phase: "finished" as const,
+      reason: "build-failed",
+      target: { kind: "git" as const, upstreamRef: "origin/main", upstreamSha: "b".repeat(40) },
+    },
+    expected: { status: "error", mode: "git", reason: "build-failed" },
+    exitCode: 1,
+  },
+  {
+    name: "rolled-back",
+    run: {
+      status: "rolled-back" as const,
+      phase: "finished" as const,
+      reason: "health-check-failed",
+      target: { kind: "git" as const, upstreamRef: "origin/main", upstreamSha: "b".repeat(40) },
+    },
+    expected: { status: "error", mode: "git", reason: "health-check-failed" },
+    exitCode: 1,
+  },
+])(
+  "reports structured onResult for managed release outcome: $name",
+  async ({ run, expected, exitCode }) => {
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    runsGet.push(() => ({ run }));
+    const results: UpdateRunResult[] = [];
+    await runReleaseUpdateCli({
+      json: false,
+      restart: true,
+      runningRoot: root,
+      yes: true,
+      onResult: (result) => results.push(result),
+    });
+    expect(process.exitCode).toBe(exitCode);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      runId: gatewayRunId,
+      root,
+      ...expected,
+    });
+  },
+);
+
+it("reports still-starting, timeout, and pending-activation distinctions through onResult", async () => {
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+  // 1. Gateway activation still running when CLI budget ends -> still-starting
+  const deadline1 = Date.now() + 5_000;
+  runsGet.push(() => {
+    vi.setSystemTime(deadline1);
+    return {
+      run: {
+        status: "running",
+        phase: "activating",
+        target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "b".repeat(40) },
+      },
+    };
+  });
+  const stillStarting: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    timeoutMs: 5_000,
+    yes: true,
+    onResult: (result) => stillStarting.push(result),
+  });
+  expect(process.exitCode).toBe(0);
+  expect(stillStarting).toEqual([
+    expect.objectContaining({
+      status: "skipped",
+      mode: "git",
+      reason: "still-starting",
+      root,
+    }),
+  ]);
+
+  // 2. Preparing timed out before activation -> error/timeout
+  const deadline2 = Date.now() + 5_000;
+  runsGet.push(() => {
+    vi.setSystemTime(deadline2);
+    return {
+      run: {
+        status: "running",
+        phase: "staging",
+        target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "b".repeat(40) },
+      },
+    };
+  });
+  const timedOut: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    timeoutMs: 5_000,
+    yes: true,
+    onResult: (result) => timedOut.push(result),
+  });
+  expect(process.exitCode).toBe(1);
+  expect(timedOut).toEqual([
+    expect.objectContaining({
+      status: "error",
+      mode: "git",
+      reason: "timeout",
+      root,
+    }),
+  ]);
+
+  // 3. --no-restart local prepare pending activation -> pending-activation
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const deferred: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: false,
+    runningRoot: root,
+    yes: true,
+    onResult: (result) => deferred.push(result),
+  });
+  expect(process.exitCode).toBe(0);
+  expect(deferred).toEqual([
+    expect.objectContaining({
+      status: "skipped",
+      reason: "pending-activation",
+      root,
+    }),
+  ]);
+
+  // 4. Local prepare with restart=true and no Gateway -> gateway-readiness-unverified
+  missingCredentials.enabled = true;
+  const unverified: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    yes: true,
+    onResult: (result) => unverified.push(result),
+  });
+  expect(process.exitCode).toBe(0);
+  expect(unverified).toEqual([
+    expect.objectContaining({
+      status: "skipped",
+      reason: "gateway-readiness-unverified",
+      root,
+    }),
+  ]);
+
+  // 5. Local prepare with explicit tag where budget expires before restart -> restart-timeout
+  missingCredentials.enabled = false;
+  install.kind = "package";
+  const deadline3 = Date.now() + 5_000;
+  prepareReply.mockImplementationOnce(async () => {
+    vi.setSystemTime(deadline3);
+    return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+  });
+  const restartTimeout: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    tag: VERSION,
+    timeoutMs: 5_000,
+    yes: true,
+    onResult: (result) => restartTimeout.push(result),
+  });
+  expect(process.exitCode).toBe(0);
+  expect(restartTimeout).toEqual([
+    expect.objectContaining({
+      status: "skipped",
+      reason: "restart-timeout",
+      root,
+    }),
+  ]);
+});
+
+it("reports cancelled downgrade confirmation through onResult", async () => {
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  install.kind = "package";
+  packageTarget.version = "2020.1.1";
+  confirmDowngrade.mockResolvedValue("cancelled");
+  const results: UpdateRunResult[] = [];
+  await runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    yes: false,
+    onResult: (result) => results.push(result),
+  });
+  expect(process.exitCode).toBe(0);
+  expect(results).toEqual([
+    expect.objectContaining({
+      status: "skipped",
+      mode: "unknown",
+      reason: "cancelled",
+      root,
+    }),
+  ]);
 });

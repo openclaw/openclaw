@@ -400,7 +400,7 @@ it.each(["ok", "pending"] as const)("preserves update handoff (%s)", async (outc
       expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
       if (outcome === "ok") {
         expect(mocks.outro).toHaveBeenCalledWith(
-          "Update completed (doctor already ran as part of the update).",
+          "OpenClaw updated, and Doctor hasn’t checked this install. Run `openclaw doctor` again.",
         );
       }
     });

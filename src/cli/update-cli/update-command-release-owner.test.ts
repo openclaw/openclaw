@@ -2,11 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { git } from "../../agents/worktrees/git-fixture.test-support.js";
+import { maybeOfferUpdateBeforeDoctor } from "../../commands/doctor-update.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime.js";
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
+import type { UpdateRunResult } from "../../infra/update-run-result.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
 import {
@@ -435,5 +438,95 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
     await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
   } finally {
     process.argv = argv;
+  }
+});
+
+it("forwards onResult to the managed Git release owner and hands off Doctor on completion", async () => {
+  facts.kind = "git";
+  const onResult = vi.fn();
+  await updateCommand({ ...options(), onResult });
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ onResult }));
+  expect(legacy).not.toHaveBeenCalled();
+
+  await runCommandWithTimeout(["git", "init", facts.root], { timeoutMs: 10_000 });
+  const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  try {
+    const cases: Array<{
+      name: string;
+      result: UpdateRunResult;
+      handled: boolean;
+      outro?: string;
+    }> = [
+      {
+        name: "succeeded",
+        result: { status: "ok", mode: "git", root: facts.root, steps: [], durationMs: 10 },
+        handled: true,
+        outro:
+          "OpenClaw updated, and Doctor hasn’t checked this install. Run `openclaw doctor` again.",
+      },
+      {
+        name: "still-starting",
+        result: {
+          status: "skipped",
+          mode: "git",
+          root: facts.root,
+          reason: "still-starting",
+          steps: [],
+          durationMs: 10,
+        },
+        handled: true,
+        outro:
+          "OpenClaw installed; Gateway readiness remains unverified. Keep recovery backups and check `openclaw gateway status --deep`.",
+      },
+      {
+        name: "already-current",
+        result: {
+          status: "skipped",
+          mode: "git",
+          root: facts.root,
+          reason: "already-current",
+          steps: [],
+          durationMs: 10,
+        },
+        handled: false,
+      },
+      {
+        name: "failed",
+        result: {
+          status: "error",
+          mode: "git",
+          root: facts.root,
+          reason: "build-failed",
+          steps: [],
+          durationMs: 10,
+        },
+        handled: false,
+      },
+    ];
+    for (const tc of cases) {
+      release.mockImplementationOnce(async (opts: unknown) => {
+        (opts as { onResult?: (result: UpdateRunResult) => void }).onResult?.(tc.result);
+      });
+      const outro = vi.fn();
+      const handled = await maybeOfferUpdateBeforeDoctor({
+        options: {},
+        root: facts.root,
+        confirm: async () => true,
+        outro,
+      });
+      expect(handled, tc.name).toBe(tc.handled);
+      if (tc.outro) {
+        expect(outro, tc.name).toHaveBeenCalledWith(tc.outro);
+      } else {
+        expect(outro, tc.name).not.toHaveBeenCalled();
+      }
+    }
+  } finally {
+    if (tty) {
+      Object.defineProperty(process.stdin, "isTTY", tty);
+    } else {
+      delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
   }
 });

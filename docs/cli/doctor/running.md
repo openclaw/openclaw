@@ -230,6 +230,8 @@ the coverage and installed-updater boundary.
 
 Native release updates settle at Gateway readiness without running a post-activation
 Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+If interactive Doctor applies that update, it stops after activation. Run
+`openclaw doctor` again to check the new install.
 
 Legacy update-time Doctor runs startup-required repairs before optional inspections.
 When the installed legacy updater supports post-restart inspections, Doctor moves

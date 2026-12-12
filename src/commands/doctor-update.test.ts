@@ -133,6 +133,10 @@ it.each([undefined, "still-starting"] as const)(
       expect(mocks.outro).toHaveBeenCalledWith(
         expect.stringContaining("Gateway readiness remains unverified. Keep recovery backups"),
       );
+    } else {
+      expect(mocks.outro).toHaveBeenCalledWith(
+        "OpenClaw updated, and Doctor hasn’t checked this install. Run `openclaw doctor` again.",
+      );
     }
   },
 );

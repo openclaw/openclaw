@@ -87,10 +87,13 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
       },
     });
     if (handled) {
+      // status ok is managed activation, not a Doctor run. Native updates
+      // settle at Gateway readiness and leave Doctor to the operator (#207585).
+      // Exit this CLI so it does not inspect the new schema.
       params.outro(
         readinessUnverified
           ? "OpenClaw installed; Gateway readiness remains unverified. Keep recovery backups and check `openclaw gateway status --deep`."
-          : "Update completed (doctor already ran as part of the update).",
+          : `OpenClaw updated, and Doctor hasn’t checked this install. Run \`${formatCliCommand("openclaw doctor")}\` again.`,
       );
     }
     return handled;

@@ -34,6 +34,7 @@ import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import type { UpdateRunResult } from "../infra/update-run-result.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -135,6 +136,7 @@ export type ReleaseUpdateOptions = {
   /** `--accept-capabilities`, including plugin maintenance through the running Gateway. */
   acceptCapabilities?: boolean;
   yes?: boolean;
+  onResult?: (result: UpdateRunResult) => void;
 };
 
 function installedPackageRetry(root: string): string {
@@ -327,6 +329,13 @@ export async function tryRunSystemServicePackageUpdate(
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
+    opts.onResult?.({
+      status: process.exitCode === 0 ? "ok" : "error",
+      mode: "unknown",
+      root: opts.runningRoot,
+      steps: [],
+      durationMs: Date.now() - startedAt,
+    });
     return;
   }
   const deadline: ReleaseUpdateDeadline = {
@@ -386,6 +395,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
             );
           }
           process.exitCode = decision === "cancelled" ? 0 : 1;
+          opts.onResult?.({
+            status: "skipped",
+            mode: "unknown",
+            root: opts.runningRoot,
+            reason,
+            steps: [],
+            durationMs: Date.now() - startedAt,
+          });
           return;
         }
       }
@@ -568,6 +585,80 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     isPendingActivation(record)
       ? 0
       : 1;
+  opts.onResult?.(
+    buildReleaseUpdateResult({
+      record,
+      opts,
+      requestRunId: request?.runId,
+      followedActivation,
+      expiredBeforeRestart,
+      startedAt,
+    }),
+  );
+}
+
+function buildReleaseUpdateResult(params: {
+  record: UpdateRunRecord | undefined;
+  opts: ReleaseUpdateOptions;
+  requestRunId?: string;
+  followedActivation: boolean;
+  expiredBeforeRestart: boolean;
+  startedAt: number;
+}): UpdateRunResult {
+  const { record, opts, requestRunId, followedActivation, expiredBeforeRestart, startedAt } =
+    params;
+  const mode: UpdateRunResult["mode"] = record?.target?.kind === "git" ? "git" : "unknown";
+  const base = {
+    runId: record?.runId ?? requestRunId,
+    mode,
+    root: opts.runningRoot,
+    before: record?.before,
+    after: record?.after,
+    steps: [],
+    durationMs: Date.now() - startedAt,
+  };
+  if (!record || (record.status === "running" && !isPendingActivation(record))) {
+    return {
+      ...base,
+      status: "error",
+      reason: record?.reason ?? "timeout",
+    };
+  }
+  if (isPendingActivation(record)) {
+    const reason = !opts.restart
+      ? "pending-activation"
+      : followedActivation
+        ? "still-starting"
+        : expiredBeforeRestart
+          ? "restart-timeout"
+          : "gateway-readiness-unverified";
+    return {
+      ...base,
+      status: "skipped",
+      reason,
+    };
+  }
+  if (record.status === "succeeded") {
+    // Activation finished. Native updates do not run Doctor (#207585);
+    // callers must not treat status ok as a completed Doctor check.
+    return {
+      ...base,
+      status: "ok",
+      reason: record.reason ?? undefined,
+    };
+  }
+  if (record.status === "skipped") {
+    return {
+      ...base,
+      status: "skipped",
+      reason: record.reason ?? undefined,
+    };
+  }
+  return {
+    ...base,
+    status: "error",
+    reason: record.reason ?? record.status,
+  };
 }
 
 async function requestLocalGatewayRestart(
