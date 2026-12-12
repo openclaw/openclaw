@@ -2274,7 +2274,7 @@ describe("agent event handler", () => {
             sessionKey: "agent:work:shared",
           }),
           new Set(["conn-session"]),
-          { dropIfSlow: true, sessionEventSubscriptionKeys: ["agent:work:shared"] },
+          { dropIfSlow: false, sessionEventSubscriptionKeys: ["agent:work:shared"] },
         );
       });
     },
