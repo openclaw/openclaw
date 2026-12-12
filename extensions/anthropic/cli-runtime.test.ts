@@ -255,6 +255,44 @@ describe("Claude native stdio boundary", () => {
     await expectWarmResume(context, next);
   });
 
+  it.each([
+    { status: "connected", reused: true },
+    { status: "refused", reused: true },
+    { status: "failed", reused: false },
+  ])(
+    "checks the OpenClaw MCP server before reusing a $status warm process",
+    async ({ status, reused }) => {
+      const context = await createContext("normal", { sessionId: SESSION_ID });
+      context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+      const first = await runDetail(context);
+      await writeFile(fixtureFile(context, "mcp.status"), status);
+      if (reused) {
+        await expectWarmResume(context, first);
+        return;
+      }
+      const next = await runDetail(context, { prompt: "next input", useResume: true });
+      expect(next).toMatchObject({
+        turn: 1,
+        user: "next input",
+        argv: expect.arrayContaining(["--resume", context.sessionId]),
+      });
+      expect(next.pid).not.toBe(first.pid);
+      expect(() => process.kill(Number(first.pid), 0)).toThrow();
+    },
+  );
+
+  it("cancels a turn whose initialize write is still blocked", async () => {
+    const controller = new AbortController();
+    const context = await harness.context("setInterval(() => {}, 1000);", {
+      liveSession: createLiveSession(),
+      systemPrompt: "x".repeat(4 * 1024 * 1024),
+      abortSignal: controller.signal,
+    });
+    const running = collect(context);
+    setTimeout(() => controller.abort(new Error("synthetic cancel")), 200);
+    await expect(running).rejects.toThrow();
+  });
+
   it.each(["capture", "missing command", "unconfirmed cleanup", "pre-aborted"] as const)(
     "preserves startup failure ownership for %s",
     async (failure) => {
