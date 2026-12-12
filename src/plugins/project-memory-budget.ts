@@ -1,5 +1,3 @@
-import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
-
 export const PROJECT_MEMORY_BUDGET_MS = 1_000;
 export const KNOWLEDGE_INDEX_REGISTRATION_ID = "standing-memory-index";
 
@@ -15,6 +13,8 @@ export class ProjectMemoryBudget {
     }
   }
 }
-export function projectMemoryBudgetForRun(run: AgentRunContext | undefined): ProjectMemoryBudget {
+export function projectMemoryBudgetForRun(
+  run: { projectMemoryBudget?: ProjectMemoryBudget } | undefined,
+): ProjectMemoryBudget {
   return run ? (run.projectMemoryBudget ??= new ProjectMemoryBudget()) : new ProjectMemoryBudget();
 }
