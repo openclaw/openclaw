@@ -568,9 +568,7 @@ async function loginLoopback(
       const openResult: unknown = await ctx.openUrl(authorizeUrl);
       if (!ctx.prompter.openUrl && openResult === false) {
         assertCurrent();
-        throw new LoopbackUnavailableError(
-          "Kilo Gateway browser could not be opened for sign-in.",
-        );
+        throw new LoopbackUnavailableError("Kilo Gateway browser could not be opened for sign-in.");
       }
     } catch (cause) {
       if (cause instanceof LoopbackUnavailableError) {
