@@ -38,6 +38,9 @@ export type ChatWelcomeIdentityProps = {
 export type ChatWelcomeProps = {
   /** Existing agent picker, shown in the new-session welcome heading. */
   assistantNameControl?: JSX.Element;
+  assistantNameRef?: (name: HTMLDivElement) => void;
+  /** Replaces the plain welcome avatar when the new-session draft can switch agents from it. */
+  assistantAvatarControl?: JSX.Element;
   /** Hint owned by the new-session draft flow. */
   hint?: JSX.Element;
   /** Rendered between the hero and the recents (the new-session draft composer). */
@@ -46,7 +49,8 @@ export type ChatWelcomeProps = {
   hideSecondaryContent?: boolean;
   /** Visually retire secondary content while the new-session draft is active. */
   fadeSecondaryContent?: boolean;
-} & ChatWelcomeIdentityProps;
+} & ChatWelcomeIdentityProps &
+  Pick<AgentsListResult["agents"][number], "description" | "recommendedPrompts">;
 
 /** The new-session draft's welcome block. */
 export function ChatWelcome(
@@ -73,19 +77,34 @@ export function ChatWelcome(
     >
       <div ref={welcomeRef} class="agent-chat__welcome" style="--agent-color: var(--accent)">
         <div class="agent-chat__welcome-identity">
-          <span
-            class="agent-chat__welcome-avatar"
-            role="img"
-            aria-label={props.assistantName || "Assistant"}
+          <Show
+            when={props.assistantAvatarControl}
+            fallback={
+              <span
+                class="agent-chat__welcome-avatar"
+                role="img"
+                aria-label={props.assistantName || t("chat.messages.agentName")}
+              >
+                <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
+              </span>
+            }
           >
-            <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
-          </span>
+            {props.assistantAvatarControl}
+          </Show>
           <div class="agent-chat__welcome-identity-copy">
             <h2 class={props.assistantNameControl ? "sr-only" : undefined}>
-              {props.assistantName || "Assistant"}
+              {props.assistantName || t("chat.messages.agentName")}
             </h2>
             <Show when={props.assistantNameControl}>
-              <div class="agent-chat__welcome-name">{props.assistantNameControl}</div>
+              <div
+                ref={(element) => props.assistantNameRef?.(element)}
+                class="agent-chat__welcome-name"
+              >
+                {props.assistantNameControl}
+              </div>
+            </Show>
+            <Show when={props.description}>
+              {(description) => <p class="agent-chat__description muted">{description()}</p>}
             </Show>
             <Show when={props.hint}>
               <p class="agent-chat__hint">{props.hint}</p>
@@ -109,17 +128,23 @@ export function ChatWelcome(
                 when={props.preparedRecents?.length}
                 fallback={
                   <div class="agent-chat__suggestions">
-                    <For each={resolveWelcomeSuggestionKeys(props.operatorAuth)}>
-                      {(key) => (
+                    <For
+                      each={
+                        props.recommendedPrompts?.length
+                          ? props.recommendedPrompts
+                          : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
+                      }
+                    >
+                      {(prompt) => (
                         <button
                           type="button"
                           class="agent-chat__suggestion"
                           onClick={() => {
-                            props.onDraftChange(t(key));
+                            props.onDraftChange(prompt);
                             props.onSend();
                           }}
                         >
-                          {t(key)}
+                          {prompt}
                         </button>
                       )}
                     </For>

@@ -7,6 +7,7 @@ import {
 } from "../../infra/restart.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { restartHandlers } from "./restart.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -15,6 +16,7 @@ const emitted = vi.fn();
 async function restart(params: Record<string, unknown>, guard?: () => void) {
   let result: unknown;
   await restartHandlers["gateway.restart.request"]!({
+    req: gatewayRequest("restart-owner", "gateway.restart.request", params),
     params,
     context: { getRuntimeConfig: () => config },
     sessionMutationCommitGuard: guard,

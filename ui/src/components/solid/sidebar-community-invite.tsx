@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { COMMUNITY_DISCORD_URL } from "../../lib/product-links.ts";
@@ -22,27 +22,6 @@ declare module "@solidjs/web" {
   }
 }
 
-const communityLinks = [
-  {
-    platform: "Reddit",
-    label: "join",
-    href: "https://www.reddit.com/r/openclaw/",
-    icon: "reddit",
-  },
-  {
-    platform: "Discord",
-    label: "join",
-    href: COMMUNITY_DISCORD_URL,
-    icon: "discord",
-  },
-  {
-    platform: "X",
-    label: "follow",
-    href: "https://x.com/openclaw",
-    icon: "x",
-  },
-] as const;
-
 export function SidebarCommunityInvite(props: { onDismiss: () => void; mode: "light" | "dark" }) {
   const [eligible, setEligible] = createSignal(isCommunityInviteEligible());
   const titleId = createUniqueId();
@@ -58,7 +37,7 @@ export function SidebarCommunityInvite(props: { onDismiss: () => void; mode: "li
     setEligible(false);
     props.onDismiss();
     if (!result.ok) {
-      showToast({ message: t("communityInvite.dismissFailed") });
+      showToast({ severity: "error", message: t("communityInvite.dismissFailed") });
     }
   };
   return (
@@ -80,7 +59,7 @@ export function SidebarCommunityInvite(props: { onDismiss: () => void; mode: "li
               decoding="async"
             />
             <div class="invite__marks" dir="ltr" aria-hidden="true">
-              <For each={communityLinks}>{(link) => <BrandIcon name={link.icon} />}</For>
+              <BrandIcon name="discord" />
             </div>
             <button
               class="invite__close"
@@ -97,23 +76,15 @@ export function SidebarCommunityInvite(props: { onDismiss: () => void; mode: "li
             </h2>
             <p class="invite__text">{t("communityInvite.body")}</p>
             <div class="invite__links" dir="ltr">
-              <For each={communityLinks}>
-                {(link) => (
-                  <a
-                    class="invite__cta"
-                    href={link.href}
-                    aria-label={t(`communityInvite.${link.label}Platform`, {
-                      platform: link.platform,
-                    })}
-                    title={t(`communityInvite.${link.label}Platform`, { platform: link.platform })}
-                    target={EXTERNAL_LINK_TARGET}
-                    rel={buildExternalLinkRel()}
-                  >
-                    <BrandIcon name={link.icon} />
-                    <span>{t(`communityInvite.${link.label}`)}</span>
-                  </a>
-                )}
-              </For>
+              <a
+                class="invite__cta"
+                href={COMMUNITY_DISCORD_URL}
+                target={EXTERNAL_LINK_TARGET}
+                rel={buildExternalLinkRel()}
+              >
+                <BrandIcon name="discord" />
+                <span>{t("communityInvite.joinDiscord")}</span>
+              </a>
             </div>
           </div>
         </aside>

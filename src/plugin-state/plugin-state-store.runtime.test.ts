@@ -140,6 +140,7 @@ describe("plugin-state-store.authority", () => {
         openPluginPanel: unexpectedRuntimeCall,
         readSessionFacts: unexpectedRuntimeCall,
         withSessionFacts: unexpectedRuntimeCall,
+        notifyPage: unexpectedRuntimeCall,
         appendAgentMessage: unexpectedRuntimeCall,
         subscribeSessionChanges: unexpectedRuntimeCall,
         request: unexpectedRuntimeCall,
@@ -161,6 +162,7 @@ describe("plugin-state-store.authority", () => {
           subagent: {
             complete: unexpectedRuntimeCall,
             forkSession: unexpectedRuntimeCall,
+            runForkedTurn: unexpectedRuntimeCall,
             run: unexpectedRuntimeCall,
             waitForRun: unexpectedRuntimeCall,
             getSessionMessages: unexpectedRuntimeCall,

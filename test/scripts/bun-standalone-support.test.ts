@@ -20,6 +20,7 @@ import {
   publishStandaloneArtifacts,
   STANDALONE_BUILD_MARKER,
 } from "../../scripts/lib/bun-standalone-support.mjs";
+import { collectPackageRootModules } from "../../scripts/lib/package-root-modules.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -48,12 +49,7 @@ if (!process.argv.includes("--debug-child")) {
 }
 console.log(JSON.stringify({ answer, mode: getStandaloneRuntimeBuild()?.mode ?? null, sqliteLibrary: process.env.OPENCLAW_SQLITE_LIBRARY ?? null }));`,
   );
-  for (const filename of [
-    "cli-invocation.mjs",
-    "cli-parent-lifetime.mjs",
-    "gateway-shutdown-budget.mjs",
-    "node-runtime-env.mjs",
-  ]) {
+  for (const filename of collectPackageRootModules(["cli-invocation.mjs"])) {
     fs.copyFileSync(
       new URL(`../../${filename}`, import.meta.url),
       path.join(runtimeRoot, filename),
@@ -155,9 +151,8 @@ describe("matched standalone support artifacts", () => {
       const parsed = parseStandaloneArguments([
         "out",
         "--compile-aot",
-        "--trim-allow=run,jit",
+        "--trim-allow=jit",
         "--trim-locales=en",
-        "--aot-disable=flow-results",
       ]);
       if (parsed.help) {
         throw new Error("Expected AOT build options");
@@ -183,8 +178,10 @@ describe("matched standalone support artifacts", () => {
           outfile: path.join(input.outputRoot, "openclaw"),
           aot: true,
           allowCodeFromDisk: true,
-          trim: { allow: ["run", "jit"], locales: ["en"] },
-          aotDisable: ["flow-results"],
+          trim: {
+            allow: ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc", "jit"],
+            locales: ["en"],
+          },
           autoloadPackageJson: true,
           autoloadDotenv: false,
           autoloadBunfig: false,
@@ -631,7 +628,9 @@ console.log(JSON.stringify({
         bun: { version: "1.4.4", revision: "another-compiler" },
       });
       expect(compilerChanged.build.id).not.toBe(original.build.id);
-      const [policyChanged] = await compile(input, { compileFlags: ["--aot", "--trim"] });
+      const [policyChanged] = await compile(input, {
+        compileFlags: ["--aot", "--trim-locales=en"],
+      });
       expect(policyChanged.build.id).not.toBe(original.build.id);
     },
   );

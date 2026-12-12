@@ -99,7 +99,12 @@ Views are retained in least-recently-used order, with limits of 512 cache slots
 retention per projection. The estimate counts history identities, current row
 references and cached row/fact encodings, serialized array buffers, selection and
 partition entries, query keys, and view overhead. Shared current row encodings are
-counted once per projection, while packed replies are charged per view. This is a
+counted once per projection, while packed replies are charged per view. Selection
+vectors charge eight bytes per reference to an upstream-owned entry pair;
+facet and map records retain a larger per-record estimate. Selection
+refreshes remove superseded filtered partitions and their byte charges together;
+unchanged partitions remain reusable. This accounting does not depend on garbage
+collection. This is a
 retention estimate rather than whole-heap
 attribution. A response exceeding the budget is
 served without retaining its baseline. Eviction does not change authorization
@@ -204,6 +209,22 @@ remaining observers receive a complete snapshot before append-only delivery resu
 Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
+
+The OpenClaw ACP bridge advertises `session-scoped-events` and subscribes to the
+sessions opened by its editor. It restores those subscriptions after a reconnect
+so an in-flight prompt can continue. The MCP channel bridge also advertises this
+capability and keeps its separate roster subscription for message notifications.
+
+Clients that need final chat states for sessions they have not subscribed to can
+advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
+Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed
+with `sessions.messages.subscribe`. All other session events, including `chat`
+final, error, and aborted states, keep their usual audience. This changes
+delivery, not permissions. The Gateway echoes the flag in
+`hello-ok.features.capabilities`; older Gateways ignore it and send the full
+stream, so treat a missing echo as full delivery. The iOS app's operator
+connection uses this mode and subscribes separately when Talk needs incremental
+speech.
 
 Foreground readers can include `initialHistory` to receive the first `chat.startup`
 snapshot in the same acknowledgment. It accepts `cursor`, `knownState`, `limit`,
@@ -316,7 +337,9 @@ or protocol-version change.
   assistant events without text, and the `chat` stream are unchanged. Filtered
   frames do not consume connection sequence numbers. Clients without the
   capability keep both projections; native clients that display current-item
-  agent text separately from cumulative chat text should not advertise it.
+  agent text separately from cumulative chat text should not advertise it. The
+  Gateway-connected TUI renders assistant text from `chat` and advertises this
+  capability.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
@@ -487,13 +510,16 @@ or protocol-version change.
   for version matching, ordering, and full-snapshot recovery.
 - `tick`: periodic keepalive/liveness event.
 - `health`: gateway health snapshot update.
-- `heartbeat`: heartbeat event stream update.
+- `heartbeat`: heartbeat event stream update; requires `operator.read`.
 - `cron`: cron run/job change event with the changed job's identity and attention
   state. The optional `job` contains `id`, `name`, `agentId`, `enabled`,
   `updatedAtMs`, and the next/last run, running, and auto-disable fields in `state`.
   Job definitions, run summaries, diagnostics, and delivery traces are omitted;
   use `cron.get`, `cron.list`, or `cron.runs` when displaying those details.
   Internal `cron_changed` plugin hooks still receive the full job snapshot.
+  A `finished` event already carries the next-run time; clients should not expect
+  a duplicate `scheduled` event for that same schedule. Quiet trigger evaluations
+  still publish `scheduled` when they advance the schedule without a completion.
 - `cron.inventory.changed`: payload-free notice after a committed cron definition
   change, including add, update, retarget, remove, and enable/disable changes.
   It reaches every operator connection admitted to read cron, including readers
@@ -511,7 +537,9 @@ or protocol-version change.
   and defer hidden views until they become visible. When the event is absent
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
-- `shutdown`: gateway shutdown notification.
+- `shutdown`: Gateway shutdown notification. A tracked update restart may include
+  `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
+  After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.
@@ -535,6 +563,8 @@ or protocol-version change.
   lifecycle.
 - `plugin.approval.requested` / `plugin.approval.resolved`: plugin approval
   lifecycle.
+- `openclaw.approval.requested` / `openclaw.approval.resolved`: OpenClaw
+  system-agent approval lifecycle.
 
 ## Session event row deltas
 
@@ -565,12 +595,20 @@ legacy payloads once before dispatching any event listener. A missing or invalid
 base discards the event and reconnects through the normal subscription recovery.
 
 First delivery, changed generation, eviction, or a patch no smaller than its full
-wrapper sends `full`. Both ends retain at most 1,024 rows in delivery-order LRU.
-The server also bounds its field-hash vectors to 2 MiB per connection; `retain:
-false` on a full wrapper instructs both ends to discard that baseline. No row-byte
-charge is sent. Subscription changes, ordinary fact updates (including broad
-notifications) and hidden ancestors invalidate ancestor certification but preserve
-wire baselines. For clients negotiating row deltas, list reads preserve ancestor
+wrapper sends `full`. Both ends retain at most 1,024 rows in least-recently-used
+order, based on successful delivery. The server also bounds its field-hash
+vectors to 2 MiB per connection. At either limit, new rows can use a full
+wrapper with `retain: false`, which discards that baseline on both ends.
+A repeated primary row can replace the oldest baseline if that baseline has
+stayed idle since the first miss. This preserves active baselines during a
+scan through more rows than the connection can retain.
+
+The server releases a vector when the session is deleted or an exact-only
+viewer removes its last observer for that session. It can keep the slot's
+position until the client can safely reuse it. A roster subscription still
+receives the session's events after an exact unsubscribe. Subscription changes,
+ordinary fact updates, and hidden ancestors invalidate ancestor certification.
+For clients negotiating row deltas, list reads preserve ancestor
 certification too: replies cannot replace the socket's retained event rows. Before
 referencing an unchanged ancestor, the server checks that its wire baseline is
 still retained; eviction or `retain: false` requires a full ancestor again.
@@ -652,6 +690,9 @@ deduplicated by resolved session and run ID. While the `system.run` invocation
 that started the run still waits for its result, the Gateway holds the finished
 notification: the caller receives the output inline, and the notification is queued
 only if that invocation then fails (timeout, cancellation or disconnect). A
+started, finished, or denied event that arrives after the caller already received
+a successful result inline produces no notification; a terminal event consumes
+the retained authorization. A
 heartbeat wake is requested only after a system event is queued.
 
 Node event delivery is best-effort, not a durable completion ledger.

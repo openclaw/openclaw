@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 const deferredOutputPlugins = new Set([
+  "openclaw:compact-module-labels",
+  "openclaw:empty-runtime-chunks",
+  "openclaw:inventory-sdk-paths",
+  "openclaw:retained-doctor-chunks",
   "openclaw:gateway-run-chunk-metadata",
   "openclaw:runtime-dependency-ownership",
   "openclaw:worker-deploy",
@@ -9,7 +13,11 @@ const deferredOutputPlugins = new Set([
 ]);
 const sourceHooks = new Set(["resolveId", "load", "transform"]);
 const pluginFields = new Set(["name", "configureVitest"]);
-const startupAssetPlugins = new Set(["openclaw:fs-safe-windows-helper", "openclaw:worker-deploy"]);
+const startupPlugins = new Set([
+  "openclaw:fs-safe-windows-helper",
+  "openclaw:worker-deploy",
+  "openclaw:worker-startup-chunks",
+]);
 
 async function flattenPlugins(value) {
   const resolved = await value;
@@ -25,6 +33,32 @@ async function flattenPlugins(value) {
   return [resolved];
 }
 
+export async function classifyStandaloneSourcePlugins(config) {
+  const plugins = await flattenPlugins(config.plugins);
+  const deferredHooks = [];
+  for (const plugin of plugins) {
+    for (const key of Object.keys(plugin)) {
+      if (
+        pluginFields.has(key) ||
+        sourceHooks.has(key) ||
+        (key === "buildStart" && startupPlugins.has(plugin.name)) ||
+        (key === "moduleParsed" && plugin.name === "openclaw:runtime-build-inputs")
+      ) {
+        continue;
+      }
+      if (
+        ["outputOptions", "renderStart", "renderChunk", "generateBundle"].includes(key) &&
+        deferredOutputPlugins.has(plugin.name)
+      ) {
+        deferredHooks.push({ plugin: plugin.name, hook: key, config });
+        continue;
+      }
+      throw new Error(`Unsupported standalone plugin hook ${plugin.name}.${key}`);
+    }
+  }
+  return { plugins, deferredHooks };
+}
+
 function handler(plugin, name) {
   const hook = plugin[name];
   if (!hook) {
@@ -35,6 +69,26 @@ function handler(plugin, name) {
   }
   if (typeof hook.handler === "function" && !hook.filter) {
     return hook.handler;
+  }
+  // Evaluate the filter shapes the build plugins declare, as Rolldown does natively,
+  // including its forward-slash id normalization.
+  const { id, code, ...unsupported } = hook.filter ?? {};
+  if (
+    typeof hook.handler === "function" &&
+    !Object.keys(unsupported).length &&
+    (id === undefined || id instanceof RegExp) &&
+    (code === undefined || typeof code === "string")
+  ) {
+    return function filtered(...args) {
+      const [source, moduleId] = name === "transform" ? args : [undefined, args[0]];
+      if (
+        (id && !id.test(String(moduleId).replaceAll("\\", "/"))) ||
+        (code !== undefined && !source.includes(code))
+      ) {
+        return undefined;
+      }
+      return hook.handler.apply(this, args);
+    };
   }
   throw new Error(`Unsupported standalone source hook ${plugin.name}.${name}`);
 }
@@ -405,28 +459,9 @@ export function createStandaloneSourceTransforms({
       plans.set(
         config,
         (async () => {
-          const plugins = await flattenPlugins(config.plugins);
-          for (const plugin of plugins) {
-            for (const key of Object.keys(plugin)) {
-              if (pluginFields.has(key) || sourceHooks.has(key)) {
-                continue;
-              }
-              if (key === "buildStart" && startupAssetPlugins.has(plugin.name)) {
-                continue;
-              }
-              if (key === "moduleParsed" && plugin.name === "openclaw:runtime-build-inputs") {
-                continue;
-              }
-              if (
-                ["outputOptions", "renderStart", "generateBundle"].includes(key) &&
-                deferredOutputPlugins.has(plugin.name)
-              ) {
-                deferredHooks.push({ plugin: plugin.name, hook: key, config });
-                continue;
-              }
-              throw new Error(`Unsupported standalone plugin hook ${plugin.name}.${key}`);
-            }
-          }
+          const { plugins, deferredHooks: deferred } =
+            await classifyStandaloneSourcePlugins(config);
+          deferredHooks.push(...deferred);
           const emissions = new Map();
           startupEmissions.set(config, emissions);
           for (const plugin of ordered(plugins, "buildStart")) {

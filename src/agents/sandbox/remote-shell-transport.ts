@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { resolveRootPath } from "../../infra/boundary-path.js";
 import { toErrorObject } from "../../infra/errors.js";
@@ -52,6 +53,7 @@ export type RemoteShellSandboxSession = {
 };
 export type RemoteShellSessionOptions = {
   buildCommand(params: { remoteCommand: string; tty?: boolean }): RemoteShellCommandSpec;
+  prepareCurrent?: () => Promise<void>;
   assertCurrent?: () => void;
   dispose?: () => Promise<void>;
   formatFailure?: (stderr: string, exitCode: number) => string;
@@ -68,6 +70,9 @@ export function createRemoteShellSandboxSession(
     const command = options.buildCommand(params);
     if (command.argv.length === 0) {
       throw new Error("Remote shell command argv is empty");
+    }
+    if (checkCurrent && options.prepareCurrent) {
+      await options.prepareCurrent();
     }
     const launch = () => {
       if (checkCurrent) {
@@ -200,6 +205,7 @@ async function uploadDirectoryToRemoteCommand(
     throw new Error("Remote shell command argv is empty");
   }
   const tarEnv = sanitizeEnvVars(process.env).allowed;
+  await options.prepareCurrent?.();
   options.assertCurrent?.();
   params.signal?.throwIfAborted();
   const tar: ChildProcess = spawn("tar", ["-C", params.localDir, "-cf", "-", "."], {
@@ -252,15 +258,12 @@ async function uploadDirectoryToRemoteCommand(
   };
   const pending = [completion(tar, "tar"), completion(remote, "remote")];
   remote.stdout?.resume();
-  remote.stdin?.on("error", fail);
-
-  try {
-    // Readable pipe errors do not close the writable peer automatically.
-    if (tar.stdout && remote.stdin) {
-      tar.stdout.pipe(remote.stdin);
-    }
-  } catch (error) {
-    fail(error);
+  if (tar.stdout && remote.stdin) {
+    pipeline(tar.stdout, remote.stdin, (error) => {
+      if (error) {
+        fail(error);
+      }
+    });
   }
   // Neither a pipe error nor an unknown exit status proves a completed transfer.
   const results = await Promise.all(pending);

@@ -12,7 +12,7 @@ doc-schema-version: 1
 
 Use this guide to provision PostgreSQL for one Gateway, move existing data, and
 operate the resulting installation. PostgreSQL is a **supported alternative**
-for the five configurable store families on qualified PostgreSQL 16–18 runtimes.
+for the five configurable store families on qualified PostgreSQL 16–19 runtimes.
 SQLite remains the default. Selecting PostgreSQL does not move every local file
 into the server. Review the [support matrix](#support-matrix) before deployment.
 
@@ -20,9 +20,10 @@ into the server. Review the [support matrix](#support-matrix) before deployment.
 
 Supported means the named flow has PostgreSQL conformance or live acceptance
 proof. It does not promise identical search ranking or latency across engines.
-Full conformance covers PostgreSQL 16–18 with UTF8 and the search extensions
-below. The additional-major qualification uses local Homebrew servers; Linux CI
-continues to run PostgreSQL 17. See the [qualification evidence](#server-major-qualification).
+Full conformance covers PostgreSQL 16–19 with UTF8 and the search extensions
+below. Linux CI runs PostgreSQL 17 daily and PostgreSQL 16, 18 and 19 weekly;
+manual qualification can run all four majors. See the
+[qualification evidence](#server-major-qualification) for the server and platform scope.
 
 | Family or surface                                 | Status                                  | Scope or remaining proof                                                                                                                                                                                                       |
 | ------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -34,8 +35,9 @@ continues to run PostgreSQL 17. See the [qualification evidence](#server-major-q
 | CLI and interactive setup/onboard                 | Supported                               | Includes one-shot commands and Doctor; PostgreSQL `onboard --reset` deliberately refuses.                                                                                                                                      |
 | Gateway turns and CLI parity                      | Supported                               | Real agent turns, tools, compaction, restart, child sessions and plugin operations.                                                                                                                                            |
 | Doctor                                            | Supported                               | Per-store configured/observed engines, schema, extensions, reachability and custody; unknown evidence stays unknown.                                                                                                           |
-| Update admission, forward migrations and recovery | Supported                               | Exact captures and state/agent rollback; independent writes can prevent automatic recovery.                                                                                                                                    |
-| Published stable 2026.10.5 → current upgrade      | Supported, qualified scope              | Published 2026.10.5 SQLite → current → PG17 port, foreground Gateway and matched-backup rollback verified. Stable PG → current is not applicable; [evidence and service/turn limits](#published-stable-upgrade-qualification). |
+| Update admission, forward migrations and recovery | In-place qualification pending          | Gateway startup migrates in place through existing store owners. Only migrations that raise the derived minimum reader version require a preimage. Earlier copy-based proof does not qualify this path.                        |
+| Published stable 2026.10.5 → current upgrade      | Supported, qualified scope              | Published 2026.10.5 SQLite → current → PG17 port, foreground Gateway and matched-backup rollback verified. See [evidence and service/turn limits](#published-stable-upgrade-qualification).                                    |
+| Published stable 2026.11.5 PostgreSQL upgrade     | Linux CI coverage                       | Linux CI upgrades both PostgreSQL 17 stores then checks that the candidate foreground Gateway can read the original session and transcript. See [the qualification scope and limits](#published-stable-upgrade-qualification). |
 | Port, backup, restore and disaster recovery       | Supported                               | All five families, retained roots and mixed engines; memory indexes require the documented rebuild step. No cluster/PITR orchestration.                                                                                        |
 | Mixed engines                                     | Supported                               | All four state/agent pairs and independently selected plugin families; one shared PostgreSQL connection configuration.                                                                                                         |
 | Independent Gateways on one server                | Supported                               | Separate databases recommended; distinct namespaces in one database also tested. One live Gateway per store.                                                                                                                   |
@@ -43,27 +45,97 @@ continues to run PostgreSQL 17. See the [qualification evidence](#server-major-q
 | Memory/search and standing intents                | Supported                               | Real indexing, rebuild, filtering, bounds, forget/reset and missing-extension refusal; ranking is engine-local.                                                                                                                |
 | Plugins using SDK stores                          | Supported                               | SDK shared-state stores and registered family owners; arbitrary private plugin databases and LanceDB are outside this selection.                                                                                               |
 | Warm-path performance                             | Supported, measured                     | No equal-latency guarantee; see [performance evidence](#performance-evidence).                                                                                                                                                 |
-| PostgreSQL 16–18, UTF8                            | Supported                               | Local Homebrew 16.15/18.6 full suites and PG17 CI/live proof; [scope and results](#server-major-qualification).                                                                                                                |
-| Other admitted PostgreSQL majors                  | Experimental                            | The admission floor is 16. Majors outside 16–18 need their own full conformance run.                                                                                                                                           |
+| PostgreSQL 16–19, UTF8                            | Supported                               | Local Homebrew 16.15/18.6, Linux 19.0 full-suite qualification and PG17 CI/live proof; [scope and results](#server-major-qualification).                                                                                       |
+| Other admitted PostgreSQL majors                  | Experimental                            | The admission floor is 16. Majors outside 16–19 need their own full conformance run.                                                                                                                                           |
 | DSN with env/file SecretRef                       | Supported                               | Host resolution, missing-secret refusal and CLI/Gateway use.                                                                                                                                                                   |
 | Exec SecretRef                                    | Supported                               | CLI/Gateway host resolution, worker propagation, restart, and failed/empty provider refusal; [qualification](#tls-and-exec-connection-qualification).                                                                          |
 | TLS DSN                                           | Supported                               | `verify-full` with an absolute `sslrootcert` path; certificate/hostname verification and invalid-certificate/plaintext refusal; [qualification](#tls-and-exec-connection-qualification).                                       |
 | `unaccent`, `pg_trgm`, `vector`                   | Supported requirements                  | Positive and missing-extension cases tested; administrators install extensions.                                                                                                                                                |
 | Headless Linux, including Linux under WSL2        | Supported                               | Linux PostgreSQL conformance and CLI/Gateway paths.                                                                                                                                                                            |
 | Headless macOS CLI                                | Supported                               | Real PostgreSQL CLI, interactive setup and Gateway runs.                                                                                                                                                                       |
+| Headless macOS node host                          | Supported, qualified scope              | Pairing, command invocation and reconnect after a Gateway restart. See [app and node qualification](#app-and-node-qualification).                                                                                              |
+| Control UI Devices page                           | Supported, qualified scope              | Browser pairing and listing a paired node. See [app and node qualification](#app-and-node-qualification).                                                                                                                      |
+| Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approvals on an Android emulator and iPhone and iPad simulators. See [app and node qualification](#app-and-node-qualification).                                               |
+| macOS app as a remote client                      | Supported for the verified client flows | Direct connection, native chat, node commands and reconnect after app relaunch. See [app and node qualification](#app-and-node-qualification).                                                                                 |
 | Native Windows + PostgreSQL                       | Supported                               | Native Windows client and PG17 server, including fresh backup restore; [qualification and limits](#native-windows-qualification).                                                                                              |
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
-| Native Windows package update with PG state       | Not yet applicable                      | No published release selects PostgreSQL for state and agent stores; requalify when one ships. [Evidence](#native-windows-qualification).                                                                                       |
+| Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
-| macOS app                                         | Experimental: pending signed-app proof  | Credentials stay local, runtime pins stay local, and exec approvals use the shared owner. Combined signed-app acceptance is pending.                                                                                           |
-| iOS/iPad app                                      | Not supported without real-device proof | Simulator evidence is insufficient; real-device authentication and approval flows remain unqualified.                                                                                                                          |
+| macOS app managing a local Gateway                | Supported for the verified app flows    | Interactive setup and the signed 2026.11.13 to 2026.12.1 app update. See [app and node qualification](#app-and-node-qualification).                                                                                            |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
 families. There are no other configurable families. Device caches, external
 read-only sources and file artifacts also remain outside engine selection.
 
+Gateway startup uses the existing in-place migration owners. It does not stage a
+Doctor run on a shadow copy or publish replacement anchors as an upgrade step.
+A preimage is required only when a migration raises the derived minimum reader
+version; a schema-version change alone does not require one.
+
+## App and node qualification
+
+Remote apps and nodes connect with the Gateway address and pairing credentials.
+For Android, iPhone and iPad, generate a setup code with [`openclaw qr`](/cli/qr)
+using a Gateway URL the device can reach. On a Mac, use [remote control](/platforms/mac/remote) to connect to an existing
+Gateway. Only the Gateway host needs the PostgreSQL connection secret.
+
+These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
+
+- A headless node paired, answered `system.which`, and answered again with the
+  same device ID after a Gateway restart. This passed with separate node state
+  and with a node sharing the Gateway's PostgreSQL-backed state.
+- A new browser paired through `openclaw dashboard` and listed the node on the
+  Control UI **Devices** page.
+- Android 2026.11.110 paired from an `openclaw qr` setup code on an Android 16
+  emulator. It connected as both node and operator, opened Overview, and
+  answered `device.info` with the same node ID after app relaunch. The app also
+  denied a pending approval and the requester received the decision.
+- On iPhone 17 and iPad Air simulators running 27.2, the app paired from a setup
+  code and registered as both node and operator. Each answered `device.info`
+  with the same node ID after app relaunch. The requester received **Allow once**
+  from the iPhone and **Deny** from the iPad. Both reconnected after a Gateway
+  restart. With the [approval confirmation fix](https://github.com/openclaw/openclaw/pull/209115),
+  the iPhone and iPad also displayed the decision made on that device.
+- The signed macOS bundle's CLI completed its credential and runtime-pin
+  startup check with the database secret unavailable after initial setup. Its
+  native approval command saved and reread a policy through the running Gateway.
+
+The Mac app checks below used PostgreSQL 18.7 on an Apple silicon VM running
+macOS 26.6.2.
+
+- The signed 2026.11.12 and 2026.11.13 apps completed **On this Mac** setup
+  and started a local Gateway. Both could save a scheduled job in PostgreSQL.
+- A separate 2026.11.13 app profile connected in **On another computer** mode
+  with just the Gateway URL and token. Native chat received a reply from a test
+  model. The Mac node answered `system.which` and reconnected with the same
+  device ID after the remote app quit and reopened.
+- Updating the signed app from 2026.11.12 to 2026.11.13 showed **Gateway update
+  needs help**. The Gateway restarted and could still read the original scheduled
+  job. Bundled Doctor failed while reading agent credentials. The 2026.12.1 CLI
+  includes the [Doctor fix](https://github.com/openclaw/openclaw/pull/208963).
+  It repaired the same stopped installation, and its Gateway returned the
+  original job. For the app's bundled CLI, see [manual recovery](/platforms/mac/bundled-gateway#manual-recovery).
+- Updating the signed app from 2026.11.13 to 2026.12.1 completed bundled
+  Gateway repair and showed **Welcome back**. The updated Gateway returned the
+  same disabled job and native Mac chat history. The remote Mac node reconnected
+  with its original device ID and answered `system.which`.
+
 ## Server-major qualification
+
+The Linux run on 2026-11-30 used PostgreSQL 19.0, `unaccent` 1.1, `pg_trgm` 1.6
+and `vector` 0.8.7 at source `c0319c74d9e4`. Its pinned image was
+`pgvector/pgvector:pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5`,
+with `max_connections=250` and `max_locks_per_transaction=512`.
+
+The unfiltered conformance run completed with 1,822 passed, one failed and 40
+skipped tests. The failure was an updater test fixture that created group-writable
+staging directories under `umask 0002`; the filesystem safety check correctly
+refused them. The same case failed on PostgreSQL 17. Creating those fixture
+directories with mode `0700` fixed the case on both majors, and all five updater
+preflight/recovery cases passed on PostgreSQL 17 with that umask. No PostgreSQL
+19-specific incompatibility was reproduced. The initial full-run failure remains
+part of this record; the repaired case was rerun separately.
 
 The `PGQUAL-MAJORS-UPGRADE` runs on 2026-10-19 used Homebrew PostgreSQL 16.15_1,
 17.11_1 and 18.6_1 on macOS arm64, with `unaccent` 1.1, `pg_trgm` 1.6 and
@@ -141,12 +213,10 @@ patched build. The baseline `2f95e977c77d`, target `5abc0c66e293` and patched se
 build used state **32** / agent **34**; this run does not qualify the later state
 33 / agent 35–36 migrations.
 
-**Package update with PostgreSQL state is not yet applicable.** No published
-release selected PostgreSQL for state and agent stores in the 2026-10-25 registry
-inspection. Stable **2026.10.7** lacks that support; **2026.10.10-beta.3** accepts
-the configuration but its bundled runtime selects SQLite for state and agent
-stores, with PostgreSQL enabled only for Workboard. Requalify published-release
-updates when a version selecting PostgreSQL state and agent stores ships.
+**Package update with PostgreSQL state still needs Windows qualification.**
+Published 2026.11.5 supports PostgreSQL state and agent stores. The earlier
+Windows service runs used development builds and do not establish package-update
+continuity from that release.
 
 The previous-main update and managed rollback attempts did not complete.
 Separate handoff-path and candidate-admission fixes landed in
@@ -183,13 +253,20 @@ local SQLite. Daemon runtime pins remain in `control/services.sqlite` so service
 recovery does not require PostgreSQL. Device-local caches and file artifacts
 remain local; this includes Logbook frame images and cold transcript blobs.
 Incognito storage remains memory-only. The `memory-lancedb` plugin uses its own
-LanceDB store and is not switched by `database.engine`.
+LanceDB store and is not switched by `database.engine`. The
+[Knowledge](/plugins/knowledge#where-knowledge-keeps-data) memory provider uses
+local SQLite and vault files even when all five families use PostgreSQL. Its
+default layout keeps `registry.sqlite`, per-store `state.sqlite`, and `vault/`
+under `knowledge/` in the Gateway state directory.
 
 Client credentials live in the fixed-local `client/credentials.sqlite` store.
+When those credentials are ready, the macOS app can prepare its local runtime
+pins without resolving the PostgreSQL connection secret. Credential recovery
+that needs the shared state store still requires a resolvable connection.
 Exec approvals go through the shared-state owner and require PostgreSQL to be
 reachable when that family uses PostgreSQL; they fail closed if it is unavailable.
-These ownership changes are complete, but the macOS app claim remains pending
-signed-app proof. See the [native credential contract](/reference/database-schemas/versioning#local-client-credentials).
+See [app and node qualification](#app-and-node-qualification) and the
+[native credential contract](/reference/database-schemas/versioning#local-client-credentials).
 
 When present, the local credential store is captured as a fixed-local resource,
 outside the engine families. User backups apply its credential sanitization;
@@ -215,6 +292,9 @@ plus up to two returned transports**, approximately `isolates × (active + 2)`.
 Here, active means a checked-out connection, including dedicated writable and
 maintenance handles, even when PostgreSQL reports it as idle. This is a retention
 bound, not a process-wide connection limit; concurrent work still needs headroom.
+The chat history lane counts up to four isolates on hosts with three or more CPUs
+during concurrent history reads; isolates above the first retire after their idle
+timeout.
 
 A PostgreSQL 17 synthetic workload (four sessions per agent, startup through six
 idle minutes, then 130 history reads and a usage refresh) measured:
@@ -256,7 +336,7 @@ database maintenance and worker shutdown close the reader before releasing custo
 
 ### Provision a database and runtime role
 
-Use a qualified **PostgreSQL 16–18** runtime with **UTF8 server and client encoding**.
+Use a qualified **PostgreSQL 16–19** runtime with **UTF8 server and client encoding**.
 Admission accepts 16 or newer, but other majors retain the experimental
 qualification noted above. Provision
 a separate database per Gateway. The runtime role must be able to connect,
@@ -320,6 +400,43 @@ mode, and similar services, are **not supported**. The bridge relies on
 per-connection session state: `lock_timeout`, `statement_timeout`, `search_path`,
 and named prepared statements. A pooler must preserve that session for the life
 of the connection.
+
+On 2026-11-30, Linux qualification at `c0319c74d9e4` exercised PostgreSQL 17.11
+with these session poolers:
+
+| Pooler           | Qualified scope                                                                                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PgBouncer 1.26.1 | 49 schema-admission, commit-receipt and contention tests; a restricted runtime role; TLS `verify-full` on both hops; password rotation and rejection of plaintext, incorrect passwords and an untrusted CA.                   |
+| Supavisor 2.10.2 | Five selected adapter/Gateway tests covering prepared-statement reuse, namespace switching, exec-SecretRef bootstrap, restart continuity and Gateway ownership, with a restricted runtime role and verified TLS on both hops. |
+
+The administrator installed extensions and ran catalog comparison separately;
+the application tests did not grant the runtime role superuser, `CREATEDB`,
+`CREATEROLE`, or permission to change `track_functions`. These runs qualify the
+tested local deployments, not a hosted provider's network, limits or failover.
+
+Size the pooler's **server pool**, not just its client limit, for the
+[backend budget](#when-to-use-postgresql). A synthetic four-agent workload with eight seeded
+sessions and four concurrent sessions completed eight turns with a PgBouncer
+server pool of 40. The same workload hit query timeouts and unavailable session
+facts at 20; a pool of 10 failed Gateway startup. These are capacity observations
+for that workload, not universal thresholds or latency comparisons. Session
+pooling retains a server connection while OpenClaw retains its client session.
+
+For common hosted services:
+
+- **Neon:** use its direct endpoint. The [`-pooler` endpoint uses transaction
+  pooling](https://neon.com/docs/connect/connection-pooling), which cannot preserve
+  OpenClaw's session settings and advisory locks. Hosted wake-from-idle behavior
+  still needs deployment-specific qualification.
+- **RDS Proxy:** [session settings and advisory locks cause
+  pinning](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy-pinning.html).
+  Expect dedicated backends for those sessions; do not size it as a transaction
+  multiplexer. Measure `DatabaseConnectionsCurrentlySessionPinned` under the
+  actual workload. RDS Proxy has not been qualified by the local pooler tests.
+- **Supabase:** choose the direct connection or the shared pooler's **session**
+  connection from the [Connect panel](https://supabase.com/docs/guides/database/connecting-to-postgres).
+  Its transaction and dedicated transaction poolers are outside this contract.
+  Hosted authentication, networking and service limits remain unqualified.
 
 ### Supply the connection securely
 
@@ -537,8 +654,10 @@ state directory for each Gateway. Each database may use the default
 Alternatively, independent installations can share a database with distinct
 prefixes such as `installation_a` and `installation_b`. Prefixes contain 1–27
 lowercase letters, digits, or underscores, beginning with a letter or underscore.
-New schemas have the shape `<prefix>_<store>_<uuid-prefix>`. Existing anchors keep
-their recorded namespace when the configured prefix changes.
+New schemas have the shape `<prefix>_<store>_<uuid-prefix>`. PostgreSQL reserves
+schema names starting with `pg_`, so OpenClaw rejects the prefix `pg` and prefixes
+starting with `pg_`. Existing anchors keep their recorded namespace when the
+configured prefix changes.
 
 A prefix is a naming convention, not an access-control boundary. Use separate
 roles and appropriate schema permissions if sharing a database. Extensions in
@@ -707,8 +826,9 @@ ported agent through the selected memory plugin. Agents rebuild concurrently, up
 to four at a time, bounded by the host's CPU count and free memory; hosts with
 two or fewer CPUs or under 2 GiB of free memory rebuild one agent at a time.
 Unchanged cached chunks reuse their embeddings. Per-agent results appear in the
-command output and `--json`. The rebuild stays offline, so start the Gateway
-after the command finishes.
+command output and `--json`. When memory search is disabled for an agent, the
+port reports `disabled` for that agent without a retry warning. The rebuild
+stays offline, so start the Gateway after the command finishes.
 
 A rebuild failure warns without failing the completed port and includes
 `openclaw memory index --agent <id>` to retry while the Gateway remains stopped.
@@ -766,7 +886,7 @@ With the Gateway running, each PostgreSQL store is exported from its own
 not captured at one shared instant. Sequence allocation facts are read inside
 that snapshot, so a restored store never reissues a captured row ID.
 
-The archive combines local files and SQLite images with each actual PostgreSQL
+The archive combines local files and SQLite images with each captured PostgreSQL
 store's matched **format-2 envelope**: original anchor, portable SQLite export image, and manifest
 containing identity, schema versions, active fragments, allocation facts, sizes,
 and hashes. The DSN is not in that envelope. The surrounding archive contains
@@ -782,6 +902,39 @@ exports; see [Git backup redaction](/cli/backup#versioned-git-backups)
 for the credential scopes and restore requirements. Keep Logbook images, cold
 transcript blobs, workspaces, config includes, and local state with the database
 backup. Neither a server dump alone nor a copied anchor covers the installation.
+
+Copy the Knowledge registry, store databases, and vaults together while the
+Gateway is stopped. Include the paths of any stores adopted in place. The
+archive copies included unmanaged SQLite files as ordinary files. See
+[plugin backup resources](/plugins/manifest/surfaces#backupresources-reference)
+for snapshot coverage.
+
+Built-in PostgreSQL port, backup, and restore cover the five supported store
+families. Arrange backup and recovery for private plugin PostgreSQL stores
+through the plugin owner.
+
+### Physical backups and primary replacement
+
+External tools such as pgBackRest can restore the PostgreSQL cluster to a chosen
+point in time. Preserve the matching local anchors, configuration and files for
+that recovery point, and keep writers stopped while restoring the set. A server
+backup does not capture the Gateway's local files.
+
+Linux qualification on 2026-11-30 at `c0319c74d9e4` used PostgreSQL 17.11 and
+pgBackRest 2.60.1 to restore a real state store to a named restore point. Reopening
+its matching local anchor retained the earlier row and excluded later writes.
+A separate streaming-replica promotion retained committed state, rejected the
+old connection's interrupted transaction, and allowed writes after reopening
+the same anchor against the promoted server. This exercises state-store recovery;
+it does not provide automated cluster orchestration or shared-store Gateway HA.
+
+Persist PostgreSQL settings in the recovery configuration. The drill initially
+failed because `max_locks_per_transaction=512` was supplied only on the primary's
+command line; the recovery servers reverted to 64. PostgreSQL requires its
+[recovery capacity settings](https://www.postgresql.org/docs/17/hot-standby.html#HOT-STANDBY-ADMIN)
+to be at least the primary's values. Verify server readiness and promotion before
+reopening OpenClaw. A failed connection or unknown commit outcome is not permission
+to replay writes.
 
 ### Restore all PostgreSQL stores
 
@@ -823,6 +976,38 @@ plugin or additional-root identities. Use the identity recorded under `stores/`
 in the Git repository. Each restore creates a fresh namespace and publishes its
 matching local anchor after verification.
 
+#### Run an isolated restore drill
+
+To rehearse a full archive restore while the source Gateway runs, give the
+restore CLI its own state directory and config path. The CLI needs offline
+ownership of its selected state directory even when the import uses a separate
+PostgreSQL database.
+
+1. [Provision a dedicated staging database and role](#provision-a-database-and-runtime-role)
+   with the extensions required by the captured stores. Export its DSN as
+   `STAGING_PG_DSN` using your secret manager. If the archived config's default
+   environment secret provider has an allowlist, it must include that name.
+2. From a shell with that variable set, use a trusted backup archive. Use a
+   temporary directory outside the source installation's state, config, and
+   agent directories. The example creates a fresh CLI directory and a separate
+   restore target under that temporary directory.
+
+   ```bash
+   archive=/path/to/trusted-backup.tar.gz
+   drill_dir="$(mktemp -d)"
+   mkdir -m 700 "$drill_dir/cli"
+
+   OPENCLAW_STATE_DIR="$drill_dir/cli" \
+     OPENCLAW_CONFIG_PATH="$drill_dir/cli/openclaw.json" \
+     openclaw backup restore "$archive" --target "$drill_dir/restored" \
+       --postgres-connection-env STAGING_PG_DSN
+   ```
+
+3. Check that restore reports success and inspect the staged files and restored
+   stores in the staging database. Keep the restored installation offline during
+   the drill. The DSN override applies only to the import, and the restored
+   config still points to the archived connection.
+
 ### Recover a retained agent store
 
 An agent's local PostgreSQL anchor and its initialized server namespace form one
@@ -861,7 +1046,9 @@ procedure; there is no automatic discard or migration.
 
 ### Disaster recovery from Git
 
-Prepare explicit Git recovery points while offline, alongside the full archive:
+Prepare explicit Git recovery points alongside the full archive. Capture works
+while the Gateway runs, including scheduled Git backups; each store uses its own
+read-only snapshot, as with archive capture. Restore still requires offline custody:
 
 ```bash
 openclaw backup git init --repository ~/Backups/openclaw-git
@@ -915,11 +1102,36 @@ To recover these scopes:
 
 ## Published-stable upgrade qualification
 
-The published baseline is [OpenClaw 2026.10.5](https://www.npmjs.com/package/openclaw/v/2026.10.5).
+[OpenClaw 2026.11.5](https://www.npmjs.com/package/openclaw/v/2026.11.5) ships
+PostgreSQL support for shared state and agent stores. The Linux published-driver
+CI cell installs that release against PostgreSQL 17, writes a session and
+transcript through the Gateway, and runs the installed updater with
+`--no-restart` against the candidate package. It checks both PostgreSQL schema
+versions and reads the same session and transcript from the candidate Gateway.
+The matched-backup rollback evidence below comes from the separate 2026.10.5
+SQLite upgrade.
+
+The qualification below used [OpenClaw 2026.10.5](https://www.npmjs.com/package/openclaw/v/2026.10.5).
 Its packaged configuration schema does not support `database.engine=postgres`,
-so a native stable-PostgreSQL → current upgrade is **not applicable**. Existing
-users adopt PostgreSQL by updating their SQLite installation first, then using
+so a native 2026.10.5-PostgreSQL → current upgrade is **not applicable**. Users on
+that version adopt PostgreSQL by updating their SQLite installation first, then using
 `openclaw database port --to postgres`.
+
+Published **2026.11.1** supports PostgreSQL for Workboard only. Its database port
+command writes `database.engine: "postgres"` while leaving shared state and agent
+data on SQLite. Current config reads preserve that meaning when no
+`database.families` overrides exist, shared state contains SQLite state objects, and
+Workboard has a PostgreSQL anchor. They expose the equivalent current config,
+`database.engine: "sqlite"` with
+`database.families.workboard.engine: "postgres"`, and log a warning. No database
+is moved by a config read, and the source config remains readable without a manual
+edit. Config writes record that explicit intent through the normal backup flow.
+A scoped database port records it before moving Workboard data, so replacing its
+PostgreSQL anchor cannot change the shared-state engine. Later reads no longer
+need the compatibility inspection. Empty shared-state files, PostgreSQL
+shared-state anchors, and explicit family overrides retain their
+configured meaning. This compatibility behavior is separate from the 2026.10.5
+upgrade qualification below.
 
 The local `PGQUAL-MAJORS-UPGRADE` lane installed that published package in an
 isolated npm global prefix, onboarded on SQLite, created an agent and persisted
@@ -930,14 +1142,14 @@ build identity was compared with the tarball, since both packages report version
 `2026.10.5`. The candidate archive SHA256 was
 `262bcd6929ded71c7066752438b7768deca990e1dddb6457905256158abd7491`.
 
-| Cell                                     | Result and evidence                                                                                                                                                                                                                                                                 |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Published stable on PostgreSQL → current | Not applicable: the stable package has no PostgreSQL configuration schema.                                                                                                                                                                                                          |
-| Published stable SQLite → current        | Passed through the installed updater; run `d3b04126-11d3-4f28-9dd0-146f9fe914b5`.                                                                                                                                                                                                   |
-| Current SQLite → PostgreSQL 17           | Passed; port `aae1aaff-ec7e-4dac-afe6-7b46f8589867` moved the populated shared and agent stores and retained recoverable SQLite source captures.                                                                                                                                    |
-| Foreground Gateway and continuity        | Passed: Gateway readiness, Doctor/status, agent listing, the existing session and memory search. Doctor also returned exit 2 with `ok: false` for an unreachable DSN.                                                                                                               |
-| Rollback to published stable SQLite      | Passed: restored the verified pre-upgrade backup and matching stable package, then checked the exact build, foreground Gateway, Doctor/status, agent, session and memory. The direct downgrade dry run reported unsupported state/agent schemas; it was not a PostgreSQL downgrade. |
-| Live model turns                         | Skipped: no provider key was available.                                                                                                                                                                                                                                             |
+| Cell                                | Result and evidence                                                                                                                                                                                                                                                                 |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026.10.5 PostgreSQL → current      | Not applicable: 2026.10.5 has no PostgreSQL configuration schema.                                                                                                                                                                                                                   |
+| Published stable SQLite → current   | Passed through the installed updater; run `d3b04126-11d3-4f28-9dd0-146f9fe914b5`.                                                                                                                                                                                                   |
+| Current SQLite → PostgreSQL 17      | Passed; port `aae1aaff-ec7e-4dac-afe6-7b46f8589867` moved the populated shared and agent stores and retained recoverable SQLite source captures.                                                                                                                                    |
+| Foreground Gateway and continuity   | Passed: Gateway readiness, Doctor/status, agent listing, the existing session and memory search. Doctor also returned exit 2 with `ok: false` for an unreachable DSN.                                                                                                               |
+| Rollback to published stable SQLite | Passed: restored the verified pre-upgrade backup and matching stable package, then checked the exact build, foreground Gateway, Doctor/status, agent, session and memory. The direct downgrade dry run reported unsupported state/agent schemas; it was not a PostgreSQL downgrade. |
+| Live model turns                    | Skipped: no provider key was available.                                                                                                                                                                                                                                             |
 
 No provider key was available, so live model turns were skipped. Service
 activation was covered by the separate signed-Mac/Parallels proof, not by this
@@ -948,8 +1160,9 @@ The native-client support rows above retain their own qualification scope.
 
 Use `openclaw update` for supported update admission. The
 [published-stable qualification](#published-stable-upgrade-qualification) covers
-SQLite update, PostgreSQL adoption and matched-backup rollback, with foreground
-Gateway verification. Its service and live-turn limits still apply.
+SQLite update, PostgreSQL adoption and matched-backup rollback, and a separate
+PostgreSQL-to-PostgreSQL upgrade cell, with foreground Gateway verification.
+Its service and live-turn limits still apply.
 
 Before stopping the previous Gateway or changing data, it checks the target's declared engine and PostgreSQL
 family support against selected families and retained physical stores. Explicit
@@ -963,23 +1176,46 @@ matching server store's version without migrating it. An older server schema can
 therefore reach the stopped-writer migration phase; a newer schema or mismatched
 anchor identity still refuses the update.
 
-Update Doctor and `openclaw update repair` select the configured engines before
-reading maintenance state. Doctor inspects configured PostgreSQL agents without
-opening them as runtime stores, then applies their forward migrations with writers
-stopped. Transcript migration detection uses the selected engine's catalog. The local
-anchors remain identity files; SQLite repair and reclamation leave them untouched.
-Gateway startup still requires the completed PostgreSQL migration.
+Gateway startup applies forward migrations **in place**, through the existing
+store owners, with exclusive writer ownership. The configured PostgreSQL
+namespaces and matching anchors remain the live stores; startup does not run
+Doctor on a private copy or swap in replacement stores.
+
+Before a migration that raises the store's derived minimum reader version
+(`min_reader`), startup retains a preimage using the existing restore-manifest
+format. A schema-version change that does not raise that floor does not require
+a preimage. This protection is not a trial namespace, an anchor-only rollback,
+or a substitute for a verified off-server backup.
+
+If preimage preparation fails, the floor-raising migration must not proceed.
+Keep the recovery manifest and its matching artifacts together. Recovery after
+a floor-raising migration requires the preimage and a compatible binary;
+reinstalling an older package does not undo an in-place migration.
+
+`--no-restart` defers Gateway-start migrations until the next actual Gateway
+start.
+
+**In-place updates and standalone Doctor keep their existing migration owner.** Update Doctor
+and `openclaw update repair` select the configured engines before reading
+maintenance state. Doctor inspects configured PostgreSQL agents without opening
+them as runtime stores, then applies forward migrations with writers stopped.
+Transcript migration detection uses the selected engine's catalog. Local anchors
+remain identity files; SQLite repair and reclamation leave them untouched.
 The delegated update Doctor installs the same one-shot database role as standalone
 Doctor before maintenance, so its PostgreSQL reads and cleanup can finish. This
 repair must be present in the candidate runtime; Gateway access remains worker-only.
 
-Before mutation, the updater captures exact PostgreSQL rows, sequence allocation
-state, schema facts, and matching anchors alongside local SQLite state and config.
-Recovery restores into fresh namespaces and publishes matching anchors. It
+The legacy updater captures exact PostgreSQL rows, sequence allocation state,
+schema facts, and matching anchors alongside local SQLite state and config.
+Its recovery restores into fresh namespaces, publishes matching anchors, and
 preserves current update-run history. Independent writes, changed recovery
 generations, or uncertain custody/commit outcomes prevent automatic restore and
-retain captures for recovery. This is not an unconditional rollback guarantee.
-See [update compatibility and recovery](/reference/database-engines#updates-and-target-compatibility).
+retain captures. Those captures are portable SQLite images by default;
+`database.postgres.recoveryCaptures: "server"` selects the
+[server recovery carrier](/reference/database-engines#server-recovery-captures)
+where supported. [Original state captures](/cli/update/repair-and-recovery#original-state-captures)
+stay portable either way. Legacy updater captures are separate from startup's
+floor-raising migration preimages. See [update compatibility and recovery](/reference/database-engines#updates-and-target-compatibility).
 
 Store owners run consecutive forward schema migrations under a writer transaction.
 Admission verifies the generated destination schema before publication. Missing
@@ -987,11 +1223,10 @@ migrations, newer schemas, and drift refuse admission; use a compatible binary
 or restore a matched backup. Never edit version/fingerprint metadata. Doctor's
 state migrations take their own exact backup before mutation.
 
-PostgreSQL schema upgrades run through `openclaw doctor --fix` or the normal
-update flow with writers stopped. A direct Gateway start on an older schema
-refuses and directs you to Doctor. With the Gateway and embedded writers stopped,
-run `openclaw doctor --fix` before restarting. Doctor takes a backup and applies
-the consecutive migrations needed by each store:
+Gateway startup and offline `openclaw doctor --fix` use the existing PostgreSQL
+migration owners. For offline repair, stop the Gateway and embedded writers,
+then run the target release's `openclaw doctor --fix` before restarting.
+Historical migrations include:
 
 - State 32 and agent 34 add nullability-aware PostgreSQL index ordering.
 - State 33 and agent 35 extend that ordering to partial indexes whose predicates
@@ -1006,6 +1241,14 @@ and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-sch
 Older binaries require the verified pre-upgrade backup and matching build;
 reinstalling an older package does not reverse these migrations.
 
+An installation already stranded by an earlier unprotected migration needs a
+known-good build compatible with the current schema, or a verified matched
+pre-migration backup restored with its
+matching release while writers are stopped. Verify which installation the
+managed service selects; replacing a global package alone does not prove that
+selection changed. Do not lower version markers or drop namespaces to force an
+older build to start.
+
 After a PostgreSQL major-version upgrade, `REINDEX` the
 `idx_memory_index_sources_exact_path`, `idx_memory_index_sources_basename`, and
 `idx_memory_index_sources_stem` indexes because `normalize()` follows PostgreSQL's
@@ -1019,13 +1262,30 @@ settings. The synchronous bridge has a 120-second deadline. If it expires, the
 process root terminates the whole I/O service, resetting every connection assigned
 to that service (roughly a quarter of the process's PostgreSQL connections) with
 an unknown outcome. Runtime statements time out after 90 seconds, so the bridge
-deadline covers a wedged service or a black-holed network. Offline port and restore
+deadline covers a wedged service or a black-holed network. Schema admission and
+migration transactions (including update generation fingerprints), first-use search
+extension builds, and explicit search rebuilds use a one-hour statement timeout and
+a bridge deadline of one hour plus 30 seconds. Lock waits still stop after 60 seconds.
+The maintenance statement limit is transaction-local; nested rebuilds restore the
+caller's limit on success or rollback, and ordinary requests keep their runtime limits.
+This lets large stores finish maintenance that would otherwise fail on every retry
+at the runtime deadline. Work exceeding the maintenance budget still fails.
+Offline port and restore
 materialization use a direct asynchronous client with a one-hour statement timeout;
 those statements do not pass through the synchronous bridge.
 These are not per-operation config options.
 A timeout is a failure to investigate, not permission to delete recovery state.
 Inspect server load, locks, network, and storage, and retry only
 after resolving the reported cause.
+
+Runtime connections enable TCP keepalive with a 10-second initial delay. Each
+bridge request carries its deadline, and the I/O service closes that request's
+connection 20 seconds before the deadline (100 seconds for runtime requests).
+A lost response then fails only that connection instead of resetting the healthy
+connections on its I/O service. Connection setup and idle validation queries have
+a separate 10-second client timeout, leaving time to reconnect before sending
+caller SQL. A lost write or commit reply still has an unknown outcome and is never
+replayed.
 
 OpenClaw inherits the operator's `synchronous_commit` and other durability
 settings. PostgreSQL's default `on` makes acknowledged commits durable across
@@ -1039,7 +1299,19 @@ durably.
 ## Search on PostgreSQL
 
 Full text uses PostgreSQL's `simple` plus `unaccent` configuration and native
-ranking. Trigram mode performs literal contains matching with native similarity
+ranking. Agent schema 47 folds letter case before keyword matching, including
+on UTF8 databases created with `LC_CTYPE=C`. Results show the original text.
+
+When upgrading to agent schema 47, the Gateway scans transcripts and installed
+keyword-search tables to index their folded terms. Allow space for the new
+columns, indexes, and PostgreSQL write-ahead log. The original text and indexes
+are preserved for older readers. A transcript too large for either search vector
+is still saved in full; only the vector PostgreSQL cannot store is omitted.
+Startup waits for the migration to commit.
+If the Gateway stops mid-build, PostgreSQL rolls back the unfinished migration
+and the next startup retries it.
+
+Trigram mode performs literal contains matching with native similarity
 ranking. Memory vector search is approximate: a stored binary sketch provides a
 fast Hamming-distance prefilter, followed by exact float32 cosine reranking
 through pgvector. Model, source and exclusion filters apply before preselection;
@@ -1250,9 +1522,15 @@ transparent replay of every operation. The shared-state worker retires its faile
 connection so a subsequent operation can reopen the store once PostgreSQL is
 available. The interrupted operation is not replayed. Recover server connectivity
 and inspect the operation's recorded result before repeating an external effect.
+State-lease heartbeats can reopen a failed connection and retry once. These
+reads and conditional renewals have no external effects; renewal still requires
+the same current owner and an unexpired row. If reconnection or the retry fails,
+the heartbeat reports lease loss as before.
+
 If another store remains unavailable, restart the Gateway through its service owner.
 
-The 120-second bridge deadline also has an unknown outcome and resets the whole
+An expired bridge deadline (120 seconds for runtime requests, one hour plus
+30 seconds for maintenance) also has an unknown outcome and resets the whole
 I/O service, including its other assigned connections. Check the recorded result
 through the owning feature after connectivity recovers; a lost reply does not
 prove that the write rolled back. Do not blindly repeat an operation that could
@@ -1272,7 +1550,13 @@ import: the agent 36 exact-path indexes support indexed lookup even before
 ## Roll back to SQLite
 
 Use the current compatible binary, keep the PostgreSQL secret available, and
-stop all writers. Run a **new reverse port**:
+stop all writers. [Installation ownership](/reference/database-engines#gateway-ownership-in-postgresql)
+requires every configurable family to use PostgreSQL. If you enabled it, set
+`database.postgres.ownership` to `state-directory` or remove the setting before
+porting any family to SQLite. If an earlier port is interrupted,
+[roll it back](#recover-an-interrupted-port) before editing the config.
+
+Run a **new reverse port**:
 
 ```bash
 openclaw database port --to sqlite --dry-run

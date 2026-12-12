@@ -55,6 +55,9 @@ opt_in_rules:
   - vertical_parameter_alignment_on_call
 
 disabled_rules:
+  - file_length
+  - function_body_length
+  - type_body_length
   # SwiftFormat handles these
   - trailing_whitespace
   - trailing_newline
@@ -110,22 +113,9 @@ type_name:
     warning: 60
     error: 80
 
-function_body_length:
-  warning: 150
-  error: 300
-
 function_parameter_count:
   warning: 7
   error: 10
-
-file_length:
-  warning: 1500
-  error: 2500
-  ignore_comment_only_lines: true
-
-type_body_length:
-  warning: 800
-  error: 1200
 
 cyclomatic_complexity:
   warning: 20

@@ -1,6 +1,6 @@
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
@@ -32,6 +32,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -40,6 +41,11 @@ import {
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
+
+const goalEditDrafts = new WeakMap<
+  ChatGoalDraftMode,
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
+>();
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -106,6 +112,36 @@ export function createChatState<TState extends ChatPageHost>(
   const api = {
     composerPersistence,
     composerDraft,
+
+    setGoalDraftMode(this: void, mode: ChatGoalDraftMode | null) {
+      const state = stateValue;
+      if (!state) {
+        return;
+      }
+      const current = state.chatGoalDraftMode;
+      if (mode?.action === "edit") {
+        const recall = activeChatInputRecall(state);
+        const edit = recall ? { ...mode, previousDraft: recall.draft.chatMessage } : mode;
+        goalEditDrafts.set(edit, {
+          chatMessage: mode.previousDraft,
+          chatMentions: state.chatMentions,
+          chatInputRecall: recall && { ...recall, pending: undefined },
+        });
+        state.chatGoalDraftMode = edit;
+        state.chatMentions = emptyMentions;
+        state.chatInputRecall = undefined;
+      } else {
+        state.chatGoalDraftMode = mode;
+        if (current?.action === "edit") {
+          const previous = goalEditDrafts.get(current);
+          state.chatMessage = previous?.chatMessage ?? current.previousDraft;
+          state.chatMentions = previous?.chatMentions;
+          state.chatInputRecall = previous?.chatInputRecall;
+        }
+      }
+      composerPersistence.schedule();
+      publishComposerDraft();
+    },
 
     get disposed() {
       return disposed;
@@ -268,6 +304,8 @@ export function createChatState<TState extends ChatPageHost>(
           () => {
             if (!state.chatQueuedEdit && hasPrivateDraft(state)) {
               showToast({
+                severity: "error",
+                actionPrimary: true,
                 message: t("chat.privateDraftReload.blocked"),
                 actionLabel: t("chat.privateDraftReload.review"),
                 onAction: () => void reviewPrivateDraft(state),
@@ -277,6 +315,8 @@ export function createChatState<TState extends ChatPageHost>(
             const edit = state.chatQueuedEdit;
             const client = state.client;
             showToast({
+              severity: "error",
+              actionPrimary: true,
               message: t("chat.queue.reloadBlocked"),
               actionLabel: state.reviewQueuedMessageEdit ? t("chat.queue.reviewEdit") : undefined,
               onAction: () => {
@@ -301,12 +341,19 @@ export function createChatState<TState extends ChatPageHost>(
       };
       const navigateInputHistory = state.handleChatInputHistoryKey;
       state.handleChatInputHistoryKey = (input) => {
-        const result = navigateInputHistory(input);
-        if (result.handled) {
-          composerPersistence.schedule();
+        const handled = navigateInputHistory(input);
+        if (handled instanceof Promise) {
+          return handled.then((recalled) => {
+            if (recalled) {
+              publishComposerDraft();
+            }
+            return recalled;
+          });
+        }
+        if (handled) {
           publishComposerDraft();
         }
-        return result;
+        return handled;
       };
     },
 
@@ -330,8 +377,7 @@ export function createChatState<TState extends ChatPageHost>(
     publishPendingRunState() {
       const state = stateValue;
       if (state?.chatStreamRenderFrame != null) {
-        chatRunPresentation(state).cancelFrame();
-        chatRunPresentation(state).publish();
+        chatRunPresentation(state).publish("immediate", false);
       }
     },
 
@@ -481,7 +527,7 @@ export function createChatState<TState extends ChatPageHost>(
       await retryReload?.();
     } catch {
       if (review.isCurrent()) {
-        showToast({ message: t("chat.privateDraftReload.unavailable") });
+        showToast({ severity: "error", message: t("chat.privateDraftReload.unavailable") });
       }
     } finally {
       if (privateDraftReview === review) {
@@ -495,6 +541,8 @@ export function createChatState<TState extends ChatPageHost>(
         hasPrivateDraft(state)
       ) {
         showToast({
+          severity: "error",
+          actionPrimary: true,
           message: t("chat.privateDraftReload.changed"),
           actionLabel: t("chat.privateDraftReload.review"),
           onAction: () => void reviewPrivateDraft(state),

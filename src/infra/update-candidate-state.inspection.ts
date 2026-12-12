@@ -19,6 +19,7 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-wor
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
+import { SQLITE_SNAPSHOT_PREFIX } from "./sqlite-snapshot-retirement.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
 import { withUpdateCandidateIoBudget } from "./update-candidate-io.js";
 import {
@@ -32,6 +33,7 @@ import {
 import {
   createUpdateStateResultPath,
   readUpdateStateResult,
+  UPDATE_STATE_STDOUT_BYTES,
 } from "./update-candidate-state.result.js";
 import {
   readUpdateStateDatabaseSizes,
@@ -45,7 +47,9 @@ import type { UpdateRecoveryCaptureAcquisition } from "./update-recovery-capture
 const WORKER_STARTUP_PHASES = new Map<unknown, string>([
   ["versions", "schema inspection startup"],
   ["database-generations", "database generation verification"],
+  ["sqlite-generations", "SQLite generation verification"],
   ["database-backup", "database backup"],
+  ["migration-filesystem-backup", "migration filesystem backup and verification"],
   ["database-restore-preparation", "database restore preparation"],
   ["runtime-retention", "runtime dependency inventory"],
 ]);
@@ -119,7 +123,14 @@ export async function runUpdateStateInspectionWorker(params: {
             ? undefined
             : JSON.stringify({
                 ...params.input,
+                ...(params.input.mode === "discover"
+                  ? { preserveSourceArtifacts: params.input.preserveSourceArtifacts ?? false }
+                  : {}),
                 resultPath,
+                ...(params.root === undefined &&
+                path.basename(params.stagingRoot).startsWith(SQLITE_SNAPSHOT_PREFIX)
+                  ? { stagingTokenDirectory: params.stagingRoot }
+                  : {}),
                 includeLocalStoreVersions: true,
                 includeClientCredentialStoreVersion: true,
                 env: {
@@ -133,11 +144,17 @@ export async function runUpdateStateInspectionWorker(params: {
           baseEnv: params.sourceEnv,
           env: {
             XDG_CACHE_HOME: params.stagingRoot,
+            // Managed update snapshot selection prefers TMPDIR over XDG_CACHE_HOME.
+            // Keep native migration images inside the parent-owned cleanup tree.
+            ...(params.input.mode === "sqlite-generations" ? { TMPDIR: params.stagingRoot } : {}),
             ...(sourceTsconfigPath ? { TSX_TSCONFIG_PATH: sourceTsconfigPath } : {}),
           },
           killGraceMs: 500,
           killProcessTree: true,
-          maxOutputBytes: { stdout: params.maxOutputBytes ?? 1024 * 1024, stderr: 20_000 },
+          maxOutputBytes: {
+            stdout: params.maxOutputBytes ?? UPDATE_STATE_STDOUT_BYTES,
+            stderr: 20_000,
+          },
           outputCapture: { stdout: "head", stderr: "discard" },
           terminateOnOutputLimit: { stdout: true },
           onOutputChunk: inspection.onOutputChunk,
@@ -227,6 +244,7 @@ type UpdateDatabaseGenerationReadOptions = {
   signal?: AbortSignal;
   acquisition?: UpdateRecoveryCaptureAcquisition;
   retryAdvice?: boolean;
+  verifiedDatabases?: Map<string, string>;
   pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
 };
 
@@ -237,10 +255,19 @@ export async function readUpdateDatabaseGenerationPairIsolated(
   return inspectUpdateDatabaseGenerations(paths, options, true);
 }
 
+/** Native migration custody already owns SQLite selection; inspect its image without catalog classification. */
+export async function readUpdateSqliteDatabaseGenerationPairIsolated(
+  paths: readonly string[],
+  options: UpdateDatabaseGenerationReadOptions = {},
+): Promise<import("./update-database-generations.js").UpdateDatabaseGenerationPair> {
+  return inspectUpdateDatabaseGenerations(paths, options, true, "sqlite");
+}
+
 async function inspectUpdateDatabaseGenerations(
   paths: readonly string[],
   options: UpdateDatabaseGenerationReadOptions,
   paired: boolean,
+  engine: "physical" | "sqlite" = "physical",
 ): Promise<import("./update-database-generations.js").UpdateDatabaseGenerationPair> {
   const scope = getOpenClawDatabaseMaintenanceScope();
   const maintenanceOwner =
@@ -257,6 +284,23 @@ async function inspectUpdateDatabaseGenerations(
   const inspection = withStateInspectionCleanup(stagingRoot, async () => {
     const worker = { nodeRunner: process.execPath, sourceEnv, stagingRoot, timeoutMs, signal };
     const inventorySchema = z.record(z.string(), z.nullable(z.string().regex(/^[a-f0-9]{64}$/u)));
+    const carried = paired ? options.verifiedDatabases : undefined;
+    // Explicit roots can select another release. A path alias that does not match just hashes fresh.
+    const local =
+      carried &&
+      (root === undefined ||
+        resolveRuntimeWorkerUrl({ ...runtimeProcessEntrypoints.updateCandidateState, root })
+          .href === resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateCandidateState).href);
+    const seeds: Record<string, string> = {};
+    if (carried) {
+      for (const pathname of paths) {
+        const seed = carried.get(pathname);
+        if (local && seed !== undefined) {
+          seeds[pathname] = seed;
+        }
+        carried.delete(pathname);
+      }
+    }
     const generations = parseUpdateStateInspectionWorker(
       await runUpdateStateInspectionWorker({
         ...worker,
@@ -265,8 +309,9 @@ async function inspectUpdateDatabaseGenerations(
         sources: paths,
         ...(maintenanceOwner ? { ioBudget: "deadline" as const } : {}),
         input: {
-          mode: "database-generations",
+          mode: engine === "sqlite" ? "sqlite-generations" : "database-generations",
           generationFormat: paired ? "paired" : "committed",
+          ...(local ? { verifiedDatabases: seeds } : {}),
           paths,
           ...(options.pluginOwners ? { pluginOwners: options.pluginOwners } : {}),
           stateDir: resolveStateDir(sourceEnv),
@@ -281,11 +326,15 @@ async function inspectUpdateDatabaseGenerations(
             committed: inventorySchema,
             physical: inventorySchema,
             emptyReaderAlternates: z.record(z.string(), z.string()),
+            rebuiltIndexAlternates: z.record(z.string(), z.string()),
+            verifiedDatabases: z.record(z.string(), z.string()).optional(),
           })
         : inventorySchema.transform((committed) => ({
             committed,
             physical: committed,
             emptyReaderAlternates: {},
+            rebuiltIndexAlternates: {},
+            verifiedDatabases: undefined,
           })),
     );
     if (
@@ -297,7 +346,16 @@ async function inspectUpdateDatabaseGenerations(
     ) {
       throw new Error("Database generation worker did not return the supplied inventory.");
     }
-    return generations;
+    const { verifiedDatabases, ...pair } = generations;
+    if (local && carried && verifiedDatabases) {
+      for (const pathname of paths) {
+        const digest = verifiedDatabases[pathname];
+        if (digest !== undefined) {
+          carried.set(pathname, digest);
+        }
+      }
+    }
+    return pair;
   });
   return retainSnapshotWork(inspection, () => controller.abort());
 }

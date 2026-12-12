@@ -24,6 +24,7 @@ const project = (id: string, displayName = id, repoRoot = `/${id}`) => ({
   id,
   displayName,
   repoRoot,
+  source: "registered",
 });
 const nextTask = () =>
   new Promise<void>((resolve) => {
@@ -53,6 +54,7 @@ function createBrowser(
     // The real client retains hello identity before browser recovery migration settles.
     offlineRecoveryScope: "principal-a",
   };
+  const onCloudState = vi.fn();
   const onInvalidate = vi.fn((reset: boolean) => {
     browser?.resetProjects(reset);
   });
@@ -94,7 +96,7 @@ function createBrowser(
       updateComplete: () => Promise.resolve(),
       onInvalidate,
       onCloudProfileCleared: vi.fn(),
-      onCloudState: vi.fn(),
+      onCloudState,
       onPendingPlacementReset: vi.fn(),
       onRecoveryReady: vi.fn(),
       onAdoptAgentDefaults: vi.fn(),
@@ -120,6 +122,7 @@ function createBrowser(
     onProjectMissing,
     onSelectProject,
     onInvalidate,
+    onCloudState,
     gateway,
     client,
     context,
@@ -144,9 +147,8 @@ describe("DraftPlaceBrowser", () => {
         sessions: [
           { execCwd: "/workspace" },
           { execCwd: "/node/repo", execNode: "macbook" },
-          { execCwd: "/node/repo", execNode: "macbook" },
-          { execCwd: "/gateway/repo" },
-          { execCwd: "/gone/repo", execNode: "retired" },
+          { spawnedCwd: "/device/alpha", deviceFolder: { deviceId: "d", path: "/device/alpha" } },
+          { spawnedCwd: "/gateway/repo" },
           { execCwd: "/preferred/selected", worktree: { repoRoot: "/ignored/worktree" } },
           { worktree: { repoRoot: "/worktree/one" } },
           { execCwd: "  /cwd/two  " },
@@ -169,7 +171,7 @@ describe("DraftPlaceBrowser", () => {
     expect(
       browser.resolveProjectRecents({
         sessions: [
-          { execCwd: "/workspace/packages/app" },
+          { spawnedCwd: "/workspace/packages/app" },
           { execCwd: "/workspace-other/private" },
           { execCwd: "/node/repo", execNode: "macbook" },
         ],
@@ -440,7 +442,7 @@ describe("DraftPlaceBrowser", () => {
       const request = vi.fn(async () => ({ projects: [selected] }));
       const fixture = createBrowser(request);
       await fixture.browser.refreshProjects();
-      fixture.browser.selectProject({ kind: "local", id: selected.id });
+      fixture.browser.selectProject({ kind: "local", project: selected });
 
       if (unavailable === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -459,32 +461,30 @@ describe("DraftPlaceBrowser", () => {
       expect(fixture.onProjectMissing).toHaveBeenCalled();
     },
   );
-
-  it.each([
-    ["the Gateway omits recents", async () => ({ projects: [] })],
-    [
-      "projects.list fails",
-      async () => {
-        throw new Error("projects unavailable");
-      },
-    ],
-  ])("keeps roster recents when %s", async (_label, request) => {
-    const { browser } = createBrowser(request);
-
-    await browser.refreshProjects();
-
-    expect(
-      browser.resolveProjectRecents({
-        sessions: [{ execCwd: "/workspace/recent" }],
-        workspace: "/workspace",
-        workspaceRoots: ["/workspace"],
-        isAdmin: false,
-      }),
-    ).toEqual([{ kind: "folder", folder: "/workspace/recent", displayName: "recent" }]);
-  });
 });
 
 describe("DraftGatewayState", () => {
+  it("explains when available cloud profiles require unsupported session recovery", async () => {
+    const request = requestFor({
+      "environments.list": () => ({
+        environments: [],
+        profiles: [{ id: "worker", providerId: "crabbox", executionModes: ["worker-turn"] }],
+      }),
+    });
+    const fixture = createBrowser(request);
+    fixture.hello.features.methods.push("environments.list");
+    fixture.context.gateway.snapshot.hello = {
+      ...fixture.hello,
+      auth: { role: "operator", scopes: ["operator.write"] },
+    };
+    fixture.update();
+    await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
+    expect(fixture.gateway.cloudProfiles).toEqual([]);
+    expect(fixture.onCloudState).toHaveBeenLastCalledWith(
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
+    );
+  });
+
   it("does not start preference reads after the draft disconnects during module loading", async () => {
     const request = vi.fn(async () => ({ status: "ok", entries: {} }));
     const fixture = createBrowser(request);
@@ -513,7 +513,7 @@ describe("DraftGatewayState", () => {
       const fixture = createBrowser(request);
       fixture.hello.auth.scopes.push("operator.write");
       fixture.update();
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
 
       if (change === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -559,7 +559,7 @@ describe("DraftGatewayState", () => {
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
     await waitForFast(() => expect(fixture.browser.projects).toHaveLength(1));
     await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
-    fixture.browser.selectProject({ kind: "local", id: "project" });
+    fixture.browser.selectProject({ kind: "local", project: fixture.browser.projects[0]! });
 
     fixture.client.recoveryScope = "principal-a";
     fixture.client.recoveryScopeReady = true;
@@ -571,7 +571,7 @@ describe("DraftGatewayState", () => {
       projectId: "project",
     });
     expect(calls(request, "projects.list")).toBe(1);
-    expect(calls(request, "environments.list")).toBe(1);
+    expect(calls(request, "environments.list")).toBe(2);
 
     fixture.context.gateway.snapshot.phase = "reconnecting";
     fixture.client.recoveryScopeReady = false;
@@ -582,7 +582,7 @@ describe("DraftGatewayState", () => {
     fixture.client.recoveryScopeReady = true;
     fixture.update();
     expect(fixture.browser.projectId).toBe("project");
-    await waitForFast(() => expect(calls(request, "environments.list")).toBe(2));
+    await waitForFast(() => expect(calls(request, "environments.list")).toBe(4));
 
     fixture.hello.auth.recoveryScope = "principal-b";
     fixture.update();

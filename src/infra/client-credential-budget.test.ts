@@ -18,7 +18,9 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 const statementKinds: [RegExp, string][] = [
   [/^pragma journal_mode$/, "journal"],
   [/^pragma locking_mode=exclusive$/, "custody"],
-  [/^(begin|commit|rollback)\b/, "transaction"],
+  [/^begin immediate$/, "writeBegin"],
+  [/^begin$/, "readBegin"],
+  [/^(commit|rollback)\b/, "transactionEnd"],
   [/pragma_user_version/, "receiptAndVersion"],
   [/^pragma user_version$/, "coldVersion"],
   [/^pragma schema_version$/, "schemaVersion"],
@@ -99,8 +101,10 @@ it("admits the six-call census identity workload once and bounds its database wo
   }
   expect.soft(counts).toEqual({
     journal: 6,
-    custody: 6,
-    transaction: 12,
+    custody: 4,
+    writeBegin: 4,
+    readBegin: 2,
+    transactionEnd: 6,
     receiptAndVersion: 6,
     coldVersion: 1,
     schemaVersion: 1,

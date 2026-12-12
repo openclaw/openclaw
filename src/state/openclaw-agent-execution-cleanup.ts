@@ -52,7 +52,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
   params.assertOwned();
   // Uncertified retirement cannot lend proof while shared-state cleanup admission waits.
   if (!refusedBeforeAgentOpen) {
-    invalidateOpenClawAgentDatabaseValidation(params.lease.path);
+    invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
   }
   const context = {
     environment: params.context.environment,
@@ -94,7 +94,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
         admission: createSqliteWorkerOperationAdmission((request, grant) => {
           params.assertOwned();
           if (request.stage === "prepare" && request.facts === "agent-integrity-invalidated") {
-            invalidateOpenClawAgentDatabaseValidation(params.lease.path);
+            invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
           }
           grant();
         }),
@@ -148,8 +148,9 @@ async function publishAgentDatabaseCloseCheckpoint(
       stat(identity.nativeLocation, { bigint: true }),
       stat(lease.sharedStatePath, { bigint: true }),
     ]);
-    assertDatabaseFileIdentity(selected, { key: receipt.identity.key });
-    assertDatabaseFileIdentity(native, { key: receipt.identity.key });
+    const file = { key: receipt.identity.key, birthtime: identity.birthtime };
+    assertDatabaseFileIdentity(selected, file);
+    assertDatabaseFileIdentity(native, file);
     assertDatabaseFileIdentity(shared, { key: lease.sharedStateIdentity });
     assertCleanupOwned();
     publishSqliteWalCheckpointObservation(pathname, checkpoint);
@@ -172,11 +173,12 @@ export async function closeAgentDatabaseNativeGeneration(params: {
     readOpenRefused: (() => boolean) | undefined;
     closed: ReturnType<typeof readAgentDatabaseClosedReceipt>;
   };
-}): Promise<void> {
+}): Promise<AgentDatabaseFileExecutionIdentity | undefined> {
   const { pathname, context, processOwner, opening, readOpenedStore, assertCleanupOwned } = params;
   const errors: unknown[] = [];
   try {
-    processOwner?.assertCurrent();
+    const assertCurrent = await processOwner?.prepareAccess();
+    assertCurrent?.();
   } catch (error) {
     // Ordinary admission may retire first; only physical ownership loss forbids lease settlement.
     if (processOwner?.signal.aborted) {
@@ -225,10 +227,13 @@ export async function closeAgentDatabaseNativeGeneration(params: {
       retirement.stopped,
       errors,
     );
-    return;
+    return undefined;
   }
   throwSqliteLifecycleErrors(errors, "Agent native close and lease cleanup failed");
   await publishAgentDatabaseCloseCheckpoint(pathname, retirement.closed, assertCleanupOwned);
+  return storeClosed && retirement.stopped && retirement.closed?.receipt.checkpointIncomplete
+    ? retirement.closed.identity
+    : undefined;
 }
 
 /** Lost write authority cannot prevent disposal or authorize another lease cleanup write. */
@@ -239,7 +244,7 @@ async function finishAgentDatabaseRetirementAfterOwnershipLoss(
   errors: unknown[],
 ): Promise<void> {
   await stopped;
-  invalidateOpenClawAgentDatabaseValidation(pathname);
+  invalidateOpenClawAgentDatabaseValidation(pathname, "execution cleanup");
   const lockPath = resolveGatewayStateOwnerPath(stateDatabasePath);
   const replacement = await readFile(lockPath, "utf8").then(
     (raw) => {

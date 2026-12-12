@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { Check } from "typebox/value";
+import { Compile } from "typebox/compile";
 import { parseDocument } from "yaml";
+import { annotationEvidence } from "./annotations.js";
 import { fileStamp, withEvidenceFile } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
 import { Envelope, type LoadedRecord } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
+  canonicalEvidenceJson,
   compactEvidence,
   expandEvidence,
   mapMetadataEvidence,
@@ -68,10 +70,13 @@ export function readSourceDescriptor(root: string, relative: string): string {
   });
 }
 
+const compileRecord = () => Compile(Envelope);
+let recordValidator: ReturnType<typeof compileRecord> | undefined;
+
 /** Hydrate known evidence fields; callers must authorize scope before invoking. */
 export function hydrateMetadata(value: unknown, read: (path: string) => string): Envelope {
   const metadata = mapMetadataEvidence(value, (evidence) => expandEvidence(evidence, read));
-  if (!Check(Envelope, metadata)) {
+  if (!(recordValidator ??= compileRecord()).Check(metadata)) {
     throw new Error("Record envelope is invalid.");
   }
   return metadata;
@@ -81,7 +86,7 @@ export function hydrateMetadata(value: unknown, read: (path: string) => string):
 export function encodeRecordEvidence(
   record: LoadedRecord,
   read: (path: string) => string,
-  mode: "compact" | "expanded" = "compact",
+  mode: "compact" | "expanded" | { retainInlineFrom: Envelope } = "compact",
 ): {
   record: LoadedRecord;
   descriptors: Record<string, string>;
@@ -95,14 +100,27 @@ export function encodeRecordEvidence(
     requiredDescriptors[path] = raw;
     return raw;
   };
+  const prior = typeof mode === "object" ? mode.retainInlineFrom : undefined;
+  const inherited =
+    prior &&
+    new Set(
+      [...(prior.evidence ?? []), ...annotationEvidence(prior)]
+        .filter((citation) => !citation.source)
+        .map(canonicalEvidenceJson),
+    );
   const stored = mapMetadataEvidence(record.metadata, (value) => {
     const evidence = expandEvidence(value, checkedRead);
+    // Historical inline citations may exceed the descriptor limit. Only an
+    // exact citation from the fenced record can retain its original representation.
+    if (!evidence.source && inherited?.has(canonicalEvidenceJson(evidence))) {
+      return evidence;
+    }
     const origin = evidence.source
       ? expandEvidence({ source: evidence.source }, checkedRead)
       : evidence;
     const compact = compactEvidence(evidence, origin);
     descriptors[compact.source.path] = compact.source.raw;
-    return mode === "compact" ? compact.citation : { ...evidence, source: compact.source.id };
+    return mode === "expanded" ? { ...evidence, source: compact.source.id } : compact.citation;
   });
   // Equivalent expanded/compact inputs normalize to one current association.
   if (Array.isArray(stored.evidence)) {

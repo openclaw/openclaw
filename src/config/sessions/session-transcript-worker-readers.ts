@@ -1,25 +1,27 @@
+import { serialize } from "node:v8";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
-import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
-import {
-  measureSessionStoreTargetInventoryInputBytes,
-  type SessionStoreReadCandidate,
-} from "./session-store-read-candidates.js";
+import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
+  SessionStoreTargetPreparationRequest,
   SessionStoreTargetReadRequest,
   SessionStoreTargetReadResult,
-  SessionStoreTargetInventoryRequest,
 } from "./session-store-target-inventory.js";
+import type { SessionStoreTargetInventoryRequest } from "./session-store-target-routing.js";
+import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
+import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydration.types.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionHistoryWorkerInput,
   type SessionHistoryWorkerDatabase,
   type SessionHistoryWorkerPreparedInput,
+  type SessionHistoryWorkerRequestOptions,
   type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
@@ -34,7 +36,7 @@ export type SessionHistoryWorkerRequestRunner = <
   receive: (value: SessionTranscriptWorkerValues[Request["kind"]]) => TResult,
   signal?: AbortSignal,
   onRequest?: (value: unknown, signal: AbortSignal) => void | Promise<WorkerTaskResponse>,
-  timeoutMs?: number,
+  options?: SessionHistoryWorkerRequestOptions,
 ) => Promise<TResult>;
 
 type Readers = Omit<SessionHistoryWorkerDatabase, "assertCurrent">;
@@ -104,6 +106,22 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   };
 }
 const readers: Readers & ThisType<ReaderContext> = {
+  discoverTranscriptFacts: reader(
+    (input) => ({ kind: "transcript-facts-discover", ...input }),
+    (value) => value.result,
+  ),
+  probeTranscriptFacts: reader(
+    (input) => ({ kind: "transcript-facts-probe", ...input }),
+    (value) => value.result,
+  ),
+  readAgentToolUsage: reader(
+    (input) => ({ kind: "agent-tool-usage", ...input }),
+    (value) => value.status,
+  ),
+  readAgentToolUsageImport: reader(
+    (input) => ({ kind: "agent-tool-usage-import", ...input }),
+    (value) => value.scan,
+  ),
   readTrajectoryEvents: reader(
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,
@@ -121,7 +139,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       (value) => value.plan,
       options.signal,
       undefined,
-      options.timeoutMs,
+      { timeoutMs: options.timeoutMs },
     );
   },
   readCleanup: reader(
@@ -138,6 +156,10 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readVisibleDelta: reader(
     (input) => ({ kind: "transcript-visible-delta", ...input }),
+    (value) => value.result,
+  ),
+  readReplayGroups: reader(
+    (input) => ({ kind: "transcript-replay-groups", ...input }),
     (value) => value.result,
   ),
   readSessionMemoryCapture: reader(
@@ -272,17 +294,32 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus) {
+  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
     return this.runRequest(
-      () => ({ kind: "transcript-search", params }),
+      () => {
+        onDispatch?.();
+        return { kind: "transcript-search", params };
+      },
       JSON.stringify(params).length * 2,
       (value) => value.result,
       undefined,
       async (request, signal) => {
+        if (
+          filterCandidates &&
+          Array.isArray(request) &&
+          request.length <= 26 &&
+          request.every((key): key is string => typeof key === "string")
+        ) {
+          return { input: await filterCandidates(request), timeoutMs: 60_000 };
+        }
         if (request !== "transcript-index-status") {
           throw new Error("Unexpected transcript search status request");
         }
@@ -297,6 +334,10 @@ const readers: Readers & ThisType<ReaderContext> = {
   readTitleFields: reader(
     (input) => ({ kind: "session-title-fields", ...input }),
     (value) => value.fields,
+  ),
+  readSearchTitles: reader(
+    (input) => ({ kind: "session-search-titles", ...input }),
+    (value) => value.titles,
   ),
   readWatermark: reader(
     (input) => ({ kind: "transcript-watermark", ...input }),
@@ -314,53 +355,34 @@ const readers: Readers & ThisType<ReaderContext> = {
     return this.runRequest(prepare, inputBytes, (value) => value);
   },
   async readTranscript(input, signal) {
-    const events: TranscriptEvent[] = [];
-    const eventJson: string[] | undefined = input.includeEventJson ? [] : undefined;
-    const eventSeqs: number[] | undefined = input.includeEventJson ? [] : undefined;
-    const parts: Uint8Array[] = [];
-    let decoder: TextDecoder | undefined;
+    const caller = input.caller ?? getSessionTranscriptHydrationCaller();
+    const streamSelection = input.limits && "compaction" in input.limits && input.limits.compaction;
+    const decoder = createSessionTranscriptHydrationDecoder({
+      includeEventJson: input.includeEventJson,
+      selected: streamSelection,
+    });
     const receiveChunk = (raw: unknown) => {
       // SAFETY: The paired local hydration worker constructs this typed envelope.
-      const value = raw as SessionTranscriptHydrationChunk;
-      // The worker holds one storage encoding for the entire read snapshot.
-      decoder ??= new TextDecoder(value.encoding, { ignoreBOM: true });
-      for (const frame of value.frames) {
-        parts.push(frame.data);
-        if (frame.endOfEvent) {
-          const json = decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts));
-          events.push(JSON.parse(json));
-          eventJson?.push(json);
-          if (eventSeqs) {
-            if (typeof frame.seq !== "number" || !Number.isSafeInteger(frame.seq)) {
-              throw new Error("Transcript snapshot omitted its row sequence");
-            }
-            eventSeqs.push(frame.seq);
-          }
-          parts.length = 0;
-        }
-      }
+      decoder.accept(raw as SessionTranscriptHydrationChunk);
     };
     return await this.runRequest(
-      () => ({ kind: "transcript-hydration", ...input }),
+      () => ({ kind: "transcript-hydration", ...input, caller }),
       JSON.stringify(input).length * 2,
-      (value) => {
-        if (value.kind === "bounded") {
-          return value;
-        }
-        if (parts.length !== 0 || events.length !== value.eventCount) {
-          throw new Error("Session history worker returned an incomplete transcript");
-        }
-        return {
-          kind: "full",
-          snapshot: {
-            events,
-            version: value.version,
-            ...(eventJson ? { eventJson, eventSeqs } : {}),
-          },
-        };
-      },
+      (value) => decoder.finish(value),
       signal,
-      input.limits ? undefined : receiveChunk,
+      !input.limits || streamSelection ? receiveChunk : undefined,
+    );
+  },
+  async readPreparedCompaction(input, signal, options) {
+    return await this.runRequest(
+      () => ({ kind: "compaction-preparation", ...input }),
+      // Plan requests can carry a whole window of preflight facts: charge the structured clone
+      // that crosses the worker boundary, not a UTF-16 JSON string as large as the window.
+      serialize(input).byteLength,
+      (value) => value,
+      signal,
+      undefined,
+      options,
     );
   },
   readMaintenance: reader(
@@ -399,13 +421,15 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-reactions", ...input }),
     (value) => value.reactions,
   ),
-  async readExactEntries(input, signal) {
+  async readExactEntries({ pointRead, ...input }, signal) {
     const captured = { ...input, env: captureSessionTranscriptStorageEnvironment(input.env) };
     return this.runRequest(
       () => ({ kind: "session-exact-entries", ...captured }),
       JSON.stringify(captured).length * 2,
       shareSummaryRowStrings,
       signal,
+      undefined,
+      { pointRead },
     );
   },
   async readRowFacts(input) {
@@ -416,6 +440,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),
@@ -452,10 +477,6 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
   ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
-  ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),
     (value) => ({
@@ -471,7 +492,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.entry,
   ),
   // The native reader validates the selected file. Replacement after that read is best effort.
-  async readEntries(scope, continuation, expectedIdentity, ifRevision) {
+  async readEntryPage(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
       () => ({
@@ -483,6 +504,11 @@ const readers: Readers & ThisType<ReaderContext> = {
       }),
       JSON.stringify({ scope, continuation, expectedIdentity: captured, ifRevision }).length * 2,
       shareSummaryRowStrings,
+      signal,
+      undefined,
+      {
+        diagnosticOperation: scope.restartRecovery ? "restart-recovery" : "session-entry-list",
+      },
     );
   },
   readStoreProjection: reader(
@@ -508,8 +534,33 @@ const readers: Readers & ThisType<ReaderContext> = {
 };
 
 // Discovery uses routing settings; model and plugin config stays with host consumers.
-export function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
+function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
   return { agents, acp, session };
+}
+
+/** Routing projection and byte accounting belong to the discovery request serializer. */
+export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPreparationRequest) {
+  const prepared =
+    "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
+  const inputBytes = estimateWorkerInputBytes(prepared);
+  if ("observePaths" in prepared && prepared.observePaths.inventory) {
+    const { inventory } = prepared.observePaths;
+    // Observation returns physical facts only. The resolved state directory is enough
+    // to recognize the incognito sentinel; keep the original pending-byte charge.
+    return {
+      request: {
+        observePaths: {
+          ...prepared.observePaths,
+          inventory: {
+            ...inventory,
+            env: { OPENCLAW_STATE_DIR: inventory.env.OPENCLAW_STATE_DIR },
+          },
+        },
+      },
+      inputBytes,
+    };
+  }
+  return { request: prepared, inputBytes };
 }
 
 export function createSessionStoreTargetReaders(
@@ -535,7 +586,7 @@ export function createSessionStoreTargetReaders(
     };
     const result = await runRead(
       { kind: "session-store-target", request: preparedRequest },
-      JSON.stringify(preparedRequest).length * 2,
+      estimateWorkerInputBytes(preparedRequest),
     );
     return "readError" in result
       ? err(decodeSessionTranscriptWorkerReadError(result.readError))
@@ -559,7 +610,7 @@ export function createSessionStoreTargetReaders(
       };
       return await runRead(
         { kind: "combined-store-topology", request: preparedRequest },
-        JSON.stringify(preparedRequest).length * 2,
+        estimateWorkerInputBytes(preparedRequest),
       );
     },
     readStoreTargetResult,
@@ -581,7 +632,7 @@ export function createSessionStoreTargetReaders(
       };
       const result = await runRead(
         { kind: "session-target-inventory", request: preparedRequest },
-        measureSessionStoreTargetInventoryInputBytes(preparedRequest),
+        estimateWorkerInputBytes(preparedRequest),
       );
       if (result.kind === "session-target-registry-required") {
         // Release native readers before registry work without discarding a healthy worker.

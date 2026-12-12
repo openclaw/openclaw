@@ -31,12 +31,7 @@ function makeCommand(
   };
 }
 
-async function installCommands(
-  page: Page,
-  commands: CommandEntry[],
-  sessionId: string,
-  metadata = false,
-) {
+async function installCommands(page: Page, commands: CommandEntry[], sessionId: string) {
   return installMockGateway(page, {
     methodResponses: {
       "chat.startup": {
@@ -46,7 +41,7 @@ async function installCommands(
         sessionId,
         thinkingLevel: null,
       },
-      ...(metadata ? { "chat.metadata": { commands, models: [] } } : {}),
+      "chat.metadata": { commands, models: [] },
       "commands.list": { commands },
     },
   });
@@ -85,7 +80,7 @@ suite.define(() => {
 
         await page
           .locator(".chat-thread-inner")
-          .getByText("There are no messages to export yet.", { exact: true })
+          .getByText("No messages to export yet.", { exact: true })
           .waitFor({ state: "visible" });
         await expect.poll(() => composer.inputValue()).toBe("");
         expect(await attachment.isVisible()).toBe(true);
@@ -174,7 +169,7 @@ suite.define(() => {
             },
           ]),
         );
-        const gateway = await installCommands(page, commands, "slash-viewport-session", true);
+        const gateway = await installCommands(page, commands, "slash-viewport-session");
         const composer = await openChat(page, gateway);
         await expect.poll(() => composer.isEnabled()).toBe(true);
         await composer.fill("/viewport-");
@@ -241,6 +236,61 @@ suite.define(() => {
     },
   );
 
+  it("refreshes open slash and skill menus when the chat catalog changes", async () => {
+    await withPage(async ({ page }) => {
+      const skill = (name: string, label: string): CommandEntry => ({
+        ...makeCommand(name, `${label} skill.`, "tools"),
+        source: "skill",
+        skillDisplayName: label,
+        skillReferenceable: true,
+        skillModelVisible: true,
+      });
+      const before = [
+        makeCommand("audit_old", "Removed audit command.", "tools"),
+        makeCommand("audit_keep", "Retained audit command.", "tools"),
+        skill("audit_old_skill", "Audit Old"),
+      ];
+      const after = [
+        makeCommand("audit_keep", "Retained audit command.", "tools"),
+        makeCommand("audit_new", "Added audit command.", "tools"),
+        skill("audit_new_skill", "Audit New"),
+      ];
+      const gateway = await installCommands(page, before, "slash-catalog-refresh-session");
+      const composer = await openChat(page, gateway);
+      await expect.poll(() => composer.isEnabled()).toBe(true);
+      const publish = async (commands: CommandEntry[]) => {
+        const requests = (await gateway.getRequests("chat.metadata")).length;
+        await gateway.setMethodResponse("chat.metadata", { commands, models: [] });
+        await gateway.setMethodResponse("commands.list", { commands });
+        await gateway.emitGatewayEvent("chat.metadata.changed", { commandsChanged: true });
+        await gateway.waitForRequest("chat.metadata", { after: requests });
+      };
+
+      await composer.fill("/audit_");
+      const slash = page.locator(".slash-menu[role='listbox']");
+      const slashNames = () =>
+        slash
+          .locator(".slash-menu-name")
+          .evaluateAll((nodes) => nodes.map((node) => node.textContent?.trim()));
+      await expect.poll(slashNames).toEqual(["/audit_old", "/audit_keep", "Audit Old"]);
+      await publish(after);
+      await expect.poll(slashNames).toEqual(["/audit_keep", "/audit_new", "Audit New"]);
+      expect(await composer.inputValue()).toBe("/audit_");
+
+      await composer.fill("Use $audit");
+      const skills = page.getByRole("listbox", { name: "Skill references" });
+      await expect
+        .poll(() => skills.getByRole("option").allTextContents())
+        .toEqual([expect.stringContaining("Audit New")]);
+      await publish(before);
+      await expect
+        .poll(() => skills.getByRole("option").allTextContents())
+        .toEqual([expect.stringContaining("Audit Old")]);
+      expect(await composer.inputValue()).toBe("Use $audit");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it.each(["", "/help "])("ranks slash commands and selection (%s)", async (prefix) => {
     await withPage(async ({ page }) => {
       const commands = [
@@ -263,6 +313,17 @@ suite.define(() => {
         .toEqual(["/pair", "/pair-device", "/openclaw"]);
 
       await polledAttribute(options.first(), "aria-selected").toBe("true");
+      await composer.evaluate((textarea: HTMLTextAreaElement) => {
+        // Native selection events queue behind the keydown that opens the next option.
+        textarea.addEventListener(
+          "keydown",
+          () => {
+            textarea.setSelectionRange(0, 0);
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+          },
+          { capture: true, once: true },
+        );
+      });
       await composer.press("ArrowDown");
       await polledAttribute(options.nth(1), "aria-selected").toBe("true");
       await polledText(options.nth(1).locator(".slash-menu-name")).toContain("/pair-device");

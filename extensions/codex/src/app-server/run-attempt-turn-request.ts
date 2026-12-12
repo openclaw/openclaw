@@ -1,9 +1,18 @@
 import {
+  resolveCompatibleCyberAccessProgram,
+  resolveTurnCyberAccessProgram,
+  consumesCyberAccessPrograms,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
   embeddedAgentLog,
   formatErrorMessage,
   runAgentHarnessLlmInputHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { CodexAccessProgramUnavailableError } from "./access-program.js";
+import {
+  CodexAccessProgramUnavailableError,
+  readCodexAccessProgramCatalog,
+  rememberCodexAccessProgramCatalog,
+} from "./access-program.js";
 import {
   interruptCodexTurnAndWaitBestEffort,
   retireUnsafeCodexTurnClientBestEffort,
@@ -12,6 +21,8 @@ import {
   createCodexModelCallDiagnosticEmitter,
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
+import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { codexPreparedInferenceApi } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   requireCodexSupervisionModelSelection,
@@ -19,6 +30,7 @@ import {
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -35,12 +47,28 @@ import {
   withCodexAppServerFastModeServiceTier,
 } from "./run-attempt-lifecycle.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
+import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
-import { buildCodexConversationTurnInstructions } from "./thread-prompt.js";
+import { captureSharedCodexAppServerCatalogLifetime } from "./shared-client.js";
+import {
+  assertCodexNativeContextFallbackAllowed,
+  renderCodexRelayRefreshableFallback,
+} from "./thread-policy.js";
+import {
+  buildCodexConversationTurnInstructions,
+  splitCodexExtraSystemPrompt,
+} from "./thread-prompt.js";
 import { recordCodexTrajectoryContext } from "./trajectory.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 import type { CodexThreadRouteReservation } from "./turn-router.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
+import { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
+
+const accessProgramLabels = {
+  standard: "Standard",
+  daybreak_blue: "Daybreak Blue",
+  daybreak_red: "Daybreak Red",
+} as const;
 
 export type CodexStartedTurn = {
   turn: CodexTurnStartResponse;
@@ -56,12 +84,8 @@ export async function prepareCodexAttemptTurnRequest(
   waitForActiveNativeTurnCompletion: () => Promise<boolean>,
 ) {
   const { prompt, state: resourceState, releaseCurrentRoute } = resources;
-  const {
-    context,
-    turnState,
-    buildRenderedCodexDeveloperInstructions,
-    nativeHistoryProvenancePrefix,
-  } = prompt;
+  const { context, turnState, buildRenderedCodexInstructions, nativeHistoryProvenancePrefix } =
+    prompt;
   const { runtime, attemptTools, hookContextWindowFields, workspaceBootstrapContext } = context;
   const { connection, runtimeParams, effectiveRuntimeProviderId, effectiveRuntimeModelId } =
     runtime;
@@ -102,7 +126,10 @@ export async function prepareCodexAttemptTurnRequest(
       agentId: sessionAgentId,
       callId: codexModelCallId,
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      api: usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      api: codexPreparedInferenceApi(
+        connection.startupPreparedAuth,
+        usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      ),
       transport: appServer.start.transport,
       observationUnit: "turn",
       ...hookContextWindowFields,
@@ -111,7 +138,7 @@ export async function prepareCodexAttemptTurnRequest(
     capture: codexModelContentCapture,
     tools,
     buildInputMessages: buildCodexModelInputMessages,
-    buildSystemPrompt: buildRenderedCodexDeveloperInstructions,
+    buildSystemPrompt: buildRenderedCodexInstructions,
     onErrorDiagnostic: (error) => {
       embeddedAgentLog.debug("codex app-server model call diagnostic ended with error", {
         error: formatErrorMessage(error),
@@ -127,6 +154,8 @@ export async function prepareCodexAttemptTurnRequest(
     prompt.refreshWorkspaceReferences(references.include);
     return references;
   };
+  let cyberAccessProgram: ReturnType<typeof resolveCompatibleCyberAccessProgram>;
+  let cyberAccessProgramFallback: EmbeddedRunAttemptResult["cyberAccessProgramFallback"];
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
     const activeTurnRoute = await ensureCurrentThreadRoute();
     // Resume may observe a newer native tuple after host auth was prepared. Keep
@@ -172,10 +201,11 @@ export async function prepareCodexAttemptTurnRequest(
       connection.appServer,
     );
     const references = prepareWorkspaceReferences();
-    const inferenceRoute = getCodexInferenceThread(
-      resourceState.client,
-      resourceState.thread.threadId,
-    );
+    const inferenceRoute = getCodexInferenceThread(turnClient, threadId);
+    const turnContext = splitCodexExtraSystemPrompt(runtimeParams).turn;
+    if (!inferenceRoute) {
+      assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+    }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -195,49 +225,120 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
-      messageToolAvailable: toolBridge.availableTools.some((tool) => tool.name === "message"),
+      messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
-      sessionStatusAvailable: toolBridge.availableTools.some(
+      sessionStatusAvailable: toolBridge.callableTools.some(
         (tool) => tool.name === "session_status",
       ),
     });
+    const selectedModel = turnStartParams.model ?? model;
+    const selectedProvider = nativeModel?.modelProvider ?? params.provider;
+    const requestedAccessProgram =
+      turnStartParams.cyberAccessProgram === "daybreakBlue"
+        ? "daybreak_blue"
+        : turnStartParams.cyberAccessProgram === "daybreakRed"
+          ? "daybreak_red"
+          : turnStartParams.cyberAccessProgram === "standard"
+            ? "standard"
+            : undefined;
+    cyberAccessProgram = resolveTurnCyberAccessProgram({
+      program: requestedAccessProgram,
+      provider: selectedProvider,
+      model: selectedModel ?? params.modelId,
+      noticeScope: `log:${params.sessionKey ?? params.sessionId}`,
+      notify: (notice) => embeddedAgentLog.info(notice),
+    });
+    const publishedCatalog = readCodexAccessProgramCatalog(turnClient);
     if (
-      turnStartParams.cyberAccessProgram !== undefined &&
-      turnStartParams.cyberAccessProgram !== "standard"
+      consumesCyberAccessPrograms({ provider: selectedProvider, runtimeId: "codex" }) &&
+      cyberAccessProgram !== undefined &&
+      (cyberAccessProgram !== "standard" || publishedCatalog)
     ) {
-      // The managed Codex runtime supports explicit programs for both native
-      // OpenAI account types; entitlement still comes from this client's catalog.
-      const account = await turnClient.request<CodexGetAccountResponse>(
-        "account/read",
-        { refreshToken: false },
-        { assertCurrent: assertTurnCurrent },
-      );
+      const selected = cyberAccessProgram;
+      const account = await turnClient
+        .request<CodexGetAccountResponse>(
+          "account/read",
+          { refreshToken: false },
+          { assertCurrent: assertTurnCurrent },
+        )
+        .catch((error: unknown) => {
+          assertTurnCurrent();
+          if (selected !== "standard") {
+            throw error;
+          }
+          return undefined;
+        });
       assertTurnCurrent();
-      if (account.account?.type !== "chatgpt" && account.account?.type !== "apiKey") {
+      const authenticated =
+        account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
+      if (!authenticated && selected !== "standard") {
         throw new CodexAccessProgramUnavailableError(
           "Explicit Daybreak access in the Codex runtime requires an authenticated OpenAI account. Sign in or select Standard Access.",
         );
       }
+      const accountKey = JSON.stringify(account);
       const accountRevision = turnClient.getModelCatalogRevision();
       accessProgramIsCurrent = () => turnClient.getModelCatalogRevision() === accountRevision;
-      const catalog = await listAllCodexAppServerModels({
-        request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-          turnClient.request<T>(method, requestParams, { assertCurrent: assertTurnCurrent }),
-        includeHidden: true,
-      });
-      assertTurnCurrent();
-      const selectedModel = turnStartParams.model ?? model;
-      const advertised = catalog.models.find(
-        (entry) => entry.model === selectedModel || entry.id === selectedModel,
+      let catalog =
+        authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
+          ? publishedCatalog
+          : undefined;
+      if (!catalog && selected !== "standard") {
+        const isCurrent = captureSharedCodexAppServerCatalogLifetime(turnClient);
+        const listedAt = performance.now();
+        const listed = await listAllCodexAppServerModels({
+          request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+            turnClient.request<T>(method, requestParams, { assertCurrent: assertTurnCurrent }),
+          includeHidden: true,
+        });
+        assertTurnCurrent();
+        catalog = { account: accountKey, models: listed.models, listedAt, isCurrent };
+        rememberCodexAccessProgramCatalog(turnClient, catalog);
+      }
+      const advertised = (
+        catalog?.models.find((entry) => entry.model === selectedModel) ??
+        catalog?.models.find((entry) => entry.id === selectedModel)
       )?.availableAccessPrograms?.cyber;
-      const program =
-        turnStartParams.cyberAccessProgram === "daybreakBlue" ? "daybreak_blue" : "daybreak_red";
-      if (!advertised?.includes(program)) {
-        throw new CodexAccessProgramUnavailableError(
-          "This Daybreak program is not advertised for the current account and model. Select Standard Access or refresh account capabilities.",
-        );
+      cyberAccessProgram = resolveCompatibleCyberAccessProgram(
+        advertised,
+        selected,
+        params.hostCapabilities.cyberAccessPrograms,
+      );
+      const program = cyberAccessProgram;
+      if (
+        program !== undefined &&
+        (program !== "standard" || (advertised !== undefined && advertised.length > 0))
+      ) {
+        if (!advertised?.includes(program)) {
+          const supported = advertised?.map((value) => accessProgramLabels[value]);
+          const daybreak = advertised?.find((value) => value !== "standard");
+          const guidance = !daybreak
+            ? "Turn Daybreak off for this chat."
+            : `Turn on Daybreak for this chat to use ${accessProgramLabels[daybreak]}.`;
+          throw new CodexAccessProgramUnavailableError(
+            supported?.length
+              ? `${selectedModel} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
+              : "This Daybreak program is not advertised for the current account and model. Turn Daybreak off for this chat or refresh account capabilities.",
+          );
+        }
       }
     }
+    if (cyberAccessProgram === undefined) {
+      delete turnStartParams.cyberAccessProgram;
+    } else {
+      turnStartParams.cyberAccessProgram =
+        cyberAccessProgram === "daybreak_blue"
+          ? "daybreakBlue"
+          : cyberAccessProgram === "daybreak_red"
+            ? "daybreakRed"
+            : "standard";
+    }
+    cyberAccessProgramFallback =
+      requestedAccessProgram !== undefined &&
+      cyberAccessProgram !== undefined &&
+      requestedAccessProgram !== cyberAccessProgram
+        ? { previous: requestedAccessProgram, program: cyberAccessProgram }
+        : undefined;
     const serviceTier =
       fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier;
     assertTurnCurrent();
@@ -258,12 +359,7 @@ export async function prepareCodexAttemptTurnRequest(
     connection.bindModelExecution(
       authorizedModel && {
         ...authorizedModel,
-        cyberAccessProgram:
-          turnStartParams.cyberAccessProgram === "daybreakBlue"
-            ? "daybreak_blue"
-            : turnStartParams.cyberAccessProgram === "daybreakRed"
-              ? "daybreak_red"
-              : "standard",
+        cyberAccessProgram: cyberAccessProgram ?? "standard",
       },
     );
     const nativeRequestModel = turnStartParams.model ?? model;
@@ -283,11 +379,13 @@ export async function prepareCodexAttemptTurnRequest(
       const inferenceInstructions = joinPresentSections(
         usesSupervisionConnection
           ? undefined
-          : (buildCodexParentLocalInstructions(runtimeParams, {
-              personaInstructions: workspaceBootstrapContext.personaInstructions,
-              skillsInstructions: context.skillsInstructions,
-              memoryInstructions: workspaceBootstrapContext.memoryInstructions,
-            }) ?? undefined),
+          : renderCodexRelayRefreshableFallback(inferenceThread.liveThreadEphemeralPolicy),
+        usesSupervisionConnection
+          ? undefined
+          : (buildCodexParentLocalInstructions(
+              runtimeParams,
+              workspaceBootstrapContext.personalPersonaInstructions,
+            ) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
         buildCodexConversationTurnInstructions(
           runtimeParams,
@@ -341,10 +439,7 @@ export async function prepareCodexAttemptTurnRequest(
     });
     recordCodexTrajectoryContext(resources.trajectoryRecorder, {
       attempt: params,
-      developerInstructions: joinPresentSections(
-        buildRenderedCodexDeveloperInstructions(),
-        attemptTools.configuredMcp?.diagnosticNotice,
-      ),
+      developerInstructions: buildRenderedCodexInstructions(),
       prompt: turnState.codexTurnPromptText,
       tools: toolBridge.availableSpecs,
     });
@@ -367,6 +462,30 @@ export async function prepareCodexAttemptTurnRequest(
       .flatMap((item) => (item.type === "text" ? [item.text] : []))
       .join("\n");
     try {
+      const recorder = params.userTurnTranscriptRecorder;
+      if (
+        !params.skipPreparedUserTurnMessage &&
+        !recorder?.isBlocked() &&
+        recorder?.captureModelPromptProjection &&
+        // An earlier fallback candidate may already have frozen this turn's projection.
+        recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection === undefined
+      ) {
+        const { prompt: builtPrompt, promptInputRange } = turnState.promptBuild;
+        if (!promptInputRange) {
+          throw new Error("Codex prompt input range is missing before provider dispatch");
+        }
+        // Freeze current user and hook context, not native history or workspace policy.
+        // Embedded fallback must replay this same projection after native acceptance.
+        const currentInput = prependCurrentInboundContext(
+          params.prompt,
+          params.currentInboundContext,
+        );
+        const text =
+          builtPrompt.slice(0, promptInputRange.start) +
+          currentInput +
+          builtPrompt.slice(promptInputRange.end);
+        await recorder.captureModelPromptProjection(text, assertTurnCurrent);
+      }
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,
@@ -376,7 +495,15 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
+            // Only the route used to register this turn can carry its continuation.
+            if (
+              turnContext &&
+              (!inferenceRoute || getCodexInferenceThread(turnClient, threadId) !== inferenceRoute)
+            ) {
+              assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+            }
             continuation?.dispatch();
+            resourceState.turnStartAttempted = true;
           },
         }),
       );
@@ -402,7 +529,29 @@ export async function prepareCodexAttemptTurnRequest(
         error.name = "AbortError";
         throw error;
       }
+      resourceState.nativeHookRelay?.bindForegroundTurn(threadId, acceptedTurnId);
       await continuation?.accept(acceptedTurnId);
+      const sandboxPolicy = turnStartParams.sandboxPolicy;
+      if (
+        process.platform === "linux" &&
+        !usesSupervisionConnection &&
+        runtime.nativeToolSurfaceEnabled &&
+        connection.ownsLocalExecution(turnAppServer) &&
+        (sandboxPolicy?.type === "workspaceWrite" ||
+          (!sandboxPolicy &&
+            turnAppServer.networkProxy &&
+            codexNetworkProxyFileSystemMode(
+              connection.pluginConfig.appServer?.networkProxy?.baseProfile,
+              turnAppServer.sandbox,
+            ) === "write"))
+      ) {
+        state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          client: turnClient,
+          cwd: turnStartParams.cwd,
+          sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
+          signal: runAbortController.signal,
+        });
+      }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {
@@ -461,7 +610,7 @@ export async function prepareCodexAttemptTurnRequest(
   prepareWorkspaceReferences();
   const buildLlmInputEvent = () => ({
     ...buildModelCallIdentity(),
-    systemPrompt: buildRenderedCodexDeveloperInstructions(),
+    systemPrompt: buildRenderedCodexInstructions(),
     prompt: turnState.codexTurnPromptText,
     historyMessages: [],
     imagesCount:
@@ -479,5 +628,15 @@ export async function prepareCodexAttemptTurnRequest(
       ? { harnessId: params.runtimePlan.observability.harnessId }
       : {}),
   });
-  return { codexModelCallDiagnostics, startCodexTurn, buildLlmOutputEvent };
+  return {
+    codexModelCallDiagnostics,
+    startCodexTurn,
+    buildLlmOutputEvent,
+    get cyberAccessProgram() {
+      return cyberAccessProgram;
+    },
+    get cyberAccessProgramFallback() {
+      return cyberAccessProgramFallback;
+    },
+  };
 }

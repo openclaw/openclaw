@@ -3,10 +3,8 @@ import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
-import {
-  listSessionPlacementRecoveryStorageKeys,
-  sessionPlacementRecoveryExactStorageKeys,
-} from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { sessionPlacementRecoveryExactStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
   SessionPlacementRecovery,
   SessionPlacementStartMode,
@@ -175,6 +173,7 @@ export function createApplicationPlacementStartup(
   };
   const stopReloadGuard = registerControlUiReloadGuard(canReload, () =>
     showToast({
+      severity: "error",
       message: t("newSession.placementReloadBlocked"),
       actionLabel: t("newSession.discardUnsavedAndReload"),
       onAction: captureDiscardAndReload(),
@@ -378,7 +377,7 @@ export function createApplicationPlacementStartup(
           publish();
         } catch (error) {
           if (!disposed && current()) {
-            showToast({ message: formatUiError(error) });
+            showToast({ severity: "error", message: formatUiError(error) });
           }
         }
       };

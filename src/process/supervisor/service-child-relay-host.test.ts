@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
+import { withCommandProcessScope } from "../exec-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
+import { runWithSpawnBroker } from "../spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../spawn-broker/host.js";
 import * as childAdapter from "./adapters/child.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { runWithProcessCleanupBudget } from "./cleanup-budget.js";
@@ -77,30 +83,66 @@ function clock(now = 10_000) {
 }
 const rootResult = { code: 0, signal: null };
 
-it.each(["dispatch-revoked", "post-dispatch", "prepared-current", "prepared-revoked"] as const)(
-  "checks launch authority at its owning boundary: %s",
-  async (phase) => {
-    const stub = mockWritableRelay();
-    const prepared = phase.startsWith("prepared");
-    const revoked = phase.endsWith("revoked");
-    const writes = vi.spyOn(stub.control, "write");
-    const grantReached = createDeferredCore();
-    let current = true;
-    let released = false;
-    const assertAuthority = () => {
-      if (!current) {
-        throw new Error("launch authority revoked");
-      }
-    };
-    mocks.spawn.mockImplementation(() => {
-      if (phase === "dispatch-revoked") {
-        current = false;
-      }
-      return stub.child;
-    });
-    const starting = startRelay({
-      beforeSpawn: prepared ? undefined : assertAuthority,
-      initiateSpawn: prepared
+it("cannot replace strict Linux custody with an inner anchor receipt", async () => {
+  const stub = mockWritableRelay("linux");
+  const starting = startRelay({ retainNativeCustody: true });
+  const { emit } = relayPeer(stub);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  const adapter = await starting;
+  const extinct = adapter.waitForExtinction();
+  void extinct.catch(() => {});
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "closing", reason: "lineage-closed" });
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  await expect(extinct).rejects.toThrow(
+    "custody owner exited without kernel descendant extinction",
+  );
+  expect(adapter.confirmExtinction()).toBe(false);
+  adapter.dispose();
+});
+
+it.each([
+  "dispatch-revoked",
+  "post-dispatch",
+  "prepared-current",
+  "prepared-revoked",
+  "prepared-async-revoked",
+  "prepared-async-owned-revoked",
+] as const)("checks launch authority at its owning boundary: %s", async (phase) => {
+  const stub = mockWritableRelay();
+  const prepared = phase.startsWith("prepared");
+  const revoked = phase.endsWith("revoked");
+  const writes = vi.spyOn(stub.control, "write");
+  const grantReached = createDeferredCore();
+  let current = true;
+  let released = false;
+  const assertAuthority = () => {
+    if (!current) {
+      throw new Error("launch authority revoked");
+    }
+  };
+  mocks.spawn.mockImplementation(() => {
+    if (phase === "dispatch-revoked") {
+      current = false;
+    }
+    return stub.child;
+  });
+  const starting = startRelay({
+    beforeSpawn: prepared ? undefined : assertAuthority,
+    prepareTargetSpawn: phase.includes("-async-")
+      ? async () => {
+          await Promise.resolve();
+          grantReached.resolve();
+          assertAuthority();
+        }
+      : undefined,
+    initiateSpawn:
+      prepared && phase !== "prepared-async-owned-revoked"
         ? (launch, settlement) => {
             grantReached.resolve();
             assertAuthority();
@@ -110,68 +152,87 @@ it.each(["dispatch-revoked", "post-dispatch", "prepared-current", "prepared-revo
             return launch();
           }
         : undefined,
-    });
-    const rejected = revoked
-      ? expect(starting).rejects.toThrow("launch authority revoked")
-      : undefined;
-    if (phase === "dispatch-revoked") {
+  });
+  const rejected = revoked
+    ? expect(starting).rejects.toThrow("launch authority revoked")
+    : undefined;
+  if (phase === "dispatch-revoked") {
+    await rejected;
+    expect(stub.sendMock).not.toHaveBeenCalled();
+    return;
+  }
+  const { emit } = relayPeer(stub);
+  current = phase === "prepared-current";
+  if (prepared) {
+    emit({ type: "prepared" });
+    await grantReached.promise;
+    expect(released).toBe(false);
+    if (rejected) {
+      // A refusal before launch cancels the waiting anchor, which owns no command and
+      // retires through its pre-spawn startup-error receipt rather than losing identity.
+      await vi.waitFor(() =>
+        expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"'))).toBe(
+          true,
+        ),
+      );
+      vi.spyOn(process, "kill").mockImplementation(failGroup("ESRCH"));
+      emit({
+        type: "startup-error",
+        anchorPid: 1235,
+        error: "command startup cancelled before spawn",
+      });
+      emit({ type: "closing", reason: "lineage-lost" });
+      stub.control.push(null);
+      stub.stdout.end();
+      stub.stderr.end();
+      stub.lineage.end();
+      stub.disconnectMock();
+      stub.emitExit(0);
       await rejected;
-      expect(stub.sendMock).not.toHaveBeenCalled();
+      await expect(starting).rejects.toThrow(/^launch authority revoked$/);
+    }
+    expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+      !revoked,
+    );
+    if (revoked) {
       return;
     }
-    const { emit } = relayPeer(stub);
-    current = phase === "prepared-current";
-    if (prepared) {
-      emit({ type: "prepared" });
-      await grantReached.promise;
-      expect(released).toBe(false);
-      if (rejected) {
-        // A refusal before launch cancels the waiting anchor, which owns no command and
-        // retires through its pre-spawn startup-error receipt rather than losing identity.
-        await vi.waitFor(() =>
-          expect(
-            writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"')),
-          ).toBe(true),
-        );
-        vi.spyOn(process, "kill").mockImplementation(() => {
-          throw Object.assign(new Error("process group is gone"), { code: "ESRCH" });
-        });
-        emit({
-          type: "startup-error",
-          anchorPid: 1235,
-          error: "command startup cancelled before spawn",
-        });
-        emit({ type: "closing", reason: "lineage-lost" });
-        stub.control.push(null);
-        stub.stdout.end();
-        stub.stderr.end();
-        stub.lineage.end();
-        stub.disconnectMock();
-        stub.emitExit(0);
-        await rejected;
-        await expect(starting).rejects.toThrow(/^launch authority revoked$/);
-      }
-      expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
-        !revoked,
-      );
-      if (revoked) {
-        return;
-      }
-    }
-    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-    const adapter = await starting;
-    if (prepared) {
-      expect(released).toBe(true);
-    }
-    emit({ type: "root-result", ...rootResult });
-    stub.stdout.emit("end");
-    stub.stderr.emit("end");
-    expect((await adapter.wait()).code).toBe(0);
-    if (!prepared) {
-      expect(stub.killMock).not.toHaveBeenCalled();
-    }
-  },
-);
+  }
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  const adapter = await starting;
+  if (prepared) {
+    expect(released).toBe(true);
+  }
+  emit({ type: "root-result", ...rootResult });
+  stub.stdout.emit("end");
+  stub.stderr.emit("end");
+  expect((await adapter.wait()).code).toBe(0);
+  if (!prepared) {
+    expect(stub.killMock).not.toHaveBeenCalled();
+  }
+});
+
+it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
+  const stub = mockWritableRelay("linux");
+  const outcome = startRelay().catch((error: unknown) => error);
+  const { emit } = relayPeer(stub);
+  emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
+  // A closing receipt without native extinction cannot certify cleanup.
+  emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
+  stub.control.destroy();
+  stub.lineage.end();
+  stub.disconnectMock();
+  stub.emitExit(1);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(AggregateError);
+  expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
+  expect((error as AggregateError).errors).toEqual([
+    expect.objectContaining({ message: "spawn synthetic-command ENOENT" }),
+    expect.objectContaining({
+      message: expect.stringContaining("service child cleanup identity lost"),
+    }),
+  ]);
+});
 
 it("bounds a refused launch when the waiting anchor never answers its cancel", async () => {
   clock();
@@ -180,16 +241,20 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
     initiateSpawn: () => {
       throw new Error("launch authority revoked");
     },
-  }).then(
-    () => undefined,
-    (error: unknown) => error,
-  );
+  }).catch((error: unknown) => error);
   await nextTurn();
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
-  // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced.
-  expect(await outcome).toMatchObject({ message: expect.stringContaining("hard deadline") });
+  // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced
+  // and its failure follows the refusal that caused it.
+  expect(await outcome).toMatchObject({
+    message: "launch authority revoked",
+    errors: [
+      expect.objectContaining({ message: "launch authority revoked" }),
+      expect.objectContaining({ message: expect.stringContaining("hard deadline") }),
+    ],
+  });
 });
 
 it("checks input authority after readiness before writing private stdin", async () => {
@@ -210,10 +275,7 @@ it("checks input authority after readiness before writing private stdin", async 
     input: "private prompt",
     prepareInput,
   });
-  const outcome = starting.then(
-    () => undefined,
-    (error: unknown) => error,
-  );
+  const outcome = starting.catch((error: unknown) => error);
   try {
     expect(prepareInput).not.toHaveBeenCalled();
     const { emit } = relayPeer(stub);
@@ -380,48 +442,61 @@ it("publishes a confirmed cancellation exit and retains it for late subscribers"
   expect(lateExit).toHaveBeenCalledExactlyOnceWith(null, "SIGKILL");
 });
 
-it("keeps cleanup authority when a root-exit consumer ends already-closed stdin", async () => {
-  const stub = mockWritableRelay();
-  vi.spyOn(process, "kill").mockImplementation(() => {
-    throw Object.assign(new Error("synthetic missing process group"), { code: "ESRCH" });
-  });
-  const write = stub.control.write.bind(stub.control);
-  vi.spyOn(stub.control, "write").mockImplementation((chunk, encoding, callback) => {
-    const message: unknown = JSON.parse(chunk.toString());
-    if (isRecord(message) && message.type === "stdin-end") {
-      callback?.(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
-      return false;
+it.each(["root-exit consumer", "shutdown", "missing receipt"])(
+  "keeps cleanup authority when %s ends stdin",
+  async (caller) => {
+    const stub = mockWritableRelay();
+    vi.spyOn(process, "kill").mockImplementation(failGroup("ESRCH"));
+    const write = stub.control.write.bind(stub.control);
+    vi.spyOn(stub.control, "write").mockImplementation((chunk, encoding, callback) => {
+      const message: unknown = JSON.parse(chunk.toString());
+      if (isRecord(message) && message.type === "stdin-end") {
+        callback?.(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+        return false;
+      }
+      return write(chunk, encoding, callback);
+    });
+    const starting = startRelay({
+      stdinMode: "pipe-open",
+      terminateOnHostLoss: true,
+    });
+    const { emit } = relayPeer(stub);
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    adapter.onExit(() => adapter.stdin!.end());
+    const extinction = adapter.waitForExtinction();
+    void extinction.catch(() => {});
+    try {
+      if (caller !== "root-exit consumer") {
+        adapter.stdin!.end();
+        await nextTurn();
+      }
+      emit({ type: "root-result", code: 0, signal: null });
+      stub.stdout.end();
+      stub.stderr.end();
+      await nextTurn();
+      if (caller !== "missing receipt") {
+        emit({ type: "closing", reason: "lineage-closed" });
+      }
+      await nextTurn();
+      stub.lineage.end();
+      stub.control.destroy();
+      stub.disconnectMock();
+      stub.emitExit(0);
+      if (caller === "missing receipt") {
+        await expect(extinction).rejects.toThrow(
+          "service child cleanup identity lost: write EPIPE",
+        );
+      } else {
+        await expect(extinction).resolves.toBeUndefined();
+      }
+      await expect(adapter.wait()).resolves.toEqual({ code: 0, signal: null });
+    } finally {
+      closeStub(stub);
+      adapter.dispose();
     }
-    return write(chunk, encoding, callback);
-  });
-  const starting = startRelay({
-    stdinMode: "pipe-open",
-    terminateOnHostLoss: true,
-  });
-  const { emit } = relayPeer(stub);
-  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-  const adapter = await starting;
-  adapter.onExit(() => adapter.stdin!.end());
-  const extinction = adapter.waitForExtinction();
-  void extinction.catch(() => {});
-  try {
-    emit({ type: "root-result", code: 0, signal: null });
-    stub.stdout.end();
-    stub.stderr.end();
-    await nextTurn();
-    emit({ type: "closing", reason: "lineage-closed" });
-    await nextTurn();
-    stub.lineage.end();
-    stub.control.destroy();
-    stub.disconnectMock();
-    stub.emitExit(0);
-    await expect(extinction).resolves.toBeUndefined();
-    await expect(adapter.wait()).resolves.toEqual({ code: 0, signal: null });
-  } finally {
-    closeStub(stub);
-    adapter.dispose();
-  }
-});
+  },
+);
 
 it("keeps an observed Windows root result independent of failed extinction", async () => {
   const { adapter, emit, endOutput, close } = await createRelay("win32");
@@ -611,6 +686,33 @@ it.each(["before", "after", "queued", "short"] as const)(
     }
   },
 );
+
+it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
+  // A descendant that left the group (setsid, GNU timeout) survives the group
+  // KILL and keeps lineage open; the restart must not wait out its whole budget.
+  const f = await createRelay("darwin", true);
+  clock();
+  const [outcomes, settled] = observeSettlement(
+    Promise.allSettled([f.adapter.wait(), f.adapter.waitForExtinction()]),
+  );
+  runWithProcessCleanupBudget({ deadline: 300_000, warn: vi.fn() }, () =>
+    f.adapter.kill("SIGTERM"),
+  );
+  f.completeRoot();
+  f.emit({ type: "closing", reason: "cancel" });
+  await nextTurn();
+  f.closeControl();
+  await nextTurn();
+  f.exitRelay();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS - 1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const [, extinction] = await outcomes;
+  expect(extinction).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: expect.stringContaining('"lineageEof":true') }),
+  });
+});
 
 it.each(["darwin", "linux", "uncertified"] as const)(
   "retires %s stdio owner only after certified channel closure",
@@ -849,5 +951,163 @@ it.each(["lineage", "signal"] as const)(
     for (const value of privateValues) {
       expect(error.message + error.cause.message).not.toContain(value);
     }
+  },
+);
+
+async function runRelayBackedChild(options: CommandOptions) {
+  const stub = mockWritableRelay("linux");
+  const spawned = createDeferredCore();
+  mocks.spawn.mockImplementationOnce(() => {
+    spawned.resolve();
+    return stub.child;
+  });
+  const launchGrant = createDeferredCore();
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    const frame: unknown = JSON.parse(String(args[0]));
+    sent.push(frame);
+    if (isRecord(frame) && frame.type === "launch") {
+      launchGrant.resolve();
+    }
+    return accepted;
+  });
+  const result = runCommandWithTimeout(["fixture-command"], {
+    killProcessTree: true,
+    hostBoundTree: "release-on-success",
+    ...options,
+  });
+  await awaitGateBeforeSettlement(spawned.promise, result, "command settled before spawn");
+  const peer = relayPeer(stub);
+  peer.emit({ type: "prepared" });
+  await awaitGateBeforeSettlement(
+    launchGrant.promise,
+    result,
+    "command settled before launch grant",
+  );
+  return { ...peer, stub, result, sent };
+}
+
+it("releases unused custody and reports a broker refusal before launch", async () => {
+  mockProcessPlatform("linux");
+  vi.spyOn(childRuntime, "assertChildRuntimeAvailable").mockImplementationOnce(() => {
+    throw new Error("Broker worker unavailable");
+  });
+  const broker = createSpawnBrokerHost();
+  onTestFinished(() => broker.close());
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = runWithSpawnBroker(broker, () =>
+    withCommandProcessScope(
+      () =>
+        runCommandWithTimeout(["fixture-command"], {
+          hostBoundTree: "require-extinction",
+          killProcessTree: true,
+        }),
+      undefined,
+      { reserve: () => reservation },
+    ),
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    message: "Spawn broker is unavailable",
+  });
+  expect(reservation.spawned).not.toHaveBeenCalled();
+  expect(reservation.settled).toHaveBeenCalledOnce();
+});
+
+it("retains custody if cancellation after launch cannot confirm extinction", async () => {
+  clock();
+  const controller = new AbortController();
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = withCommandProcessScope(
+    async () => {
+      const { result } = await runRelayBackedChild({
+        signal: controller.signal,
+        hostBoundTree: "require-extinction",
+      });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
+      await nextTurn();
+      return await result;
+    },
+    undefined,
+    { reserve: () => reservation },
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+  });
+  expect(reservation.spawned).toHaveBeenCalledOnce();
+  expect(reservation.settled).not.toHaveBeenCalled();
+});
+
+it.each(["exit", "timeout"] as const)(
+  "keeps the command %s and its output on relay cleanup failure",
+  async (mode) => {
+    clock();
+    const { emit, stub, result } = await runRelayBackedChild({ input: "input", timeoutMs: 1000 });
+    stub.stdout.write("original output");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    if (mode === "exit") {
+      emit({ type: "root-result", code: 7, signal: null });
+      await vi.advanceTimersByTimeAsync(200);
+      stub.stdout.write("past the bounded drain");
+    } else {
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(1001);
+    }
+    emit({ type: "closing", reason: "cancel" });
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      termination: mode,
+      code: mode === "exit" ? 7 : 124,
+      stdout: "original output",
+      cleanup: "uncertain",
+    });
+  },
+);
+
+it.each(["waiting", "native receipt", "group receipt"] as const)(
+  "escalates only a live command at its TERM deadline: %s",
+  async (mode) => {
+    clock();
+    if (mode === "group receipt") {
+      vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+    }
+    const controller = new AbortController();
+    const { start, emit, stub, result, sent } = await runRelayBackedChild({
+      signal: controller.signal,
+    });
+    expect(start.treeOwnership).toBe(mode === "group receipt" ? undefined : "linux-subreaper");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    await nextTurn();
+    controller.abort();
+    const reaped = () => {
+      emit({ type: "root-result", code: null, signal: mode === "waiting" ? "SIGKILL" : "SIGTERM" });
+      stub.stdout.end();
+      stub.stderr.end();
+      emit({ type: "closing", reason: "cancel" });
+    };
+    if (mode !== "waiting") {
+      reaped();
+    }
+    const kill = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(sent).not.toContainEqual(kill);
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === "waiting") {
+      expect(sent).toContainEqual(kill);
+      reaped();
+    } else {
+      expect(sent).not.toContainEqual(kill);
+    }
+    stub.lineage.end();
+    stub.control.push(null);
+    await nextTurn();
+    closeStub(stub);
+    expect(await result).toMatchObject({ cleanup: mode === "waiting" ? "forced" : "cooperative" });
   },
 );

@@ -1,3 +1,4 @@
+import { ChannelType, MessageType } from "discord-api-types/v10";
 import { createReplyToFanout, resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-outbound";
 import {
   attachChannelToResult,
@@ -23,6 +24,7 @@ import {
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { createDiscordActionGate } from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
+import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 import {
@@ -67,8 +69,42 @@ function resolveDiscordDeliveryOptions(ctx: DiscordOutboundContext) {
   };
 }
 
-async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
-  const nextReplyToId = createReplyToFanout(ctx);
+async function createDiscordOutboundSendContext(
+  ctx: DiscordOutboundContext,
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+) {
+  const target = resolveDiscordAttachedOutboundTarget(ctx);
+  let replyToId = ctx.replyToId && (replyTarget ? replyTarget.replyToId : ctx.replyToId);
+  if (!replyTarget && replyToId && target === `channel:${replyToId}`) {
+    const { fetchChannelInfoDiscord, fetchMessageDiscord } = await loadDiscordSendRuntime();
+    const lookupOptions = {
+      cfg: ctx.cfg,
+      accountId: ctx.accountId ?? undefined,
+      signal: ctx.signal,
+    };
+    const starter = await fetchMessageDiscord(replyToId, replyToId, lookupOptions).catch(
+      () => undefined,
+    );
+    if (starter?.type === MessageType.ThreadStarterMessage) {
+      replyToId = undefined;
+    } else if (!starter) {
+      const thread = await fetchChannelInfoDiscord(replyToId, lookupOptions).catch(() => undefined);
+      const parentId =
+        thread && isDiscordThreadChannelType(thread.type) && "parent_id" in thread
+          ? thread.parent_id
+          : undefined;
+      const parent = parentId
+        ? await fetchChannelInfoDiscord(parentId, lookupOptions).catch(() => undefined)
+        : undefined;
+      if (
+        parent?.type === ChannelType.GuildText ||
+        parent?.type === ChannelType.GuildAnnouncement
+      ) {
+        replyToId = undefined;
+      }
+    }
+  }
+  const nextReplyToId = createReplyToFanout({ ...ctx, replyToId });
   const resolveReply = () =>
     resolveDiscordReplyReference({
       replyToId: nextReplyToId(),
@@ -100,7 +136,8 @@ async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
     onDeliveryResult: delivery.onDeliveryResult,
   });
   return {
-    target: resolveDiscordAttachedOutboundTarget(ctx),
+    target,
+    replyToId,
     resolveReply,
     options,
     mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({
@@ -166,7 +203,9 @@ const loadDiscordComponentSendRuntime = createLazyRuntimeModule(
   () => import("./send.components.js"),
 );
 
-export const discordOutbound: ChannelOutboundAdapter = {
+const createDiscordOutbound = (
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
   chunker: (text, limit, ctx) =>
     chunkDiscordTextWithMode(text, {
@@ -217,7 +256,7 @@ export const discordOutbound: ChannelOutboundAdapter = {
         });
       }
     };
-    const sendContext = await createDiscordOutboundSendContext(payloadContext);
+    const sendContext = await createDiscordOutboundSendContext(payloadContext, replyTarget);
     const completeResult = <T extends { receipt?: DiscordSendResult["receipt"] }>(result: T): T =>
       createdThreadId
         ? {
@@ -298,6 +337,10 @@ export const discordOutbound: ChannelOutboundAdapter = {
     }
 
     const discordData = asOptionalRecord(payload.channelData?.discord) ?? {};
+    const literalText = discordData.literalText === true;
+    const literalOptions = literalText
+      ? { suppressEmbeds: true, allowedMentions: { parse: [] } }
+      : {};
     const filename = normalizeOptionalString(discordData.filename);
     const componentSpec = await resolveDiscordComponentSpec(payload);
     const nativeComponents =
@@ -308,11 +351,11 @@ export const discordOutbound: ChannelOutboundAdapter = {
       !componentSpec && Array.isArray(discordData.embeds)
         ? (discordData.embeds as DiscordSendEmbeds)
         : undefined;
-    if (!componentSpec && !nativeComponents && !embeds?.length && !filename) {
+    if (!literalText && !componentSpec && !nativeComponents && !embeds?.length && !filename) {
       const result = await sendTextMediaPayload({
         channel: "discord",
         ctx: payloadContext,
-        adapter: discordOutbound,
+        adapter: createDiscordOutbound(sendContext),
       });
       return completeResult(result);
     }
@@ -332,6 +375,7 @@ export const discordOutbound: ChannelOutboundAdapter = {
               embeds,
               filename,
               ...sendContext.options(),
+              ...literalOptions,
             }),
       send: async ({ text, mediaUrl, isFirst }) => {
         if (componentSpec && isFirst) {
@@ -342,6 +386,7 @@ export const discordOutbound: ChannelOutboundAdapter = {
         }
         return await sendContext.send(sendContext.target, text, {
           ...sendContext.mediaOptions(mediaUrl),
+          ...literalOptions,
           ...(!componentSpec
             ? {
                 components: isFirst ? nativeComponents : undefined,
@@ -404,13 +449,13 @@ export const discordOutbound: ChannelOutboundAdapter = {
           log.warn("discord webhook persona send failed; falling back to bot send", { error });
         }
       }
-      const prepared = await createDiscordOutboundSendContext(ctx);
+      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
       return toDiscordOutboundDeliveryResult(
         await prepared.send(prepared.target, ctx.text, prepared.options()),
       );
     },
     sendMedia: async (ctx) => {
-      const prepared = await createDiscordOutboundSendContext(ctx);
+      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
       const { send, target } = prepared;
       const reply = prepared.resolveReply();
       if (ctx.audioAsVoice && ctx.mediaUrl) {
@@ -549,4 +594,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
     }
     await manager.touchThread({ threadId });
   },
-};
+});
+
+export const discordOutbound = createDiscordOutbound();

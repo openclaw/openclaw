@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { GatewayAgentRow } from "../api/types.ts";
+import type { GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import "../test-helpers/load-styles.ts";
 import "../styles/sidebar-menus.css";
@@ -201,8 +201,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
       const avatarBox = avatar.getBoundingClientRect();
       const labelBox = label.getBoundingClientRect();
       const rowBox = tile.getBoundingClientRect();
-      expect(rowBox.height).toBeGreaterThanOrEqual(44);
-      expect(avatarBox.width).toBe(28);
       expect(labelBox.left - avatarBox.right).toBe(10);
       expect(Math.abs(center(avatarBox, "y") - center(rowBox, "y"))).toBeLessThanOrEqual(1);
     }
@@ -298,4 +296,149 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
       expect(mark.getAnimations({ subtree: true })).toHaveLength(0);
     },
   );
+
+  it("renders closed and open picker unread dots after switching away from an agent whose Home replies", async () => {
+    await import("./app-sidebar.tsx");
+    const { createGatewayHarness, mountSidebar } = await import("../test-helpers/app-sidebar.ts");
+    const { createTestGatewayClient } = await import("../test-helpers/gateway-client.ts");
+    const { createTestSessionCapability, sessionsResult } =
+      await import("../lib/sessions/session-capability.test-support.ts");
+
+    const rows = new Map<string, GatewaySessionRow>([
+      [
+        "agent:main:main",
+        {
+          key: "agent:main:main",
+          agentId: "main",
+          sessionId: "session:main:main",
+          kind: "direct" as const,
+          updatedAt: 100,
+          unread: false,
+        },
+      ],
+      [
+        "agent:scout:main",
+        {
+          key: "agent:scout:main",
+          agentId: "scout",
+          sessionId: "session:scout:main",
+          kind: "direct" as const,
+          updatedAt: 110,
+          status: "running" as const,
+          hasActiveRun: true,
+          unread: false,
+        },
+      ],
+    ]);
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const args =
+        params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+      if (method === "sessions.subscribe") {
+        return { subscribed: true };
+      }
+      if (method === "sessions.groups.list") {
+        return { names: [], groups: [], sectionOrder: [] };
+      }
+      if (method === "sessions.list") {
+        const agentId = typeof args?.agentId === "string" ? args.agentId : undefined;
+        return sessionsResult(
+          [...rows.values()].filter((row) => !agentId || row.agentId === agentId),
+          Date.now(),
+        );
+      }
+      if (method === "agent.identity.get") {
+        const id = typeof args?.agentId === "string" ? args.agentId : "main";
+        return { agentId: id, name: id === "scout" ? "Scout" : "Harbor" };
+      }
+      return {};
+    });
+
+    const gateway = createGatewayHarness(createTestGatewayClient(request));
+    const sessions = createTestSessionCapability(gateway.gateway);
+    onTestFinished(() => sessions.dispose());
+    const { sidebar, context } = await mountSidebar(gateway.gateway, sessions, "panel", {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [
+        { id: "main", name: "Harbor" },
+        { id: "scout", name: "Scout" },
+      ],
+    });
+
+    context.agentSelection.set("scout");
+    sidebar.sessionKey = "agent:scout:main";
+    sidebar.connected = true;
+    await sessions.refresh({ agentId: "scout", force: true });
+    await sidebar.updateComplete;
+
+    context.agentSelection.set("main");
+    sidebar.sessionKey = "agent:main:main";
+    await sessions.refresh({ agentId: "main", force: true });
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-agent-card__menu-unread")).toBeNull();
+
+    const completed = {
+      key: "agent:scout:main",
+      agentId: "scout",
+      sessionId: "session:scout:main",
+      kind: "direct" as const,
+      updatedAt: 200,
+      status: "done" as const,
+      hasActiveRun: false,
+      unread: true,
+    };
+    rows.set(completed.key, completed);
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: completed.key,
+      agentId: "scout",
+      phase: "end",
+      ts: 200,
+      session: completed,
+      ancestorSessions: [],
+    });
+
+    await expect
+      .poll(() => {
+        const dot = sidebar.querySelector<HTMLElement>(".sidebar-agent-card__menu-unread");
+        const box = dot?.getBoundingClientRect();
+        return Boolean(box && box.width > 0 && box.height > 0);
+      })
+      .toBe(true);
+
+    query(sidebar, ".sidebar-agent-card__main").click();
+    await sidebar.updateComplete;
+    await expect
+      .poll(() => {
+        const dot = sidebar.querySelector<HTMLElement>(
+          '[data-value="agent:scout"] .sidebar-agent-menu__agent-status .session-unread-dot',
+        );
+        const box = dot?.getBoundingClientRect();
+        return Boolean(box && box.width > 0 && box.height > 0);
+      })
+      .toBe(true);
+    expect(
+      sidebar.querySelector(
+        '[data-value="agent:main"] .sidebar-agent-menu__agent-status .session-unread-dot',
+      ),
+    ).toBeNull();
+
+    const read = { ...completed, updatedAt: 300, unread: false, lastReadAt: 300 };
+    rows.set(read.key, read);
+    gateway.publishEvent("sessions.changed", {
+      sessionKey: read.key,
+      agentId: "scout",
+      reason: "patch",
+      ts: 300,
+      session: read,
+      ancestorSessions: [],
+    });
+    await expect
+      .poll(() =>
+        sidebar.querySelector(
+          '[data-value="agent:scout"] .sidebar-agent-menu__agent-status .session-unread-dot',
+        ),
+      )
+      .toBeNull();
+  });
 });

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -59,7 +60,10 @@ describe("handleQaInbound", () => {
   let runtime: ReturnType<typeof createPluginRuntimeMock>;
   beforeEach(() => {
     vi.clearAllMocks();
-    runtime = createPluginRuntimeMock();
+    // The real builder, as the handler used before it read the builder from its runtime.
+    runtime = createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    });
     setQaChannelRuntime(runtime);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -222,9 +226,7 @@ describe("handleQaInbound", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await receiveAttachments(...attachments);
     expect(runtime.channel.inbound.dispatch).toHaveBeenCalledTimes(1);
-    expect(
-      firstRunAssembledParams(runtime).ctxPayload.media?.every((fact) => fact.path === undefined),
-    ).toBe(true);
+    expect(firstRunAssembledParams(runtime).ctxPayload.media).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(attachments.length);
   });
 
@@ -359,6 +361,9 @@ describe("QA preview terminal ownership", () => {
     turn.error("dispatch failed");
     await turn.partial("late");
     expect(deleteQaBusMessage).toHaveBeenCalledOnce();
+    expect(deleteQaBusMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "preview-1" }),
+    );
     expect(sendQaBusMessage).toHaveBeenCalledOnce();
   });
 

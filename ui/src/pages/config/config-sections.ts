@@ -80,12 +80,20 @@ export function configSelectionFromSearch(pageId: ConfigPageId, search: string):
   return normalizeConfigSelection(pageId, section, null);
 }
 
-// Appearance's Language picker owns this leaf; generic forms and search must
-// not expose a second control for it.
-const CURATED_SETTINGS_OWNED_LEAF_PATHS: readonly string[] = ["ui.prefs.locale"];
+const FORM_OMITTED_PATHS: readonly string[] = [
+  "ui.prefs.locale",
+  "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
+];
 
 function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSchema {
   const [segment, ...rest] = segments;
+  if (
+    segment === "*" &&
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
+    return { ...schema, additionalProperties: omitLeafPath(schema.additionalProperties, rest) };
+  }
   const child = segment === undefined ? undefined : schema.properties?.[segment];
   if (segment === undefined || !schema.properties || !child) {
     return schema;
@@ -101,9 +109,16 @@ function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSche
 }
 
 // Prefix is the mounted section path, or empty for a whole-config schema.
-export function omitCuratedOwnedConfigLeaves(schema: JsonSchema, prefix = ""): JsonSchema {
+export function omitCuratedOwnedConfigLeaves(
+  schema: JsonSchema,
+  prefix = "",
+  openclawIdEnabled = false,
+): JsonSchema {
   let next = schema;
-  for (const path of CURATED_SETTINGS_OWNED_LEAF_PATHS) {
+  const paths = openclawIdEnabled
+    ? FORM_OMITTED_PATHS
+    : [...FORM_OMITTED_PATHS, "gateway.openclawId"];
+  for (const path of paths) {
     const relative = prefix
       ? path.startsWith(`${prefix}.`)
         ? path.slice(prefix.length + 1)
@@ -114,4 +129,12 @@ export function omitCuratedOwnedConfigLeaves(schema: JsonSchema, prefix = ""): J
     }
   }
   return next;
+}
+
+/**
+ * Removes curated-page leaves from the raw editor schema. The config page has
+ * already removed the OpenClaw ID keys while its Labs switch is off.
+ */
+export function omitEditorOwnedConfigLeaves(schema: JsonSchema): JsonSchema {
+  return omitCuratedOwnedConfigLeaves(schema, "", true);
 }

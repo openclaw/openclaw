@@ -1,10 +1,13 @@
 import type { AgentRuntimeRestrictionErrorDetails } from "../../../../packages/gateway-protocol/src/agent-runtime-restriction-error-details.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { resolvePreferredServerChatModelValue } from "../../lib/chat/model-ref.ts";
 import { resolveChatModelOverrideValue } from "../../lib/chat/model-select-state.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import { formatUiError, formatUiErrorDetails } from "../../lib/format-error.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
+import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import { setChatError } from "./chat-history-state.ts";
 import {
   claimChatModelSelection,
@@ -14,21 +17,18 @@ import {
   type ChatModelSettingsHost,
 } from "./chat-session.ts";
 
+registerChatSessionEnglish();
+
 async function confirmChatNativeRuntimeRecovery(
   host: ChatModelSettingsHost,
   restriction: AgentRuntimeRestrictionErrorDetails,
   targetSessionKey: string,
-  model: string | undefined,
+  modelPatch: Pick<SessionPatch, "model" | "cyberAccessProgram"> | undefined,
   selection: ChatModelSelection,
   selectionUnchanged: () => boolean = () => true,
   retriesMessage = false,
 ): Promise<boolean> {
   const { owner, ownsSelection, agentScope } = selection;
-  const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
-    runtime: restriction.runtimeLabel,
-  });
-  const blocked = () =>
-    setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
   const canRecover = () => ownsSelection() && selectionUnchanged();
   try {
     const materializedSessionId = restriction.recovery?.sessionId;
@@ -45,15 +45,16 @@ async function confirmChatNativeRuntimeRecovery(
       return false;
     }
     // Consent is a refusal-only action, not part of ordinary settings or send startup.
-    const { confirmNativeRuntimePermissionRecovery } =
-      await import("./chat-native-runtime-recovery.ts");
+    const { confirmNativeRuntimePermissionRecovery } = await retryControlUiImport(
+      () => import("./chat-native-runtime-recovery.ts"),
+    );
     const recovered = await confirmNativeRuntimePermissionRecovery(
       host,
       targetSessionKey,
       restriction,
       {
         ...agentScope,
-        ...(model !== undefined ? { model: model || null } : {}),
+        ...modelPatch,
         expectedSessionId: selection.expectedSessionId,
         signal: owner.signal,
         retriesMessage,
@@ -61,7 +62,10 @@ async function confirmChatNativeRuntimeRecovery(
       },
     );
     if (!recovered && canRecover()) {
-      blocked();
+      const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
+        runtime: restriction.runtimeLabel,
+      });
+      setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
     }
     if (!ownsSelection() || !recovered) {
       return false;
@@ -75,7 +79,10 @@ async function confirmChatNativeRuntimeRecovery(
     return true;
   } catch (error) {
     if (ownsSelection()) {
-      setChatError(host, t("chat.nativeRuntimeRecovery.failed", { error: formatUiError(error) }));
+      setChatError(
+        host,
+        t("chat.nativeRuntimeRecovery.failed", { error: formatUiErrorDetails(error) }),
+      );
     }
     return false;
   }
@@ -159,8 +166,7 @@ export async function recoverChatModelSwitch(
   host: ChatModelSettingsHost,
   error: unknown,
   targetSessionKey: string,
-  nextModel: string,
-  runtimeSelection: string | null | undefined,
+  patch: Pick<SessionPatch, "model" | "agentRuntime" | "cyberAccessProgram">,
   selection: ChatModelSelection,
 ): Promise<boolean> {
   if (!selection.ownsSelection()) {
@@ -171,15 +177,16 @@ export async function recoverChatModelSwitch(
       ? error.details
       : undefined;
   if (!restriction) {
-    setChatError(host, `Failed to set model: ${formatUiError(error)}`);
+    setChatError(host, t("chat.settingErrors.model", { error: formatUiError(error) }));
     return false;
   }
+  const { agentRuntime, model, cyberAccessProgram } = patch;
   return confirmChatNativeRuntimeRecovery(
     host,
     restriction,
     targetSessionKey,
-    nextModel,
+    { model, cyberAccessProgram },
     selection,
-    () => !runtimeSelection || runtimeSelection === restriction.runtimeId,
+    () => !agentRuntime || agentRuntime === restriction.runtimeId,
   );
 }

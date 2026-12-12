@@ -44,6 +44,8 @@ async function mountChildSessions(
     ]),
   });
   await sidebar.updateComplete;
+  sidebar.querySelector<HTMLButtonElement>("[data-child-session-toggle]")!.click();
+  await sidebar.updateComplete;
   return { sidebar, find: sidebar.querySelector.bind(sidebar) };
 }
 
@@ -61,7 +63,8 @@ it("caps visible children until requested and resets the cap after collapse", as
   expect({
     text: showMore?.textContent?.trim(),
     label: showMore?.getAttribute("aria-label"),
-  }).toEqual({ text: "Show 2 more", label: "Show 2 more" });
+    description: showMore?.getAttribute("aria-description"),
+  }).toEqual({ text: "Show more", label: "Show more", description: "Show 2 more" });
 
   showMore?.click();
   await expectChildren(6);
@@ -71,11 +74,13 @@ it("caps visible children until requested and resets the cap after collapse", as
   await sidebar.updateComplete;
   toggle?.click();
   await expectChildren(4);
-  expect(find("[data-show-more-children]")?.textContent).toContain("Show 2 more");
+  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toContain(
+    "Show 2 more",
+  );
 });
 
 it("keeps live children visible past the cap", async () => {
-  const { find } = await mountChildSessions([
+  const { sidebar, find } = await mountChildSessions([
     {
       key: "agent:main:dashboard:grandchild",
       spawnedBy: childKeys[5],
@@ -86,12 +91,15 @@ it("keeps live children visible past the cap", async () => {
     },
   ]);
 
+  sidebar.setSessionSortMode("created");
+  await sidebar.updateComplete;
+
   expect(find(`[data-child-session-toggle="${parentKey}"]`)?.getAttribute("aria-expanded")).toBe(
     "true",
   );
   await waitForFast(() => expect(find(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull());
   expect(find(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-  expect(find("[data-show-more-children]")?.textContent?.trim()).toBe("Show 1 more");
+  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toBe("Show 1 more");
 });
 
 it("orders capped children by the selected session sort instead of their keys", async () => {
@@ -107,6 +115,7 @@ it("orders capped children by the selected session sort instead of their keys", 
       row.getAttribute("data-session-key")?.replace("agent:main:dashboard:", ""),
     );
 
+  sidebar.setSessionSortMode("created");
   expect(find("[data-child-session-toggle]")?.getAttribute("aria-expanded")).toBe("true");
   await waitForFast(() =>
     expect(visibleChildren()).toEqual(["child-2", "child-4", "child-6", "child-1"]),
@@ -116,5 +125,5 @@ it("orders capped children by the selected session sort instead of their keys", 
   await waitForFast(() =>
     expect(visibleChildren()).toEqual(["child-1", "child-3", "child-5", "child-6"]),
   );
-  expect(find("[data-show-more-children]")?.textContent?.trim()).toBe("Show 2 more");
+  expect(find("[data-show-more-children]")?.getAttribute("aria-description")).toBe("Show 2 more");
 });

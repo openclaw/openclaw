@@ -2,13 +2,15 @@ import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/rec
 import { Value } from "typebox/value";
 import {
   ChatStatusEventSchema,
+  projectChatErrorDetail,
   type ChatEvent,
   type ChatStatusEvent,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-types.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -190,6 +192,34 @@ export function prepareAgentWirePayload(
   isCurrent: () => boolean,
 ): AgentEventPayload {
   let payload = event.runId === clientRunId ? event : { ...event, runId: clientRunId };
+  const phase = event.data.phase;
+  if (
+    event.stream === "lifecycle" &&
+    (phase === "error" || phase === "end" || phase === "finishing")
+  ) {
+    const observation = readRecord(event.data.errorObservation);
+    const notice = resolvePublicLifecycleErrorNotice(event.data);
+    if (notice) {
+      // The runtime event still carries the private diagnostic for the failure receipt.
+      const facts = projectChatErrorDetail(observation) ?? {};
+      if (notice.source !== "provider") {
+        delete facts.providerErrorMessagePreview;
+      }
+      const {
+        error: _diagnostic,
+        providerAuthoredErrorNotice: _noticeSource,
+        ...data
+      } = payload.data;
+      return {
+        ...payload,
+        data: {
+          ...data,
+          ...(phase === "finishing" ? {} : { error: notice.text }),
+          errorObservation: facts,
+        },
+      };
+    }
+  }
   if (
     event.stream === "tool" &&
     event.data.phase === "result" &&
@@ -205,6 +235,17 @@ export function prepareAgentWirePayload(
         data: { ...event.data, result: { ...result, details: liveDetails } },
       };
     }
+  }
+  if (event.stream === "tool" && event.data.phase === "start" && event.data.followsAssistantText) {
+    const { followsAssistantText: _, ...data } = event.data;
+    const buffer = state.resolveBuffer(clientRunId);
+    payload = {
+      ...payload,
+      data:
+        !buffer.suppress && buffer.text
+          ? { ...data, textLengthBeforeTool: buffer.text.length }
+          : data,
+    };
   }
   if (event.stream === "tool" && event.data.phase === "result") {
     const result = readRecord(payload.data.result);

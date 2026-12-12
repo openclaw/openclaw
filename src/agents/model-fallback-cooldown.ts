@@ -55,7 +55,7 @@ export function resolveCooldownDecision(params: {
     }) ?? "unknown";
   let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
   // Without fallbacks, probe on every open throttle slot: rolling caps can
-  // recover before the provider's reported reset, which may be days away (#90702).
+  // recover before the provider's reported reset, which may be days away.
   if (shouldProbe && params.hasFallbackCandidates) {
     const soonest = params.authRuntime.getSoonestCooldownExpiry(
       params.authStore,

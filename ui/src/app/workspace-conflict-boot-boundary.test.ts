@@ -79,11 +79,11 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
   const cold = closure("notices", "ChatComposerNoticesContent");
   expect(hot.modules).toContain(normalizePath(entries.transcript));
   expect(hot.code).toContain("chat-workspace-conflict-event");
-  expect(hot.code).toContain("Local versions were kept for these paths");
+  expect(hot.code).toContain("OpenClaw kept the local versions where changes conflicted.");
   for (const marker of [
     "chat-workspace-conflict-notice",
     "git show ",
-    "Local versions kept; inspect or take the cloud version.",
+    "Local versions kept. Review them or use the cloud version.",
   ]) {
     expect(hot.code).not.toContain(marker);
     expect(cold.code).toContain(marker);

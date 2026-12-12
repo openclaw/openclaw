@@ -10,7 +10,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI queued startup wait" });
 
 suite.define(() => {
-  it("presents a slow send immediately without routine delivery status", async () => {
+  it("marks a slow send until acceptance without waiting for the reply", async () => {
     await suite.withPage({ viewport: { height: 800, width: 1200 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { historyMessages: [] });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
@@ -34,10 +34,10 @@ suite.define(() => {
           await takeControlUiViewportScreenshot(page, page.locator(".shell"), [prompt, working]),
         );
       }
-      expect(await prompt.locator(".chat-send-status").count()).toBe(0);
-      await expect.poll(() => prompt.locator("time").count()).toBe(1);
+      await prompt.getByText("Sending…", { exact: true }).waitFor();
+      expect(await prompt.locator("time, .chat-send-status button").count()).toBe(0);
       await gateway.resolveDeferred("chat.send", { status: "started", runId });
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       expect(await prompt.locator(".chat-send-status").count()).toBe(0);
       expect(await working.textContent()).not.toContain("Waiting for turn to start");
       await gateway.emitChatFinal({ runId, sessionKey, text: "The workspace checks passed." });
@@ -99,7 +99,7 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const prompt = page.locator(".chat-group.user").filter({ hasText: message });
         const status = page.locator(".chat-working-indicator");
-        const stop = page.getByRole("button", { name: "Stop generating" });
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
         if (first) {
           await prompt.waitFor();
           await status.waitFor();
@@ -111,7 +111,7 @@ suite.define(() => {
           await stop.waitFor();
           await statusText.waitFor({ state: "attached" });
           await page.getByText(message, { exact: true }).waitFor();
-          expect(await statusText.textContent()).toBe("Working…");
+          expect(await statusText.textContent()).toBe("Working");
           expect(await statusText.getAttribute("class")).toContain("sr-only");
           await gateway.emitGatewayEvent("chat", {
             sessionKey,
@@ -120,7 +120,7 @@ suite.define(() => {
             phase: "preparing_context",
             seq: 1,
           });
-          await expect.poll(() => statusText.textContent()).toBe("Preparing this turn…");
+          await expect.poll(() => statusText.textContent()).toBe("Preparing reply");
           await stop.click();
           expect((await gateway.waitForRequest("chat.abort")).params).toMatchObject({
             sessionKey,

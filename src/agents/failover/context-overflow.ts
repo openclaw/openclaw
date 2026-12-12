@@ -17,10 +17,16 @@ export function isContextOverflowError(errorMessage?: string): boolean {
   if (!errorMessage) {
     return false;
   }
+  if (isContextOverflowErrorFromTables(errorMessage)) {
+    return true;
+  }
+  if (!looksLikeProviderContextOverflowCandidate(errorMessage)) {
+    return false;
+  }
+  const classification = classifyProviderPluginError({ errorMessage });
   return (
-    isContextOverflowErrorFromTables(errorMessage) ||
-    (looksLikeProviderContextOverflowCandidate(errorMessage) &&
-      classifyProviderPluginError({ errorMessage }) === "context_overflow")
+    (typeof classification === "string" ? classification : classification?.reason) ===
+    "context_overflow"
   );
 }
 

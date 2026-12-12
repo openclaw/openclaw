@@ -4,8 +4,9 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { sessionsCommand } from "../../commands/sessions.js";
 import { setVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
-import { throwExpectedCliError } from "../failure-output.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import type { SessionsImportOptions } from "../sessions-import.js";
@@ -259,6 +260,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
             json: Boolean(opts.json),
             timeoutMs,
             verbose,
+            signal: getAsyncWorkSignal(),
           },
           defaultRuntime,
         );
@@ -395,6 +397,28 @@ export function registerStatusHealthSessionsCommands(program: Command) {
         ["allAgents", "active", "limit", "verbose"],
         "trajectory export targets one session and cannot apply session-list filters",
         async () => (await import("../../commands/export-trajectory.js")).exportTrajectoryCommand,
+      ),
+    );
+
+  sessionsCmd
+    .command("export-trajectories")
+    .description("Export completed SQLite trajectory runs or acknowledge verified uploads")
+    .option("--agent <id>", "Agent whose local trajectory store to use (required)")
+    .option("--output-dir <path>", "Private destination directory for the archive")
+    .option("--raw", "Export unredacted runtime events as stored", false)
+    .option("--after <cursor>", "Resume after a cursor returned by the exporter")
+    .option("--limit-runs <count>", "Maximum whole runs to export (default: 128)")
+    .option("--max-logical-bytes <size>", "Maximum uncompressed bytes to export (default: 128mb)")
+    .option("--ack <cursor>", "Acknowledge all runs through a verified uploaded cursor")
+    .option("--status", "Show local archive and guard status", false)
+    .option("--json", "Output JSON", false)
+    .action(
+      localSessionsAction(
+        "export-trajectories",
+        ["allAgents", "active", "limit", "verbose", "store"],
+        "bulk trajectory export targets one configured agent store",
+        async () =>
+          (await import("../../commands/export-trajectories.js")).exportTrajectoriesCommand,
       ),
     );
 

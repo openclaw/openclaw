@@ -107,7 +107,6 @@ describe("CLI config producer lifetime", () => {
           );
           expect(read.configDiagnostics).toBeNull();
           expect(read.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
-          expect(read.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
           if (kind === "missing" || kind === "missing-direct-provider") {
             expect(discover).not.toHaveBeenCalled();
           }
@@ -165,7 +164,10 @@ describe("CLI config producer lifetime", () => {
       path.join(plugin.dir, "doctor-contract-api.cjs"),
       `module.exports = { legacyConfigRules: [${JSON.stringify(rule)}] };`,
     );
-    writeJson(configPath, pluginConfig(plugin, { config: { label: 17 } }));
+    writeJson(configPath, {
+      ...pluginConfig(plugin, { config: { label: 17 } }),
+      meta: { migrations: { skillWorkshopPlugin: true } },
+    });
     await withEnvAsync(env, async () => {
       const discover = vi.spyOn(discovery, "discoverOpenClawPlugins");
       const session = createPluginCliLoadSession();

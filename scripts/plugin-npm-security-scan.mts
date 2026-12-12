@@ -29,6 +29,7 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["dist:@openclaw/codex:dangerous-exec:dist/client-<hash>.js", 1],
   ["dist:@openclaw/codex:dangerous-exec:dist/dynamic-tools-<hash>.js", 2],
   ["dist:@openclaw/codex:dangerous-exec:dist/session-catalog-<hash>.js", 1],
+  ["dist:@openclaw/codex:dangerous-exec:dist/stdio.worker.js", 1],
   ["dist:@openclaw/codex:dangerous-exec:dist/transport-stdio-<hash>.js", 1],
   ["source:@openclaw/codex:dangerous-exec:src/app-server/managed-launcher-failure.ts", 1],
   ["source:@openclaw/codex:dangerous-exec:src/app-server/sandbox-exec-server/http.ts", 1],
@@ -74,14 +75,21 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["source:@openclaw/voice-call:dangerous-exec:src/webhook/tailscale.ts", 1],
 ]);
 
-const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, string>([
+const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string[]>([
   [
     "setup:@openclaw/imessage:dangerous-exec:dist/.setup/sanitize-outbound-<hash>.mjs",
-    "34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b",
+    ["34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b"],
   ],
+  // The 2026.11.13 File Transfer activation fix and the 2026.12.12-beta.2 creation-source
+  // backport (#215736) change the bundle but not the worker spawn path.
   [
     "setup:@openclaw/openshell-sandbox:dangerous-exec:dist/.setup/worker-cli-<hash>.mjs",
-    "799a34cf8a82fed6725a5ac5322242becb394804b1ba6ea62d189aa8a1fa5f02",
+    [
+      "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
+      "821333918406aeeb08e0668c11c58b641b32470efe722031db3bea103e3311cc",
+      // 2026.12.11 carries #219065 (creation-source mkdir) ahead of main; spawn path unchanged.
+      "29c9b8d2f815484d2c9f76c3d83c9e8141cbf36c159c11162797f78d1185166b",
+    ],
   ],
 ]);
 
@@ -258,6 +266,13 @@ function dependencyFindingPath(file: string): string | undefined {
   return index === -1 ? undefined : file.slice(index);
 }
 
+/** Packages whose own files carry reviewed critical findings. */
+export function reviewedCriticalFindingPackageNames(): Set<string> {
+  return new Set(
+    [...REVIEWED_CRITICAL_FINDING_LIMITS.keys()].flatMap((key) => key.split(":").slice(1, 2)),
+  );
+}
+
 export function scanPluginNpmArtifactSecurity(params: {
   packageName: string;
   packageVersion: string;
@@ -341,7 +356,8 @@ export function scanPluginNpmArtifactSecurity(params: {
       : REVIEWED_CRITICAL_FINDING_CONTENT_SHA256.get(key);
     if (
       count > (reviewedLimit ?? 0) ||
-      (reviewedContentSha256 !== undefined && finding.contentSha256 !== reviewedContentSha256)
+      (reviewedContentSha256 !== undefined &&
+        !reviewedContentSha256.includes(finding.contentSha256))
     ) {
       unexpected.push(finding);
     }

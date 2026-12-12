@@ -1,13 +1,13 @@
 import type {
   VideoGenerationMode,
   VideoGenerationModeCapabilities,
-  VideoGenerationProvider,
+  VideoGenerationProviderCapabilities,
   VideoGenerationTransformCapabilities,
 } from "./types.js";
 
-export function listSupportedVideoGenerationModes(
-  provider: Pick<VideoGenerationProvider, "capabilities">,
-): VideoGenerationMode[] {
+export function listSupportedVideoGenerationModes(provider: {
+  capabilities: VideoGenerationProviderCapabilities;
+}): VideoGenerationMode[] {
   const modes: VideoGenerationMode[] = ["generate"];
   const imageToVideo = provider.capabilities.imageToVideo;
   if (imageToVideo?.enabled) {
@@ -21,7 +21,7 @@ export function listSupportedVideoGenerationModes(
 }
 
 export function resolveVideoGenerationModeCapabilities(params: {
-  provider?: Pick<VideoGenerationProvider, "capabilities">;
+  provider?: { capabilities: VideoGenerationProviderCapabilities };
   model?: string;
   inputImageCount?: number;
   inputVideoCount?: number;
@@ -95,4 +95,20 @@ export function resolveVideoGenerationModeCapabilities(params: {
     mode,
     capabilities: undefined,
   };
+}
+
+export function formatUnsupportedVideoReferenceInputError(params: {
+  label: string;
+  inputImageCount: number;
+  inputVideoCount: number;
+}): string | undefined {
+  if (params.inputImageCount > 0 && params.inputVideoCount === 0) {
+    return `${params.label} does not support reference images. Remove the image or choose a video model that supports images.`;
+  }
+  if (params.inputVideoCount === 0) {
+    return undefined;
+  }
+  const visualLabel =
+    params.inputImageCount > 0 ? "images and videos together" : "reference videos";
+  return `${params.label} does not support ${visualLabel}. Remove the reference files or choose a video model that supports them.`;
 }

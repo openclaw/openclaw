@@ -3,6 +3,7 @@ import {
   type ConcreteConfigPathSegment,
 } from "../shared/dot-path.js";
 import type { EnvSubstitutionWarning } from "./env-substitution.js";
+import { copyOmlxModelDefaults } from "./omlx-model-defaults.js";
 import {
   parseSecretRef,
   DEFAULT_SECRET_PROVIDER_ALIAS,
@@ -69,6 +70,7 @@ export function copyConfigResolutionFacts(source: unknown, target: unknown): voi
 export function cloneConfigWithResolutionFacts<T>(value: T): T {
   const cloned = structuredClone(value);
   copyConfigResolutionFacts(value, cloned);
+  copyOmlxModelDefaults(value, cloned);
   return cloned;
 }
 
@@ -112,16 +114,26 @@ type SerializedConfigResolutionFacts = Readonly<{
 }> | null;
 
 /** Captures loader provenance as deterministic data for a prepared worker generation. */
-export function serializeConfigResolutionFacts(target: unknown): SerializedConfigResolutionFacts {
+export function serializeConfigResolutionFacts(
+  target: unknown,
+  includesPath?: (path: string) => boolean,
+): SerializedConfigResolutionFacts {
   const facts = getConfigResolutionFacts(target);
-  return facts === null
-    ? null
-    : {
-        unresolvedPaths: [...facts].toSorted(),
-        envSecretRefs: [...(envSecretRefsByFacts.get(facts) ?? [])].toSorted(([left], [right]) =>
-          left.localeCompare(right),
-        ),
-      };
+  if (facts === null) {
+    return null;
+  }
+  const unresolvedPaths = [...facts];
+  const envSecretRefs = [...(envSecretRefsByFacts.get(facts) ?? [])];
+  return {
+    unresolvedPaths: (includesPath
+      ? unresolvedPaths.filter(includesPath)
+      : unresolvedPaths
+    ).toSorted(),
+    envSecretRefs: (includesPath
+      ? envSecretRefs.filter(([path]) => includesPath(path))
+      : envSecretRefs
+    ).toSorted(([left], [right]) => left.localeCompare(right)),
+  };
 }
 
 /** Restores known-empty facts too: absence would reparse decoded literals as references. */

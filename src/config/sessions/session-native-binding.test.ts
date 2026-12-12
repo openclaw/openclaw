@@ -3,15 +3,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createNativeSessionCommitFinalizer } from "../../agents/harness/native-session/deletion-participant.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { preparePluginStateRead } from "../../plugin-sdk/plugin-state-runtime.js";
 import { capturePluginStateNativeBindingFacts } from "../../plugin-state/plugin-state-native-binding-facts.js";
 import { createPluginStateKeyedStoreV2 } from "../../plugin-state/plugin-state-store.js";
 import { capturePluginStateNativeBindingStore } from "../../plugin-state/plugin-state-store.native-binding.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import * as execution from "../../state/openclaw-agent-execution.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
 import * as native from "./session-native-binding.execution.test-support.js";
 import { withNativeBindingFixture } from "./session-native-binding.test-support.js";
 
@@ -92,7 +93,7 @@ it("keeps archive bytes and identity publication equivalent with a legacy cleanu
         expect(native.bindingWrites(sql.queries)).toEqual([]);
         expect(result.deleted).toBe(true);
         expect(result.archivedTranscripts).toHaveLength(1);
-        const bytes = readSessionArchiveContentSync(result.archivedTranscripts[0]!.archivedPath);
+        const bytes = readSessionArchiveText(result.archivedTranscripts[0]!.archivedPath);
         const transcript = bytes
           .trim()
           .split("\n")
@@ -283,3 +284,47 @@ it.each([
     },
   ),
 );
+
+it("keeps other sessions' binding authority readable while one session's deletion settles", () =>
+  withCodex(async ({ bindingKey, bindingStore, readBinding, readEntry, remove }) => {
+    const siblingKey = `${bindingKey}:sibling`;
+    const sibling = { ...readBinding(), sessionId: "sibling-session" };
+    bindingStore.register(siblingKey, sibling);
+    const store = createPluginStateKeyedStoreV2(
+      "codex",
+      { namespace: "app-server-thread-bindings", maxEntries: 50_000, overflowPolicy: "reject-new" },
+      { assertCurrent() {} },
+    );
+    // A codex turn starts while another session's deletion holds its binding settlement open.
+    const reads: Array<Promise<unknown>> = [];
+    native.observeNativeGrants(admission, (_request, facts) => {
+      if (facts.kind !== "native-binding-ready" || reads.length > 0) {
+        return;
+      }
+      reads.push(
+        preparePluginStateRead(store, siblingKey).then((read) => {
+          try {
+            return read?.read();
+          } finally {
+            read?.release();
+          }
+        }),
+        preparePluginStateRead(store, bindingKey).then(
+          () => "read",
+          (error: unknown) => String(error),
+        ),
+      );
+    });
+    await expect(remove()).resolves.toMatchObject({ deleted: true });
+    expect(reads).toHaveLength(2);
+    // The deleted session's own key stays denied until its outcome publishes.
+    await expect(Promise.all(reads)).resolves.toEqual([
+      sibling,
+      "Error: Plugin state authority is unavailable",
+    ]);
+    expect([readEntry(), readBinding(), bindingStore.lookup(siblingKey)]).toEqual([
+      undefined,
+      undefined,
+      sibling,
+    ]);
+  }));

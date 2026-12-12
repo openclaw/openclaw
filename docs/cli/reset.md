@@ -21,7 +21,8 @@ openclaw reset --scope full --yes --non-interactive
 ## Options
 
 - `--scope <scope>`: `config`, `config+creds+sessions`, or `full`
-- `--yes`: skip confirmation prompts
+- `--yes`: skip the ordinary reset confirmation, not the choice to skip incompatible databases
+- `--allow-partial`: accept a `config+creds+sessions` reset that skips session history in incompatible databases
 - `--non-interactive`: disable prompts. Requires `--scope` and `--yes`.
 - `--dry-run`: print actions without removing files
 
@@ -48,13 +49,16 @@ imports remain owned by Doctor; reset does not recursively delete session direct
 ## Notes
 
 - Run `openclaw backup create` first for a restorable snapshot before removing local state.
-- Both scopes that remove sessions require exclusive state ownership. If an unmanaged or externally supervised Gateway is still running, reset refuses and asks you to stop it first.
+- A full reset shows progress in the terminal without recreating logs in the state directory. If `logging.file` points outside that directory, the CLI continues writing to it.
+- Both scopes that remove sessions require exclusive state ownership, except with `--dry-run`. If an unmanaged or externally supervised Gateway is still running, reset refuses before removing any selected data and asks you to stop it first.
+- Before stopping the managed gateway, `config+creds+sessions` warns that an older version may lead to a partial reset and offers **Continue** or **Cancel** (default). If you continue, it lists the databases it skips. Continue removes config, credentials, and compatible session history. If the shared state database is incompatible, all session history depends on it and is kept. Cancel changes nothing.
+- In non-interactive mode, a partial reset requires `--scope config+creds+sessions --yes --non-interactive --allow-partial`. Without explicit opt-in it exits nonzero before cleanup. An agreed skip is not an error: reset reports a partial reset and exits 0 if the remaining removals succeed. Unrelated removal failures still exit nonzero.
 - Workspace setup state and attestations are rows in the shared SQLite database. `full` removes them with the state directory. There are no current attestation sidecar files to remove separately.
 - If archive-file removal fails after session rows are deleted, reset reports the exact remaining files for manual cleanup. It never deletes unrelated files merely because their names look like session archives.
-- Session cleanup failures do not skip other agent stores or the independent config and OAuth directory cleanup. Failed stores retain any history whose removal was refused.
+- Once reset acquires ownership, a failure in one session store does not skip cleanup of other stores, config, or the OAuth directory. Failed stores retain any history whose removal was refused.
 - Without `--scope`, `openclaw reset` prompts interactively for the scope to remove.
 - `--non-interactive` is only valid when both `--scope` and `--yes` are set.
-- `config+creds+sessions` and `full` print `Next: openclaw onboard --install-daemon` when done.
+- `config+creds+sessions` and `full` print `Next: openclaw onboard --install-daemon` after a complete reset.
 - Failed removals or session-directory inspection exit nonzero. Resolve the reported errors, then retry the reset; incomplete resets do not print the onboarding completion hint.
 
 ## Related

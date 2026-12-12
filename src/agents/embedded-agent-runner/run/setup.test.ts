@@ -10,6 +10,7 @@ import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import { resolveEmbeddedRunEffectiveModel } from "./model-harness.js";
+import { shouldPreemptivelyCompactBeforePrompt } from "./preemptive-compaction.js";
 import {
   buildBeforeModelResolveAttachments,
   resolveAgentHarnessRunAdmissionError,
@@ -21,7 +22,7 @@ const hookContext = { sessionId: "session-1", workspaceDir: "/tmp/workspace" };
 
 type EffectiveModelInput = Parameters<typeof resolveEmbeddedRunEffectiveModel>[0];
 function effectiveModel(
-  runParams: Partial<EffectiveModelInput["runParams"]> = {},
+  runParams: Partial<EffectiveModelInput["runParams"]>,
   overrides: Partial<Omit<EffectiveModelInput, "runParams">> = {},
 ) {
   return resolveEmbeddedRunEffectiveModel({
@@ -154,11 +155,6 @@ describe("buildBeforeModelResolveAttachments", () => {
       { kind: "image", mimeType: "image/png" },
       { kind: "image", mimeType: "image/jpeg" },
     ]);
-  });
-
-  it("omits attachments when there are no images", () => {
-    expect(buildBeforeModelResolveAttachments(undefined)).toBeUndefined();
-    expect(buildBeforeModelResolveAttachments([])).toBeUndefined();
   });
 });
 
@@ -317,7 +313,7 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
         streamParams: { fastMode: undefined },
         config: {
           agents: {
-            defaults: { params: { fastMode: "ultrafast", responsesServerCompaction: false } },
+            defaults: { params: { fastMode: "ultrafast" } },
           },
         },
       },
@@ -396,9 +392,9 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
     // A -> B -> A metadata replacement models account-scoped rematerialization;
     // no credential selection, provider request, or operator state is involved.
     for (const [contextTokens, threshold] of [
-      [872_000, 654_000],
+      [872_000, 741_200],
       [64_000, 44_000],
-      [872_000, 654_000],
+      [872_000, 741_200],
     ] as const) {
       registry.registerProvider(provider, {
         api: "openai-responses",
@@ -454,6 +450,40 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
       const result = modelPolicy({ cfg, provider: "codex", contextConfigProvider });
       expect(result.contextWindowInfo).toEqual({ source, tokens });
       expectBudget(result, tokens, tokenSource);
+    },
+  );
+
+  it.each([
+    { contextWindow: undefined, restored: 272_000 },
+    { contextWindow: "1m", restored: 1_050_000 },
+  ])(
+    "caps the budget at a reduced window and restores $restored tokens when it grows",
+    ({ contextWindow, restored }) => {
+      const model = createRuntimeModel({
+        contextTokens: undefined,
+        contextWindows: [
+          { id: "272k", label: "272K", contextWindow: 272_000 },
+          { id: "1m", label: "1M", contextWindow: 1_050_000 },
+        ],
+        contextWindowDefault: "272k",
+      });
+      const reduced = modelPolicy({
+        runtimeModel: { ...model, contextWindow: 196_000 },
+        contextWindow,
+      });
+      expectBudget(reduced, 196_000);
+      const pressure = shouldPreemptivelyCompactBeforePrompt({
+        messages: [],
+        prompt: "",
+        contextTokenBudget: reduced.contextTokenBudget ?? 0,
+        reserveTokens: 0,
+        llmBoundaryTokenPressure: {
+          estimatedPromptTokens: 200_000,
+          source: "provider_context_usage",
+        },
+      });
+      expect(pressure.route).toBe("compact_only");
+      expectBudget(modelPolicy({ runtimeModel: model, contextWindow }), restored);
     },
   );
 

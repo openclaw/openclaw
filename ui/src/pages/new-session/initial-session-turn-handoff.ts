@@ -3,10 +3,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { showToast } from "../../lib/toast.ts";
 import { buildInitialChatSubmission } from "../chat/user-message-content.ts";
 import { retainCreatedComposer } from "./creation-composer-registry.ts";
@@ -23,7 +23,11 @@ type InitialTurn = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
   agentId: string;
   result: SessionCreateOutcome;
-  turn: Parameters<typeof buildInitialChatSubmission>[1] & { attachments: ChatAttachment[] };
+  turn: Parameters<typeof buildInitialChatSubmission>[1] & {
+    attachments: ChatAttachment[];
+    /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
+    widgetPrompt?: true;
+  };
 };
 
 function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boolean>): boolean {
@@ -40,6 +44,7 @@ function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boo
       mentions: turn.mentions,
       sessionKey: result.key,
       sessionId: typeof result.entry?.sessionId === "string" ? result.entry.sessionId : undefined,
+      ...(turn.widgetPrompt ? { widgetPrompt: true } : {}),
       retryAfter,
     });
   return handedOffAttachments;
@@ -51,6 +56,7 @@ export async function completeInitialSessionTurn(
     instant: InstantThreadHandoff | undefined;
     composer?: CreationComposer;
     navigation: StartedSessionNavigation;
+    talkPlayback?: GatewaySpeechPlayback;
     isCurrent: () => boolean;
     clearDraft: (releasePayloads: boolean, keepPending?: boolean) => Promise<void>;
     completeInBackground: (key: string, runId?: string) => boolean;
@@ -118,7 +124,7 @@ export async function completeInitialSessionTurn(
     instant?.admitted(key, agentId);
     await options.navigation.navigate(
       context,
-      { client, key, agentId, entry: result.entry },
+      { client, key, agentId, entry: result.entry, talkPlayback: options.talkPlayback },
       instant?.commit.bind(instant),
     );
     options.finishNavigation();
@@ -147,10 +153,11 @@ export async function completeInitialSessionTurn(
           },
         );
         retry?.resolve(Boolean(recovered && canDispatch()));
-      } catch (error) {
+      } catch {
         if (canDispatch()) {
           showToast({
-            message: t("chat.nativeRuntimeRecovery.failed", { error: formatUiError(error) }),
+            severity: "error",
+            message: t("chat.nativeRuntimeRecovery.failed", { error: "" }).trim(),
           });
         }
       }

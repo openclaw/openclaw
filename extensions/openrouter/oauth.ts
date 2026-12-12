@@ -1,4 +1,5 @@
 // OpenRouter OAuth support exchanges PKCE browser login codes for API keys.
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -6,15 +7,15 @@ import {
   generatePkceVerifierChallenge,
   type ProviderAuthResult,
 } from "openclaw/plugin-sdk/provider-auth";
-import {
-  generateOAuthState,
-  startProviderOAuthLoopbackCallbackServer,
-  type OAuthCallbackResult as OpenRouterOAuthCallbackResult,
-} from "openclaw/plugin-sdk/provider-auth-runtime";
+import { waitForLocalOAuthCallback } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
+import {
+  generateOAuthState,
+  parseOAuthAuthorizationInput,
+} from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
@@ -24,23 +25,15 @@ const OPENROUTER_OAUTH_METHOD_ID = "oauth";
 const OPENROUTER_OAUTH_CHOICE_ID = "openrouter-oauth";
 const OPENROUTER_OAUTH_AUTHORIZE_URL = "https://openrouter.ai/auth";
 const OPENROUTER_OAUTH_TOKEN_URL = "https://openrouter.ai/api/v1/auth/keys";
-const OPENROUTER_OAUTH_CALLBACK_HOST = "localhost";
 const OPENROUTER_OAUTH_CALLBACK_PORT = 3000;
 const OPENROUTER_OAUTH_CALLBACK_PATH = "/openrouter-oauth/callback";
-const OPENROUTER_OAUTH_REDIRECT_URI = `http://${OPENROUTER_OAUTH_CALLBACK_HOST}:${OPENROUTER_OAUTH_CALLBACK_PORT}${OPENROUTER_OAUTH_CALLBACK_PATH}`;
+const OPENROUTER_OAUTH_REDIRECT_URI = `http://localhost:${OPENROUTER_OAUTH_CALLBACK_PORT}${OPENROUTER_OAUTH_CALLBACK_PATH}`;
 const OPENROUTER_OAUTH_CODE_CHALLENGE_METHOD = "S256";
 
 const OPENROUTER_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const OPENROUTER_OAUTH_FETCH_TIMEOUT_MS = 30 * 1000;
 const OPENROUTER_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const OPENROUTER_OAUTH_PROFILE_ID = "openrouter:default";
-
-type OpenRouterOAuthCallbackServer = Awaited<
-  ReturnType<typeof startProviderOAuthLoopbackCallbackServer>
->;
-type OpenRouterOAuthLoopbackResult = Awaited<
-  ReturnType<OpenRouterOAuthCallbackServer["waitForCallback"]>
->;
 
 type OpenRouterOAuthKeyResult = {
   key: string;
@@ -102,81 +95,8 @@ function parseOpenRouterKeyResponse(value: unknown): OpenRouterOAuthKeyResult {
   };
 }
 
-function requireOpenRouterOAuthState(state: string | undefined, expectedState: string): string {
-  if (!state) {
-    throw new Error("Missing OpenRouter OAuth state. Paste the full redirect URL.");
-  }
-  if (state !== expectedState) {
-    throw new Error("OpenRouter OAuth state mismatch. Please retry login.");
-  }
-  return state;
-}
-
-function parseOpenRouterOAuthCallbackInput(
-  input: string,
-  expectedState: string,
-): OpenRouterOAuthCallbackResult {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    throw new Error("No input provided.");
-  }
-
-  const parseParams = (params: URLSearchParams): OpenRouterOAuthCallbackResult => {
-    const state = requireOpenRouterOAuthState(
-      normalizeOptionalString(params.get("state")),
-      expectedState,
-    );
-    const error = normalizeOptionalString(params.get("error"));
-    if (error) {
-      const description = normalizeOptionalString(params.get("error_description"));
-      throw new Error(
-        `OpenRouter OAuth error: ${description ? `${error}: ${description}` : error}`,
-      );
-    }
-    const code = normalizeOptionalString(params.get("code"));
-    if (!code) {
-      throw new Error("Missing 'code' parameter in redirect URL.");
-    }
-    return { code, state };
-  };
-
-  try {
-    const url = new URL(trimmed);
-    return parseParams(url.searchParams);
-  } catch (err) {
-    if (err instanceof TypeError) {
-      if (trimmed.includes("code=") || trimmed.includes("error=")) {
-        return parseParams(new URLSearchParams(trimmed));
-      }
-      throw new Error("Paste the full OpenRouter redirect URL, not just the code.", {
-        cause: err,
-      });
-    }
-    throw err;
-  }
-}
-
-async function promptForOpenRouterRedirect(
-  ctx: ProviderAuthContext,
-  expectedState: string,
-): Promise<string> {
-  const input = await ctx.prompter.text({
-    message: "Paste the OpenRouter redirect URL",
-    placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
-    validate: (value: string) => {
-      try {
-        parseOpenRouterOAuthCallbackInput(value, expectedState);
-        return undefined;
-      } catch (error) {
-        return formatErrorMessage(error);
-      }
-    },
-  });
-  return parseOpenRouterOAuthCallbackInput(input, expectedState).code;
-}
-
 async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
-  const progress = ctx.prompter.progress("Starting OpenRouter OAuth...");
+  let progress = ctx.prompter.progress("Starting OpenRouter OAuth...");
   try {
     const pkce = generatePkceVerifierChallenge();
     const state = generateOAuthState();
@@ -200,92 +120,47 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       }
 
       const authorizeUrl = buildAuthorizationUrl(OPENROUTER_OAUTH_REDIRECT_URI);
-      await ctx.prompter.note(
-        ctx.isRemote
-          ? [
-              "Open this URL in your LOCAL browser.",
-              "After signing in, paste the redirect URL back here.",
-              "",
-              `Redirect URI: ${OPENROUTER_OAUTH_REDIRECT_URI}`,
-            ].join("\n")
-          : [
-              "Browser will open for OpenRouter authentication.",
-              "If the callback does not auto-complete, paste the redirect URL.",
-              "",
-              `Redirect URI: ${OPENROUTER_OAUTH_REDIRECT_URI}`,
-            ].join("\n"),
-        "OpenRouter OAuth",
-      );
-
-      if (ctx.isRemote) {
-        ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
-        await ctx.openUrl(authorizeUrl);
-        await ctx.prompter.note(
-          `Open this URL in your LOCAL browser:\n\n${authorizeUrl}`,
-          "OpenRouter OAuth",
-        );
-        return await promptForOpenRouterRedirect(ctx, state);
-      }
-
-      let callback: OpenRouterOAuthCallbackServer | undefined;
-      let result: OpenRouterOAuthLoopbackResult;
-      try {
-        try {
-          callback = await startProviderOAuthLoopbackCallbackServer({
-            redirectUrl: OPENROUTER_OAUTH_REDIRECT_URI,
-            expectedState: state,
-            timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
+      ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
+      const linkShown = createDeferred();
+      // The listener binds before the link opens; the paste step opens once it has. onProgress
+      // keeps the listener open after a refusal. OpenRouter nests the state inside
+      // callback_url, so it is the expected state.
+      const callback = waitForLocalOAuthCallback({
+        expectedState: state,
+        timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
+        port: OPENROUTER_OAUTH_CALLBACK_PORT,
+        callbackPath: OPENROUTER_OAUTH_CALLBACK_PATH,
+        redirectUri: OPENROUTER_OAUTH_REDIRECT_URI,
+        successTitle: "OpenRouter authorization received",
+        onProgress: (message, reason) => progress.update(message, reason),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        paste: async (signal) => {
+          await linkShown.promise;
+          // A running spinner would draw over the prompt.
+          progress.stop("Sign-in link ready");
+          return await ctx.prompter.text({
+            message: "Paste the OpenRouter redirect URL",
+            placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
+            signal,
+            validate: (value) => {
+              try {
+                parseOAuthAuthorizationInput(value, { state, signInUrl: authorizeUrl });
+                return undefined;
+              } catch (error) {
+                return formatErrorMessage(error);
+              }
+            },
           });
-          progress.update(
-            `Waiting for OpenRouter OAuth callback on ${OPENROUTER_OAUTH_REDIRECT_URI}...`,
-          );
-        } catch (error) {
-          if (ctx.signal?.aborted) {
-            throw error;
-          }
-          progress.update("OAuth callback not detected; waiting for redirect URL...");
-        }
-
-        try {
-          await ctx.openUrl(authorizeUrl);
-          ctx.runtime.log(`Open: ${authorizeUrl}`);
-        } catch {
-          ctx.runtime.log(`Open manually: ${authorizeUrl}`);
-        }
-
-        if (!callback) {
-          return await promptForOpenRouterRedirect(ctx, state);
-        }
-
-        try {
-          try {
-            result = await callback.waitForCallback();
-          } finally {
-            const completedCallback = callback;
-            callback = undefined;
-            await completedCallback.close();
-          }
-        } catch (error) {
-          if (ctx.signal?.aborted) {
-            throw error;
-          }
-          progress.update("OAuth callback not detected; waiting for redirect URL...");
-          return await promptForOpenRouterRedirect(ctx, state);
-        }
-      } finally {
-        await callback?.close();
-      }
-
-      if (result.type === "oauth_error") {
-        const detail = result.errorDescription
-          ? `${result.error}: ${result.errorDescription}`
-          : result.error;
-        throw new Error(`OpenRouter OAuth error: ${detail}`);
-      }
-      return result.code;
+        },
+      });
+      void callback.catch(() => undefined);
+      await ctx.openUrl(authorizeUrl).catch(() => undefined);
+      linkShown.resolve();
+      return (await callback).code;
     })();
-    progress.update("Exchanging OpenRouter OAuth code...");
+    // The link step ended the first progress line before the paste prompt opened.
+    progress.stop();
+    progress = ctx.prompter.progress("Exchanging OpenRouter OAuth code...");
     ctx.signal?.throwIfAborted();
     ctx.assertCurrent?.();
     const signal = ctx.signal;
@@ -341,12 +216,12 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       defaultModel: OPENROUTER_DEFAULT_MODEL_REF,
       notes: [
         "OpenRouter OAuth issued an OpenRouter API key for the default OpenRouter auth profile.",
-        "Re-run OpenRouter OAuth to rotate that key or use the API-key setup path for a key you manage manually.",
+        "Sign in again to rotate that key, or use the API-key setup path for a key you manage manually.",
       ],
     };
   } catch (err) {
-    progress.stop("OpenRouter OAuth failed");
-    throw new Error(`OpenRouter OAuth failed: ${formatErrorMessage(err)}`, { cause: err });
+    progress.stop();
+    throw err;
   }
 }
 

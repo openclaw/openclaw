@@ -1,11 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
+import { createAgentCapability } from "../../lib/agents/index.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -28,6 +31,8 @@ const hello = {
   policy: { hasMultipleSessionSharingIdentities: true },
   auth: { role: "operator", scopes: ["operator.read"] },
 } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+// mock-isolation: reload confirmations resolve without mounting the shared dialog.
+vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
 beforeEach(() => i18n.setLocale("en"));
 afterEach(() => {
   vi.restoreAllMocks();
@@ -82,6 +87,30 @@ async function loaded(request = replies({}), scopes: string[] = hello.auth.scope
 function clientFile(result: Partial<PersonalFile>) {
   return createTestGatewayClient(vi.fn().mockResolvedValue({ ...file, ...result }));
 }
+function mountRoster(request: GatewayBrowserClient["request"]) {
+  const harness = createConnectedContext(request, { id: "profile-1", name: "Ada" });
+  harness.emitHello({ ...hello, auth: { ...hello.auth, scopes: ["operator.sessions.read"] } });
+  const agents = createAgentCapability(harness.context.gateway);
+  const selection = createAgentSelectionCapability(
+    harness.context.gateway,
+    agents,
+    undefined,
+    undefined,
+    { requireConfiguredAgent: true },
+  );
+  const provider = createSolidApplicationContextProvider({
+    ...harness.context,
+    agents,
+    settingsAgentSelection: selection,
+  });
+  const view = mountSolid(() => <PersonalInstructions />, { wrapper: provider.wrapper });
+  onTestFinished(() => {
+    view.unmount();
+    selection.dispose();
+    agents.dispose();
+  });
+  return view.container;
+}
 async function save(element: HTMLElement, content: string) {
   await input(element, content);
   button(element, "Save").click();
@@ -101,7 +130,7 @@ function pendingSave(element: HTMLElement, request: ReturnType<typeof replies>) 
   return waitForSolid(() => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(busy(element)).not.toBeNull();
-    expect(button(element, "Saving…")).toMatchObject({ disabled: true });
+    expect(button(element, "Saving…").getAttribute("aria-disabled")).toBe("true");
   });
 }
 function expectSave(request: ReturnType<typeof replies>, content: string, hash: string | null) {
@@ -114,12 +143,71 @@ function expectSave(request: ReturnType<typeof replies>, content: string, hash: 
 function button(element: HTMLElement, text: string) {
   return [...element.querySelectorAll("button")].find((el) => el.textContent?.trim() === text)!;
 }
+function saveDisabled(element: HTMLElement) {
+  const control = button(element, "Save");
+  return control.disabled || control.getAttribute("aria-disabled") === "true";
+}
 async function input(element: HTMLElement, content: string) {
   const editor = textarea(element)!;
   editor.value = content;
   editor.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
 }
+
+it("keeps a pending or failed roster distinct from empty and retries through its owner", async () => {
+  const initial = createDeferred<ReturnType<typeof makeBootRoster>>();
+  const retry = createDeferred<ReturnType<typeof makeBootRoster>>();
+  const roster = vi.fn().mockReturnValueOnce(initial.promise).mockReturnValueOnce(retry.promise);
+  const request = vi.fn().mockImplementation((method: string) => {
+    if (method === "agents.list") {
+      return roster();
+    }
+    if (method === "users.personalFile.get") {
+      return Promise.resolve(file);
+    }
+    throw new Error("Unexpected personal-instructions request: " + method);
+  });
+  const element = mountRoster(request);
+  await waitForSolid(() => {
+    expect(busy(element)).not.toBeNull();
+    expect(element.textContent).not.toContain("No agents yet");
+  });
+  expect(request).not.toHaveBeenCalledWith("users.personalFile.get", expect.anything());
+  initial.reject(new Error("Roster unavailable"));
+  await waitForSolid(() => expect(alert(element)?.textContent).toContain("Roster unavailable"));
+  expect(element.textContent).not.toContain("No agents yet");
+  button(element, "Retry").click();
+  await waitForSolid(() => {
+    expect(roster).toHaveBeenCalledTimes(2);
+    expect(alert(element)).toBeNull();
+    expect(busy(element)).not.toBeNull();
+  });
+  retry.resolve(makeBootRoster({ agents: [{ id: "main" }] }));
+  await waitForValue(element, file.content);
+  expect(busy(element)).toBeNull();
+  expect(request).toHaveBeenCalledWith("users.personalFile.get", { agentId: "main" });
+});
+
+it("shows confirmed empty only after the roster read succeeds, without reading a personal file", async () => {
+  const roster = createDeferred<ReturnType<typeof makeBootRoster>>();
+  const request = vi.fn().mockImplementation((method: string) => {
+    if (method === "agents.list") {
+      return roster.promise;
+    }
+    throw new Error("Unexpected empty-roster request: " + method);
+  });
+  const element = mountRoster(request);
+  await waitForSolid(() => expect(busy(element)).not.toBeNull());
+  expect(element.textContent).not.toContain("No agents yet");
+  roster.resolve(makeBootRoster({ agents: [] }));
+  await waitForSolid(() => {
+    expect(element.textContent).toContain("No agents yet");
+    expect(busy(element)).toBeNull();
+  });
+  expect(alert(element)).toBeNull();
+  expect(textarea(element)).toBeNull();
+  expect(request).not.toHaveBeenCalledWith("users.personalFile.get", expect.anything());
+});
 
 it.each(["operator.read", "operator.sessions.read"])(
   "creates the signed-in personal file with %s",
@@ -129,14 +217,14 @@ it.each(["operator.read", "operator.sessions.read"])(
     const request = replies(initial, { content, hash: "hash-2" });
     const { element } = await loaded(request, [scope]);
     expect(request).toHaveBeenCalledWith("users.personalFile.get", { agentId: "main" });
-    expect(button(element, "Save").disabled).toBe(true);
+    expect(saveDisabled(element)).toBe(true);
     expect(button(element, "Reload")).toBeUndefined();
     const editor = textarea(element);
     expect(editor?.getAttribute("aria-label")).toBe("Personal instructions");
     expect(editor?.getAttribute("aria-describedby")).toBe("personal-instructions-guidance");
     expect(element.textContent).toContain("created when you save");
     await input(element, "x".repeat(4001));
-    expect(button(element, "Save").disabled).toBe(true);
+    expect(saveDisabled(element)).toBe(true);
     expect(alert(element)?.textContent).toContain("4,000");
     await save(element, content);
     expectSave(request, content, initial.hash);
@@ -155,11 +243,39 @@ it.each([
     await idle(element);
     expect(request).not.toHaveBeenCalled();
     expect(textarea(element)).toBeNull();
+    if (!signedIn) {
+      expect(element.textContent).toContain(
+        "Sign in with your personal profile to edit your instructions.",
+      );
+      expect(element.textContent).not.toContain("operator.");
+    }
     if (!multipleProfiles) {
       expect(element.textContent?.trim()).toBe("");
     }
   },
 );
+
+it("asks a signed-in person for access instead of another sign-in", async () => {
+  const request = vi.fn();
+  const { element } = mount(request, true, true, []);
+  await waitForSolid(() => {
+    expect(element.textContent).toContain(
+      "You need permission to view your own sessions to edit your instructions.",
+    );
+  });
+  expect(element.textContent).not.toContain("Sign in");
+  expect(element.textContent).not.toContain("operator.");
+  expect(textarea(element)).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps recovery advice for an unsaved deletion after a failed save", async () => {
+  const { element } = await loaded(replies({}, new Error("Personal USER.md changed since read")));
+  await save(element, "");
+  expect(value(element)).toBe("");
+  expect(alert(element)?.textContent).toContain("Your draft is unchanged");
+  expect(element.textContent).toContain("Unsaved changes");
+});
 
 it("preserves a conflicting draft, confirms reload, and keeps it when reload fails", async () => {
   const request = replies(
@@ -172,17 +288,17 @@ it("preserves a conflicting draft, confirms reload, and keeps it when reload fai
   await save(element, "My draft");
   expect(value(element)).toBe("My draft");
   expect(alert(element)?.textContent).toContain("changed since read");
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.mocked(showConfirmDialog).mockResolvedValue(false);
   button(element, "Reload").click();
   await idle(element);
   expect(request).toHaveBeenCalledTimes(2);
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   button(element, "Reload").click();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   await idle(element);
   expect(value(element)).toBe("My draft");
   button(element, "Reload").click();
-  await idle(element);
-  expect(value(element)).toBe("External edit");
+  await vi.waitFor(() => expect(value(element)).toBe("External edit"));
   expect(button(element, "Reload")).toBeUndefined();
 });
 
@@ -239,7 +355,7 @@ it.each([
     if (pending) {
       flush();
       expect(textarea(element)).toBeNull();
-      expect(button(element, "Save").disabled).toBe(true);
+      expect(saveDisabled(element)).toBe(true);
       replacement.resolve(current);
     }
     await idle(element);
@@ -251,7 +367,7 @@ it.each([
     if (pending) {
       await input(element, "New draft");
       expect(value(element)).toBe("New draft");
-      expect(button(element, "Save").disabled).toBe(false);
+      expect(saveDisabled(element)).toBe(false);
     }
   },
 );
@@ -308,10 +424,10 @@ it.each(["success", "failure"])(
     }
     expect(value(element)).toBe("Second edit");
     expect(element.textContent).toContain("Unsaved changes");
-    expect(button(element, "Save").disabled).toBe(false);
+    expect(saveDisabled(element)).toBe(false);
     if (outcome === "success") {
       await input(element, file.content);
-      expect(button(element, "Save").disabled).toBe(false);
+      expect(saveDisabled(element)).toBe(false);
     }
     button(element, "Save").click();
     expectSave(
@@ -323,11 +439,90 @@ it.each(["success", "failure"])(
   },
 );
 
+it("keeps the replacement read pending when the prior same-agent read settles", async () => {
+  const first = createDeferred<PersonalFile>();
+  const replacement = createDeferred<PersonalFile>();
+  const request = replies(
+    first.promise,
+    { agentId: "other", content: "Other instructions" },
+    replacement.promise,
+  );
+  const { element, selection } = mount(request);
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(1));
+  selection.set("other");
+  await waitForValue(element, "Other instructions");
+  selection.set("main");
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request).toHaveBeenLastCalledWith("users.personalFile.get", { agentId: "main" });
+
+  first.resolve({ ...file, content: "Superseded read", hash: "superseded-read" });
+  await first.promise;
+  await Promise.resolve();
+  flush();
+  expect(busy(element)).not.toBeNull();
+  expect(textarea(element)).toBeNull();
+  expect(alert(element)).toBeNull();
+
+  replacement.resolve({ ...file, content: "Replacement read", hash: "replacement-read" });
+  await waitForValue(element, "Replacement read");
+  expect(busy(element)).toBeNull();
+});
+
+it.each(["success", "failure"])(
+  "ignores a prior same-agent save's %s while the replacement save is pending",
+  async (outcome) => {
+    const first = createDeferred<PersonalFile>();
+    const replacement = createDeferred<PersonalFile>();
+    const draft = "Keep this exact draft";
+    const request = replies(
+      {},
+      first.promise,
+      { agentId: "other", content: "Other instructions" },
+      replacement.promise,
+      { content: draft, hash: "retried" },
+    );
+    const { element, selection } = await loaded(request);
+    await input(element, draft);
+    button(element, "Save").click();
+    await pendingSave(element, request);
+    selection.set("other");
+    await waitForValue(element, "Other instructions");
+    selection.set("main");
+    await waitForValue(element, draft);
+    button(element, "Save").click();
+    expectSave(request, draft, file.hash);
+    expect(request).toHaveBeenCalledTimes(4);
+
+    if (outcome === "success") {
+      first.resolve({ ...file, content: draft, hash: "superseded-save" });
+    } else {
+      first.reject(new Error("Superseded refusal"));
+    }
+    await first.promise.catch(() => {});
+    await Promise.resolve();
+    flush();
+    expect(busy(element)).not.toBeNull();
+    expect(textarea(element)?.disabled).toBe(true);
+    expect(button(element, "Saving…")).toBeDefined();
+    expect(alert(element)).toBeNull();
+    expect(value(element)).toBe(draft);
+    expect(element.textContent).toContain("Unsaved changes");
+
+    replacement.reject(new Error("Current save refused"));
+    await waitForSolid(() => expect(alert(element)?.textContent).toContain("Current save refused"));
+    expect(value(element)).toBe(draft);
+    button(element, "Save").click();
+    expect(request).toHaveBeenCalledTimes(5);
+    expectSave(request, draft, file.hash);
+    await waitForSolid(() => expect(element.textContent).toContain("Saved"));
+  },
+);
+
 it("rejects a response for a different profile rather than enabling a save", async () => {
   const request = vi.fn().mockResolvedValue({ ...file, profileId: "someone-else" });
   const { element } = await loaded(request);
   expect(textarea(element)).toBeNull();
-  expect(button(element, "Save").disabled).toBe(true);
+  expect(saveDisabled(element)).toBe(true);
   expect(alert(element)?.textContent).toContain("does not match");
 });
 

@@ -3,6 +3,7 @@ import {
   isRpcSourceRegistered,
   retireRpcSource,
   setRpcSourceProjectSessionActive,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { markChatAbortTerminalPersistenceError } from "./chat-abort-lifecycle-internal.js";
@@ -29,9 +30,8 @@ export function createGatewayTerminalTracking(params: {
     persisted: boolean,
     error?: unknown,
   ) => {
-    entry.adapter.projectSessionTerminalPending = false;
     entry.adapter.projectSessionTerminalPersistence = undefined;
-    entry.adapter.projectSessionTerminalPersisted = persisted;
+    setRpcSourceTerminalProjection(entry, false, persisted);
     markChatAbortTerminalPersistenceError(entry, error);
     if (isRpcSourceRegistered(entry) && entry.input.retirementRequested) {
       retireRpcSource(runId, entry);
@@ -62,7 +62,7 @@ export function createGatewayTerminalTracking(params: {
         continue;
       }
       tracked = true;
-      entry.adapter.projectSessionTerminalPersisted = false;
+      setRpcSourceTerminalProjection(entry, entry.adapter.projectSessionTerminalPending, false);
       markChatAbortTerminalPersistenceError(entry, undefined);
       entry.adapter.projectSessionTerminalPersistence = run.persistence;
       trackSessionControllerSourceWork(entry.input, run.persistence);

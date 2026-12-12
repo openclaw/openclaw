@@ -5,17 +5,20 @@
  * catalogs without loading runtimes or creating parallel state files.
  */
 import { randomUUID } from "node:crypto";
-import { linkSync, readdirSync, renameSync, unlinkSync, type Dirent } from "node:fs";
+import { linkSync, renameSync, unlinkSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -25,16 +28,14 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import type { PluginModelCatalogAuthSnapshot } from "./plugin-model-catalog-auth.js";
-import {
-  withPluginModelCatalogPublicationLocks,
-  withPluginModelCatalogWorker,
-} from "./plugin-model-catalog-execution.js";
+import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
 import {
   readLegacyPluginModelCatalog,
-  PLUGIN_MODEL_CATALOG_FILE,
-  isPluginModelCatalogMigrationFile,
+  inspectLegacyPluginModelCatalogs,
   decodePluginModelCatalogRelativePathPluginId,
   recordCatalogMigrationIssue,
   type PluginModelCatalogMigrationIssue,
@@ -278,158 +279,6 @@ function retireOrphanedPluginModelCatalogMigrations(params: {
   }
 }
 
-/** Inspects released sidecars without creating, repairing, claiming, or removing state. */
-export function inspectLegacyPluginModelCatalogs(agentDir: string): {
-  catalogs: Array<{ pluginId: string; pathname: string; contents: string }>;
-  warnings: string[];
-  issues: PluginModelCatalogMigrationIssue[];
-  protectedPluginIds: ReadonlySet<string>;
-  directoryError?: unknown;
-} {
-  const pluginsDir = path.join(agentDir, "plugins");
-  let pluginDirs: Dirent[];
-  try {
-    pluginDirs = readdirSync(pluginsDir, { withFileTypes: true });
-  } catch (error) {
-    return {
-      catalogs: [],
-      warnings:
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? []
-          : [`Could not inspect legacy provider catalogs: ${pluginsDir}`],
-      issues:
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? []
-          : [
-              {
-                kind: "inspection-failed",
-                pathname: pluginsDir,
-                message: `Could not inspect legacy provider catalogs: ${pluginsDir}`,
-              },
-            ],
-      protectedPluginIds: new Set(),
-      directoryError: error,
-    };
-  }
-  const warnings: string[] = [];
-  const issues: PluginModelCatalogMigrationIssue[] = [];
-  const legacyCatalogs: Array<{ pluginId: string; pathname: string; contents: string }> = [];
-  const protectedMigrationPluginIds = new Set<string>();
-  for (const pluginDir of pluginDirs) {
-    if (!pluginDir.isDirectory()) {
-      continue;
-    }
-    const relativePath = path.join("plugins", pluginDir.name, PLUGIN_MODEL_CATALOG_FILE);
-    const pluginId = decodePluginModelCatalogRelativePathPluginId(relativePath);
-    if (!pluginId) {
-      continue;
-    }
-    const pluginPath = path.join(agentDir, "plugins", pluginDir.name);
-    let catalogFiles: Dirent[];
-    try {
-      catalogFiles = readdirSync(pluginPath, { withFileTypes: true });
-    } catch {
-      // An uninspected owner may still contain the source for a recovery row.
-      // Never retire its credential backup based on an incomplete scan.
-      protectedMigrationPluginIds.add(pluginId);
-      recordCatalogMigrationIssue(
-        warnings,
-        issues,
-        "inspection-failed",
-        pluginPath,
-        `Could not inspect legacy provider catalogs: ${pluginPath}`,
-      );
-      continue;
-    }
-    const sourceFiles = catalogFiles
-      .filter((entry) => entry.isFile() && isPluginModelCatalogMigrationFile(entry.name))
-      .toSorted((left, right) => {
-        if (left.name === PLUGIN_MODEL_CATALOG_FILE) {
-          return 1;
-        }
-        if (right.name === PLUGIN_MODEL_CATALOG_FILE) {
-          return -1;
-        }
-        return left.name.localeCompare(right.name);
-      });
-    if (sourceFiles.length > 0) {
-      protectedMigrationPluginIds.add(pluginId);
-    }
-    const pluginLegacyCatalogs: Array<{
-      pluginId: string;
-      pathname: string;
-      contents: string;
-    }> = [];
-    let hasUnreadableCatalog = false;
-    for (const sourceFile of sourceFiles) {
-      const pathname = path.join(pluginPath, sourceFile.name);
-      let contents: string | null;
-      try {
-        contents = readLegacyPluginModelCatalog(pathname);
-      } catch {
-        hasUnreadableCatalog = true;
-        recordCatalogMigrationIssue(
-          warnings,
-          issues,
-          "inspection-failed",
-          pathname,
-          `Could not read legacy provider catalog: ${pathname}`,
-        );
-        continue;
-      }
-      if (contents === null) {
-        recordCatalogMigrationIssue(
-          warnings,
-          issues,
-          "source-disappeared",
-          pathname,
-          `Legacy provider catalog disappeared before migration: ${pathname}`,
-        );
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(contents) as unknown;
-      } catch {
-        continue;
-      }
-      if (isGeneratedPluginModelCatalog(parsed)) {
-        pluginLegacyCatalogs.push({ pluginId, pathname, contents });
-      }
-    }
-    if (hasUnreadableCatalog) {
-      // One inaccessible claim can hold a newer credential than the readable
-      // source; migrating either side would make later recovery roll back.
-      continue;
-    }
-    if (
-      !pluginLegacyCatalogs.some(
-        (catalog) => path.basename(catalog.pathname) === PLUGIN_MODEL_CATALOG_FILE,
-      ) &&
-      new Set(pluginLegacyCatalogs.map((catalog) => catalog.contents)).size > 1
-    ) {
-      // Random claim names carry no generation order. Preserve every divergent
-      // credential until Doctor or its operator can select an authoritative source.
-      recordCatalogMigrationIssue(
-        warnings,
-        issues,
-        "conflicting-sources",
-        pluginPath,
-        `Conflicting retained legacy provider catalogs: ${pluginPath}`,
-      );
-      continue;
-    }
-    legacyCatalogs.push(...pluginLegacyCatalogs);
-  }
-
-  return {
-    catalogs: legacyCatalogs,
-    warnings,
-    issues,
-    protectedPluginIds: protectedMigrationPluginIds,
-  };
-}
-
 /** Doctor-owned import of released sidecars into canonical agent SQLite state. */
 export function migrateLegacyPluginModelCatalogs(params: {
   agentDir: string;
@@ -614,7 +463,7 @@ export async function replacePersistedPluginModelCatalogs(params: {
     ...pluginModelCatalogDatabaseOptions(params.agentDir),
     env: cloneEnvWithPlatformSemantics(params.env ?? process.env),
   };
-  options.path = resolvePathViaExistingAncestorSync(options.path);
+  options.path = await resolveIdentityPathViaExistingAncestor(options.path);
   const planned = new Map<string, string>();
   for (const [relativePath, contents] of Object.entries(params.pluginCatalogWrites)) {
     const pluginId = decodePluginModelCatalogRelativePathPluginId(relativePath);
@@ -633,17 +482,15 @@ export async function replacePersistedPluginModelCatalogs(params: {
       throw error;
     }
   }
-  return await withPluginModelCatalogPublicationLocks([options.path], () =>
-    withPluginModelCatalogWorker(options, planned.size > 0, (scope) =>
-      scope.execute({
-        type: "catalog.replace",
-        input: {
-          planned: [...planned],
-          authSnapshot: params.authSnapshot,
-          env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
-        },
-      }),
-    ),
+  return await withPluginModelCatalogWorker(options, planned.size > 0, (scope) =>
+    scope.execute({
+      type: "catalog.replace",
+      input: {
+        planned: [...planned],
+        authSnapshot: params.authSnapshot,
+        env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
+      },
+    }),
   );
 }
 
@@ -660,7 +507,7 @@ export async function pruneRemovedProviderPluginModelCatalogs(params: {
     path.join(params.agentDir, "models.json"),
     async () => {
       const options = pluginModelCatalogDatabaseOptions(params.agentDir);
-      options.path = resolvePathViaExistingAncestorSync(options.path);
+      options.path = await resolveIdentityPathViaExistingAncestor(options.path);
       try {
         await stat(options.path);
       } catch (error) {
@@ -669,13 +516,11 @@ export async function pruneRemovedProviderPluginModelCatalogs(params: {
         }
         throw error;
       }
-      return await withPluginModelCatalogPublicationLocks([options.path], () =>
-        withPluginModelCatalogWorker(options, false, (scope) =>
-          scope.execute({
-            type: "catalog.pruneRemovedProviders",
-            input: { removedProviderBaseUrls: { ...params.removedProviderBaseUrls } },
-          }),
-        ),
+      return await withPluginModelCatalogWorker(options, false, (scope) =>
+        scope.execute({
+          type: "catalog.pruneRemovedProviders",
+          input: { removedProviderBaseUrls: { ...params.removedProviderBaseUrls } },
+        }),
       );
     },
   );
@@ -696,6 +541,8 @@ export type PluginModelCatalogMetadataSnapshot = Pick<PluginMetadataSnapshot, "o
 export function resolvePluginModelCatalogOwnerPluginId(params: {
   providerId: string;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
+  /** Generated catalogs may publish a CLI backend's models (claude-cli/<model>). */
+  includeCliBackends?: boolean;
 }): string | undefined {
   const snapshot = params.pluginMetadataSnapshot;
   const owners = snapshot?.owners;
@@ -707,6 +554,7 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
     owners.modelCatalogProviders.get(providerId),
     owners.providers.get(providerId),
     owners.setupProviders.get(providerId),
+    params.includeCliBackends ? owners.cliBackends.get(providerId) : undefined,
   ].find((entry): entry is readonly string[] => Boolean(entry?.length));
   const pluginId = candidates?.length === 1 ? candidates[0] : undefined;
   if (!pluginId) {
@@ -748,6 +596,7 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
         resolvePluginModelCatalogOwnerPluginId({
           providerId,
           pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+          includeCliBackends: true,
         }) === params.catalogPluginId &&
         isProviderCatalogSourceAllowed({
           provider: providerId,
@@ -758,9 +607,27 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
     ),
   );
   // Captured auth, not the retained catalog's credentials, admits deferred inventory.
-  return plugin?.activation?.onStartup === false &&
-    params.isProviderAvailable &&
-    !Object.keys(providers).some(params.isProviderAvailable)
-    ? {}
-    : providers;
+  if (
+    plugin?.activation?.onStartup !== false ||
+    !params.isProviderAvailable ||
+    Object.keys(providers).some(params.isProviderAvailable)
+  ) {
+    return providers;
+  }
+  // An explicitly keyless connection admits its own route, not its owner's other providers.
+  return Object.fromEntries(
+    Object.entries(providers).filter(([id, source]) => {
+      const configured = findNormalizedProviderValue(params.config?.models?.providers, id);
+      const route = asOptionalRecord(source);
+      const target = findNormalizedProviderValue(plugin.modelCatalog?.aliases, id)?.provider ?? id;
+      return (
+        configured?.auth === "none" &&
+        findNormalizedProviderValue(plugin.modelCatalog?.providers, target)?.authScope !==
+          "plugin" &&
+        typeof route?.api === "string" &&
+        supportsExplicitNoAuthApi(route.api) &&
+        modelTransportRoutesMatch(route, configured)
+      );
+    }),
+  );
 }

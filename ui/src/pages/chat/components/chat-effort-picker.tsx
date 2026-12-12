@@ -66,42 +66,24 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
         ? props.fastMode.label
         : t("chat.modelControls.fast");
     const triggerLabel = showReasoning ? reasoningValueText : t("chat.modelControls.speed");
-    const triggerTitle = [
-      showReasoning
-        ? props.fastMode.active
-          ? `${triggerLabel} · ${speedLabel}`
-          : triggerLabel
-        : `${triggerLabel}: ${props.fastMode.label}`,
-      props.fastMode.hint,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
-      {
-        value: props.fastMode.nextValue === "" ? "" : "off",
-        label: t("chat.modelControls.standard"),
-      },
-      ...(props.fastMode.nextValue === ""
-        ? []
-        : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
-      ...(props.fastMode.ultrafastSupported !== undefined || ultrafast
-        ? [
-            {
-              value: "ultrafast" as const,
-              label: t("chat.modelControls.ultrafast"),
-              disabled: !props.fastMode.ultrafastSupported,
-            },
-          ]
-        : []),
-    ];
-    const selectedSpeed =
-      props.fastMode.currentOverride === "auto"
-        ? "auto"
-        : ultrafast
-          ? "ultrafast"
-          : props.fastMode.active
-            ? "on"
-            : "off";
+    const describeTrigger = (label: string) =>
+      [
+        showReasoning
+          ? props.fastMode.active
+            ? `${label} · ${speedLabel}`
+            : props.fastMode.selectionUnavailable
+              ? `${label} · ${props.fastMode.label}`
+              : label
+          : `${label}: ${props.fastMode.label}`,
+        props.fastMode.hint,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    const triggerTitle = describeTrigger(triggerLabel);
+    // The trigger shows the effective level; its accessible name keeps "Default (...)".
+    const triggerAriaLabel = showReasoning
+      ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
+      : triggerTitle;
     return {
       sliderStops,
       showReasoning,
@@ -118,8 +100,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       ultrafast,
       triggerLabel,
       triggerTitle,
-      speedOptions,
-      selectedSpeed,
+      triggerAriaLabel,
       onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };
@@ -160,11 +141,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
               data-chat-thinking-value={view().selectedThinkingValue}
               data-chat-thinking-disabled={props.thinkingDisabled ? "true" : "false"}
               data-chat-fast-mode={props.fastMode.active ? "true" : "false"}
-              aria-label={
-                view().showReasoning
-                  ? `${t("chat.selectors.thinkingLevel")}: ${view().triggerTitle}`
-                  : view().triggerTitle
-              }
+              aria-label={view().triggerAriaLabel}
               aria-disabled={props.disabled ? "true" : "false"}
               aria-description={props.disabledReason}
               title={props.disabledReason ?? view().triggerTitle}

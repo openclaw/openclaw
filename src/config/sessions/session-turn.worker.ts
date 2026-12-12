@@ -10,21 +10,17 @@ import {
 } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { createCliHistoryOwnerProbe, runWithCliHistoryWriter } from "./cli-history-boundary.js";
-import { applySessionGoalOperation } from "./goals-operation-policy.js";
-import { readSessionGoalOperationReceipt } from "./goals-operation-receipts.js";
 import {
   readQualifiedSessionEntryRow,
   readSessionKeyBySessionIdInDatabase,
 } from "./session-accessor.sqlite-entry-read.js";
 import {
+  hasSessionPendingInputAppend,
   readSessionPendingInputWorkerReceipt,
   runWithSessionPendingInputWorkerCustody,
-  resolveSessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
-import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-state.js";
+import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
 import { readCommittedTranscriptMessageSequence } from "./session-accessor.sqlite-transcript-sequences.js";
 import {
@@ -37,8 +33,6 @@ import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worke
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
-import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
-import { prepareSessionTurnRouting } from "./session-turn-predicate.js";
 import {
   createSessionTranscriptTurnKernel,
   sqliteSessionTranscriptTurnRebound,
@@ -57,36 +51,6 @@ function inCustody<T>(
   run: () => T,
   readEntry?: () => Parameters<typeof readSessionPendingInputAuthorityFacts>[3],
 ): T {
-  const assertCurrent = () =>
-    context.admit("transaction", { kind: "session-entry-patch-validated" });
-  // Coverage asks the host for its live owner check inside this transaction, once.
-  const probe = createCliHistoryOwnerProbe();
-  let probed = false;
-  const confirmsOwner = () => {
-    if (!probed) {
-      context.admit("transaction", probe.fact);
-      probed = true;
-    }
-    return probe.holds();
-  };
-  const owned = () =>
-    runWithCliHistoryWriter(
-      input.cliWriter
-        ? {
-            ...input.cliWriter,
-            ...(input.cliWriter.confirmOwner ? { confirmsOwner } : {}),
-            target: {
-              agentId: input.agentId,
-              sessionKey: input.sessionKey,
-              sessionId: input.options.expectedSessionId,
-              storePath: context.options.path,
-            },
-            assertCurrent,
-            assertReadable: assertCurrent,
-          }
-        : undefined,
-      run,
-    );
   return input.custody
     ? runWithSessionPendingInputWorkerCustody(
         input.custody,
@@ -103,9 +67,9 @@ function inCustody<T>(
                 )
               : undefined,
           }),
-        owned,
+        run,
       ).value
-    : owned();
+    : run();
 }
 
 export function prepareSessionTurn(
@@ -117,9 +81,6 @@ export function prepareSessionTurn(
   let input = requested;
   const database = context.open();
   let runtimeTarget: ResolvedSessionTranscriptRuntimeTarget | undefined;
-  if (input.options.sessionTurnMutation) {
-    ensureSessionGoalOperationsSchema(database.db);
-  }
   // Custody's authority read shares the existing preparation facts and snapshot.
   const readPreparation = input.custody?.preparedAuthority
     ? runSqliteReadSnapshotSync
@@ -179,31 +140,9 @@ export function prepareSessionTurn(
     if (ownerSourceValidation?.refusedSource) {
       return { refusedOwnerSource: ownerSourceValidation.refusedSource };
     }
-    prepareSessionTurnRouting(
-      input.options.sessionTurnMutation?.routingPredicate,
-      context.options.env,
-    )?.(database);
-    const mutation = input.options.sessionTurnMutation;
-    const replay = mutation
-      ? readSessionGoalOperationReceipt(
-          database.db,
-          scope.sessionKey,
-          scope.sessionId,
-          mutation.operation,
-        )
-      : undefined;
-    const expectedEntry = kernel.resolveExpectedEntry(selected);
-    const result =
-      replay && selected?.entry.sessionId === scope.sessionId
-        ? {
-            appendedMessages: [],
-            sessionEntry: selected.entry,
-            sessionFile: input.options.sessionFile,
-            sessionTurnMutationResult: { result: replay, replayed: true },
-          }
-        : !expectedEntry
-          ? sqliteSessionTranscriptTurnRebound(selected, input.options.sessionFile)
-          : undefined;
+    const result = kernel.resolveExpectedEntry(selected)
+      ? undefined
+      : sqliteSessionTranscriptTurnRebound(selected, input.options.sessionFile);
     const transcriptState =
       !result && input.options.messages.length
         ? resident
@@ -217,7 +156,6 @@ export function prepareSessionTurn(
         messages: [],
         coldArchive: transcriptState.coldArchive,
         version: undefined,
-        goalId: undefined,
       };
     }
     const messages = result
@@ -229,13 +167,11 @@ export function prepareSessionTurn(
             input.options.messages.map((append) => {
               const key = readMessageIdempotencyKey(append.message);
               return {
-                pending: Boolean(
-                  resolveSessionPendingInputAppend(
-                    database,
-                    scope,
-                    append.message,
-                    resident?.pendingInputs,
-                  ),
+                pending: hasSessionPendingInputAppend(
+                  database,
+                  scope,
+                  append.message,
+                  resident?.pendingInputs,
                 ),
                 existing:
                   key &&
@@ -265,15 +201,6 @@ export function prepareSessionTurn(
       messages,
       coldArchive: undefined,
       version: transcriptState?.version,
-      expectedSessionState:
-        expectedEntry &&
-        buildSessionTranscriptTurnExpectedState(
-          selected?.entry ?? { sessionId: scope.sessionId, updatedAt: 0 },
-        ),
-      goalId:
-        mutation && !result && expectedEntry && input.options.messages.length
-          ? applySessionGoalOperation(expectedEntry, mutation.operation, Date.now())?.id
-          : undefined,
     };
   });
   return { ...prepared, ...(runtimeTarget ? { runtimeTarget } : {}) };
@@ -294,172 +221,172 @@ export function applySessionTurn<T>(
   ) => T,
   incarnation?: string,
 ) {
-  const assertRouting = prepareSessionTurnRouting(
-    input.options.sessionTurnMutation?.routingPredicate,
-    context.options.env,
-  );
   let selectedPostimage: Parameters<typeof readSessionPendingInputAuthorityFacts>[3];
   return inCustody(
     input,
     context,
     () =>
-      context.writeTransaction("session.transcript.append-turn", "Session turn", (database) =>
-        withSqliteDatabaseWriteScope(
-          database.db,
-          [
-            input.sessionKey,
-            sqliteSessionIdWriteScope(input.options.expectedSessionId),
-            ...(input.custody ? [input.custody.sessionKey] : []),
-          ],
-          () => {
-            let scope = {
-              agentId: input.agentId,
-              path: context.options.path,
-              sessionKey: input.sessionKey,
-              sessionId: input.options.expectedSessionId,
-            };
-            const transactionVersion = input.options.messages.some(
-              (append) => append.preparationVersion,
-            )
-              ? { ...readTranscriptContextVersionInTransaction(database, scope.sessionId) }
-              : undefined;
-            const messages = input.options.messages.map((append, index) => ({
-              ...append,
-              ...(append.preparedMessage
-                ? { prepareMessageAfterIdempotencyCheck: () => append.preparedMessage!.message }
-                : {}),
-              ...(append.freshGuard || append.preparedMessage
-                ? {
-                    beforeFreshMessageCommit: () => {
-                      // The append kernel invokes this only after replay and custody recognition.
-                      if (append.preparedMessage && !append.preparedMessage.prepared) {
-                        throw new SqliteTranscriptMutationConflictError(scope.sessionId);
-                      }
-                      if (
-                        append.preparationVersion &&
-                        !isDeepStrictEqual(append.preparationVersion, transactionVersion)
-                      ) {
-                        throw new SqliteTranscriptMutationConflictError(scope.sessionId);
-                      }
-                      if (append.freshGuard) {
-                        withoutSqliteDatabaseWriteScope(database.db, () =>
-                          context.admit("transaction", {
-                            kind: "session-turn-fresh",
-                            index,
-                            sourceValidation: readSessionSourceValidation(
-                              database,
-                              append.sources,
-                              incarnation,
-                            ),
-                          }),
-                        );
-                      }
-                    },
-                  }
-                : {}),
-            }));
-            const kernel = createSessionTranscriptTurnKernel(
-              scope,
-              {
+      context.writeTransaction(
+        "session.transcript.append-turn",
+        "Session turn",
+        (database) =>
+          withSqliteDatabaseWriteScope(
+            database.db,
+            [
+              input.sessionKey,
+              sqliteSessionIdWriteScope(input.options.expectedSessionId),
+              ...(input.custody ? [input.custody.sessionKey] : []),
+            ],
+            () => {
+              let scope = {
+                agentId: input.agentId,
+                path: context.options.path,
+                sessionKey: input.sessionKey,
+                sessionId: input.options.expectedSessionId,
+              };
+              const transactionVersion = input.options.messages.some(
+                (append) => append.preparationVersion,
+              )
+                ? { ...readTranscriptContextVersionInTransaction(database, scope.sessionId) }
+                : undefined;
+              const messages = input.options.messages.map((append, index) => ({
+                ...append,
+                ...(append.preparedMessage
+                  ? { prepareMessageAfterIdempotencyCheck: () => append.preparedMessage!.message }
+                  : {}),
+                ...(append.freshGuard || append.preparedMessage
+                  ? {
+                      beforeFreshMessageCommit: () => {
+                        // The append kernel invokes this only after replay and custody recognition.
+                        if (append.preparedMessage && !append.preparedMessage.prepared) {
+                          throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+                        }
+                        if (
+                          append.preparationVersion &&
+                          !isDeepStrictEqual(append.preparationVersion, transactionVersion)
+                        ) {
+                          throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+                        }
+                        if (append.freshGuard) {
+                          withoutSqliteDatabaseWriteScope(database.db, () =>
+                            context.admit("transaction", {
+                              kind: "session-turn-fresh",
+                              index,
+                              sourceValidation: readSessionSourceValidation(
+                                database,
+                                append.sources,
+                                incarnation,
+                              ),
+                            }),
+                          );
+                        }
+                      },
+                    }
+                  : {}),
+              }));
+              const kernel = createSessionTranscriptTurnKernel(scope, {
                 ...input.options,
                 workerPrepared: true,
                 messages,
-              },
-              assertRouting,
-            );
-            let projectionNeedsReconcile = false;
-            const committed = kernel.commit(
-              database,
-              messages,
-              {
-                scheduleProjectionReconcile: false,
-                onProjectionReconcileNeeded: () => {
-                  projectionNeedsReconcile = true;
-                },
-              },
-              (selected, selectedScope) => {
-                scope = { ...scope, sessionKey: selectedScope.sessionKey };
-                const revision = getSqliteReadScopeRevision(database.db);
-                selectedPostimage =
-                  selected && revision
-                    ? { sessionKey: scope.sessionKey, entry: selected.entry, revision }
-                    : undefined;
-                if (input.ownerSources?.length) {
-                  withoutSqliteDatabaseWriteScope(database.db, () =>
-                    context.admit("transaction", {
-                      kind: "session-turn-owner",
-                      sourceValidation: readSessionSourceValidation(
-                        database,
-                        input.ownerSources,
-                        incarnation,
-                        new Map([[scope.sessionKey, selected?.entry]]),
-                      ),
-                    }),
-                  );
-                }
-              },
-            );
-            if (input.options.voiceTranscript && committed.result.appendedMessages.length === 1) {
-              if (!voiceKernel) {
-                throw new Error("Voice transcript commit was not prepared");
-              }
-              committed.result.voiceSession = voiceKernel.mutateVoiceSessionInDatabase(database, {
-                ...input.options.voiceTranscript,
-                kind: "confirm",
-                now: Date.now(),
               });
-            }
-            const revision = getSqliteReadScopeRevision(database.db);
-            const publication = committed.identity
-              ? prepareSessionEntryReplacementPublication(
-                  {
-                    ...committed.identity,
-                    pendingArchiveRecovery: false,
-                    membershipInvalidatedKeys: [],
-                    maintenancePlans: [],
+              let projectionNeedsReconcile = false;
+              const committed = kernel.commit(
+                database,
+                messages,
+                {
+                  scheduleProjectionReconcile: false,
+                  onProjectionReconcileNeeded: () => {
+                    projectionNeedsReconcile = true;
                   },
-                  database,
-                  { captureFullFacts: true, postimages: committed.postimages },
-                )
-              : undefined;
-            const custodyEntry =
-              input.custody &&
-              revision &&
-              getSqliteReadScopeRevision(database.db) === revision &&
-              publication?.current.get(input.custody.sessionKey);
-            const candidate: SessionTurnCommitted = {
-              kind: "session-turn",
-              result: committed.result,
-              projectionNeedsReconcile,
-              sequences: committed.result.appendedMessages.map(
-                readCommittedTranscriptMessageSequence,
-              ),
-              custody: readSessionPendingInputWorkerReceipt(database),
-              authority:
-                input.custody?.preparedAuthority &&
-                input.custody.databasePath ===
-                  (readOpenClawAgentDatabaseIdentity(database).canonicalPath || database.path)
-                  ? readSessionPendingInputAuthorityFacts(
-                      database,
-                      input.custody.sessionKey,
-                      input.custody.agentId,
-                      custodyEntry && revision
-                        ? { sessionKey: input.custody.sessionKey, entry: custodyEntry, revision }
-                        : undefined,
-                    )
-                  : undefined,
-              publication,
-            };
-            if (incarnation && candidate.publication?.source) {
-              // The publication and its commit receipt share this locally created source.
-              Object.assign(candidate.publication.source, {
-                identity: incarnation,
-                incarnation,
-              });
-            }
-            return withoutSqliteDatabaseWriteScope(database.db, () => publish(database, candidate));
-          },
-        ),
+                },
+                (selected, selectedScope) => {
+                  scope = { ...scope, sessionKey: selectedScope.sessionKey };
+                  const revision = getSqliteReadScopeRevision(database.db);
+                  selectedPostimage =
+                    selected && revision
+                      ? { sessionKey: scope.sessionKey, entry: selected.entry, revision }
+                      : undefined;
+                  if (input.ownerSources?.length) {
+                    withoutSqliteDatabaseWriteScope(database.db, () =>
+                      context.admit("transaction", {
+                        kind: "session-turn-owner",
+                        sourceValidation: readSessionSourceValidation(
+                          database,
+                          input.ownerSources,
+                          incarnation,
+                          new Map([[scope.sessionKey, selected?.entry]]),
+                        ),
+                      }),
+                    );
+                  }
+                },
+              );
+              if (input.options.voiceTranscript && committed.result.appendedMessages.length === 1) {
+                if (!voiceKernel) {
+                  throw new Error("Voice transcript commit was not prepared");
+                }
+                committed.result.voiceSession = voiceKernel.mutateVoiceSessionInDatabase(database, {
+                  ...input.options.voiceTranscript,
+                  kind: "confirm",
+                  now: Date.now(),
+                });
+              }
+              const revision = getSqliteReadScopeRevision(database.db);
+              const publication = committed.identity
+                ? prepareSessionEntryReplacementPublication(
+                    {
+                      ...committed.identity,
+                      pendingArchiveRecovery: false,
+                      membershipInvalidatedKeys: committed.membershipChanged
+                        ? [scope.sessionKey]
+                        : [],
+                      maintenancePlans: [],
+                    },
+                    database,
+                    { captureFullFacts: true, postimages: committed.postimages },
+                  )
+                : undefined;
+              const custodyEntry =
+                input.custody &&
+                revision &&
+                getSqliteReadScopeRevision(database.db) === revision &&
+                publication?.current.get(input.custody.sessionKey);
+              const candidate: SessionTurnCommitted = {
+                kind: "session-turn",
+                result: committed.result,
+                projectionNeedsReconcile,
+                sequences: committed.result.appendedMessages.map(
+                  readCommittedTranscriptMessageSequence,
+                ),
+                custody: readSessionPendingInputWorkerReceipt(database),
+                authority:
+                  input.custody?.preparedAuthority &&
+                  input.custody.databasePath ===
+                    (readOpenClawAgentDatabaseIdentity(database).canonicalPath || database.path)
+                    ? readSessionPendingInputAuthorityFacts(
+                        database,
+                        input.custody.sessionKey,
+                        input.custody.agentId,
+                        custodyEntry && revision
+                          ? { sessionKey: input.custody.sessionKey, entry: custodyEntry, revision }
+                          : undefined,
+                      )
+                    : undefined,
+                publication,
+              };
+              if (incarnation && candidate.publication?.source) {
+                // The publication and its commit receipt share this locally created source.
+                Object.assign(candidate.publication.source, {
+                  identity: incarnation,
+                  incarnation,
+                });
+              }
+              return withoutSqliteDatabaseWriteScope(database.db, () =>
+                publish(database, candidate),
+              );
+            },
+          ),
+        { messages: input.options.messages.length },
       ),
     () => selectedPostimage,
   );

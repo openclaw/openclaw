@@ -46,6 +46,34 @@ describe("resolveConfig", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([
+    ["the portal host", {}, {}, "https://api.minimaxi.com"],
+    ["a TTS host", { baseUrl: "https://tts.example" }, {}, "https://tts.example"],
+    ["a Talk host", {}, { baseUrl: "https://talk.example" }, "https://talk.example"],
+  ])("uses %s for Talk", (_name, minimax, talkProviderConfig, baseUrl) => {
+    vi.stubEnv("MINIMAX_API_HOST", "");
+    const portal = { baseUrl: "https://api.minimaxi.com/anthropic", models: [] };
+    expect(
+      provider.resolveTalkConfig?.({
+        cfg: { models: { providers: { "minimax-portal": portal } } },
+        baseTtsConfig: { providers: { minimax } },
+        talkProviderConfig,
+        timeoutMs: 30_000,
+      }),
+    ).toMatchObject({ baseUrl });
+  });
+
+  it("leaves the Talk model unset for shared voice model selection", () => {
+    vi.stubEnv("MINIMAX_TTS_MODEL", undefined);
+    const config = provider.resolveTalkConfig?.({
+      cfg: {},
+      baseTtsConfig: {},
+      talkProviderConfig: {},
+      timeoutMs: 30_000,
+    });
+    expect(config?.model).toBeUndefined();
+  });
+
   it("reads from providers.minimax in rawConfig", () => {
     const minimax = {
       baseUrl: "https://custom.api.com",
@@ -201,9 +229,10 @@ describe("MiniMax auth and synthesis", () => {
     [
       "providerConfig",
       { apiKey: "sk-test", speed: 3, vol: -1, pitch: 20 },
-      { voice_setting: { speed: 1, vol: 1, pitch: 0 } },
+      { model: "speech-2.8-hd", voice_setting: { speed: 1, vol: 1, pitch: 0 } },
     ],
   ] as const)("normalizes %s synthesis settings", async (field, settings, expected) => {
+    vi.stubEnv("MINIMAX_TTS_MODEL", undefined);
     mockAudioResponse();
     await synthesize(
       field === "providerOverrides"

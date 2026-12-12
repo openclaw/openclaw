@@ -18,13 +18,16 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import { validateSessionPurgePrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
   isIncognitoSessionKey,
@@ -54,7 +57,7 @@ import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/
 import { emitSessionsChanged } from "./session-change-event.js";
 import {
   prepareSessionLifecycleDrain,
-  SessionLifecycleWorkspaceRecoveryError,
+  SessionLifecycleDrainError,
   type SessionLifecycleDrain,
 } from "./sessions-lifecycle-drain.js";
 import { isAgentMainSessionKey, requireSessionKey, sessionLog } from "./sessions-shared.js";
@@ -79,7 +82,10 @@ type DeleteGatewaySessionResult =
   | { ok: true; result: SessionsDeleteResult }
   | { ok: false; error: ErrorShape };
 
-/** Shared lifecycle owner for operator deletion and automatic Incognito expiry. */
+/**
+ * Shared lifecycle owner for operator deletion, automatic Incognito expiry, and
+ * rollback of unstarted spawn children.
+ */
 export async function deleteGatewaySession(
   options: DeleteGatewaySessionOptions,
 ): Promise<DeleteGatewaySessionResult> {
@@ -111,6 +117,13 @@ async function deleteGatewaySessionInScope(
 ): Promise<DeleteGatewaySessionResult> {
   assertCallerCurrent?.();
   const key = p.key.trim();
+  const purge = p.purge === true;
+  if (purge) {
+    const invalidPrecondition = validateSessionPurgePrecondition(p);
+    if (invalidPrecondition) {
+      return invalidSessionRequest(invalidPrecondition);
+    }
+  }
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedGlobalAgentId(cfg, key, p.agentId);
   if (!requestedAgent.ok) {
@@ -130,6 +143,7 @@ async function deleteGatewaySessionInScope(
             canonicalKey: actorIdentity.canonicalKey,
             storeKeys: [actorIdentity.canonicalKey],
             storePath: actorOwner.path,
+            capturedReadSources: [],
           }
         : await resolveGatewaySessionStoreTargetInWorker({
             cfg,
@@ -159,7 +173,7 @@ async function deleteGatewaySessionInScope(
                       "agentHarnessId",
                     ] as const
                   ).every((field) => isDeepStrictEqual(before?.[field], after?.[field])) &&
-                  (p.archivedOnly !== true || after?.archivedAt !== undefined),
+                  (p.archivedOnly !== true || !after || after.archivedAt !== undefined),
               });
             },
             assertActive: () => {
@@ -199,6 +213,44 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (purge && !initialDeleteEntry) {
+      assertExternalCurrent();
+      const result: SessionsDeleteResult = {
+        ok: true,
+        key: target.canonicalKey,
+        deleted: false,
+        archived: [],
+        purgeStatus: "already-absent",
+      };
+      onDeleted?.(result);
+      return { ok: true, result };
+    }
+    if (p.expectedSessionId === null) {
+      if (p.archivedOnly === true) {
+        return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
+      }
+      const archived: string[] = [];
+      if (!initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey)) {
+        for (const source of target.capturedReadSources ?? []) {
+          const recovered = await recoverSessionDeletionArchives(
+            { ...target, storePath: source === durableSource ? storePath : source.path },
+            () => {
+              assertExternalCurrent();
+              assertCapturedSessionEntryReadSource(source);
+            },
+          );
+          archived.push(...recovered.map((entry) => entry.archivedPath));
+        }
+      }
+      const result: SessionsDeleteResult = {
+        ok: true,
+        key: target.canonicalKey,
+        deleted: false,
+        archived,
+      };
+      onDeleted?.(result);
+      return { ok: true, result };
+    }
     const expectedSessionId = p.expectedSessionId?.trim();
     const expectedLifecycleRevision = p.expectedLifecycleRevision?.trim();
     const sessionChangedError = () =>
@@ -218,7 +270,7 @@ async function deleteGatewaySessionInScope(
       }
       // archivedOnly is the write-scope archive-then-delete contract, rechecked
       // under the fence so a racing unarchive cannot authorize active deletion.
-      if (p.archivedOnly === true && entry?.archivedAt === undefined) {
+      if (p.archivedOnly === true && entry && entry.archivedAt === undefined) {
         return errorShape(
           ErrorCodes.INVALID_REQUEST,
           `Session ${key} is not archived. Archive it first, then delete it.`,
@@ -332,7 +384,6 @@ async function deleteGatewaySessionInScope(
       key,
       ...target.storeKeys,
       initialDeleteEntry?.sessionId,
-      expectedSessionId,
     ];
     let drain: SessionLifecycleDrain | undefined;
     let worktreePreserved: PreservedSessionWorktree | undefined;
@@ -343,6 +394,11 @@ async function deleteGatewaySessionInScope(
         key: target.canonicalKey,
         deleted: deletion.deleted,
         archived: deletion.archivedTranscripts.map((entry) => entry.archivedPath),
+        ...(purge
+          ? {
+              purgeStatus: deletion.deleted ? "purged" : "already-absent",
+            }
+          : {}),
         ...(worktreePreserved ? { worktreePreserved } : {}),
       };
       if (published) {
@@ -404,7 +460,7 @@ async function deleteGatewaySessionInScope(
           if (error instanceof SessionDeletionError) {
             throw error;
           }
-          if (error instanceof SessionLifecycleWorkspaceRecoveryError) {
+          if (error instanceof SessionLifecycleDrainError) {
             throw new SessionDeletionError(error.error);
           }
           throw new SessionDeletionError(
@@ -469,7 +525,7 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
-            // Policy publications omit cold snapshots; deletion compares the complete row.
+            // Policy publications omit cold snapshots; read the complete row for cleanup facts.
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -479,7 +535,7 @@ async function deleteGatewaySessionInScope(
               postCleanupEntry?.incognito === true || isIncognitoSessionKey(target.canonicalKey);
             const deletionParams = {
               agentId: target.agentId,
-              archiveTranscript: incognito ? false : deleteTranscript,
+              archiveTranscript: !purge && !incognito && deleteTranscript,
               commitGuard: () => {
                 // Storage checks the exact row; its history cleanup can invalidate projections.
                 if (memory) {
@@ -490,11 +546,12 @@ async function deleteGatewaySessionInScope(
                 assertDeletionOwnersCurrent();
               },
               deleteDeliveryArtifacts: true,
-              deleteTranscriptWithoutArchive: incognito,
-              expectedEntry: memory ? undefined : postCleanupEntry,
-              expectedLifecycleRevision,
+              deleteTranscriptWithoutArchive: incognito || purge,
+              ...(purge ? { reclaimColdWithoutArchive: true as const } : {}),
+              // Compare the incarnation, not the full row: this delete's own Stop can still
+              // save the stopped reply's partial and usage after the refresh above.
+              expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
-              expectedUpdatedAt: memory ? undefined : postCleanupEntry?.updatedAt,
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };
@@ -538,10 +595,11 @@ async function deleteGatewaySessionInScope(
               // this fence opens, so a same-key successor cannot be mistaken for it.
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
+              await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
               // The absent session plus its retained registry binding survive a crash.
               // Keep this mutation and request lifetime through lossless cleanup, but
               // acknowledge archived cleanup once the visible deletion is committed.
-              if (p.archivedOnly === true && !incognito) {
+              if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }
               worktreePreserved = await removeSessionWorktree({

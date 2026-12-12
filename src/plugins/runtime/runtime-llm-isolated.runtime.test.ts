@@ -1,9 +1,8 @@
 // Isolated runtime.llm.complete tests cover zero-tool dispatch and policy enforcement.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  PreparedModelRuntimeInitialRunAdmissionError,
-  PreparedModelRuntimeOwnerNotPublishedError,
-} from "../../agents/prepared-model-runtime.errors.js";
+import * as modelsConfigState from "../../agents/models-config-state.js";
+import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../../config/types.plugins.js";
 import {
@@ -14,7 +13,7 @@ import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-l
 import type { Model } from "../../llm/types.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
-import type { LlmIsolatedAgentRuntimeCompleteParams } from "./types-core.js";
+import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
 const hoisted = vi.hoisted(() => ({
   acquireSimpleCompletionModelForAgent:
@@ -108,6 +107,43 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     hoisted.runIsolatedCompletion.mockReset();
     primeCompletionMocks();
   });
+
+  it.each([
+    { request: {}, model: "gpt-5.5" },
+    { request: { useUtilityModel: true }, model: "gpt-5.4-nano" },
+  ])(
+    "routes isolated completion to $model without override authority",
+    async ({ request, model }) => {
+      hoisted.resolveSimpleCompletionSelectionForAgent.mockImplementationOnce(
+        resolveSimpleCompletionSelectionForAgent,
+      );
+      const llm = createRuntimeLlm({
+        getConfig: () => ({
+          agents: {
+            defaults: { ...cfg.agents.defaults, utilityModel: "openai/gpt-5.4-mini" },
+            entries: { main: { utilityModel: "openai/gpt-5.4-nano" } },
+          },
+        }),
+        authority: { allowComplete: true },
+      });
+
+      await llm.complete(isolatedRequest(request));
+
+      expectSingleCallFirstArg(hoisted.runIsolatedCompletion, { provider: "openai", model });
+    },
+  );
+
+  it.each([undefined, { mode: "isolated-agent-runtime" } as const])(
+    "rejects combining an explicit model with utility routing (execution: %j)",
+    async (execution) => {
+      const llm = authorizedLlm();
+      const request = isolatedRequest({ model: "openai/gpt-5.5", useUtilityModel: true });
+
+      await expect(llm.complete({ ...request, execution })).rejects.toThrow(TypeError);
+      expect(hoisted.acquireSimpleCompletionModelForAgent).not.toHaveBeenCalled();
+      expect(hoisted.runIsolatedCompletion).not.toHaveBeenCalled();
+    },
+  );
 
   it("routes authorized isolated completion through the configured agent runtime", async () => {
     const outputSchema = {
@@ -229,6 +265,13 @@ describe("runtime.llm.complete isolated agent runtime", () => {
       expected: 0.125,
     },
     {
+      name: "isolated recorded zero",
+      isolated: true,
+      tiered: true,
+      total: 0,
+      expected: 0,
+    },
+    {
       name: "direct single-call tier",
       isolated: false,
       tiered: true,
@@ -236,6 +279,10 @@ describe("runtime.llm.complete isolated agent runtime", () => {
       expected: 0.6,
     },
   ])("prices $name at its execution boundary", async ({ isolated, tiered, total, expected }) => {
+    using pricing = vi.spyOn(modelsConfigState, "captureModelsJsonCostSource");
+    if (total !== undefined) {
+      pricing.mockRejectedValue(new Error("Recorded billing must not prepare fallback pricing"));
+    }
     const selection = { provider: "fixture", modelId: "priced", agentDir: "/tmp/main" };
     const model = {
       id: "priced",
@@ -255,6 +302,13 @@ describe("runtime.llm.complete isolated agent runtime", () => {
         ...(tiered
           ? {
               tieredPricing: [
+                {
+                  input: 1,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  range: [0, 200_000] as [number, number],
+                },
                 { input: 2, output: 0, cacheRead: 0, cacheWrite: 0, range: [200_000] as [number] },
               ],
             }
@@ -264,7 +318,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     const usage = {
       input: 300_000,
       output: 200,
-      ...(total !== undefined ? { cost: { total } } : {}),
+      ...(total !== undefined ? { cost: { total, totalOrigin: "provider-billed" as const } } : {}),
     };
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReturnValueOnce(selection);
     hoisted.runIsolatedCompletion.mockResolvedValueOnce({
@@ -301,6 +355,9 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     const result = await llm.complete(request);
 
     expect(result.usage.costUsd).toBe(expected);
+    if (total !== undefined) {
+      expect(pricing).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps usage-free isolated completions silent", async () => {
@@ -547,10 +604,9 @@ describe("runtime.llm.complete isolated agent runtime", () => {
   });
 
   it("codes isolated reload admission refusals as lifecycle failures", async () => {
-    const refusal = new PreparedModelRuntimeInitialRunAdmissionError(
-      new PreparedModelRuntimeOwnerNotPublishedError("Model runtime replacement is in progress", {
-        admissionBlocked: true,
-      }),
+    const refusal = new PreparedModelRuntimeOwnerNotPublishedError(
+      "Model runtime replacement is in progress",
+      { admissionBlocked: true },
     );
     hoisted.runIsolatedCompletion.mockRejectedValueOnce(refusal);
     const llm = authorizedLlm();

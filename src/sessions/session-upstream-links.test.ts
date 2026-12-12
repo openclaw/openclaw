@@ -362,6 +362,20 @@ describe("session upstream links", () => {
       expect(listRequests()).toHaveLength(1);
       if (order === "watch-then-link") {
         expect(
+          await recordSessionStateEventAsync(
+            {
+              sessionKey: key,
+              agentId: "main",
+              kind: "human_direct_message",
+              actorType: "human",
+              summary: "Advance the existing watch",
+            },
+            database,
+          ),
+        ).toBeDefined();
+        expect([...(await listWatched(database))]).toEqual([]);
+        expect(listRequests()).toHaveLength(1);
+        expect(
           await upsertAsync(
             linkInput(key, {
               threadId: "idle-thread",

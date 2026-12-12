@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, onTestFinished, test, vi } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
@@ -5,6 +6,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { GatewayChatEvents } from "../../ui/src/api/gateway-chat-events.ts";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { recordSessionParticipantInWorker } from "../config/sessions/session-sharing-store.async.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -18,7 +20,11 @@ import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
 import { drainSessionEventPublications } from "./session-event-prepared-row.js";
 import { observeSessionEventRowRetention } from "./session-event-row-retention.test-support.js";
-import { collectSessionRowFrames } from "./session-row-delta-sockets.test-support.js";
+import {
+  collectSessionRowFrames,
+  resolveLegacyAncestorRefs,
+  withoutAncestorRevisions,
+} from "./session-row-delta-sockets.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks, rpcReq } from "./test-helpers.js";
@@ -191,13 +197,25 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
   await drain();
   await recap(key);
   await drain();
-  // A deletion of another session reaches the projection's ancestor invalidation hook.
+  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
   await request(sockets[0]!, "sessions.delete", { key: keys[2] });
   await drain();
   await recap(key);
   await drain();
 
-  const baseline = streams[2]!;
+  const participantScope = { ...target, storePath: loaded.storePath };
+  const identity = { type: "agent" as const, id: "baseline-participant" };
+  await recordSessionParticipantInWorker(participantScope, { identity, promptedAt: 10 });
+  await waitForFrame((frame) => isRecord(frame.payload) && frame.payload.reason === "participants");
+  await drain();
+  const frameCounts = streams.map((frames) => frames.length);
+  const participantRow = projection.snapshot({ key, agentId: "main" }).row;
+  await recordSessionParticipantInWorker(participantScope, { identity, promptedAt: 20 });
+  await drain();
+  expect(streams.map((frames) => frames.length)).toEqual(frameCounts);
+  expect(projection.snapshot({ key, agentId: "main" }).row).toEqual(participantRow);
+
+  const baseline = resolveLegacyAncestorRefs(streams[2]!);
   const reasons: string[] = [];
   for (const encoded of streams.slice(0, 2)) {
     expect(encoded).toHaveLength(baseline.length);
@@ -210,7 +228,9 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       decoder.dispatch(frame, (event) => {
         decoded = event;
       });
-      expect(decoded?.payload, `decoded frame ${index}`).toEqual(legacy.payload);
+      expect(withoutAncestorRevisions(decoded?.payload), `decoded frame ${index}`).toEqual(
+        legacy.payload,
+      );
       const payload = frame.payload as {
         sessionKey?: string;
         reason?: string;
@@ -223,7 +243,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       }
     }
   }
-  expect(await readRetention()).toMatchObject({ entries: keys.length * 2 });
+  expect(await readRetention()).toMatchObject({ entries: (keys.length - 1) * 2 });
   expect(onReset).not.toHaveBeenCalled();
   expect(reasons).toEqual(
     expect.arrayContaining([
@@ -236,6 +256,7 @@ test("ordinary fact changes keep warm wire rows across three real sockets", asyn
       "placement",
       "patch",
       "activity-summary",
+      "participants",
     ]),
   );
 });

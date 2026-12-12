@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCommandWithRuntime } from "../cli/cli-utils.js";
@@ -12,15 +12,16 @@ import * as diskSpace from "../infra/disk-space.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { encodeTarEntry } from "./backup-tar.test-support.js";
 import type { BackupManifest } from "./backup-verify-manifest.js";
+import * as backupVerifySpool from "./backup-verify-spool.js";
 import { backupVerifyCommand, verifyBackupArchive } from "./backup-verify.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-vi.mock("tar", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("tar")>();
-  return { ...actual, t: vi.fn(actual.t), x: vi.fn(actual.x) };
+vi.mock("tar/raw", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("tar/raw")>();
+  return { ...actual, list: vi.fn(actual.list), x: vi.fn(actual.x) };
 });
 
-const actualTar = await vi.importActual<typeof import("tar")>("tar");
+const actualTar = await vi.importActual<typeof import("tar/raw")>("tar/raw");
 
 const TEST_ARCHIVE_ROOT = "2026-03-09T00-00-00.000Z-openclaw-backup";
 const STATE_ROOT = `${TEST_ARCHIVE_ROOT}/payload/posix/tmp/.openclaw`;
@@ -266,35 +267,64 @@ describe("backupVerifyCommand", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    vi.mocked(tar.t).mockReset().mockImplementation(actualTar.t);
+    vi.mocked(tar.list).mockReset().mockImplementation(actualTar.list);
     vi.mocked(tar.x).mockReset().mockImplementation(actualTar.x);
   });
 
-  it.each(["first", "last"])(
-    "reads legacy databases once with its manifest %s",
-    async (position) => {
+  it.each(
+    ["first", "last"].flatMap((position) => [
+      { position, inventory: false, global: true },
+      { position, inventory: true, global: true },
+      { position, inventory: true, global: false },
+    ]),
+  )(
+    "releases opaque candidates after final selection (manifest $position, inventory $inventory, global $global)",
+    async ({ position, inventory, global: hasGlobal }) => {
       const archive = path.join(tempDirs.make("openclaw-backup-single-pass-"), "backup.tar.gz");
       const agentDir = "/tmp/legacy-agent";
       const agentPath = `${agentDir}/store-without-extension`;
+      const declaredPath = `${agentDir}/declared.sqlite`;
       const content = createBackupManifest(STATE_ROOT);
       content.assets.push({
         kind: "agent",
         sourcePath: agentDir,
         archivePath: buildBackupArchivePath(TEST_ARCHIVE_ROOT, agentDir),
       });
+      if (inventory) {
+        content.sqliteSnapshots = [
+          ...(hasGlobal
+            ? [{ sourcePath: "/tmp/.openclaw/state/openclaw.sqlite", role: "global" as const }]
+            : []),
+          { sourcePath: declaredPath, role: "agent", agentId: "declared" },
+        ];
+      }
       const manifest = encodeTarEntry({
         // Repeated separators are accepted archive spelling, including for a final manifest.
         path: `${TEST_ARCHIVE_ROOT}//manifest.json`,
         contents: JSON.stringify(content),
       });
       const global = await createRegisteredAgentPayload("main", agentPath);
+      const opaque = Buffer.from("opaque candidate");
       const payload = Buffer.concat([
         // Discover this owner from the later global database, after its bytes have passed.
-        encodeTarEntry({
-          path: buildBackupArchivePath(TEST_ARCHIVE_ROOT, agentPath),
-          contents: await agentPayload("agent", "main"),
-        }),
-        encodeTarEntry({ path: global.archivePath, contents: global.contents }),
+        ...(hasGlobal
+          ? [
+              encodeTarEntry({
+                path: buildBackupArchivePath(TEST_ARCHIVE_ROOT, agentPath),
+                contents: await agentPayload("agent", "main"),
+              }),
+              encodeTarEntry({ path: global.archivePath, contents: global.contents }),
+            ]
+          : []),
+        ...(inventory
+          ? [
+              encodeTarEntry({
+                path: buildBackupArchivePath(TEST_ARCHIVE_ROOT, declaredPath),
+                contents: await agentPayload("agent", "declared"),
+              }),
+            ]
+          : []),
+        encodeTarEntry({ path: `${STATE_ROOT}/opaque.sqlite`, contents: opaque }),
       ]);
       await fs.writeFile(
         archive,
@@ -305,12 +335,46 @@ describe("backupVerifyCommand", () => {
           ]),
         ),
       );
+      vi.spyOn(diskSpace, "tryReadDiskSpace").mockImplementation((targetPath) => ({
+        targetPath,
+        checkedPath: targetPath,
+        availableBytes: 1024 * 1024 * 1024,
+        totalBytes: 1024 * 1024 * 1024,
+      }));
+      let released: string | undefined;
+      const remove = fs.rm;
+      vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
+        const file = String(args[0]);
+        const discardedOpaque =
+          path.basename(file).startsWith("candidate-") && (await fs.readFile(file)).equals(opaque);
+        await remove(...args);
+        if (discardedOpaque) {
+          released = file;
+        }
+      });
+      const selectedPath = buildBackupArchivePath(
+        TEST_ARCHIVE_ROOT,
+        hasGlobal ? agentPath : declaredPath,
+      );
+      const observed = vi.fn();
+      const checkShape = backupVerifySpool.assertSqliteSnapshotFileShape;
+      vi.spyOn(backupVerifySpool, "assertSqliteSnapshotFileShape").mockImplementation(
+        async (...args) => {
+          if (args[1] === selectedPath) {
+            expect(released).toBeDefined();
+            await expect(fs.stat(released!)).rejects.toMatchObject({ code: "ENOENT" });
+            observed();
+          }
+          return checkShape(...args);
+        },
+      );
       await expect(verifyBackupArchive(archive)).resolves.toMatchObject({
         ok: true,
         assetCount: 2,
-        entryCount: 3,
+        entryCount: 2 + (hasGlobal ? 2 : 0) + (inventory ? 1 : 0),
       });
-      expect(tar.t).toHaveBeenCalledTimes(1);
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(tar.list).toHaveBeenCalledTimes(1);
       expect(tar.x).not.toHaveBeenCalled();
     },
   );
@@ -342,11 +406,11 @@ describe("backupVerifyCommand", () => {
     });
     let staged = false;
     let released = false;
-    const mkdtemp = fs.mkdtemp.bind(fs);
-    vi.spyOn(fs, "mkdtemp").mockImplementation(async (...args) => {
-      const result = await mkdtemp(...args);
-      staged = true;
-      return result;
+    const open = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      staged ||= path.basename(String(args[0])).startsWith("candidate-");
+      return handle;
     });
     const remove = fs.rm.bind(fs);
     vi.spyOn(fs, "rm").mockImplementation(async (file, ...args) => {
@@ -363,7 +427,7 @@ describe("backupVerifyCommand", () => {
     }));
     await expect(verifyBackupArchive(archive)).resolves.toMatchObject({ ok: true });
     expect(released).toBe(true);
-    expect(tar.t).toHaveBeenCalledTimes(1);
+    expect(tar.list).toHaveBeenCalledTimes(1);
     expect(tar.x).toHaveBeenCalledTimes(1);
   });
 
@@ -424,7 +488,16 @@ describe("backupVerifyCommand", () => {
       `Backup archive verification failed: ${archivePath}. Archive is not a valid OpenClaw backup. path is required. Choose another archive or create a new one with \`openclaw backup create\`.`,
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(runtime.log).not.toHaveBeenCalled();
+    const progress = runtime.log.mock.calls.map(([line]) => {
+      if (typeof line !== "string") {
+        throw new Error("Backup progress must be a string");
+      }
+      return line;
+    });
+    expect(progress).toHaveLength(4);
+    expect(progress.every((line) => line.startsWith("Backup progress: "))).toBe(true);
+    expect(progress.some((line) => line.includes("phase=summary"))).toBe(true);
+    expect(progress.join("\n")).not.toContain(archivePath);
   });
 
   it("verifies the declared agent owner beneath a standalone agent asset", async () => {
@@ -591,8 +664,8 @@ describe("backupVerifyCommand", () => {
     {
       name: "wrong database role",
       schema: `
-        CREATE TABLE schema_meta (meta_key TEXT NOT NULL PRIMARY KEY, role TEXT NOT NULL);
-        INSERT INTO schema_meta (meta_key, role) VALUES ('primary', 'agent');
+        CREATE TABLE schema_meta (meta_key TEXT NOT NULL PRIMARY KEY, role TEXT NOT NULL, schema_version INTEGER, agent_id TEXT);
+        INSERT INTO schema_meta VALUES ('primary', 'agent', 0, 'main');
       `,
       error: /has role agent; expected global/iu,
     },
@@ -643,8 +716,8 @@ describe("backupVerifyCommand", () => {
     const sqliteArchivePath = `${declaredStateAssetRoot}/posix/tmp/.openclaw/state/openclaw.sqlite`;
     const sqlitePayload = await createSqlitePayload((database) => {
       database.exec(`
-        CREATE TABLE schema_meta (meta_key TEXT NOT NULL PRIMARY KEY, role TEXT NOT NULL);
-        INSERT INTO schema_meta (meta_key, role) VALUES ('primary', 'agent');
+        CREATE TABLE schema_meta (meta_key TEXT NOT NULL PRIMARY KEY, role TEXT NOT NULL, schema_version INTEGER, agent_id TEXT);
+        INSERT INTO schema_meta VALUES ('primary', 'agent', 0, 'main');
       `);
     });
 
@@ -696,19 +769,19 @@ describe("backupVerifyCommand", () => {
             },
       );
       if (simulatedSize !== undefined) {
-        vi.mocked(tar.t).mockImplementation((options) => {
+        vi.mocked(tar.list).mockImplementation((options) => {
           if (options.filter) {
-            return actualTar.t(options);
+            return actualTar.list(options);
           }
-          return actualTar.t({
+          return actualTar.list({
             ...options,
-            onReadEntry: (entry) => {
+            async onEntry(entry) {
               const originalSize = entry.size;
               if (entry.path === sqliteArchivePath) {
                 entry.size = simulatedSize;
               }
               try {
-                options.onReadEntry?.(entry);
+                await options.onEntry?.(entry);
               } finally {
                 entry.size = originalSize;
               }
@@ -736,18 +809,22 @@ describe("backupVerifyCommand", () => {
     );
   });
 
-  it("reports malformed manifest JSON without leaking parser internals", async () => {
-    const archivePath = await createArchiveWithManifestContent({
-      manifestContent: '{"schemaVersion":1,',
-    });
-    const runtime = createTestRuntime();
-    await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.toThrow(
-      `Backup archive verification failed: ${archivePath}. Backup manifest is not valid JSON.`,
-    );
-    await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.not.toThrow(
-      /position|Unexpected|Expected|SyntaxError/u,
-    );
-  });
+  it.each([
+    ["truncated", '{"schemaVersion":1,'],
+    ["empty", ""],
+  ])(
+    "reports malformed manifest JSON without leaking parser internals (%s)",
+    async (_name, manifestContent) => {
+      const archivePath = await createArchiveWithManifestContent({ manifestContent });
+      const runtime = createTestRuntime();
+      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.toThrow(
+        `Backup archive verification failed: ${archivePath}. Backup manifest is not valid JSON.`,
+      );
+      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.not.toThrow(
+        /position|Unexpected|Expected|SyntaxError/u,
+      );
+    },
+  );
 
   it.each([
     { name: "non-array roots", agentRoots: {}, error: /agentRoots must be an array/u },
@@ -796,7 +873,7 @@ describe("backupVerifyCommand", () => {
     const archive = await createArchiveWithManifestContent({
       manifestContent: "x".repeat(1024 * 1024 + 1),
     });
-    const collect = vi.spyOn(tar.ReadEntry.prototype, "concat");
+    const collect = vi.spyOn(tar.ReadEntry.prototype, "bytes");
     await expect(verifyBackupArchive(archive)).rejects.toThrow(
       /Backup manifest exceeds 1048576 byte limit/u,
     );

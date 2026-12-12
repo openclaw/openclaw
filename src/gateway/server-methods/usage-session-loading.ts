@@ -21,11 +21,12 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
+import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type { SessionUsageEntry } from "../../shared/usage-types.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
-import { usageOverviewRowKey, type UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewUsage } from "./usage-overview-report.js";
 
 type DiscoveredSessionWithAgent = DiscoveredSession & { agentId: string };
 
@@ -311,6 +312,7 @@ export function withUsageRequestBudget(
     request: Parameters<GatewayRequestHandlers[string]>[0],
     budget: UsageRequestBudget,
   ) => Promise<void>,
+  options: { cancelOnReply?: boolean } = {},
 ): GatewayRequestHandlers[string] {
   return async (request) => {
     const parent = AbortSignal.any(
@@ -361,6 +363,10 @@ export function withUsageRequestBudget(
       await trackAsyncWork(() => caller.track(() => handler(request, budget)));
     } finally {
       clearTimeout(timer);
+      if (options.cancelOnReply) {
+        // Cost reports wait for refresh progress; overview backfills must survive their partial reply.
+        data.beginClose();
+      }
       void trackAsyncWork(() =>
         AsyncWorkScope.runWhenAllIdle(
           () => [data, caller],

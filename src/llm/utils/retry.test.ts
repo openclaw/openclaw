@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFailureMessage } from "../../../packages/agent-core/src/turn-interruption.js";
+import { makeProviderModel } from "../../../packages/ai/src/providers/provider-model.test-support.js";
 import { failoverClassificationCorpus } from "../../agents/failover/failover-classification.corpus.cases.test-support.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
@@ -30,6 +32,27 @@ function expectRetry(
 }
 
 describe("isRetryableAssistantError", () => {
+  it("does not turn a pre-stream exception into a retryable transport response", () => {
+    const model = makeProviderModel("openai-responses", "test-provider", "test-model");
+    const error = Object.assign(new Error("provider connection closed"), {
+      code: "UND_ERR_HEADERS_TIMEOUT",
+    });
+    expect(isRetryableAssistantError(createFailureMessage(model, error, false))).toBe(false);
+  });
+
+  it.each([
+    ["model requires more system memory (10.2 GiB) than is available (5.1 GiB)", false],
+    ["out of memory", true],
+    ["failed to allocate memory for the HTTP response", true],
+  ] as const)(
+    "uses body-only model memory evidence without broadening generic 500s: %s",
+    (detail, retry) => {
+      expectRetry("500 Internal Server Error", retry, {
+        errorBody: JSON.stringify({ error: detail }),
+      });
+    },
+  );
+
   it.each([undefined, "invalid"])("keeps identity conflicts terminal: %s", (errorBody) => {
     expectRetry(
       "Responses stream changed output item identity; connection reset",
@@ -71,8 +94,9 @@ describe("isRetryableAssistantError", () => {
     PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
     PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
     "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
-    "openclaw_repeated_tool_error",
+    "tool_repeat_limit",
     "openclaw_repetitive_output",
+    "reasoning_disabled",
   ])("does not retry terminal outcome %s", (errorCode) => {
     expectRetry("The WebSocket closed after dispatch", false, { errorCode }, true);
   });
@@ -97,6 +121,26 @@ describe("isRetryableAssistantError", () => {
     ["OpenAI API error (500): 500 server error", true],
     ["500 request timed out", true, { errorType: "invalid_request_error" }],
     ["529 Overloaded", true, { errorType: "invalid_request_error" }],
+    [
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}',
+      true,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=502): Bad Gateway",
+      true,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=401): invalid token",
+      false,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
+    [
+      "401: authentication failed (status=503): api key revoked",
+      false,
+      { provider: "openai", errorCode: "authentication_error" },
+    ],
   ])("applies retry evidence for %s (%j)", (text, expected, overrides) =>
     expectRetry(text, expected, overrides),
   );

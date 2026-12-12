@@ -1,6 +1,4 @@
 import type { MediaNormalizationEntry } from "../../packages/media-generation-core/src/normalization.js";
-import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export type MusicGenerationOutputFormat = "mp3" | "wav";
 
@@ -19,27 +17,6 @@ export type MusicGenerationSourceImage = {
   mimeType?: string;
   fileName?: string;
   metadata?: Record<string, unknown>;
-};
-
-type MusicGenerationProviderConfiguredContext = {
-  cfg?: OpenClawConfig;
-  agentDir?: string;
-};
-
-/** Provider request after runtime fallback and override normalization. */
-export type MusicGenerationRequest = {
-  provider: string;
-  model: string;
-  prompt: string;
-  cfg: OpenClawConfig;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  timeoutMs?: number;
-  lyrics?: string;
-  instrumental?: boolean;
-  durationSeconds?: number;
-  format?: MusicGenerationOutputFormat;
-  inputImages?: MusicGenerationSourceImage[];
 };
 
 /** Provider result before runtime fallback metadata is attached. */
@@ -67,6 +44,10 @@ export type MusicGenerationModeCapabilities = {
   supportsInstrumental?: boolean;
   supportsInstrumentalByModel?: Readonly<Record<string, boolean>>;
   supportsDuration?: boolean;
+  /** Exact model constraints reject unsupported durations instead of rounding or dropping them. */
+  durationConstraintsByModel?: Readonly<
+    Record<string, false | { minSeconds: number; maxSeconds: number; integer?: boolean }>
+  >;
   supportsFormat?: boolean;
   supportedFormats?: readonly MusicGenerationOutputFormat[];
   supportedFormatsByModel?: Readonly<Record<string, readonly MusicGenerationOutputFormat[]>>;
@@ -87,17 +68,4 @@ export type MusicGenerationProviderCapabilities = MusicGenerationModeCapabilitie
 
 export type MusicGenerationNormalization = {
   durationSeconds?: MediaNormalizationEntry<number>;
-};
-
-export type MusicGenerationProvider = {
-  id: string;
-  aliases?: string[];
-  label?: string;
-  defaultModel?: string;
-  models?: string[];
-  capabilities: MusicGenerationProviderCapabilities;
-  /** @deprecated Use isConfiguredAsync so credential reads run in the database worker. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
-  isConfigured?: (ctx: MusicGenerationProviderConfiguredContext) => boolean;
-  isConfiguredAsync?: (ctx: MusicGenerationProviderConfiguredContext) => Promise<boolean>;
-  generateMusic: (req: MusicGenerationRequest) => Promise<MusicGenerationResult>;
 };

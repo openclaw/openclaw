@@ -26,6 +26,7 @@ import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -159,7 +160,9 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     db.exec(`
       DROP TABLE session_transcript_cold_archives;
       PRAGMA user_version = 19;
-      UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+    `);
+    persistAgentSchemaMetadata(db, "main", 19);
+    db.exec(`
       INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
         VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
     `);
@@ -395,6 +398,13 @@ it.each<AdmissionCase>([
 it("retains a verified canonical backup before permitting the normal schema migration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = await legacyAgentFixture(true);
+    const config = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
+    config.agents = {
+      ...config.agents,
+      defaults: { ...config.agents?.defaults, heartbeat: { every: "30m" } },
+    };
+    writeFixtureJsonSync(state.configPath, config);
+    const configBytes = fs.readFileSync(state.configPath);
     const logs = runtime();
     const create = vi.spyOn(backupCreate, "createBackupArchive");
     const verify = vi.spyOn(backupVerify, "verifyBackupArchive");
@@ -412,6 +422,7 @@ it("retains a verified canonical backup before permitting the normal schema migr
             onVerifiedBackup,
           });
           expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
+          expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
           expect(verify).toHaveBeenCalledTimes(1);
           const identity = fs.statSync(f.pathname, { bigint: true });
           expect(onVerifiedBackup).toHaveBeenCalledExactlyOnceWith([
@@ -445,6 +456,14 @@ it("retains a verified canonical backup before permitting the normal schema migr
     const backup = await expectDefined(create.mock.results[0], "canonical backup creation result")
       .value;
     expect(fs.existsSync(backup.archivePath)).toBe(true);
+    const restoredRoot = state.path("restored");
+    await backupRestoreCommand(runtime(), { archive: backup.archivePath, target: restoredRoot });
+    expect(
+      fs.readFileSync(
+        path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, state.configPath)),
+      ),
+    ).toEqual(configBytes);
+    expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
     const facts = expectDefined(verify.mock.calls[0]?.[1], "verified archive coverage");
     const expectUnchanged = captureBytes([f.pathname]);
     await expect(

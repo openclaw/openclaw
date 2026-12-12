@@ -20,6 +20,6 @@ runs:
           npm ci --ignore-scripts --no-audit --no-fund
         )
         mkdir -p "$GITHUB_WORKSPACE/scripts/github/node_modules"
-        for dependency in yaml minimatch; do
+        for dependency in yaml minimatch semver; do
           ln -s "$policy_runtime/node_modules/$dependency" "$GITHUB_WORKSPACE/scripts/github/node_modules/$dependency"
         done

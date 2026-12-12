@@ -20,7 +20,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
   fork: forkMock,
 }));
 vi.mock("../process/exec.js", () => ({ runExec: runExecMock }));
+// mock-isolation: the fixture owner never starts, so its entry and environment stay synthetic.
 vi.mock("./runtime-worker-url.js", () => ({
+  resolveRuntimeWorkerEnv: () => ({ SELECTED_RUNTIME: "image" }),
   resolveRuntimeWorkerUrl: () => new URL("file:///fixture/tailscale-route-owner.mjs"),
 }));
 
@@ -84,7 +86,7 @@ function queueOwner(
 ) {
   const started = createDeferred();
   const stopped = createDeferred();
-  const exitOwner = (code: number, signal: NodeJS.Signals | null) => {
+  const exitOwner = (code: number | null, signal: NodeJS.Signals | null) => {
     owner.emit("exit", code, signal);
     owner.emit("close", code, signal);
   };
@@ -241,6 +243,38 @@ describe("private Tailscale Serve claims", () => {
     await claim.stop();
   });
 
+  it.each([
+    ["serve", 42, null, "worker code 1; CLI code 42"],
+    ["funnel", undefined, "SIGKILL", "worker signal SIGKILL"],
+  ] as const)("explains lost %s ingress before recovery", async (mode, cliCode, signal, reason) => {
+    vi.useFakeTimers();
+    const { owner, exit } = queueOwner();
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const cleanup = await startExposure(mode, log);
+    try {
+      if (cliCode !== undefined) {
+        owner.emit("message", {
+          type: "failed",
+          code: cliCode,
+          signal: null,
+          stdout: "synthetic-auth-key",
+          stderr: "synthetic-token",
+        });
+      }
+      exit(signal ? null : 1, signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(log.warn).toHaveBeenCalledWith(
+        `${mode} route claim exited (${reason}); recovering managed Tailscale ingress`,
+      );
+      expect(log.warn.mock.calls.flat().join("\n")).not.toMatch(
+        /synthetic-auth-key|synthetic-token/,
+      );
+      expect(getTailscalePublishedOrigin()).toBeUndefined();
+    } finally {
+      await cleanup?.();
+    }
+  });
+
   it("joins a cancelled Gateway claim even when readiness races shutdown", async () => {
     const pending = queueOwner({ ready: false });
     const controller = new AbortController();
@@ -364,6 +398,7 @@ describe("private Tailscale Serve claims", () => {
       ]);
       expect(forkMock.mock.calls[0]?.[2]).toMatchObject({
         detached: process.platform !== "win32",
+        env: { SELECTED_RUNTIME: "image" },
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       expect(runExecMock.mock.calls.map((call) => call[1])).toEqual([
@@ -378,7 +413,7 @@ describe("private Tailscale Serve claims", () => {
       } else {
         exit(1, null);
       }
-      await expect(claim.exited).resolves.toBeUndefined();
+      await expect(claim.exited).resolves.toBe(`worker code ${ending === "stop" ? 0 : 1}`);
       expect(claim.isActive()).toBe(false);
       expect(runExecMock).toHaveBeenCalledTimes(2);
     },
@@ -472,17 +507,26 @@ describe("findTailscaleBinary", () => {
     expect(runExecMock).toHaveBeenCalledExactlyOnceWith(binary, ["version"], { timeoutMs: 3000 });
   });
 
-  it("rejects a PATH candidate whose version command fails", async () => {
-    const binary = installPathBinary("openclaw-tailscale-invalid-");
-    runExecMock.mockImplementation(async (command: string) => {
-      if (command === "locate") {
-        return { stdout: "", stderr: "" };
-      }
-      throw new Error("CLI cannot run");
-    });
+  it.each([
+    ["linux", 0],
+    ["win32", 0],
+    ["darwin", 1],
+  ] as const)(
+    "rejects an invalid CLI and limits app lookup on %s",
+    async (platform, locateCalls) => {
+      const binary = installPathBinary("openclaw-tailscale-invalid-");
+      runExecMock.mockImplementation(async (command: string) => {
+        if (command === "locate") {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error("CLI cannot run");
+      });
 
-    await expect(findTailscaleBinary()).resolves.toBeNull();
-    expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], { timeoutMs: 3000 });
-    expect(runExecMock.mock.calls.some(([command]) => command === "which")).toBe(false);
-  });
+      await expect(findTailscaleBinary(platform)).resolves.toBeNull();
+      expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], { timeoutMs: 3000 });
+      expect(runExecMock.mock.calls.filter(([command]) => command === "locate")).toHaveLength(
+        locateCalls,
+      );
+    },
+  );
 });

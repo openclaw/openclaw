@@ -330,7 +330,7 @@ export function tokenizeQuery(input: string): WeightedTerm[] {
   return [...weights].map(([term, weight]) => ({ term, weight }));
 }
 
-type RankedDocument<T> = { value: T; terms: readonly string[] };
+type RankedDocument<T> = { value: T; terms: ReadonlyMap<string, number> };
 
 type IndexedDocument<T> = { readonly value: T; readonly length: number };
 
@@ -342,23 +342,21 @@ type LexicalIndex<T> = {
 
 export function buildLexicalIndex<T>(documents: ReadonlyArray<RankedDocument<T>>): LexicalIndex<T> {
   const postings = new Map<string, number[]>();
-  const indexed = documents.map(({ value, terms }) => ({ value, length: terms.length }));
+  const indexed: IndexedDocument<T>[] = [];
   let totalLength = 0;
   documents.forEach((document, position) => {
-    for (const term of document.terms) {
+    let length = 0;
+    for (const [term, frequency] of document.terms) {
       let matches = postings.get(term);
       if (!matches) {
         matches = [];
         postings.set(term, matches);
       }
-      // Documents arrive in order, so a repeated term updates its last position/frequency pair.
-      if (matches[matches.length - 2] === position) {
-        matches[matches.length - 1]! += 1;
-      } else {
-        matches.push(position, 1);
-      }
+      matches.push(position, frequency);
+      length += frequency;
     }
-    totalLength += document.terms.length;
+    indexed.push({ value: document.value, length });
+    totalLength += length;
   });
   return {
     postings,
@@ -374,12 +372,12 @@ export function buildLexicalIndex<T>(documents: ReadonlyArray<RankedDocument<T>>
 export function scoreLexical<T>(
   index: LexicalIndex<T>,
   queryTerms: readonly WeightedTerm[],
-): Array<{ value: T; score: number; matchedLiteral: boolean }> {
+): Array<{ value: T; score: number; literalMatches: number }> {
   if (queryTerms.length === 0 || index.documents.length === 0) {
     return [];
   }
   const total = index.documents.length;
-  const results: Array<{ value: T; score: number; matchedLiteral: boolean }> = [];
+  const results: Array<{ value: T; score: number; literalMatches: number }> = [];
   for (const { term, weight } of queryTerms) {
     const matches = index.postings.get(term);
     if (!matches) {
@@ -393,11 +391,11 @@ export function scoreLexical<T>(
       const document = index.documents[position]!;
       let result = results[position];
       if (!result) {
-        result = { value: document.value, score: 0, matchedLiteral: false };
+        result = { value: document.value, score: 0, literalMatches: 0 };
         results[position] = result;
       }
       if (weight >= 1) {
-        result.matchedLiteral = true;
+        result.literalMatches += 1;
       }
       const normalized = index.averageLength > 0 ? document.length / index.averageLength : 1;
       result.score +=

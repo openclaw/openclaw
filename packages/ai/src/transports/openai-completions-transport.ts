@@ -6,7 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
-import OpenAI from "openai";
+import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -19,7 +19,7 @@ import { resolveProviderContext } from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
-import { createOpenAIProviderClient } from "../providers/openai-provider-client.js";
+import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
@@ -73,6 +73,7 @@ import {
 } from "./provider-transport-turn-state.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
+  awaitProviderLifecycleCallback,
   createWritableTransportEventStream,
   failTransportStream,
   finalizeTransportStream,
@@ -220,6 +221,15 @@ function createDirectCompletionsEventStream(
   };
 }
 
+const nativeCompletionsPolicy = {
+  reasoningToolsViaResponses: true,
+  applyServiceTierPricing: applyResponsesServiceTierPricing,
+};
+
+function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: string }) {
+  return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
+}
+
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
@@ -230,7 +240,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
-      isNativeOpenAIEndpoint(model)
+      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
     ) {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
@@ -274,6 +284,8 @@ export function streamOpenAICompletionsRequest(
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
       const requestContext = await resolveProviderContext(context, options);
+      const { default: OpenAI } = await import("openai");
+      const { createOpenAIProviderClient } = await import("../providers/openai-provider-client.js");
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const policy =
@@ -414,7 +426,10 @@ export function streamOpenAICompletionsRequest(
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
       const encodeBody = prepareModelRequestBody(options);
-      const nextParams = await options?.onPayload?.(params, model);
+      const nextParams = await awaitProviderLifecycleCallback(
+        options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
+        options?.signal,
+      );
       if (nextParams !== undefined) {
         params = nextParams as typeof params;
       }
@@ -453,6 +468,10 @@ export function streamOpenAICompletionsRequest(
               }),
               ...(await encodeBody(params)),
             };
+      // Cortecs defaults to euro-denominated credits; OpenClaw records reported costs in USD.
+      if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
+        Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+      }
       const request = client.chat.completions.create(
         params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
         requestOptions,
@@ -598,6 +617,8 @@ export function streamOpenAICompletionsRequest(
                   beforeContentBlock: directEvents.beforeContentBlock,
                 }
               : { mode: "managed" as const }),
+            applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
+              ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),

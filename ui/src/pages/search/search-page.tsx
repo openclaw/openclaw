@@ -1,7 +1,9 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   Errored,
+  For,
   Loading,
   Show,
   action,
@@ -17,8 +19,10 @@ import type {
   WebSearchTestResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
   SettingsEmpty,
@@ -35,59 +39,113 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
+import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
+import {
+  currentConfigObject,
+  isConfigSaveFailureStatus,
+} from "../../lib/config/config-state-model.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
 import { newSessionModelSearch } from "../new-session/model-location.ts";
 import { createCredentialPresentation } from "../plugins/credential-presentation.ts";
-import { readConfigValue, searchConfigRevision, isSearchConfigSettled } from "./search-config.ts";
-import { renderSearchTestResult } from "./search-results.tsx";
-import { SearchSetup, AdvancedSearchSettings } from "./search-setup.tsx";
+import {
+  linkedSearchProvider,
+  providerToOpen,
+  readConfigValue,
+  routeStatusKind,
+  searchConfigRevision,
+  searchModelOptions,
+  isSearchConfigSettled,
+} from "./search-config.ts";
+import {
+  SearchTestDetail,
+  SearchTestStatus,
+  type SearchTestOutcome,
+  type SearchTestOutcomeProps,
+} from "./search-results.tsx";
+import "./search-page.css";
+import { AdvancedSearchSettings, SearchProviderRow } from "./search-setup.tsx";
 
 registerRouteSubtitlesEnglish();
 
 registerEnglishCatalog(registerSettingsEnglish);
+
+const maxSearchQueryCodePoints = 500;
+
+function isSearchQueryTooLong(value: string): boolean {
+  // A code point uses at most two UTF-16 units. Avoid expanding a large paste.
+  return (
+    value.length > 2 * maxSearchQueryCodePoints ||
+    Array.from(value).length > maxSearchQueryCodePoints
+  );
+}
+
+/** Results arrive unvalidated, and the page renders these fields without further checks. */
+function isSearchStatus(value: unknown): value is WebSearchStatusResult {
+  const status = asNullableRecord(value);
+  return Boolean(
+    asNullableRecord(status?.route) &&
+    asNullableRecord(status?.model) &&
+    Array.isArray(status?.providers),
+  );
+}
 
 export function SearchPage() {
   const context = useApplication();
   let disposed = false;
   const active = () => !disposed;
   // Accepted data keeps the editable controls mounted through refreshes and failures.
-  const [result, setResult] = createSignal<WebSearchStatusResult | null>(null);
+  const [result, setResult] = createSignal<
+    (WebSearchStatusResult & { defaultModelRef?: string }) | null
+  >(null);
   const [loadRequest, setLoadRequest] = createSignal<{ promise: Promise<void> } | null>(null);
   const loadCompletion = createMemo(() => loadRequest()?.promise.then(() => null) ?? null);
   const loading = () => isPending(loadCompletion);
   const [testing, setTesting] = createOptimistic(false);
-  const [testRequest, setTestRequest] = createSignal<Promise<WebSearchTestResult | null> | null>(
+  const [testRequest, setTestRequest] = createSignal<Promise<SearchTestOutcome | null> | null>(
     null,
   );
   const testResult = createMemo(() => testRequest());
   const [models, setModels] = createSignal<ModelCatalogEntry[]>([]);
   const [model, setModel] = createSignal("");
-  const [setupProvider, setSetupProvider] = createSignal("");
+  // Null awaits the first status; an empty string is an explicit choice to close setup.
+  const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
+  // A manual selection dismisses this link, not the next one on the same page.
+  const [setupTarget, setSetupTarget] = createSignal(createSettingsTargetId());
+  const setupProvider = createMemo(
+    () => linkedSearchProvider(result(), setupTarget()) ?? selectedProvider(),
+  );
   const credentialPresentation = createCredentialPresentation(context.router);
   function selectSetupProvider(provider: string) {
     if (provider !== setupProvider()) {
       credentialPresentation.retire();
     }
-    setSetupProvider(provider);
+    setSetupTarget(null);
+    setSelectedProvider(provider);
   }
   // The localized default seeds an editable draft; locale changes must not replace user input.
   const initialQuery = i18n.t("searchPage.queryDefault");
   const [query, setQuery] = createSignal(initialQuery);
+  const queryTooLong = createMemo(() => isSearchQueryTooLong(query()));
   let selectedAgent = "";
   // Capture the initial receipt before the Gateway binding admits its first load.
   let configRevision = searchConfigRevision(context.runtimeConfig.state);
   let loadingActive = false;
-  let activeTest: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let activeTest:
+    | (ReturnType<typeof Promise.withResolvers<void>> & { draftChanged: boolean })
+    | undefined;
   let queryInput: HTMLInputElement | undefined;
   let resetModelOnConnect = false;
   const runtimeView = projectRuntimeConfig(context.runtimeConfig);
@@ -98,7 +156,7 @@ export function SearchPage() {
     onIdentityChange: () => {
       resetModelOnConnect = true;
       setModel("");
-      selectSetupProvider("");
+      setSelectedProvider(null);
     },
     invalidateRequests: () => {
       if (active()) {
@@ -191,7 +249,7 @@ export function SearchPage() {
     invalidateTest();
     loadingActive = true;
     const selected = selection(modelValue);
-    let requestedConfigRevision = configRevision;
+    const requestedConfigRevision = configRevision;
     const current = () =>
       active() &&
       gateway.isCurrent(scope) &&
@@ -204,33 +262,33 @@ export function SearchPage() {
         .then(() => runtime.ensureSchemaLoaded())
         .catch(() => undefined);
     }
+    // Model choices are supplementary; they must not hold the settings page open.
+    void loadModelCatalog(scope.client, { agentId: selected.agentId })
+      .then((catalog) => {
+        if (active() && gateway.isCurrent(scope) && selected.agentId === selection().agentId) {
+          setModels(catalog?.models ?? []);
+        }
+      })
+      .catch(() => undefined);
     const request = (async () => {
       try {
-        const catalog = await loadModelCatalog(scope.client, { agentId: selected.agentId }).catch(
-          () => null,
-        );
-        // Search config scopes the status request, not the agent's catalog read.
-        requestedConfigRevision = configRevision;
-        if (!current()) {
-          return;
+        if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+          // The Gateway refuses webSearch.status without operator.read; show that denial without the call.
+          throw new UserFacingError(formatMissingOperatorReadScopeMessage("web search"));
         }
-        const status = await scope.client.request<WebSearchStatusResult>(
-          "webSearch.status",
-          selected,
-        );
+        const status = await scope.client.request("webSearch.status", selected);
         if (current()) {
-          setModels(catalog?.models ?? []);
-          setResult(status);
-          if (!status.providers.some((provider) => provider.id === setupProvider())) {
-            const preferred = status.provider ?? status.route.provider;
-            selectSetupProvider(
-              status.providers.find((provider) => provider.id === preferred)?.id ??
-                status.providers.find((provider) => provider.available && provider.configured)
-                  ?.id ??
-                status.providers.toSorted((a, b) => a.label.localeCompare(b.label))[0]?.id ??
-                "",
-            );
+          if (!isSearchStatus(status)) {
+            throw new UserFacingError(t("searchPage.statusNotReady"));
           }
+          // With an explicit model, status describes the override rather than the agent default.
+          setResult({
+            ...status,
+            defaultModelRef: selected.modelId
+              ? undefined
+              : `${status.model.provider}/${status.model.id}`,
+          });
+          setSelectedProvider((provider) => provider ?? providerToOpen(status));
         }
       } catch (cause) {
         if (current()) {
@@ -254,6 +312,7 @@ export function SearchPage() {
     scope: GatewayConnectionScope | null,
     path: Array<string | number>,
     value: unknown,
+    reportFailure?: ConfigFieldFailureReporter,
   ): Promise<boolean> {
     if (!scope || !gateway.isCurrent(scope) || !canEdit() || busy()) {
       return false;
@@ -265,7 +324,7 @@ export function SearchPage() {
     } else {
       runtime.patchForm(path, value);
     }
-    const saved = await runtime.flushFormChanges();
+    const saved = await runtime.flushFormChanges(reportFailure);
     if (gateway.isCurrent(scope) && saved) {
       await load();
     }
@@ -277,7 +336,7 @@ export function SearchPage() {
       return;
     }
     const runtime = context.runtimeConfig;
-    if (runtime.state.configFormDirty) {
+    if (runtime.state.configFormDirty && !runtime.state.configReadFailed) {
       await runtime.retry();
       return;
     }
@@ -293,14 +352,15 @@ export function SearchPage() {
   });
 
   async function test(scope: GatewayConnectionScope | null) {
-    const queryText = (queryInput?.value ?? query()).trim();
+    const draft = queryInput?.value ?? query();
+    const queryText = draft.trim();
     const runtime = context.runtimeConfig;
     if (
       !scope ||
       !gateway.isCurrent(scope) ||
       !canEdit() ||
       !queryText ||
-      queryText.length > 500 ||
+      isSearchQueryTooLong(draft) ||
       !(result()?.testProvider || result()?.route.testable) ||
       activeTest ||
       !isSearchConfigSettled(runtime.state) ||
@@ -309,7 +369,7 @@ export function SearchPage() {
       return;
     }
     const selected = selection();
-    const presentation = Promise.withResolvers<void>();
+    const presentation = { ...Promise.withResolvers<void>(), draftChanged: false };
     const current = (): boolean =>
       activeTest === presentation &&
       active() &&
@@ -317,19 +377,33 @@ export function SearchPage() {
       JSON.stringify(selection()) === JSON.stringify(selected);
     // Duplicate admission stays synchronous, before opening a presentation transaction.
     activeTest = presentation;
-    const completed = (async () => {
+    const completed = (async (): Promise<SearchTestOutcome | null> => {
       try {
         const response = await scope.client.request<WebSearchTestResult>("webSearch.test", {
           ...selected,
           ...(result()?.testProvider ? { providerId: result()!.testProvider!.id } : {}),
           query: queryText,
         });
-        if (current()) {
+        if (current() && !presentation.draftChanged) {
+          if (response.status === "error") {
+            // The Gateway owns the provider diagnosis; it never forwards raw provider errors.
+            showToast({
+              severity: "error",
+              message: response.error || t("searchPage.testProviderFailed"),
+            });
+          }
           return response;
         }
       } catch (cause) {
-        if (current()) {
-          throw cause;
+        if (current() && !presentation.draftChanged) {
+          const fallback = t("searchPage.testRequestFailed");
+          showToast({
+            severity: "error",
+            message: isGatewayProtocolResponseError(cause)
+              ? formatUiError(cause, fallback)
+              : fallback,
+          });
+          return { status: "no-result" };
         }
       } finally {
         if (activeTest === presentation) {
@@ -340,14 +414,41 @@ export function SearchPage() {
       return null;
     })();
     void setTestRequest(completed);
-    // A retired or disposed view may no longer consume this result.
-    void completed.catch(() => undefined);
     // Flush the query draft before the action can hold its opening tick.
     await Promise.resolve();
-    return current() ? presentTest(presentation.promise) : completed.catch(() => undefined);
+    if (current()) {
+      return presentTest(presentation.promise);
+    }
   }
 
   const configState = () => runtimeView.read().state;
+  const configFailure = createMemo(() => {
+    const state = configState();
+    // Settings owns write failure and recovery; a failed read needs a read retry.
+    if (
+      !state.lastError ||
+      state.configRecoveryError ||
+      (!state.configReadFailed && isConfigSaveFailureStatus(state.configAutoSaveStatus))
+    ) {
+      return null;
+    }
+    if (state.configReadFailed || !state.configFormDirty) {
+      return {
+        title: t("searchPage.configReadTitle"),
+        description: t("searchPage.configReadDescription"),
+      };
+    }
+    if (state.configAutoSaveStatus === "conflict") {
+      return {
+        title: t("configView.autoSaveConflict"),
+        description: t("searchPage.configConflictDescription"),
+      };
+    }
+    return {
+      title: t("searchPage.configSaveTitle"),
+      description: t("searchPage.configSaveDescription"),
+    };
+  });
   const config = () => currentConfigObject(configState());
   const search = () => asNullableRecord(readConfigValue(config(), ["tools", "web", "search"]));
   const providers = createMemo(() =>
@@ -370,53 +471,32 @@ export function SearchPage() {
       ? [{ value: configuredProvider(), label: configuredProvider() }]
       : []),
   ];
-  const modelOptions = () => [
-    {
-      value: "",
-      label: `${t("searchPage.agentDefault")} · ${result()!.model.provider}/${result()!.model.id}`,
-    },
-    ...models().map((entry) => ({
-      value: `${entry.provider}/${entry.id}`,
-      label: entry.name || entry.id,
-      provider: entry.provider,
-    })),
-  ];
-  const routeStatus = () => {
-    const kind = result()!.route.kind;
-    return kind === "unavailable"
-      ? "warn"
-      : kind === "disabled" || kind === "external"
-        ? "muted"
-        : "ok";
-  };
-  function TestHealth(props: { pending?: boolean; failed?: boolean }) {
-    const pending = () => props.pending || testing();
-    const last = () => (pending() || props.failed ? null : testResult());
-    const failed = () => !pending() && (props.failed || last()?.status === "error");
-    const description = () => {
-      const response = last();
-      return response
-        ? `${response.provider} · ${t("searchPage.duration", { ms: String(response.latencyMs) })}${response.cached ? ` · ${t("searchPage.cached")}` : ""}`
-        : undefined;
+  const providerLabel = (id: string) =>
+    providers().find((provider) => provider.id === id)?.label ?? id;
+  /** The test outcome fills one part of one row, so the query and button never remount. */
+  function TestOutcome(props: { part: "status" | "detail" }) {
+    const View = (view: Omit<SearchTestOutcomeProps, "route" | "providerLabel">) => {
+      const Part = props.part === "status" ? SearchTestStatus : SearchTestDetail;
+      return (
+        <Part
+          pending={Boolean(testRequest()) && view.pending}
+          result={view.result}
+          route={result()?.testProvider?.label ?? result()?.route.label ?? ""}
+          providerLabel={providerLabel}
+        />
+      );
     };
     return (
-      <SettingsRow
-        title={t("searchPage.health")}
-        description={description()}
-        control={
-          <span role="status">
-            <SettingsStatus
-              kind={failed() ? "danger" : last() ? "ok" : "muted"}
-              label={t(
-                `searchPage.${pending() ? "testing" : failed() ? "failure" : last() ? "success" : "untested"}`,
-              )}
-            />
-          </span>
-        }
-      />
+      <Loading on={testRequest()} fallback={<View pending />}>
+        <View pending={testing()} result={testResult()} />
+      </Loading>
     );
   }
-  const selectedProvider = () => providers().find((provider) => provider.id === setupProvider());
+  const canTestHere = () => Boolean(result()?.testProvider || result()?.route.testable);
+  const canTestInChat = () =>
+    result()?.route.kind === "native" || result()?.route.kind === "external";
+  const providerInUse = (id: string) =>
+    id === configuredProvider() || id === result()?.route.provider;
   const agentOptions = () =>
     (agents.read().agentsList?.agents ?? [])
       .filter((agent) => agent.kind !== "system")
@@ -434,10 +514,16 @@ export function SearchPage() {
               <Errored
                 fallback={(error) =>
                   gateway.connected ? (
-                    <div role="alert" class="callout danger">
-                      {formatUiError(error())}
-                      <RetryAction onRetry={() => void load()} />
-                    </div>
+                    <InlineAlert
+                      tone="danger"
+                      role="alert"
+                      title={t("searchPage.statusFailedTitle")}
+                      action={<RetryAction onRetry={() => void load()} />}
+                    >
+                      {error() instanceof UserFacingError
+                        ? formatUiError(error())
+                        : t("searchPage.statusFailedDescription")}
+                    </InlineAlert>
                   ) : undefined
                 }
               >
@@ -450,12 +536,18 @@ export function SearchPage() {
               </Errored>
             )}
           </Show>
-          {configState().lastError ? (
-            <div role="alert" class="callout danger">
-              {configState().lastError}
-              <RetryAction onRetry={() => void retryConfig(gateway.capture())} />
-            </div>
-          ) : undefined}
+          <Show when={configFailure()}>
+            {(failure) => (
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                title={failure().title}
+                action={<RetryAction onRetry={() => void retryConfig(gateway.capture())} />}
+              >
+                {failure().description}
+              </InlineAlert>
+            )}
+          </Show>
           <Loading>
             <Show when={result()}>
               {(current) => {
@@ -470,6 +562,7 @@ export function SearchPage() {
                       }
                     >
                       <SettingsToggleRow
+                        setting="tools.web.search.enabled"
                         title={t("searchPage.enabled")}
                         description={t("searchPage.enabledHint")}
                         checked={enabled()}
@@ -479,13 +572,16 @@ export function SearchPage() {
                         }}
                       />
                       <SettingsSelectRow
+                        setting="tools.web.search.provider"
                         title={t("searchPage.provider")}
                         description={t("searchPage.automaticHint")}
                         value={configuredProvider()}
                         options={configuredOptions()}
                         disabled={disabled()}
                         onChange={(provider) => {
-                          selectSetupProvider(provider || setupProvider());
+                          if (provider) {
+                            selectSetupProvider(provider);
+                          }
                           void patch(
                             renderScope,
                             ["tools", "web", "search", "provider"],
@@ -494,8 +590,19 @@ export function SearchPage() {
                         }}
                       />
                     </SettingsSection>
-                    <SettingsSection title={t("searchPage.route")}>
+                    <SettingsSection
+                      title={t("searchPage.route")}
+                      actions={
+                        <RefreshButton
+                          label={t("searchPage.refresh")}
+                          busy={loading()}
+                          disabled={testing() || !gateway.connected}
+                          onClick={() => void load()}
+                        />
+                      }
+                    >
                       <SettingsSelectRow
+                        setting="search.agent"
                         title={t("searchPage.agent")}
                         value={selectionProjection.read().state.selectedId ?? ""}
                         options={agentOptions()}
@@ -503,13 +610,18 @@ export function SearchPage() {
                         disabled={!gateway.connected}
                       />
                       <SettingsRow
+                        setting="search.model"
                         title={t("searchPage.model")}
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
                             label={t("searchPage.model")}
                             value={model()}
-                            options={modelOptions()}
+                            options={searchModelOptions(
+                              models(),
+                              current().defaultModelRef,
+                              t("searchPage.agentDefault"),
+                            )}
                             disabled={!gateway.connected}
                             onChange={(value) => {
                               setModel(value);
@@ -519,11 +631,12 @@ export function SearchPage() {
                         }
                       />
                       <SettingsRow
+                        info
                         title={current().route.label}
                         description={current().route.reason}
                         control={
                           <SettingsStatus
-                            kind={routeStatus()}
+                            kind={routeStatusKind(current())}
                             label={
                               loading()
                                 ? t("searchPage.loading")
@@ -533,138 +646,134 @@ export function SearchPage() {
                         }
                       />
                     </SettingsSection>
-                    <SettingsSection
-                      title={t("searchPage.health")}
-                      description={t("searchPage.untestedHint")}
-                      actions={
-                        <button
-                          class="btn btn--sm"
-                          disabled={loading() || testing() || !gateway.connected}
-                          onClick={() => void load()}
-                        >
-                          {t("searchPage.refresh")}
-                        </button>
-                      }
-                    >
-                      <Loading on={testRequest()} fallback={<TestHealth pending />}>
-                        <Errored fallback={() => <TestHealth failed />}>
-                          <TestHealth />
-                        </Errored>
-                      </Loading>
-                      <Show when={current().testProvider || current().route.testable}>
-                        <SettingsRow
-                          title={t("searchPage.query")}
-                          control={
-                            <input
-                              ref={(element) => {
-                                queryInput = element;
-                              }}
-                              class="settings-input"
-                              aria-label={t("searchPage.query")}
-                              maxlength="500"
-                              disabled={testing()}
-                              value={query()}
-                              placeholder={t("searchPage.queryPlaceholder")}
-                              onInput={(event) => {
-                                if (!testing()) {
-                                  setQuery(event.currentTarget.value);
-                                  invalidateTest();
-                                }
-                              }}
-                              onCompositionEnd={recordCompositionEnd}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" && !isComposingKeyboardEvent(event)) {
-                                  void test(renderScope);
-                                }
-                              }}
-                            />
-                          }
-                        />
-                        <SettingsRow
-                          title={t("searchPage.test")}
-                          control={
-                            <button
-                              class="btn"
-                              disabled={
-                                !canEdit() ||
-                                !query().trim() ||
-                                query().trim().length > 500 ||
-                                testing() ||
-                                loading() ||
-                                !isSearchConfigSettled(configState()) ||
-                                !gateway.connected
-                              }
-                              onClick={() => void test(renderScope)}
-                            >
-                              {testing()
-                                ? t("searchPage.testing")
-                                : current().testProvider
-                                  ? t("searchPage.testProvider", {
-                                      provider: current().testProvider!.label,
-                                    })
-                                  : t("searchPage.test")}
-                            </button>
-                          }
-                        />
-                      </Show>
-                      <Show
-                        when={
-                          current().route.kind === "native" || current().route.kind === "external"
-                        }
+                    <Show when={canTestHere() || canTestInChat()}>
+                      <SettingsSection
+                        title={t("searchPage.health")}
+                        description={canTestHere() ? t("searchPage.untestedHint") : undefined}
                       >
-                        <SettingsNavRow
-                          title={t("searchPage.testInChat")}
-                          description={t("searchPage.testInChatHint")}
-                          onClick={() => {
-                            if (renderScope && gateway.isCurrent(renderScope) && !loading()) {
-                              context.navigate("new-session", {
-                                search: newSessionModelSearch(
-                                  current().agentId,
-                                  `${current().model.provider}/${current().model.id}`,
-                                ),
-                              });
+                        <Show when={canTestHere()}>
+                          <SettingsRow
+                            setting="search.testQuery"
+                            title={t("searchPage.query")}
+                            description={
+                              <Show when={queryTooLong()}>
+                                <span id="search-query-length-error">
+                                  {t("searchPage.queryTooLong", {
+                                    limit: String(maxSearchQueryCodePoints),
+                                  })}
+                                </span>
+                              </Show>
                             }
-                          }}
-                        />
-                      </Show>
-                    </SettingsSection>
-                    <Loading on={testRequest()} fallback={undefined}>
-                      <Errored
-                        fallback={(error) => renderSearchTestResult(null, formatUiError(error()))}
-                      >
-                        {renderSearchTestResult(testResult(), "")}
-                      </Errored>
-                    </Loading>
+                            control={
+                              <input
+                                ref={(element) => {
+                                  queryInput = element;
+                                }}
+                                class="settings-input"
+                                aria-label={t("searchPage.query")}
+                                aria-invalid={queryTooLong() ? "true" : undefined}
+                                aria-describedby={
+                                  queryTooLong() ? "search-query-length-error" : undefined
+                                }
+                                value={query()}
+                                placeholder={t("searchPage.queryPlaceholder")}
+                                onInput={(event) => {
+                                  setQuery(event.currentTarget.value);
+                                  // The new draft has no result. The submitted test still owns its slot.
+                                  if (activeTest) {
+                                    activeTest.draftChanged = true;
+                                  }
+                                  setTestRequest(null);
+                                }}
+                                onCompositionEnd={recordCompositionEnd}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" && !isComposingKeyboardEvent(event)) {
+                                    void test(renderScope);
+                                  }
+                                }}
+                              />
+                            }
+                          />
+                          <SettingsRow
+                            info
+                            title={<TestOutcome part="status" />}
+                            description={<TestOutcome part="detail" />}
+                            control={
+                              <button
+                                class="btn search-test-button"
+                                disabled={
+                                  !canEdit() ||
+                                  !query().trim() ||
+                                  queryTooLong() ||
+                                  testing() ||
+                                  loading() ||
+                                  !isSearchConfigSettled(configState()) ||
+                                  !gateway.connected
+                                }
+                                onClick={() => void test(renderScope)}
+                              >
+                                {testing()
+                                  ? t("searchPage.testing")
+                                  : current().testProvider
+                                    ? t("searchPage.testProvider", {
+                                        provider: current().testProvider!.label,
+                                      })
+                                    : t("searchPage.test")}
+                              </button>
+                            }
+                          />
+                        </Show>
+                        <Show when={canTestInChat()}>
+                          <SettingsNavRow
+                            info
+                            title={t("searchPage.testInChat")}
+                            description={t("searchPage.testInChatHint")}
+                            onClick={() => {
+                              if (renderScope && gateway.isCurrent(renderScope) && !loading()) {
+                                context.navigate("new-session", {
+                                  search: newSessionModelSearch(
+                                    current().agentId,
+                                    `${current().model.provider}/${current().model.id}`,
+                                  ),
+                                });
+                              }
+                            }}
+                          />
+                        </Show>
+                      </SettingsSection>
+                    </Show>
                     <SettingsSection
                       title={t("searchPage.setup")}
                       description={t("searchPage.setupHint")}
                     >
-                      <SettingsSelectRow
-                        title={t("searchPage.setupProvider")}
-                        description={selectedProvider()?.hint}
-                        value={setupProvider()}
-                        options={providerOptions()}
-                        onChange={selectSetupProvider}
-                      />
-                      <Show when={selectedProvider()?.id} keyed>
-                        {(providerId) => (
-                          <SearchSetup
-                            provider={selectedProvider()!}
+                      <For each={providers()} keyed={(provider) => provider.id}>
+                        {(provider) => (
+                          <SearchProviderRow
+                            provider={provider()}
+                            open={setupProvider() === provider().id}
+                            inUse={providerInUse(provider().id)}
+                            onToggle={() =>
+                              selectSetupProvider(
+                                setupProvider() === provider().id ? "" : provider().id,
+                              )
+                            }
                             state={configState}
                             context={context}
                             gateway={gateway}
                             getPresentationLifetime={() => credentialPresentation.lifetime}
                             canEdit={canEdit}
                             busy={busy}
-                            commit={(path, value) =>
-                              providerId === setupProvider()
-                                ? patch(renderScope, path, value)
+                            secretFields={configSecretFields(context)}
+                            commit={(path, value, reportFailure) =>
+                              provider().id === setupProvider()
+                                ? patch(renderScope, path, value, reportFailure)
                                 : Promise.resolve(false)
                             }
                           />
                         )}
-                      </Show>
+                      </For>
                       <SettingsNavRow
+                        setting="search.moreProviders"
                         title={t("searchPage.moreProviders")}
                         description={t("searchPage.moreProvidersHint")}
                         onClick={() => context.navigate("plugins")}
@@ -674,6 +783,7 @@ export function SearchPage() {
                       state={configState}
                       canEdit={canEdit}
                       busy={busy}
+                      secretFields={configSecretFields(context)}
                       commit={(path, value) => patch(renderScope, path, value)}
                     />
                   </>

@@ -91,56 +91,68 @@ function tryParse(pathStr: string, mode: OutputMode): OcPath | null {
 
 async function loadOcPathFile(
   absPath: string,
-  fileName: string,
+  addressKind: OcAst["kind"] | null,
   mode: OutputMode,
   params: { requireUtf8?: boolean } = {},
 ): Promise<OcAst | null> {
-  const kind = inferKind(fileName);
-  // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
-  // preserves regular-file and symlink reads while making that check reachable.
-  const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  const kind = addressKind ?? inferKind(absPath);
   let raw: string;
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      emitError(mode, `not a regular file: ${absPath}`, "OC_PATH_FILE_NOT_REGULAR");
-      process.exitCode = 2;
-      return null;
+    // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
+    // preserves regular-file and symlink reads while making that check reachable.
+    const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        emitError(mode, `not a regular file: ${absPath}`, "OC_PATH_FILE_NOT_REGULAR");
+        process.exitCode = 2;
+        return null;
+      }
+      // `end` is inclusive, so a raced growth can return at most the cap plus one byte.
+      const bytes =
+        stat.size > MAX_OC_PATH_INPUT_BYTES
+          ? null
+          : Buffer.concat(
+              await handle
+                .createReadStream({ autoClose: false, end: MAX_OC_PATH_INPUT_BYTES, start: 0 })
+                .toArray(),
+            );
+      if (bytes === null || bytes.length > MAX_OC_PATH_INPUT_BYTES) {
+        emitError(
+          mode,
+          `input exceeds ${MAX_OC_PATH_INPUT_BYTES} bytes${stat.size > MAX_OC_PATH_INPUT_BYTES ? `; got ${stat.size}` : ""}`,
+          kind === "jsonc" ? "OC_JSONC_INPUT_TOO_LARGE" : "OC_PATH_INPUT_TOO_LARGE",
+        );
+        process.exitCode = 2;
+        return null;
+      }
+      // Both set and emit return file contents. Replacement decoding would
+      // silently change bytes before either command can report the result.
+      if (params.requireUtf8 === true && !isUtf8(bytes)) {
+        emitError(
+          mode,
+          `input is not valid UTF-8; the file was left unchanged: ${absPath}. ` +
+            `Convert or repair a backed-up copy as UTF-8, then retry.`,
+          "OC_PATH_INPUT_NOT_UTF8",
+        );
+        process.exitCode = 2;
+        return null;
+      }
+      raw = bytes.toString("utf8");
+    } finally {
+      await handle.close();
     }
-    // `end` is inclusive, so a raced growth can return at most the cap plus one byte.
-    const bytes =
-      stat.size > MAX_OC_PATH_INPUT_BYTES
-        ? null
-        : Buffer.concat(
-            await handle
-              .createReadStream({ autoClose: false, end: MAX_OC_PATH_INPUT_BYTES, start: 0 })
-              .toArray(),
-          );
-    if (bytes === null || bytes.length > MAX_OC_PATH_INPUT_BYTES) {
-      emitError(
-        mode,
-        `input exceeds ${MAX_OC_PATH_INPUT_BYTES} bytes${stat.size > MAX_OC_PATH_INPUT_BYTES ? `; got ${stat.size}` : ""}`,
-        kind === "jsonc" ? "OC_JSONC_INPUT_TOO_LARGE" : "OC_PATH_INPUT_TOO_LARGE",
-      );
-      process.exitCode = 2;
-      return null;
-    }
-    // Only the editing verb re-emits the whole file, so only it asks for strict
-    // admission: replacement decoding there would rewrite bytes the edit never
-    // touched. The read-only verbs keep their existing decode contract.
-    if (params.requireUtf8 === true && !isUtf8(bytes)) {
-      emitError(
-        mode,
-        `input is not valid UTF-8; the file was left unchanged: ${absPath}. ` +
-          `Convert or repair a backed-up copy as UTF-8, then retry.`,
-        "OC_PATH_INPUT_NOT_UTF8",
-      );
-      process.exitCode = 2;
-      return null;
-    }
-    raw = bytes.toString("utf8");
-  } finally {
-    await handle.close();
+  } catch (err) {
+    // fs failures (ENOENT/EACCES/EISDIR/EMFILE/...) escape the domain paths above;
+    // keep them in the documented error envelope so the cause stays visible.
+    const message = err instanceof Error ? err.message : String(err);
+    emitError(
+      mode,
+      `failed to read ${absPath}: ${message}. Check that the file exists and that you can read it, then retry.`,
+      "OC_PATH_FILE_UNREADABLE",
+    );
+    process.exitCode = 2;
+    return null;
   }
   if (kind === "jsonc") {
     const result = parseJsonc(raw);
@@ -251,7 +263,7 @@ export function registerPathCli(program: Command): void {
     if (ocPath === null) {
       return;
     }
-    const ast = await loadOcPathFile(resolveFsPath(ocPath, options), ocPath.file, mode);
+    const ast = await loadOcPathFile(resolveFsPath(ocPath, options), inferKind(ocPath.file), mode);
     if (ast === null) {
       return;
     }
@@ -286,8 +298,9 @@ export function registerPathCli(program: Command): void {
     if (pattern === null) {
       return;
     }
-    // File-slot wildcards would silently ENOENT during readFile; reject.
-    if (/[*?]/.test(pattern.file)) {
+    // The parser already split query delimiters; a remaining ? is a literal filename character.
+    // File-slot * wildcards would silently ENOENT during readFile; reject.
+    if (pattern.file.includes("*")) {
       emitError(
         mode,
         `find: file-slot wildcards are not supported (got "${pattern.file}"). ` +
@@ -297,7 +310,11 @@ export function registerPathCli(program: Command): void {
       process.exitCode = 2;
       return;
     }
-    const ast = await loadOcPathFile(resolveFsPath(pattern, options), pattern.file, mode);
+    const ast = await loadOcPathFile(
+      resolveFsPath(pattern, options),
+      inferKind(pattern.file),
+      mode,
+    );
     if (ast === null) {
       return;
     }
@@ -352,7 +369,7 @@ export function registerPathCli(program: Command): void {
       return;
     }
     const fsPath = resolveFsPath(ocPath, options);
-    const ast = await loadOcPathFile(fsPath, ocPath.file, mode, { requireUtf8: true });
+    const ast = await loadOcPathFile(fsPath, inferKind(ocPath.file), mode, { requireUtf8: true });
     if (ast === null) {
       return;
     }
@@ -396,7 +413,27 @@ export function registerPathCli(program: Command): void {
       );
       return;
     }
-    await fs.writeFile(fsPath, newBytes, "utf-8");
+    try {
+      await fs.writeFile(fsPath, newBytes, "utf-8");
+    } catch (err) {
+      // Write failures (ENOSPC/EACCES/...) stay in the documented envelope too.
+      const message = err instanceof Error ? err.message : String(err);
+      // fs.writeFile truncates only after open succeeds; an open failure leaves the bytes intact.
+      const untouched =
+        typeof err === "object" && err !== null && "syscall" in err && err.syscall === "open";
+      emitError(
+        mode,
+        `failed to write ${fsPath}: ${message}. ` +
+          (untouched
+            ? "The file was left unchanged. Check that you can write it, then retry."
+            : "Check that you can write the file and that the volume has free space. A write that " +
+              "failed partway may have left the file incomplete, so restore it from a backup " +
+              "before retrying."),
+        "OC_PATH_WRITE_FAILED",
+      );
+      process.exitCode = 2;
+      return;
+    }
     emit(
       mode,
       { ok: true, dryRun: false, bytesWritten: byteLength, fsPath },
@@ -467,8 +504,9 @@ export function registerPathCli(program: Command): void {
       options.file !== undefined
         ? resolvePath(options.file)
         : resolvePath(options.cwd ?? process.cwd(), fileArg);
-    const fileName = fsPath.split(/[\\/]/).pop() ?? fileArg;
-    const ast = await loadOcPathFile(fsPath, fileName, mode);
+    const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode, {
+      requireUtf8: true,
+    });
     if (ast === null) {
       return;
     }
@@ -481,7 +519,7 @@ export function registerPathCli(program: Command): void {
   });
 
   // Bare `openclaw path` prints help and exits 0 (matches the core
-  // applyParentDefaultHelpAction contract — see openclaw#73077).
+  // applyParentDefaultHelpAction contract).
   path.action(() => {
     path.outputHelp();
     process.exitCode = 0;

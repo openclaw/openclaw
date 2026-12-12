@@ -3,21 +3,18 @@ import {
   createSignal,
   createStore,
   Errored,
-  isPending,
   latest,
-  Loading,
   onCleanup,
   onSettled,
   Show,
 } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { nativeGatewaysCapability } from "../../../app/native-gateways.runtime.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
-import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import "../../../styles/chat/session-diff-mobile.css";
 import "../../../styles/session-panel-rail.css";
-import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import "../../../components/tooltip.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import {
   expandSessionDiffGap,
   splitSessionDiffFileText,
@@ -90,8 +87,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   // Local scope choices survive until a new request from this owner arrives.
   const [scope, setScope] = createSignal<SessionDiffScope>((previous) => {
     const request = props.scopeRequest;
-    const owner = props.owner;
-    return request?.owner === owner ? request.scope : (previous ?? { scope: "all" });
+    return request?.owner === props.owner ? request.scope : (previous ?? { scope: "all" });
   });
   const [split, setSplit] = createSignal(preferences.split);
   const [wrap, setWrap] = createSignal(preferences.wrap);
@@ -134,20 +130,12 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     target: ReturnType<typeof requestTarget>;
     result?: SessionsDiffResult;
   } | null>(null);
-  const request = createMemo(() => ({
-    target: requestTarget(),
-    reload: reload(),
-    result: Promise.withResolvers<{ error: unknown } | null>(),
-    deferred: false,
-  }));
   const [computing, setComputing] = createSignal(false);
-  // The queued plain request can start even while its read parks a commit.
-  const readiness = createMemo(() => {
-    const initialRequest = request();
+  const request = createMemo(() => {
+    const initialRequest = { target: requestTarget(), reload: reload(), deferred: false };
     let active = true;
     onCleanup(() => {
       active = false;
-      initialRequest.result.resolve(null);
     });
     queueMicrotask(() => {
       void loadRequest(
@@ -156,8 +144,16 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         initialRequest.reload?.target === initialRequest.target,
       );
     });
-    return initialRequest.result.promise;
+    return initialRequest;
   });
+  const [settledRead, setSettledRead] = createSignal<{
+    request: ReturnType<typeof request>;
+    error: { error: unknown } | null;
+  }>();
+  const readStatus = () => {
+    const settled = settledRead();
+    return settled?.request === request() ? settled.error : undefined;
+  };
   const presentationScope = createMemo(
     () => ({ owner: props.owner, scope: scope(), available: Boolean(props.loader) }),
     {
@@ -168,16 +164,13 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     },
   );
   const awaitingDestination = () => {
-    const destination = latest(presentationScope);
-    // Compare the destination and accepted result in the same transition frame.
-    const current = latest(value);
+    const destination = presentationScope();
+    const current = value();
     return (
       destination.available &&
       (current?.owner !== destination.owner || current.scope !== destination.scope)
     );
   };
-  // Observe the same receipt before first paint without suspending the controls.
-  const readStatus = createMemo(() => request().result.promise, { loadingValue: undefined });
   const syncData = createMemo(() => {
     const current = value();
     const { root, branch } = current?.owner === props.owner ? current.result : {};
@@ -227,19 +220,18 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     if (!isCurrent()) {
       return;
     }
-    const { target, reload: requestedReload, result: completion } = initialRequest;
+    const { target, reload: requestedReload } = initialRequest;
     const { loader, owner, scope: requestedScope } = target;
     if (!loader) {
       setComputing(false);
       setValue(null);
-      completion.resolve(null);
+      setSettledRead({ request: initialRequest, error: null });
       return;
     }
     if (latest(() => props.active) === false || document.visibilityState === "hidden") {
       setComputing(true);
-      // Deferred background reads must not hold the visible sibling's transition.
       initialRequest.deferred = true;
-      completion.resolve(null);
+      setSettledRead({ request: initialRequest, error: null });
       return;
     }
     if (initialRequest.deferred) {
@@ -248,9 +240,8 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       return;
     }
     setComputing(false);
-    let result: SessionsDiffResult | undefined;
     try {
-      result =
+      const result =
         (requestedReload?.target === target ? requestedReload.result : undefined) ??
         (await (refresh ? loader(target.scope, { refresh: true }) : loader(target.scope)));
       if (!isCurrent()) {
@@ -302,13 +293,10 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       if (!currentPaths.has(selectedPath() ?? "")) {
         setSelectedPath(null);
       }
+      setSettledRead({ request: initialRequest, error: null });
     } catch (error) {
       if (isCurrent()) {
-        completion.resolve({ error });
-      }
-    } finally {
-      if (isCurrent() && !result?.computing) {
-        completion.resolve(null);
+        setSettledRead({ request: initialRequest, error: { error } });
       }
     }
   }
@@ -585,10 +573,8 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   }
   const viewBindings: SessionDiffViewBindings = {
     loading: () =>
-      isPending(readStatus) ||
-      (latest(readStatus) === undefined
-        ? Boolean(props.loader)
-        : latest(readStatus) === null && awaitingDestination()),
+      Boolean(props.loader) &&
+      (readStatus() === undefined || (readStatus() === null && awaitingDestination())),
     props,
     desktop,
     mobile,
@@ -655,8 +641,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const raiseReadFailure = (error: unknown): never => {
     throw error;
   };
+  let panel!: HTMLElement;
   return (
-    <openclaw-session-diff>
+    <openclaw-session-diff
+      ref={(element) => (panel = element)}
+      role="region"
+      aria-label={t("chat.sessionDiff.title")}
+      tabindex={-1}
+    >
       <Show when={!desktop()}>
         <SessionDiffNativeGaps
           value={value}
@@ -664,42 +656,35 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         />
       </Show>
       <Panel>
-        <Loading
-          on={latest(presentationScope)}
-          fallback={
-            <Show when={props.loader}>
-              <PanelLoadingSkeleton variant="review" label={t("chat.sessionDiff.loading")} />
-            </Show>
-          }
-        >
-          <Show when={isPending(readiness) ? null : latest(readiness)} fallback={<Result />}>
-            {(failed) => (
-              <Errored
-                fallback={(error, reset) => (
-                  <div class="callout danger">
-                    {formatUiError(error())}
-                    <Show when={mobile()}>
-                      <button
-                        class="btn btn--ghost"
-                        type="button"
-                        disabled={!props.loader}
-                        onClick={() => {
-                          loadDiff();
-                          reset();
-                        }}
-                      >
-                        <Icon name="refresh" />
-                        {t("common.retry")}
-                      </button>
-                    </Show>
-                  </div>
-                )}
-              >
-                {raiseReadFailure(failed().error)}
-              </Errored>
-            )}
-          </Show>
-        </Loading>
+        <Show when={readStatus()} fallback={<Result />}>
+          {(failed) => (
+            <Errored
+              fallback={(error, reset) => (
+                <InlineAlert
+                  tone="danger"
+                  action={
+                    <button
+                      class="btn btn--sm"
+                      type="button"
+                      disabled={!props.loader}
+                      onClick={() => {
+                        panel.focus({ preventScroll: true });
+                        loadDiff();
+                        reset();
+                      }}
+                    >
+                      {t("common.retry")}
+                    </button>
+                  }
+                >
+                  {formatUiError(error())}
+                </InlineAlert>
+              )}
+            >
+              {raiseReadFailure(failed().error)}
+            </Errored>
+          )}
+        </Show>
       </Panel>
       <Show when={menu()} keyed>
         {(current) => (

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseFiniteNumber as readFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import type { TalkDictationRecoveryResult } from "../../../packages/gateway-protocol/src/index.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
@@ -28,6 +29,10 @@ const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 // Realtime transcription websocket owners retain provider sockets for this
 // bounded interval so a graceful close can still deliver its final transcript.
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
+const FILE_RECOVERY_FINAL_DRAIN_MS = 120_000;
+const DICTATION_RECOVERY_TTL_MS = 30 * 60_000;
+const MAX_DICTATION_RECOVERIES = 64;
+const MAX_DICTATION_RECOVERY_TEXT_LENGTH = 32_768;
 const MAX_AUDIO_BASE64_BYTES = 512 * 1024;
 const TRANSCRIPTION_EVENT = "talk.event";
 const RELAY_INPUT_ENCODING = "g711_ulaw";
@@ -49,7 +54,9 @@ type TalkTranscriptionRelayEvent = TalkTranscriptionRelayEventPayload & {
 type TranscriptionRelaySession = {
   id: string;
   connId: string;
+  sessionKey?: string;
   context: GatewayRequestContext;
+  assertCurrent: () => void;
   sttSession:
     | ReturnType<RealtimeTranscriptionProviderPlugin["createSession"]>
     | ReturnType<typeof createTalkFileTranscriptionSession>;
@@ -58,20 +65,80 @@ type TranscriptionRelaySession = {
   cleanupTimer: ReturnType<typeof setTimeout>;
   receivedAudio: boolean;
   draining: boolean;
+  detached: boolean;
+  recovery?: { key: string; text: string };
+  releaseAuthority?: () => void;
 };
 
 type CreateTalkTranscriptionRelaySessionParams = {
   context: GatewayRequestContext;
   connId: string;
+  sessionKey?: string;
+  assertCurrent: () => void;
+  recoveryKey?: string;
+  signal?: AbortSignal;
+  releaseAuthority?: () => void;
 } & (
   | {
       provider: RealtimeTranscriptionProviderPlugin;
       providerConfig: RealtimeTranscriptionProviderConfig;
     }
-  | { file: TalkFileTranscriptionConfig; assertCurrent: () => void }
+  | { file: TalkFileTranscriptionConfig }
 );
 
 const transcriptionSessions = new Map<string, TranscriptionRelaySession>();
+type CompletedDictation = {
+  key: string;
+  text: string;
+  expiresAtMs: number;
+  timer: ReturnType<typeof setTimeout>;
+};
+const completedDictations = new WeakMap<GatewayRequestContext, Map<string, CompletedDictation>>();
+
+export function readTalkDictationRecovery(
+  context: GatewayRequestContext,
+  key: string,
+  recordingId: string,
+): TalkDictationRecoveryResult {
+  const session = transcriptionSessions.get(recordingId);
+  if (session?.context === context && session.recovery?.key === key) {
+    return { status: "pending" };
+  }
+  const completed = completedDictations.get(context)?.get(recordingId);
+  if (completed?.key === key && Date.now() < completed.expiresAtMs) {
+    return { status: "ready", text: completed.text };
+  }
+  return { status: "unavailable" };
+}
+
+function retainCompletedDictation(session: TranscriptionRelaySession): void {
+  const { id, context, recovery } = session;
+  if (!session.receivedAudio || !recovery?.text) {
+    return;
+  }
+  try {
+    session.assertCurrent();
+  } catch {
+    return;
+  }
+  let records = completedDictations.get(context);
+  if (!records) {
+    records = new Map();
+    completedDictations.set(context, records);
+  }
+  const oldest = records.size >= MAX_DICTATION_RECOVERIES ? records.keys().next().value : undefined;
+  if (oldest !== undefined) {
+    clearTimeout(records.get(oldest)?.timer);
+    records.delete(oldest);
+  }
+  const completed = records;
+  completed.set(id, {
+    key: recovery.key,
+    text: recovery.text,
+    expiresAtMs: Date.now() + DICTATION_RECOVERY_TTL_MS,
+    timer: setTimeout(() => completed.delete(id), DICTATION_RECOVERY_TTL_MS).unref(),
+  });
+}
 
 /** Verifies provider config matches the audio format the browser relay emits. */
 function assertRelayInputAudioConfig(providerConfig: RealtimeTranscriptionProviderConfig): void {
@@ -109,10 +176,13 @@ function assertRelayInputAudioConfig(providerConfig: RealtimeTranscriptionProvid
 }
 
 function broadcastToOwner(
-  session: Pick<TranscriptionRelaySession, "id" | "context" | "connId" | "talk">,
+  session: TranscriptionRelaySession,
   event: TalkTranscriptionRelayEvent,
   talkEvent?: TalkEventInput,
 ): void {
+  if (session.detached) {
+    return;
+  }
   session.context.broadcastToConnIds(
     TRANSCRIPTION_EVENT,
     {
@@ -121,7 +191,10 @@ function broadcastToOwner(
       ...(talkEvent ? { talkEvent: session.talk.emit(talkEvent) } : {}),
     },
     new Set([session.connId]),
-    { dropIfSlow: event.type === "inputAudio" || event.type === "partial" },
+    {
+      dropIfSlow: event.type === "inputAudio" || event.type === "partial",
+      ...(session.sessionKey ? { sessionKeys: [session.sessionKey] } : {}),
+    },
   );
 }
 
@@ -143,6 +216,7 @@ function closeTranscriptionSession(
   if (transcriptionSessions.get(session.id) !== session) {
     return;
   }
+  retainCompletedDictation(session);
   transcriptionSessions.delete(session.id);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
@@ -153,15 +227,21 @@ function closeTranscriptionSession(
   } finally {
     // Provider teardown may throw, but the owner-visible terminal event must
     // still complete so disconnect cleanup cannot leave ambiguous state.
-    broadcastToOwner(session, {
-      type: "close",
-      reason,
-      talkEvent: session.talk.emit({
-        type: "session.closed",
-        payload: { reason },
-        final: true,
-      }),
-    });
+    session.releaseAuthority?.();
+    broadcastToOwner(
+      session,
+      { type: "close", reason },
+      { type: "session.closed", payload: { reason }, final: true },
+    );
+  }
+}
+
+function assertTranscriptionAuthority(session: TranscriptionRelaySession): void {
+  try {
+    session.assertCurrent();
+  } catch (error) {
+    closeTranscriptionSession(session, "error");
+    throw error;
   }
 }
 
@@ -182,7 +262,20 @@ function closeTalkTranscriptionRelaySessionsForConnection(connId: string): Promi
   return closeTalkRelaySessionsForConnection({
     sessions: transcriptionSessions.values(),
     connId,
-    closeSession: (session) => closeTranscriptionSession(session, "completed"),
+    closeSession: (session) => {
+      if (!session.recovery || !session.receivedAudio) {
+        closeTranscriptionSession(session, "completed");
+        return;
+      }
+      session.detached = true;
+      forgetUnifiedTalkSession(session.id);
+      if (!session.draining) {
+        return finishTranscriptionSession(session);
+      }
+      if ("finish" in session.sttSession) {
+        scheduleTranscriptionFinalizationTimeout(session, FILE_RECOVERY_FINAL_DRAIN_MS);
+      }
+    },
     onCloseError: (error, session) => {
       session.context.logGateway.warn(
         `failed to close transcription relay session after connection disconnect: ${formatError(error)}`,
@@ -220,35 +313,58 @@ export function createTalkTranscriptionRelaySession(
     },
     { onEvent: recordTalkObservabilityEvent },
   );
-  const eventOwner = {
-    id: transcriptionSessionId,
-    context: params.context,
-    connId: params.connId,
-    talk,
-  };
-  const emit = (event: TalkTranscriptionRelayEvent, talkEvent?: TalkEventInput) =>
-    broadcastToOwner(eventOwner, event, talkEvent);
   const relayRef: { current?: TranscriptionRelaySession } = {};
+  const assertCurrent = () => {
+    const relay = relayRef.current;
+    if (!relay || transcriptionSessions.get(transcriptionSessionId) !== relay) {
+      throw new Error("Transcription Talk session is no longer active");
+    }
+    params.assertCurrent();
+  };
   const getActiveRelay = (): TranscriptionRelaySession | undefined => {
     const relay = relayRef.current;
-    return relay && transcriptionSessions.get(relay.id) === relay ? relay : undefined;
+    if (!relay || transcriptionSessions.get(relay.id) !== relay) {
+      return undefined;
+    }
+    try {
+      assertTranscriptionAuthority(relay);
+      return relay;
+    } catch {
+      return undefined;
+    }
   };
   const onTranscript = (text: string, final: boolean) => {
     const relay = getActiveRelay();
     if (!relay) {
       return;
     }
+    if (final && relay.recovery) {
+      const segment = text.trim();
+      const previous = relay.recovery.text;
+      const separator = previous ? " " : "";
+      const remaining = MAX_DICTATION_RECOVERY_TEXT_LENGTH - previous.length - separator.length;
+      if (segment && remaining > 0) {
+        relay.recovery.text = previous + separator + segment.slice(0, remaining).trimEnd();
+      }
+    }
+    if (relay.detached) {
+      return;
+    }
     const turnId = ensureTranscriptionTurn(relay);
-    emit(final ? { type: "transcript", text, final: true } : { type: "partial", text }, {
-      type: final ? "transcript.done" : "transcript.delta",
-      turnId,
-      payload: { text },
-      ...(final ? { final: true } : {}),
-    });
+    broadcastToOwner(
+      relay,
+      final ? { type: "transcript", text, final: true } : { type: "partial", text },
+      {
+        type: final ? "transcript.done" : "transcript.delta",
+        turnId,
+        payload: { text },
+        ...(final ? { final: true } : {}),
+      },
+    );
     if (final) {
       const ended = relay.talk.endTurn({ turnId, payload: {} });
       if (ended.ok) {
-        emit({
+        broadcastToOwner(relay, {
           type: "transcript",
           text: "",
           final: true,
@@ -258,6 +374,7 @@ export function createTalkTranscriptionRelaySession(
     }
   };
   const callbacks = {
+    assertCurrent,
     onSpeechStart: () => {
       const relay = getActiveRelay();
       if (!relay || relay.draining) {
@@ -267,6 +384,12 @@ export function createTalkTranscriptionRelaySession(
     },
     onPartial: (text: string) => onTranscript(text, false),
     onTranscript: (text: string) => onTranscript(text, true),
+    onClose: () => {
+      const relay = relayRef.current;
+      if (relay?.draining) {
+        closeTranscriptionSession(relay, "completed");
+      }
+    },
     onError: (error: Error) => {
       const relay = getActiveRelay();
       if (!relay) {
@@ -277,16 +400,27 @@ export function createTalkTranscriptionRelaySession(
   };
   const sttSession =
     "file" in params
-      ? createTalkFileTranscriptionSession(params.file, callbacks, params.assertCurrent)
+      ? createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent)
       : params.provider.createSession({
           cfg: params.context.getRuntimeConfig(),
           providerConfig: params.providerConfig,
           ...callbacks,
         });
+  const onAbort = () => {
+    try {
+      closeTranscriptionSession(relay, "error");
+    } catch (error) {
+      params.context.logGateway.warn(
+        "failed to close revoked dictation relay: " + formatError(error),
+      );
+    }
+  };
   const relay: TranscriptionRelaySession = {
     id: transcriptionSessionId,
     connId: params.connId,
+    sessionKey: params.sessionKey,
     context: params.context,
+    assertCurrent,
     sttSession,
     talk,
     expiresAtMs,
@@ -298,19 +432,26 @@ export function createTalkTranscriptionRelaySession(
     }, TRANSCRIPTION_SESSION_TTL_MS).unref(),
     receivedAudio: false,
     draining: false,
+    detached: false,
+    ...(params.recoveryKey ? { recovery: { key: params.recoveryKey, text: "" } } : {}),
+    releaseAuthority: () => {
+      params.signal?.removeEventListener("abort", onAbort);
+      params.releaseAuthority?.();
+    },
   };
   relayRef.current = relay;
   transcriptionSessions.set(transcriptionSessionId, relay);
+  params.signal?.addEventListener("abort", onAbort, { once: true });
   registerTalkConnectionCleanup(params.connId, "transcription-relay", () =>
     closeTalkTranscriptionRelaySessionsForConnection(params.connId),
   );
   sttSession
     .connect()
     .then(() => {
-      if (transcriptionSessions.get(transcriptionSessionId) !== relay || relay.draining) {
+      if (getActiveRelay() !== relay || relay.draining) {
         return;
       }
-      emit({ type: "ready" }, { type: "session.ready", payload: null });
+      broadcastToOwner(relay, { type: "ready" }, { type: "session.ready", payload: null });
     })
     .catch((error: unknown) => {
       const active = transcriptionSessions.get(transcriptionSessionId);
@@ -345,7 +486,7 @@ function getTranscriptionSession(
     closeSession: (session) => closeTranscriptionSession(session, "completed"),
     unknownSessionMessage: "Unknown transcription Talk session",
   });
-  if (relay.draining && !allowDraining) {
+  if (relay.detached || (relay.draining && !allowDraining)) {
     throw new Error("Unknown transcription Talk session");
   }
   return relay;
@@ -362,6 +503,7 @@ export function sendTalkTranscriptionRelayAudio(params: {
   }
   const session = getTranscriptionSession(params.transcriptionSessionId, params.connId);
   const audio = decodeTalkRelayAudioBase64(params.audioBase64, "Transcription Talk");
+  assertTranscriptionAuthority(session);
   const turnId = ensureTranscriptionTurn(session);
   try {
     session.sttSession.sendAudio(audio);
@@ -393,15 +535,35 @@ export function stopTalkTranscriptionRelaySession(params: {
     params.discard,
   );
   if (params.discard) {
+    session.recovery = undefined;
     closeTranscriptionSession(session, "completed");
     return;
   }
+  return finishTranscriptionSession(session);
+}
+
+function scheduleTranscriptionFinalizationTimeout(
+  session: TranscriptionRelaySession,
+  delayMs: number,
+) {
+  session.cleanupTimer = setTimeout(() => {
+    failTranscriptionSession(
+      session,
+      "Transcription provider " +
+        session.talk.context.provider +
+        " timed out while finalizing dictation.",
+    );
+  }, delayMs).unref();
+}
+
+function finishTranscriptionSession(session: TranscriptionRelaySession): void | Promise<void> {
   const turnId = session.talk.activeTurnId;
   if (!turnId && !session.receivedAudio) {
     closeTranscriptionSession(session, "completed");
     return;
   }
-  if (turnId) {
+  assertTranscriptionAuthority(session);
+  if (turnId && !session.detached) {
     broadcastToOwner(session, {
       type: "transcript",
       text: "",
@@ -417,6 +579,9 @@ export function stopTalkTranscriptionRelaySession(params: {
   session.draining = true;
   clearTimeout(session.cleanupTimer);
   if ("finish" in session.sttSession) {
+    if (session.detached) {
+      scheduleTranscriptionFinalizationTimeout(session, FILE_RECOVERY_FINAL_DRAIN_MS);
+    }
     return session.sttSession.finish().then(
       () => closeTranscriptionSession(session, "completed"),
       (error: unknown) => {
@@ -428,11 +593,7 @@ export function stopTalkTranscriptionRelaySession(params: {
       },
     );
   }
-  session.cleanupTimer = setTimeout(() => {
-    if (transcriptionSessions.get(session.id) === session) {
-      closeTranscriptionSession(session, "completed");
-    }
-  }, TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS).unref();
+  scheduleTranscriptionFinalizationTimeout(session, TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS);
   try {
     // Providers can flush several finals across asynchronous frames; keep this
     // exact owner registered throughout its bounded provider shutdown window.

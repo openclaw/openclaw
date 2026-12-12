@@ -1,3 +1,4 @@
+import { recordOccurrence } from "./claim-occurrence.js";
 import type { Evidence, LoadedRecord } from "./model.js";
 
 export const sourceCount = (evidence: Evidence[] = []) =>
@@ -7,13 +8,12 @@ export function recordSummary({
   metadata,
   body: _body,
   raw: _raw,
-  hash: _hash,
   redirected: _redirected,
   ...base
 }: LoadedRecord) {
-  const occurredAt =
-    metadata.occurred_at ??
-    (typeof metadata.fields?.occurred_at === "string" ? metadata.fields.occurred_at : undefined);
+  // Record inspection and verification also preserve unparsed legacy domain strings.
+  const field = metadata.fields?.occurred_at;
+  const occurredAt = recordOccurrence(metadata) ?? (typeof field === "string" ? field : undefined);
   return {
     ...base,
     recordedAt: metadata.recorded_at,

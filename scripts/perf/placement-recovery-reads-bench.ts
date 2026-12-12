@@ -21,6 +21,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { WorkerEnvironmentRecord } from "../../src/gateway/worker-environments/environment-record.js";
 import type { PlacementRecoveryDeps } from "../../src/gateway/worker-environments/placement-recovery-contract.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -176,6 +177,7 @@ try {
       reconcileOnce: async () => {},
       reconcileEnvironment: unexpected,
       ensureRetainedRunning: unexpected,
+      recoverDisconnectedNode: unexpected,
       fenceWorkerTurnForRecovery: unexpected,
       supportsProviderExecutionMode: (_providerId, mode) => mode === "remote-exec",
       startTunnel: unexpected,
@@ -216,12 +218,7 @@ try {
   const memoryBefore = process.memoryUsage();
   const loadBefore = loadavg();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const mainCpuBefore = process.threadCpuUsage();
   const processCpuBefore = process.cpuUsage();

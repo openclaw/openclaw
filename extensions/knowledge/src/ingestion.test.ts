@@ -1,13 +1,18 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { writeFile, readFile, rename } from "node:fs/promises";
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFile, writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { contract } from "./contract.js";
+import { syncKnowledgeDirectory } from "./directory-sync.js";
+import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { BatchInput } from "./ingestion-contract.js";
+import { PublicationFiles } from "./publication-files.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit } from "./structured-write.test-support.js";
 import {
@@ -117,11 +122,11 @@ it("one batch resolves forward references, self-links, claims/edges; one bounded
   expect(receipt.state).toBe("published");
   expect(receipt.items!.length).toBe(4);
   const ids: Record<string, any> = Object.fromEntries(receipt.items!.map((r) => [r.key, r.id]));
-  const action = (await f.service.record({ id: ids.action, includeMetadata: true }, f.owner))
+  const action = (await f.service.record_detail({ id: ids.action, includeMetadata: true }, f.owner))
     .record;
   expect(action!.metadata!.owner).toBe(ids.morgan);
   expect(action!.metadata!.source_page).toBe(ids.meeting);
-  const meeting = await f.service.record({ id: ids.meeting }, f.owner);
+  const meeting = await f.service.record_detail({ id: ids.meeting }, f.owner);
   expect(meeting.record!.body).toMatch(new RegExp(ids.morgan));
   expect(meeting.links!.every((l) => l.status === "resolved")).toBeTruthy();
   expect((await f.service.history({}, f.owner)).mutations.length).toBe(1);
@@ -175,13 +180,13 @@ for (const stage of [
     await expect(storage.batch(f.input, f.access(), "agent")).rejects.toThrow(
       /simulated interruption/,
     );
-    await expect(f.service.records({}, f.owner)).rejects.toThrow(/publication|identity/);
+    await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(/publication|identity/);
     const status = await f.service.source_check(f.input.source, f.owner);
     expect(status.state).toBe("unchanged");
     expect(status.receipt!.state).toBe("accepted");
     const receipt = await createKnowledgeService(f.api).publish_batch(f.input, f.owner);
     expect(receipt.state).toBe("published");
-    expect((await f.service.records({}, f.owner)).total).toBe(4);
+    expect((await f.service.records_detail({}, f.owner)).total).toBe(4);
     expect(await f.service.resume({ requestId: f.input.requestId }, f.owner)).toStrictEqual(
       receipt,
     );
@@ -193,7 +198,7 @@ it("prevalidation rejects a late invalid item without accepting any records", as
   const bad = structuredClone(f.input);
   bad.items[3]!.input.label = "not_declared";
   await expect(f.service.publish_batch(bad, f.owner)).rejects.toThrow(/valid type/);
-  expect((await f.service.records({}, f.owner)).total).toBe(0);
+  expect((await f.service.records_detail({}, f.owner)).total).toBe(0);
   expect(
     (await f.service.mutation({ requestId: bad.requestId, includeFiles: false }, f.owner)).receipt,
   ).toBe(null);
@@ -206,7 +211,7 @@ it("prevalidation rejects a late invalid item without accepting any records", as
   bad.items[3]!.input.from = "@morgan";
   bad.source.sha256 = "a".repeat(64);
   await expect(f.service.publish_batch(bad, f.owner)).rejects.toThrow(/hash must match/);
-  expect((await f.service.records({}, f.owner)).total).toBe(0);
+  expect((await f.service.records_detail({}, f.owner)).total).toBe(0);
 });
 
 it("source ID/hash receipts survive replacement; changed bytes require reconciliation, unchanged never republish", async () => {
@@ -259,7 +264,7 @@ it("source ID/hash receipts survive replacement; changed bytes require reconcili
   );
   expect(second.items![0]!.id).toBe(meeting!.id);
   expect(second.items![0]!.revision).toBe(2);
-  expect((await service.records({}, f.owner)).total).toBe(4);
+  expect((await service.records_detail({}, f.owner)).total).toBe(4);
   // An earlier export returning does not silently return a receipt from the wrong version.
   expect((await service.source_check(f.input.source, f.owner)).state).toBe("changed");
   await service.withdraw(
@@ -382,7 +387,7 @@ it("expected graph checks authored links in both directions, subset associations
     ).passed,
     "Subset expectations permit extra associations",
   ).toBe(1);
-  const person = (await f.service.record({ id: ids.morgan }, f.owner)).record;
+  const person = (await f.service.record_detail({ id: ids.morgan }, f.owner)).record;
   await f.service.save_page(
     edit(person, { body: "Morgan profile without authored meeting link." }),
     f.owner,
@@ -412,7 +417,7 @@ it("expected link identities stay bound to stable IDs across renames and fail cl
     /snapshot changed/,
   );
   expect((await f.service.verify(input, f.owner)).passed).toBe(1);
-  const meeting = (await f.service.record({ id: ids.meeting }, f.owner)).record;
+  const meeting = (await f.service.record_detail({ id: ids.meeting }, f.owner)).record;
   await f.service.save_page(edit(meeting, { body: "Review with [[Morgan]]." }), f.owner);
   await f.service.save_page({ ...draft(), title: "Morgan", type: "person" }, f.owner);
   expect((await f.service.verify(input, f.owner)).failed).toBe(1);
@@ -477,7 +482,7 @@ it("batch edits retain external changes on conflict and cannot publish partially
   const receipt = await storage.batch(editBatch, f.access(), "agent");
   expect(receipt.state).toBe("conflict");
   expect(await readFile(filename, "utf8")).toMatch(/External authored change/);
-  await expect(f.service.records({}, f.owner)).rejects.toThrow(/publication/);
+  await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(/publication/);
   expect((await f.service.resume({ requestId: editBatch.requestId }, f.owner)).state).toBe(
     "conflict",
   );
@@ -492,7 +497,7 @@ it("evidence changed before acceptance rejects the entire batch", async () => {
   });
   await expect(storage.batch(f.input, f.access(), "agent")).rejects.toThrow();
   expect((await f.service.history({}, f.owner)).mutations.length).toBe(0);
-  expect((await f.service.records({}, f.owner)).total).toBe(0);
+  expect((await f.service.records_detail({}, f.owner)).total).toBe(0);
 });
 
 it("verification reports unavailable index instead of a false pass", async () => {
@@ -506,4 +511,269 @@ it("verification reports unavailable index instead of a false pass", async () =>
   expect(checked.index).toBe("unavailable");
   expect(checked.failed).toBe(4);
   expect(checked.problems.every((p) => p.code === "index-unavailable")).toBeTruthy();
+});
+
+function literalClaim(
+  f: Awaited<ReturnType<typeof batchFixture>>,
+  title: string,
+  attribution: string,
+  body: string,
+) {
+  return {
+    requestId: randomUUID(),
+    expectedVaultId: f.config.vaultId,
+    expectedOntologyFingerprint: f.input.expectedOntologyFingerprint,
+    title,
+    body,
+    claim_kind: "fact" as const,
+    assertion_origin: "source" as const,
+    attribution,
+    evidence: [f.original.evidence!],
+  };
+}
+
+it("recovers literal claims by source after interruption and regrouping", async () => {
+  const f = await batchFixture();
+  const body = "Literal [[@second|β]] and {{name}}.\r\n\t尾 ";
+  const inputs = ["Σ", "ς", "Σ"].map((title, index) =>
+    literalClaim(f, title, `Archive ${index}`, body),
+  );
+  const access = f.access();
+  const originalText = (claim: (typeof inputs)[number]) => `${claim.attribution}\n${body}`;
+  const uploads = new KnowledgeStorage(f.config, f.store);
+  for (const claim of inputs) {
+    const original = await uploads.attach(
+      {
+        requestId: claim.requestId,
+        filename: "register.txt",
+        attribution: claim.attribution,
+        offset: 0,
+        final: true,
+        data: Buffer.from(originalText(claim)).toString("base64"),
+      },
+      access,
+    );
+    claim.evidence = [original.evidence!];
+  }
+  const prior = literalClaim(f, "Published", "Register", body);
+  await uploads.createClaim(prior, access, "agent");
+  const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-displace:vault.json") {
+      throw new Error("interrupted");
+    }
+  });
+  await expect(interrupted.createClaims(inputs.slice(0, 2), access, "agent")).rejects.toThrow(
+    "interrupted",
+  );
+  const writer = new KnowledgeStorage(f.config, f.store);
+  const second = inputs[1]!.requestId;
+  await expect(
+    writer.createClaims([inputs[1]!, { ...prior, body: "Different intent" }], access, "agent"),
+  ).rejects.toThrow(/different payload/);
+  expect(writer.mutation(access, second).receipt?.state).toBe("accepted");
+  const settled = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-settlement") {
+      throw new Error("Git drain interrupted");
+    }
+  });
+  expect(() => settled.resume(access, second)).toThrow("Git drain interrupted");
+  expect(writer.mutation(access, inputs[0]!.requestId).receipt?.git?.state).toBe("pending");
+  expect(writer.mutation(access, second).receipt?.state).toBe("published");
+  const catalog = await settled.run(access, (vault) => vault.scan());
+  for (const claim of inputs.slice(0, 2)) {
+    const receipt = writer.mutation(access, claim.requestId).receipt!;
+    const record = catalog.records.find((r) => r.id === receipt.id)!;
+    expect(record.metadata.attribution).toBe(claim.attribution);
+    expect(record.metadata.evidence?.[0]?.path).toBe(claim.evidence[0]!.path);
+  }
+  const retry = await writer.createClaims(inputs.slice(0, 2).toReversed(), access, "agent");
+  expect(retry.map((receipt) => receipt.git?.state)).toEqual(["committed", "committed"]);
+  expect(retry[0]!.git?.commit).toBe(retry[1]!.git?.commit);
+  const reordered = [inputs[2]!, inputs[1]!, inputs[0]!];
+  const client = new StorageClient(f.config);
+  onTestFinished(async () => {
+    await client.close();
+  });
+  const saved = await client.call("createClaims", access, { values: reordered, actor: "agent" });
+  expect(new Set(saved.map((receipt) => receipt.id)).size).toBe(3);
+  const filing = new Intl.Collator("el", { sensitivity: "base" });
+  expect(filing.compare(saved[1]!.path, saved[2]!.path)).not.toBe(0);
+  const manifest = await readFile(path.join(f.root, "vault.json"), "utf8");
+  for (const [i, claim] of reordered.entries()) {
+    const receipt = writer.mutation(access, claim.requestId).receipt!;
+    expect(receipt).toEqual(saved[i]);
+    expect(receipt.git?.state).toBe("committed");
+    const raw = await readFile(path.join(f.root, "private", receipt.path), "utf8");
+    expect(
+      execFileSync("git", ["show", `${receipt.git!.commit}:private/${claim.evidence[0]!.path}`], {
+        cwd: f.root,
+        encoding: "utf8",
+      }),
+    ).toBe(originalText(claim));
+    expect(raw.split("\n---\n").at(-1)).toBe(body);
+    expect(
+      execFileSync("git", ["show", `${receipt.git!.commit}:private/${receipt.path}`], {
+        cwd: f.root,
+        encoding: "utf8",
+      }),
+    ).toBe(raw);
+  }
+  expect(await writer.createClaims(reordered, access, "agent")).toEqual(saved);
+  await expect(
+    writer.createClaim({ ...reordered[0]!, body: "changed" }, access, "agent"),
+  ).rejects.toThrow(/different payload/);
+  expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toBe(manifest);
+  const edited = catalog.records.find((r) => r.id === retry[0]!.id)!;
+  await writeFile(
+    path.join(f.root, "private", edited.path),
+    edited.raw.replace(body, "Edited by the archivist."),
+  );
+  await writeFile(path.join(f.root, "private", inputs[0]!.evidence[0]!.path), "Changed original");
+  const refreshed = await settled.run(access, (vault) => vault.scan());
+  expect(refreshed.records.find((r) => r.id === edited.id)?.body).toBe("Edited by the archivist.");
+  expect(refreshed.issues).toContainEqual(
+    expect.objectContaining({ path: retry[1]!.path, code: "invalid-evidence" }),
+  );
+});
+
+it.each(["created", "deleted"])(
+  "exposes and preserves a file %s concurrently with group publication",
+  async (action) => {
+    const f = await batchFixture();
+    const inputs = ["First", "Second"].map((title) => literalClaim(f, title, "Field notes", title));
+    const file = path.join(f.root, "private", "claims", "second.md");
+    let removed = false;
+    const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
+      if (action === "created" && stage === "before-install:private/claims/second.md") {
+        writeFileSync(file, "External edit", { flag: "wx" });
+      }
+      if (action === "deleted" && stage === "before-receipt" && !removed) {
+        unlinkSync(file);
+        removed = true;
+      }
+    });
+    const access = f.access();
+    await expect(writer.createClaims(inputs, access, "agent")).rejects.toThrow(
+      /pending or conflicted/,
+    );
+    const entry = writer.history(access, {}).mutations.find((r) => r.state === "conflict")!;
+    expect(
+      writer.mutation(access, entry.requestId, { limit: 25 }).files.map((change) => change.path),
+    ).toContain("claims/second.md");
+    if (action === "deleted") {
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await readFile(file, "utf8")).toBe("External edit");
+    }
+  },
+);
+
+it("resumes a bulk create stopped after its durable marker and before installation", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+  const stages = path.join(f.root, "private/.knowledge-history", inputs[0]!.requestId);
+  let before: Set<string> | undefined;
+  const writer = new KnowledgeStorage(f.config, f.store, (step) => {
+    if (step === "before-install:private/claims/second.md") {
+      before = new Set(readdirSync(stages));
+    }
+  });
+  const fault = vi.spyOn(PublicationFiles.prototype, "sync").mockImplementation((dir) => {
+    syncKnowledgeDirectory(dir);
+    if (before && dir === stages && readdirSync(dir).some((name) => !before!.has(name))) {
+      throw Object.assign(new Error("No space left after marker sync"), { code: "ENOSPC" });
+    }
+  });
+  try {
+    await expect(writer.createClaims(inputs, access, "agent")).rejects.toMatchObject({
+      code: "ENOSPC",
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  await expect(readFile(path.join(f.root, "private/claims/second.md"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  const claim = path.join(f.root, "private/claims/second.md");
+  const unavailable = vi.spyOn(PublicationFiles.prototype, "sync").mockImplementation((dir) => {
+    if (dir === path.dirname(claim) && existsSync(claim)) {
+      throw Object.assign(new Error("Claim directory sync failed"), { code: "EIO" });
+    }
+    syncKnowledgeDirectory(dir);
+  });
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => reopened.resume(access, inputs[1]!.requestId)).toThrow(
+        "Claim directory sync failed",
+      );
+    }
+  } finally {
+    unavailable.mockRestore();
+  }
+  expect(reopened.resume(access, inputs[1]!.requestId).state).toBe("published");
+  expect(await reopened.run(access, async (v) => (await v.scan()).records.length)).toBe(2);
+});
+
+it("rebuilds an incomplete stage after displacing the vault manifest", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const input = literalClaim(f, "First", "First", "First");
+  const journal = path.join(f.root, "private/.knowledge-history", input.requestId);
+  const writer = new KnowledgeStorage(f.config, f.store, (step) => {
+    if (step === "after-displace:vault.json") {
+      const before = readdirSync(journal).find((name) => name.endsWith(".before"))!;
+      writeFileSync(path.join(journal, before.replace(/\.before$/, ".stage")), '{"format"');
+      throw new Error("Manifest stage write interrupted");
+    }
+  });
+  await expect(writer.createClaims([input], access, "agent")).rejects.toThrow(
+    "Manifest stage write interrupted",
+  );
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  expect(reopened.resume(access, input.requestId).state).toBe("published");
+  expect(await reopened.run(access, async (vault) => (await vault.scan()).records.length)).toBe(1);
+});
+
+it("keeps original bytes for offline bulk checkpoints and drains the following job", async () => {
+  const f = await batchFixture();
+  const access = f.access();
+  const writer = new KnowledgeStorage(
+    f.config,
+    f.store,
+    undefined,
+    new GitHistory(f.root, path.join(f.root, "missing-git")),
+  );
+  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+  const excluded = { path: "artifacts/.knowledge-history", sha256: f.original.evidence!.sha256 };
+  await copyFile(
+    path.join(f.root, "private", f.original.evidence!.path),
+    path.join(f.root, "private", excluded.path),
+  );
+  await expect(
+    writer.createClaims([{ ...inputs[0]!, evidence: [excluded] }], access, "agent"),
+  ).rejects.toThrow(/Git content path/);
+  const first = await writer.createClaims(inputs, access, "agent");
+  expect(first[0]!.git?.state).toBe("unavailable");
+  const following = await writer.save(draft(), access, "agent");
+  const evidencePath = `private/${f.original.evidence!.path}`;
+  const original = await readFile(path.join(f.root, evidencePath));
+  await rename(path.join(f.root, evidencePath), path.join(f.root, "moved-original"));
+  await writeFile(path.join(f.root, evidencePath), "Editor replacement");
+  const reopened = new KnowledgeStorage(f.config, f.store);
+  const receipt = reopened.resume(access, inputs[1]!.requestId);
+  expect(receipt.git?.state).toBe("committed");
+  expect(
+    reopened.mutation(access, following.requestId, { includeFiles: false }).receipt?.git?.state,
+  ).toBe("committed");
+  expect(
+    execFileSync("git", ["show", `${receipt.git!.commit}:${evidencePath}`], { cwd: f.root }),
+  ).toEqual(original);
+  expect(await readFile(path.join(f.root, evidencePath), "utf8")).toBe("Editor replacement");
+  expect(
+    f.store.withDatabase(
+      (db) => db.prepare("SELECT count(*) AS n FROM claim_git_originals_v1").get()!.n,
+    ),
+  ).toBe(0);
 });

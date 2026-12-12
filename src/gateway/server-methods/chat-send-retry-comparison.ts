@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.js";
+import { compareSessionActiveSteerInput } from "../../config/sessions/session-active-steer.js";
+import type { SessionPendingInputEndCause } from "../../config/sessions/session-pending-input-end-cause.types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession } from "./chat-send-session.js";
+import type { RespondFn } from "./types.js";
 
 type ComparisonSession = Pick<
   LoadedChatSendSession,
@@ -20,14 +23,19 @@ export type ChatSendRetryComparison = {
   submitted: Awaited<ReturnType<typeof readSessionSubmittedInput>>;
   source?: "pending" | "transcript";
   messageSeq?: number;
+  state?: string;
+  endCause?: SessionPendingInputEndCause;
+  completion?: import("../../agents/agent-run-terminal-outcome.types.js").AgentRunTerminalOutcome;
 };
 
-export function chatSendRequestConflictError(unverifiable = false) {
+export function chatSendRequestConflictError(unverifiable = false, activeSteer = false) {
   return errorShape(
     ErrorCodes.INVALID_REQUEST,
-    unverifiable
-      ? "The previous mention selections cannot be verified. Check the conversation history and use a new message ID to send again."
-      : "This message ID was already used for different input. Check the conversation history and use a new message ID to send again.",
+    unverifiable && activeSteer
+      ? "The original steering delivery cannot be established. Keep the original message ID; do not submit the correction with a new message ID, which could deliver it twice."
+      : unverifiable
+        ? "The previous mention selections cannot be verified. Check the conversation history and use a new message ID to send again."
+        : "This message ID was already used for different input. Check the conversation history and use a new message ID to send again.",
     { details: { reason: "chat-request-conflict" } },
   );
 }
@@ -42,7 +50,7 @@ export function readChatSendRetryComparison(session: ComparisonSession) {
   return readSessionSubmittedInput(
     { agentId, storePath, sessionKey, sessionId },
     `${clientRunId}:user`,
-    { includeSource: true },
+    { includeSource: true, includeCompletion: true },
   ).then((submitted): ChatSendRetryComparison => {
     return {
       agentId,
@@ -54,14 +62,48 @@ export function readChatSendRetryComparison(session: ComparisonSession) {
       submitted: submitted?.message,
       source: submitted?.source,
       messageSeq: submitted?.messageSeq,
+      state: submitted?.state,
+      endCause: submitted?.endCause,
+      completion: submitted?.completion,
     };
   });
+}
+
+export function respondRecordedChatSend(
+  respond: RespondFn,
+  runId: string,
+  comparison: ChatSendRetryComparison | undefined,
+) {
+  const meta = { cached: true, runId };
+  const queued = comparison?.state === "queued";
+  if (!queued && comparison?.completion?.status === "error") {
+    const summary = "This message failed. Check the conversation before sending it again.";
+    respond(
+      false,
+      { runId, status: "error", summary },
+      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      meta,
+    );
+    return;
+  }
+  const payload = {
+    runId,
+    status: queued ? "in_flight" : "ok",
+    ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
+  };
+  respond(true, payload, undefined, meta);
 }
 
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
-    "requestIdentity" | "rawMessage" | "mentions" | "workContext"
+    | "requestIdentity"
+    | "rawMessage"
+    | "mentions"
+    | "workContext"
+    | "appContext"
+    | "activeSteer"
+    | "p"
   >,
   session: ComparisonSession,
   comparison?: ChatSendRetryComparison,
@@ -83,7 +125,23 @@ export function compareChatSendSubmittedInput(
   }
   const submitted = comparison?.submitted;
   if (!submitted) {
-    return request.mentions?.length || request.workContext ? "unverifiable" : false;
+    return request.activeSteer ||
+      request.mentions?.length ||
+      request.workContext ||
+      request.appContext
+      ? "unverifiable"
+      : false;
+  }
+  const activeComparison = compareSessionActiveSteerInput({
+    submitted,
+    intent: request.activeSteer
+      ? { ...request.activeSteer, sessionId: request.p.sessionId }
+      : undefined,
+    requestIdentity: request.requestIdentity,
+    message: request.p.message,
+  });
+  if (activeComparison !== undefined) {
+    return activeComparison;
   }
   const storedIdentity = submitted["__openclaw"]?.chatRequestIdentity;
   if (typeof storedIdentity === "string") {
@@ -106,13 +164,16 @@ export function compareChatSendSubmittedInput(
     !request.mentions?.length &&
     !storedMentions?.length &&
     !request.workContext &&
-    !storedContext
+    !storedContext &&
+    !request.appContext &&
+    !submitted["__openclaw"]?.appContext
   ) {
     return false;
   }
   return (
     storedText !== request.rawMessage ||
     !isDeepStrictEqual(storedMentions ?? [], request.mentions ?? []) ||
-    !isDeepStrictEqual(storedContext, request.workContext)
+    !isDeepStrictEqual(storedContext, request.workContext) ||
+    !isDeepStrictEqual(submitted["__openclaw"]?.appContext, request.appContext)
   );
 }

@@ -1,12 +1,13 @@
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   hasUpdateDoctorMigrationCapture,
-  runUpdateSqliteMigration,
-} from "../infra/update-doctor-migration-attribution.js";
+  runUpdateSqliteMigrationAsync,
+} from "../infra/update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
@@ -14,11 +15,11 @@ import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
+import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
-  openOpenClawStateDatabase,
+  openOpenClawStateDatabaseForDoctor,
   prepareOpenClawStateDatabaseSchema,
-  repairOpenClawStateDatabaseSchema,
 } from "../state/openclaw-state-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { completeDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
@@ -37,9 +38,10 @@ async function prepareSharedStateForAgentMaintenance(
     "doctor-preparation",
   );
   if (prepared.warnings.length > 0) {
-    throw new Error(prepared.warnings.join("\n"));
+    throw new Error(prepared.warnings.join("\n"), { cause: prepared.failure });
   }
   changes.push(...prepared.changes);
+  await openOpenClawStateDatabaseForDoctor({ env: params.env });
 }
 
 async function prepareUpdateAgentAdditiveSchemas(
@@ -58,9 +60,10 @@ async function prepareUpdateAgentAdditiveSchemas(
         lease.assertOwned();
         const database = openNodeSqliteDatabase(target.path);
         try {
-          runUpdateSqliteMigration(database, target.path, () =>
-            ensureOpenClawAgentSchema(database, target.agentId, target.path),
-          );
+          await runUpdateSqliteMigrationAsync(database, target.path, () => {
+            lease.assertOwned();
+            return ensureOpenClawAgentSchema(database, target.agentId, target.path);
+          });
         } finally {
           database.close();
         }
@@ -99,24 +102,28 @@ export async function prepareDoctorDatabaseMigrations(
   // Finish state-only scoped migrations before that broader maintenance begins.
   for (const migration of migrations.filter((entry) => entry.kind === "state")) {
     if (isStatePostgres()) {
-      runMigration(() =>
-        withEngineStoreAdmission(() =>
-          openOpenClawStateDatabase({ path: migration.path, env: params.env }),
-        ),
+      await runMigration(() =>
+        openOpenClawStateDatabaseForDoctor({
+          path: migration.path,
+          env: params.env,
+          clientCredentialMigrationFromVersion: migration.foundVersion,
+        }),
       );
       result.changes.push(
         `Upgraded PostgreSQL state schema: v${migration.foundVersion} -> v${migration.supportedVersion}.`,
       );
       continue;
     }
-    const migrated = repairOpenClawStateDatabaseSchema({
-      path: migration.path,
-      env: params.env,
-      versionMigrationOnly: true,
-      integrityCheck: params.check ?? "quick",
-    });
+    const migrated = await repairDoctorStateSchemaAsync(
+      {
+        path: migration.path,
+        env: params.env,
+        integrityCheck: params.check ?? "quick",
+      },
+      "version",
+    );
     if (migrated.warnings.length > 0) {
-      throw new Error(migrated.warnings.join("\n"));
+      throw new Error(migrated.warnings.join("\n"), { cause: migrated.failure });
     }
     result.changes.push(...migrated.changes);
   }
@@ -150,18 +157,25 @@ export async function prepareDoctorDatabaseMigrations(
               );
             } else {
               // Version-only preparation has no asynchronous integrity steps.
-              runUpdateSqliteMigration(database, target.path, () =>
-                runSqliteIntegrityOperationSync(
-                  ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                    agentId: target.agentId,
-                    path: target.path,
-                    env: params.env,
-                    versionMigrationOnly: true,
-                    integrityCheck: params.check ?? "quick",
-                    onMigrationWarning: (warning) => result.warnings.push(warning),
-                  }),
-                ),
-              );
+              await runUpdateSqliteMigrationAsync(database, target.path, () => {
+                lease.assertOwned();
+                try {
+                  return runSqliteIntegrityOperationSync(
+                    ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                      agentId: target.agentId,
+                      path: target.path,
+                      env: params.env,
+                      versionMigrationOnly: true,
+                      integrityCheck: params.check ?? "quick",
+                      onMigrationWarning: (warning) => result.warnings.push(warning),
+                    }),
+                  );
+                } catch (error) {
+                  // Backup kept the live full verification for a committed step only.
+                  revokeSqliteDatabaseAdmissions(database);
+                  throw error;
+                }
+              });
             }
           } finally {
             database.close();

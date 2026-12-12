@@ -1,7 +1,6 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { lookupSessionGoalOperation } from "./goals-operations-read.js";
 import { mutateSessionGoal } from "./goals-operations.js";
 import { buildCreatedSessionGoal } from "./goals-transitions.js";
 import {
@@ -24,7 +23,6 @@ import {
 import { listSessionPendingInputs } from "./session-pending-input-history.js";
 import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
 import { readSessionPendingInputReceiptsInWorker } from "./session-pending-input-receipts.js";
-import { readPendingInputSource } from "./session-pending-input-source.js";
 import { preparePendingInputStore } from "./session-pending-input-store.js";
 import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionEntry } from "./types.js";
@@ -77,7 +75,10 @@ const makePendingOwner = (
   databasePath: scope.storePath,
   workerDatabasePath: scope.storePath,
   assertCurrent() {},
+  assertReadCurrent() {},
   finish() {},
+  release() {},
+  relinquish() {},
 });
 
 async function fixture(patch: Partial<SessionEntry> = {}) {
@@ -113,7 +114,7 @@ async function fixture(patch: Partial<SessionEntry> = {}) {
 }
 
 describe("memory continuation adapters", () => {
-  it("replays an unbound Goal operation without overwriting a newer edit", async () => {
+  it("writes an unbound Goal operation through the memory actor, idempotently by state", async () => {
     const now = Date.now();
     const { owner, binding, replace } = await fixture({
       goal: {
@@ -133,27 +134,20 @@ describe("memory continuation adapters", () => {
         action: "edit" as const,
         goalId: "goal-1",
         operationId: "edit-1",
-        requestFingerprint: "request-1",
-        issuedAtMs: now,
         objective: "First",
       },
     };
     await binding.actor.release();
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: false });
+    const first = await mutateSessionGoal(input);
+    expect(first.result.goal?.objective).toBe("First");
+    expect(await mutateSessionGoal(input)).toEqual({ result: first.result });
     await mutateSessionGoal({
       ...input,
       operation: { ...input.operation, operationId: "edit-2", objective: "Second" },
     });
-    expect(await lookupSessionGoalOperation(input)).toMatchObject({
-      goal: { objective: "First" },
-    });
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: true });
     expect(owner.readSession(scope.sessionKey, authority)?.entry?.goal?.objective).toBe("Second");
-    await expect(
-      mutateSessionGoal({ ...input, operation: { ...input.operation, objective: "Conflict" } }),
-    ).rejects.toMatchObject({ name: "SessionGoalOperationError", code: "operation-conflict" });
     await replace({ sessionId: "window-2" });
-    await expect(lookupSessionGoalOperation(input)).rejects.toMatchObject({
+    await expect(mutateSessionGoal(input)).rejects.toMatchObject({
       name: "SessionGoalOperationError",
       code: "session-rebound",
     });
@@ -186,9 +180,9 @@ describe("memory continuation adapters", () => {
     registerSessionPendingInputOwner(pendingOwner);
     try {
       await runWithSessionActorStorage(binding, async () => {
-        expect(await readPendingInputSource(scope, idempotencyKey, false)).toMatchObject({
-          snapshot: { current: true, pending: { input_id: "pending-input" } },
-        });
+        expect(await readSessionSubmittedInput(scope, idempotencyKey)).toEqual(
+          userMessage("pending", idempotencyKey),
+        );
         expect(await listSessionPendingInputs(scope)).toMatchObject({
           items: [{ id: "pending-input", state: "queued" }],
         });
@@ -202,13 +196,10 @@ describe("memory continuation adapters", () => {
         expect(await listSessionPendingInputs(scope)).toMatchObject({
           items: [],
         });
-        const fresh = await readPendingInputSource(
-          { ...scope, sessionId: "window-2" },
-          idempotencyKey,
-          false,
-        );
-        expect(fresh).toMatchObject({ snapshot: { current: true } });
-        expect(fresh?.snapshot.pending).toBeUndefined();
+        expect(current.actor.snapshot(authority)?.entry?.sessionId).toBe("window-2");
+        expect(
+          await readSessionSubmittedInput({ ...scope, sessionId: "window-2" }, idempotencyKey),
+        ).toBeUndefined();
       });
     } finally {
       releaseSessionPendingInputOwner(pendingOwner);
@@ -302,7 +293,7 @@ describe("memory continuation adapters", () => {
         status: "ok",
       });
     } finally {
-      receipt.finish("interrupted");
+      receipt.finish("interrupted", "failed");
       await receipt.settled?.();
     }
     expect(await stageSessionPendingInput(target, options)).toMatchObject({
@@ -311,7 +302,7 @@ describe("memory continuation adapters", () => {
     });
     owner.closeSession(scope.sessionKey);
     await expect(stageSessionPendingInput(target, options)).rejects.toThrow("closed or removed");
-    expect(await readPendingInputSource(scope, message.idempotencyKey, false)).toBeUndefined();
+    expect(await readSessionSubmittedInput(scope, message.idempotencyKey)).toBeUndefined();
     expect(await listSessionPendingInputs(scope)).toMatchObject({ items: [] });
     expect(await readSessionPendingInputReceiptsInWorker(scope, { runIds: ["recorded"] })).toEqual(
       [],

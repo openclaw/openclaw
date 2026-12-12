@@ -3,13 +3,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureInput } from "openclaw/plugin-sdk/feature-contract";
 import { expect, it } from "vitest";
-import { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
 import type { ExtractSectionInput } from "./mutation-contract.js";
 import { PAGE_BUDGET_CHARS } from "./page-budget.js";
 import { createKnowledgeService } from "./service.js";
 import { storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
+const byText = (a: string, b: string) => a.localeCompare(b);
 
 // One isolated private vault driven through the agent tool handlers.
 async function fixture() {
@@ -20,14 +21,14 @@ async function fixture() {
     owner = toolContext(api);
   const call = async <K extends keyof typeof service>(
     op: K,
-    input: FeatureInput<typeof contract, K>,
+    input: FeatureInput<FullOutputContract, K>,
   ) => service[op](input, owner);
   const vaultId = (await call("status", {})).vault,
     fingerprint = (await call("ontology", {})).fingerprint;
   const save = (title: string, type: string, body: string, extra = {}) =>
     call("save_page", { requestId: randomUUID(), title, type, body, ...extra });
   const read = async (id: string, extra = {}) =>
-    (await call("record", { id, view: "summary", metadataView: "full", ...extra })).record!;
+    (await call("record_detail", { id, view: "summary", metadataView: "full", ...extra })).record!;
   const fence = async (id: string) => {
     const r = await read(id);
     return { id, expectedRevision: r.revision, expectedHash: r.hash };
@@ -75,7 +76,7 @@ async function fixture() {
     mediaType: "text/plain",
     attribution: "Synthetic chat",
     offset: 0,
-    data: Buffer.from("Alex: We chose option B.").toString("base64"),
+    data: Buffer.from("Alex: We chose option B.\nUser: Atlas ships Friday.").toString("base64"),
     final: true,
   });
   const cite = { ...upload.evidence!, start_line: 1, end_line: 1, quote: "We chose option B." };
@@ -164,7 +165,7 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
   // Facts about an oversized page are always saved as claims.
   const remembered = await f.call("remember", {
     requestId: randomUUID(),
-    attribution: "user in test session",
+    attribution: { source: f.cite.source!, start_line: 2, end_line: 2 },
     excerpt: "User: Atlas ships Friday.",
     items: [{ text: "Atlas ships Friday.", kind: "commitment", subject: "Atlas" }],
   });
@@ -246,12 +247,14 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
       text.slice(start + billing.length),
   );
   const links = async (id: string) =>
-    (await f.call("connections", { id, direction: "links" })).connections
-      .map((c) => c.record.id)
-      .toSorted();
-  expect(await links(destination.id)).toStrictEqual([ledger.id, owner.id, provider.id].toSorted());
+    (await f.call("connections_detail", { id, direction: "links" })).connections
+      .map((c: any) => c.id)
+      .toSorted(byText);
+  expect(await links(destination.id)).toStrictEqual(
+    [ledger.id, owner.id, provider.id].toSorted(byText),
+  );
   expect(await links(atlas.id)).toStrictEqual([destination.id, ledger.id, search.id].toSorted());
-  const carried = await f.call("record", {
+  const carried = await f.call("record_detail", {
     id: destination.id,
     includeEvidence: true,
     view: "summary",

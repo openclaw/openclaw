@@ -30,14 +30,15 @@ import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  prepareAgentHarnessNativeToolPolicyRestricted,
+  describeAgentHarnessToolPolicyBlock,
+  prepareAgentHarnessNativeToolPolicies,
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   createModelCatalogSnapshotView,
   listModelCatalogObservedRoutes,
@@ -58,13 +59,13 @@ import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import { buildBeforeModelResolveAttachments, resolveHookModelSelection } from "./setup.js";
 
 export type PreparedNativeSessionRuntime = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   assertCurrent: () => Promise<void>;
 } & ({ auth: "native"; modelRef?: ModelRef } | { auth: "host"; modelRef: ModelRef });
 
 async function prepareNativeSessionRuntime(
   runParams: RunEmbeddedAgentInternalParams,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   admission: Awaited<ReturnType<typeof assertAgentHarnessRunAdmission>>,
   assertCallerCurrent: () => void,
 ): Promise<PreparedNativeSessionRuntime | undefined> {
@@ -263,6 +264,8 @@ export async function resolveEmbeddedRunModelSetup(params: {
   const hookSelection =
     runParams.resolvedModelSelection ??
     (await resolveHookModelSelection({
+      assertCurrent: params.assertCurrent,
+      runAuthority: runParams,
       prompt: runParams.prompt,
       awaitSessionDiffBaseline: runParams.awaitSessionDiffBaseline,
       attachments: buildBeforeModelResolveAttachments(runParams.images),
@@ -353,12 +356,14 @@ export async function resolveEmbeddedRunModelSetup(params: {
     runParams,
   );
   if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
+    const toolPolicies = await prepareAgentHarnessNativeToolPolicies(
+      { ...runParams, provider, modelId },
+      agentHarness,
+    );
     assertPluginHarnessConversationToolPolicySupport(
       agentHarness,
-      await prepareAgentHarnessNativeToolPolicyRestricted(
-        { ...runParams, provider, modelId },
-        agentHarness,
-      ),
+      toolPolicies.toolPolicyRestricted,
+      () => describeAgentHarnessToolPolicyBlock(toolPolicies, agentHarness),
     );
   }
   const pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";

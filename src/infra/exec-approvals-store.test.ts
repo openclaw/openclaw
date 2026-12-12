@@ -40,7 +40,11 @@ import {
   type ExecApprovalsPublicationValue,
 } from "./exec-approvals-publication.js";
 import * as execApprovalsSocket from "./exec-approvals-socket.js";
-import { serializeExecApprovals, writeExecApprovalsConfigRow } from "./exec-approvals-sqlite.js";
+import {
+  mintMcpToolGrantLocked,
+  serializeExecApprovals,
+  writeExecApprovalsConfigRow,
+} from "./exec-approvals-sqlite.js";
 import {
   commitExecAuthorizations,
   ensureExecApprovalsSnapshot,
@@ -188,6 +192,35 @@ const readOnlyLoaders = [
 ];
 
 describe("exec approvals SQLite store", () => {
+  it("keeps canonical policy authoritative across reads and writes with conflicting legacy state", async () => {
+    const input = authorizeEcho();
+    const canonical = readExecApprovalsSnapshot();
+    const legacyPath = fixturePath("exec-approvals.json");
+    const legacy = serializeExecApprovals(policy({ security: "full", ask: "off" }));
+    fs.writeFileSync(legacyPath, legacy);
+    execApprovalsStoreTesting.reset();
+
+    expect(readExecApprovalsSnapshot()).toEqual(canonical);
+    for (const { load } of readOnlyLoaders) {
+      expect(await load()).toEqual(canonical.file);
+    }
+    const assertLaunchLive = await commitExecAuthorizations(input);
+    expect(assertLaunchLive).not.toThrow();
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo before");
+    await updateExecApprovals({
+      update: { kind: "ensure-agent", agentId: "*", policy: { security: "deny" } },
+    });
+    await expect(commitExecAuthorizations(input)).rejects.toThrow(
+      "Exec approval changed before execution",
+    );
+    expect(loadExecApprovals().agents?.["*"]?.security).toBe("deny");
+    await replacePolicy(canonical.file);
+    const restored = await commitExecAuthorizations({ ...input, command: "echo restored" });
+    expect(restored).not.toThrow();
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo restored");
+    expect(fs.readFileSync(legacyPath, "utf8")).toBe(legacy);
+  });
+
   it.each(readOnlyLoaders)(
     "does not create shared state for a $name read-only load",
     async ({ load }) => {
@@ -203,6 +236,20 @@ describe("exec approvals SQLite store", () => {
     makeStateDatabaseUnavailable();
     expect(loadExecApprovalsReadOnly().defaults).toMatchObject({ security: "deny", ask: "off" });
     expect(loggerWarn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects MCP grants for the legacy default agent and preserves the stored policy", () => {
+    saveExecApprovals(policy({ security: "deny" }));
+    const before = readExecApprovalsSnapshot();
+    const db = openOpenClawStateDatabase().db;
+
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () =>
+        mintMcpToolGrantLocked(db, { agentId: "default", server: "fixture", tool: "read" }, 42),
+      ),
+    ).toThrow("Exec approvals no longer accept agents.default. Use agents.main.");
+    expect(row()?.raw_json).toBe(before.raw);
+    expect(readExecApprovalsSnapshot()).toEqual(before);
   });
 
   it("keeps malformed writes fail-closed instead of discarding invalid policy fields", async () => {
@@ -526,7 +573,7 @@ describe("exec approvals SQLite store", () => {
   });
 
   it.each(["usage", "one-shot", "allow-always"] as const)(
-    "fences concurrent %s writes only when they can change policy",
+    "keeps an admitted launch guard usable during a concurrent %s write",
     async (kind) => {
       const input = authorizeEcho();
       const assertCurrent = await commitExecAuthorizationLocked(input);
@@ -564,10 +611,7 @@ describe("exec approvals SQLite store", () => {
       }
       const next = await Promise.all(requests);
       expect(stages).toEqual(["transaction", "commit"]);
-      const changing = expect.objectContaining({
-        message: "Exec approval policy is unavailable or changing before execution",
-      });
-      expect(failures).toEqual(kind === "allow-always" ? [changing, changing] : []);
+      expect(failures).toEqual([]);
       expect(assertCurrent).not.toThrow();
       for (const guard of next) {
         expect(guard).not.toThrow();
@@ -621,6 +665,34 @@ describe("exec approvals SQLite store", () => {
     expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo before");
   });
 
+  it("rejects a default-agent permanent grant without aborting a coalesced authorization", async () => {
+    const input = authorizeEcho("echo current");
+    const [legacy, current] = await Promise.allSettled([
+      commitExecAuthorizations({
+        ...input,
+        agentId: "default",
+        matches: [],
+        authorization: {
+          ...input.authorization,
+          source: "explicit-approval",
+          policySnapshot: createExecApprovalPolicySnapshot({
+            file: loadExecApprovals(),
+            agentId: "default",
+          }),
+        },
+        allowAlwaysDecision: { kind: "exact-command", commandText: input.command },
+      }),
+      commitExecAuthorizations(input),
+    ]);
+
+    expect(current.status).toBe("fulfilled");
+    expect(legacy).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("Use agents.main") }),
+    });
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo current");
+  });
+
   it("settles authorizations with independent request lifetimes separately", async () => {
     const input = authorizeEcho("echo canceled");
     let canceled = false;
@@ -650,8 +722,8 @@ describe("exec approvals SQLite store", () => {
     ["source", ""],
     ["Doctor claim", ".doctor-importing"],
   ])(
-    "blocks runtime reads while the retired %s exists, then rechecks after removal",
-    (_, suffix) => {
+    "blocks runtime reads without canonical policy while the retired %s exists, then rechecks after removal",
+    async (_, suffix) => {
       closeOpenClawStateDatabaseForTest();
       const sourcePath = fixturePath("exec-approvals.json");
       const legacyPath = `${sourcePath}${suffix}`;
@@ -663,11 +735,28 @@ describe("exec approvals SQLite store", () => {
           message: `Legacy exec approvals exist at ${sourcePath}. Run \`openclaw doctor --fix\` with OPENCLAW_STATE_DIR set to ${path.dirname(sourcePath)} before using exec approvals.`,
         }),
       );
+      await expect(loadExecApprovalsReadOnlyAsync()).rejects.toBeInstanceOf(
+        ExecApprovalsMigrationRequiredError,
+      );
+      await expect(replacePolicy(policy({ security: "full" }))).rejects.toMatchObject({
+        name: "ExecApprovalsMigrationRequiredError",
+      });
 
       fs.rmSync(legacyPath);
       expect(loadExecApprovals()).toMatchObject({ version: 1, agents: {} });
     },
   );
+
+  it("checks legacy-only policy in the selected read-only state directory", async () => {
+    saveExecApprovals(policy({ security: "deny" }));
+    const selected = tempDirs.make("exec-approvals-selected-");
+    fs.writeFileSync(path.join(selected, "exec-approvals.json"), '{"version":1}');
+    await expect(
+      loadExecApprovalsReadOnlyAsync({ path: path.join(selected, "state", "openclaw.sqlite") }),
+    ).rejects.toBeInstanceOf(ExecApprovalsMigrationRequiredError);
+    expect(fs.existsSync(path.join(selected, "state"))).toBe(false);
+    expect(loadExecApprovals().defaults?.security).toBe("deny");
+  });
 
   it.each([
     [true, false, false],
