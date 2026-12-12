@@ -390,7 +390,7 @@ it.each([
                   creatorReady.resolve();
                   await updateCreator.promise;
                   if (!managerRename) {
-                    await automations.execute("refresh-continuation", {
+                    const refresh = automations.execute("refresh-continuation", {
                       action: "update",
                       jobId: created.id,
                       job: captureRace
@@ -403,6 +403,11 @@ it.each([
                             },
                           },
                     });
+                    if (captureRace) {
+                      await expect(refresh).rejects.toThrow(/sign-in.*Automations/i);
+                    } else {
+                      await refresh;
+                    }
                   }
                   creatorUpdated.resolve();
                   await releaseCreator.promise;
