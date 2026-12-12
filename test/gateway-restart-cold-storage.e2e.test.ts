@@ -39,8 +39,8 @@ it.skipIf(process.platform === "win32")(
     const result = "The turn resumed after archive cancellation.";
     let turnEntered = false;
     let responseId = 0;
-    const provider = createServer(async (request, response) => {
-      try {
+    const provider = createServer((request, response) => {
+      void (async () => {
         const body = asRecord(JSON.parse(await readRequestText(request)));
         const input = JSON.stringify(body.input);
         const id = String(++responseId);
@@ -60,9 +60,9 @@ it.skipIf(process.platform === "win32")(
             messageId: `msg_${id}`,
           });
         }
-      } catch (error) {
+      })().catch((error: unknown) => {
         response.destroy(error instanceof Error ? error : undefined);
-      }
+      });
     });
     onTestFinished(() => closeHttpServer(provider));
     const baseUrl = await listenLoopback(provider);
