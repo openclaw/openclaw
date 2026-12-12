@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -644,6 +645,7 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
     argv,
     gateway,
     heap,
+    runtime,
     oldEntry,
     packagedRoot: packaged ? oldRoot : undefined,
     resident,
@@ -653,7 +655,43 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   };
 }
 
-export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
+async function resolveAppServiceBun(
+  requested: string,
+  previous: string,
+  packageRoot: string,
+  stateDir: string,
+): Promise<string | undefined> {
+  const runtimes = path.join(stateDir, "runtime");
+  const parts = path.relative(runtimes, previous).split(path.sep);
+  if (
+    requested !== path.join(runtimes, "service", "bun") ||
+    parts.length !== 3 ||
+    parts[0] === ".." ||
+    parts[1] !== "bin" ||
+    parts[2] !== "bun"
+  ) {
+    return undefined;
+  }
+  const { readBuiltGatewayBuildId } = await import("../infra/update-git-runtime.js");
+  if (parts[0] !== (await readBuiltGatewayBuildId(packageRoot))) {
+    return undefined;
+  }
+  const { resolvePathViaExistingAncestorSync } = await import("../infra/boundary-path.js");
+  const { isPathInside } = await import("../infra/path-guards.js");
+  const realRoot = await fs.realpath(runtimes);
+  if (!isPathInside(realRoot, resolvePathViaExistingAncestorSync(previous))) {
+    return undefined;
+  }
+  if (!isPathInside(realRoot, await fs.realpath(requested))) {
+    throw new Error(
+      "The app service runtime belongs to another installation. Check it with openclaw gateway status --deep.",
+    );
+  }
+  await fs.access(requested, fsConstants.X_OK);
+  return requested;
+}
+
+export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRuntime?: string) {
   const { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } =
     await import("../infra/git-release-paths.js");
   const prefix = resolveGitReleasePrefix(env);
@@ -678,7 +716,8 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
     OPENCLAW_LAUNCHD_LABEL: agent.label,
   };
   const state = await fs.realpath(resolveStateDir(env));
-  const serviceState = await fs.realpath(resolveStateDir(serviceEnv));
+  const serviceStateDir = resolveStateDir(serviceEnv);
+  const serviceState = await fs.realpath(serviceStateDir);
   if (serviceState !== state || !isPathInside(state, await fs.realpath(agent.oldEntry))) {
     throw new Error(
       "The Gateway service belongs to another installation. Run openclaw gateway status --deep to find its location.",
@@ -686,14 +725,31 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
   }
   const programArguments = agent.argv.with(agent.gateway - 1, launcher);
   const repaired = { ...agent.command, programArguments };
-  return async (install?: Pick<GatewayServiceInstallArgs, "stdout">) => {
+  const appBun =
+    serviceRuntime &&
+    (await resolveAppServiceBun(
+      serviceRuntime,
+      agent.runtime,
+      agent.packagedRoot,
+      serviceStateDir,
+    ));
+  return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
     const scope = { kind: "gateway", env: serviceEnv } as const;
     const expected = readDaemonRuntimePin(scope, repaired, agent.command);
+    let pin = expected.pin;
+    if (appBun) {
+      if (pin && (pin.runtime !== "bun" || (pin.path !== agent.runtime && pin.path !== appBun))) {
+        throw new Error(
+          "The saved runtime pin names another executable. Run openclaw gateway status --deep to inspect the service.",
+        );
+      }
+      programArguments[0] = appBun;
+      pin = { runtime: "bun", path: appBun };
+    }
     const stage = () => agent.publish(programArguments);
-    const commitPin = () =>
-      commitDaemonRuntimePin(scope, { expected, pin: expected.pin }, repaired);
-    if (install) {
+    const commitPin = () => commitDaemonRuntimePin(scope, { expected, pin }, repaired);
+    if (stdout) {
       const {
         resolveRecordedDaemonRuntime,
         resolveReplacementServiceNode,
@@ -708,16 +764,18 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv) {
               ? await resolveReplacementServiceNode(serviceEnv)
               : await resolvePreferredBunPath({ env: serviceEnv, runtime: recorded.runtime });
         }
-        if (!replacement) {
+        const selected =
+          replacement && (await resolveRecordedDaemonRuntime(replacement, serviceEnv));
+        if (!selected || selected.status !== "supported" || selected.runtime !== recorded.runtime) {
           throw new Error(
             `The saved Gateway runtime at ${recorded.path} cannot run OpenClaw. Restore it or rerun openclaw gateway install --force with an explicit --runtime and --runtime-path.`,
           );
         }
-        programArguments[0] = replacement;
+        programArguments[0] = selected.path;
       }
       const { installLaunchAgent } = await import("./launchd-install.js");
       await installLaunchAgent(
-        { ...repaired, env, stdout: install.stdout },
+        { ...repaired, env, stdout },
         { files: agent.publication, stage, commitPin },
       );
       return;

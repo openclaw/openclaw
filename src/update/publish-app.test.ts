@@ -180,45 +180,29 @@ it("serializes racing app publications and preserves the first trial", async () 
   expect(await readUpdateLock(prefix)).toBeNull();
 });
 
-it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
-  "reattaches the saved app service when resuming a trial with a pin for the %s config",
-  async (pinOwner) => {
-    const { env, prefix } = await seedPublication(true);
-    const stateDir = path.dirname(prefix);
-    vi.stubEnv("HOME", stateDir);
-    vi.stubEnv("OPENCLAW_LAUNCHD_LABEL", "org.openclaw.test-launcher");
-    vi.spyOn(supervision, "assertGatewayServiceMutationAllowed").mockImplementation(() => {});
-    vi.spyOn(launchdSystem, "assertNoSystemLaunchDaemonOwnership").mockResolvedValue();
-    const trial = { ...(await publishAppRelease(env)), phase: "restoring" } as const;
-    await writeTrial(trial, prefix);
-    const launcher = await writeLauncher(prefix);
-    const direct = path.join(mocks.root, "dist", "index.js");
-    await fs.mkdir(path.dirname(direct));
-    await fs.writeFile(direct, "");
-    const plistPath = resolveLaunchAgentPlistPath(env);
-    const environment = {
-      OPENCLAW_SERVICE_MARKER: "openclaw",
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_CONFIG_PATH: path.join(stateDir, "custom.json"),
-    };
-    const installedNode = resolveTestNodeExecPath();
-    const pin = {
-      runtime: "node",
-      path: pinOwner === "service" ? installedNode : path.join(stateDir, "node"),
-    } as const;
-    vi.spyOn(runtimePaths, "resolveReplacementServiceNode").mockResolvedValue(installedNode);
-    const programArguments = [pin.path, direct, "gateway"];
-    const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
-    const scope = { kind: "gateway", env: pinOwner === "service" ? savedScope.env : env } as const;
-    await withDaemonRuntimePinMigration(scope.env, () => {
-      commitDaemonRuntimePin(
-        scope,
-        { expected: readDaemonRuntimePin(scope, null), pin },
-        { programArguments },
-      );
-    });
-    await fs.mkdir(path.dirname(plistPath), { recursive: true });
-    await fs.writeFile(
+async function seedDirectAppGateway() {
+  const { env, prefix } = await seedPublication(true);
+  const stateDir = path.dirname(prefix);
+  vi.stubEnv("HOME", stateDir);
+  vi.stubEnv("OPENCLAW_LAUNCHD_LABEL", "org.openclaw.test-launcher");
+  vi.spyOn(supervision, "assertGatewayServiceMutationAllowed").mockImplementation(() => {});
+  vi.spyOn(launchdSystem, "assertNoSystemLaunchDaemonOwnership").mockResolvedValue();
+  const trial = { ...(await publishAppRelease(env)), phase: "restoring" } as const;
+  await writeTrial(trial, prefix);
+  const launcher = await writeLauncher(prefix);
+  const direct = path.join(mocks.root, "dist", "index.js");
+  await fs.mkdir(path.dirname(direct));
+  await fs.writeFile(direct, "");
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const environment = {
+    OPENCLAW_SERVICE_MARKER: "openclaw",
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: path.join(stateDir, "custom.json"),
+  };
+  const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
+  await fs.mkdir(path.dirname(plistPath), { recursive: true });
+  const writeCommand = (programArguments: string[]) =>
+    fs.writeFile(
       plistPath,
       buildLaunchAgentPlist({
         label: env.OPENCLAW_LAUNCHD_LABEL!,
@@ -228,6 +212,53 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
         stderrPath: "/dev/null",
       }),
     );
+  return {
+    env,
+    prefix,
+    trial,
+    launcher,
+    direct,
+    plistPath,
+    environment,
+    stateDir,
+    savedScope,
+    writeCommand,
+  };
+}
+
+it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
+  "reattaches the saved app service when resuming a trial with a pin for the %s config",
+  async (pinOwner) => {
+    const {
+      env,
+      prefix,
+      trial,
+      launcher,
+      direct,
+      plistPath,
+      environment,
+      stateDir,
+      savedScope,
+      writeCommand,
+    } = await seedDirectAppGateway();
+    const installedNode = resolveTestNodeExecPath();
+    const pin = {
+      runtime: "node",
+      path: pinOwner === "service" ? installedNode : path.join(stateDir, "node"),
+    } as const;
+    const selectNode = vi
+      .spyOn(runtimePaths, "resolveReplacementServiceNode")
+      .mockResolvedValue(installedNode);
+    const programArguments = [pin.path, direct, "gateway"];
+    const scope = { kind: "gateway", env: pinOwner === "service" ? savedScope.env : env } as const;
+    await withDaemonRuntimePinMigration(scope.env, () => {
+      commitDaemonRuntimePin(
+        scope,
+        { expected: readDaemonRuntimePin(scope, null), pin },
+        { programArguments },
+      );
+    });
+    await writeCommand(programArguments);
     vi.spyOn(supervision, "resolveGatewayServiceMutationError").mockReturnValue(null);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
     let stagedNode: string | undefined;
@@ -255,6 +286,20 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     vi.spyOn(defaultRuntime, "exit").mockImplementation(() => {});
     const original = await fs.readFile(plistPath);
     const previousPin = readDaemonRuntimePin(scope, { programArguments });
+    if (pinOwner === "shell") {
+      const unusable = path.join(stateDir, "unsupported", "node");
+      await fs.mkdir(path.dirname(unusable));
+      await fs.writeFile(unusable, "#!/bin/sh\nprintf 'v18.0.0\\n'\n", { mode: 0o755 });
+      selectNode.mockResolvedValueOnce(unusable);
+      await expect(repairAppGatewayInstall(true)).resolves.toBe(true);
+      expect(stagedNode).toBeUndefined();
+      expect(output).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: false,
+          error: expect.stringContaining("cannot run OpenClaw"),
+        }),
+      );
+    }
     await expect(repairAppGatewayInstall(true)).resolves.toBe(true);
     expect(output).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -269,7 +314,9 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     if (pinOwner === "shell") {
       await fs.symlink(installedNode, pin.path);
     }
-    await expect(publishAppRelease(env)).resolves.toEqual(trial);
+    await expect(
+      publishAppRelease(env, path.join(stateDir, "runtime", "service", "bun")),
+    ).resolves.toEqual(trial);
     expect(await readTrial(prefix)).toEqual(trial);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
     expect(saved).toMatchObject({
@@ -287,6 +334,36 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     const staged = await fs.readFile(plistPath);
     await expect(repairAppGatewayInstall(true)).resolves.toBe(false);
     expect(await fs.readFile(plistPath)).toEqual(staged);
+  },
+);
+
+it.runIf(process.platform === "darwin")(
+  "moves the app's per-build Bun and its pin to the stable service executable",
+  async () => {
+    const { env, trial, launcher, direct, plistPath, stateDir, savedScope, writeCommand } =
+      await seedDirectAppGateway();
+    const previous = path.join(stateDir, "runtime", mocks.buildId, "bin", "bun");
+    const stable = path.join(stateDir, "runtime", "service", "bun");
+    for (const executable of [previous, stable]) {
+      await fs.mkdir(path.dirname(executable), { recursive: true });
+      await fs.writeFile(executable, "", { mode: 0o755 });
+    }
+    const programArguments = [previous, "--no-install", direct, "gateway"];
+    await writeCommand(programArguments);
+    await withDaemonRuntimePinMigration(savedScope.env, () => {
+      commitDaemonRuntimePin(
+        savedScope,
+        {
+          expected: readDaemonRuntimePin(savedScope, null),
+          pin: { runtime: "bun", path: previous },
+        },
+        { programArguments },
+      );
+    });
+    await expect(publishAppRelease(env, stable)).resolves.toEqual(trial);
+    const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
+    expect(saved?.programArguments).toEqual([stable, "--no-install", launcher, "gateway"]);
+    expect(readDaemonRuntimePin(savedScope, saved).pin).toEqual({ runtime: "bun", path: stable });
   },
 );
 

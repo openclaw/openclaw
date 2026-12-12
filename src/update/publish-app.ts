@@ -41,7 +41,8 @@ export async function publishAppRelease(
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    const restoreLauncher = () => owner === "macos-app" && restoreAppGatewayLauncher(env);
+    const restoreLauncher = () =>
+      owner === "macos-app" && restoreAppGatewayLauncher(env, { serviceRuntime });
     // An interrupted handoff resumes its own trial; an unstarted trial for another build is replaced.
     if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
       await restoreLauncher();
