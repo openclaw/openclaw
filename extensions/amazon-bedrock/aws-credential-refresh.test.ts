@@ -341,38 +341,30 @@ it.each([
   "profile role requires MFA",
   "The SSO session associated with this profile has expired. Run aws sso login to renew.",
 ])("does not retry a permanent credential failure: %s", async (message) => {
-  const provider = vi.fn(async () => {
+  const provider = vi.fn<Parameters<typeof resolveBedrockCredentialsWithRetry>[0]>(async () => {
     throw Object.assign(new Error(message), { name: "CredentialsProviderError" });
   });
-  await expect(
-    resolveBedrockCredentialsWithRetry(
-      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
-      [],
-      [0, 0],
-    ),
-  ).rejects.toThrow(message.slice(0, 20));
+  await expect(resolveBedrockCredentialsWithRetry(provider, [], [0, 0])).rejects.toThrow(
+    message.slice(0, 20),
+  );
   expect(provider).toHaveBeenCalledTimes(1);
 });
 
-it("does not retry an exhausted chain unless the attempt observed a metadata token fallback", async () => {
-  const provider = vi.fn(async () => {
+it("does not retry an exhausted chain unless the attempt observed a retryable metadata failure", async () => {
+  const provider = vi.fn<Parameters<typeof resolveBedrockCredentialsWithRetry>[0]>(async () => {
     throw Object.assign(new Error("Could not load credentials from any providers"), {
       name: "CredentialsProviderError",
     });
   });
-  await expect(
-    resolveBedrockCredentialsWithRetry(
-      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
-      [],
-      [0, 0],
-    ),
-  ).rejects.toThrow("Could not load credentials");
+  await expect(resolveBedrockCredentialsWithRetry(provider, [], [0, 0])).rejects.toThrow(
+    "Could not load credentials",
+  );
   expect(provider).toHaveBeenCalledTimes(1);
 });
 
-it("retries an exhausted chain when the attempt observed a metadata token fallback", async () => {
+it("retries an exhausted chain when the attempt observed a retryable metadata failure", async () => {
   let attempts = 0;
-  const provider = vi.fn(async () => {
+  const provider = vi.fn<Parameters<typeof resolveBedrockCredentialsWithRetry>[0]>(async () => {
     attempts += 1;
     if (attempts === 1) {
       throw Object.assign(new Error("Could not load credentials from any providers"), {
@@ -382,12 +374,9 @@ it("retries an exhausted chain when the attempt observed a metadata token fallba
     return { accessKeyId: "TEST_RECOVERED", secretAccessKey: "synthetic-secret" };
   });
   await expect(
-    resolveBedrockCredentialsWithRetry(
-      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
-      [],
-      [0, 0],
-      { shouldRetryExhaustedChain: () => true },
-    ),
+    resolveBedrockCredentialsWithRetry(provider, [], [0, 0], {
+      shouldRetryExhaustedChain: () => true,
+    }),
   ).resolves.toMatchObject({ accessKeyId: "TEST_RECOVERED" });
   expect(provider).toHaveBeenCalledTimes(2);
 });
@@ -477,12 +466,10 @@ it("recovers a dropped IMDSv2 token and signs a cold chat request", async () => 
   await withDroppedTokenImds(async (state) => {
     await withHttp2Bedrock(async (url, signed) => {
       const client = await createBedrockStreamClient(
-        {
+        bedrockModel({
           id: "amazon.nova-lite-v1:0",
-          provider: "amazon-bedrock",
-          api: "bedrock-converse-stream",
           baseUrl: url,
-        } as unknown as Parameters<typeof createBedrockStreamClient>[0],
+        }),
         {},
       );
       try {
@@ -515,7 +502,7 @@ it("sets up memory embeddings and signs a cold embedding request after a dropped
         agentDir: "/tmp/bedrock-proof-agent",
         model: "amazon.titan-embed-text-v1",
         remote: { baseUrl: url },
-      } as never);
+      });
       if (!created.provider) {
         throw new Error("bedrock memory embedding adapter did not create a provider");
       }
@@ -609,7 +596,10 @@ it("honors non-false AWS_EC2_METADATA_DISABLED values without contacting metadat
   });
 });
 
-it("does not retry a terminal role-less metadata response", async () => {
+it.each([
+  { label: "after a successful token PUT", tokenStatus: 200 },
+  { label: "after a 404 token PUT", tokenStatus: 404 },
+])("does not retry a terminal role-less metadata response $label", async ({ tokenStatus }) => {
   const { credentialsFile, configFile } = await awsFiles("bedrock-credential-no-role-");
   useAwsFiles(credentialsFile, configFile);
   vi.stubEnv("AWS_REGION", "us-east-1");
@@ -618,7 +608,8 @@ it("does not retry a terminal role-less metadata response", async () => {
   const imds: RequestListener = (req, res) => {
     if (req.url === "/latest/api/token") {
       tokenRequests += 1;
-      res.end("synthetic-token");
+      res.statusCode = tokenStatus;
+      res.end(tokenStatus === 200 ? "synthetic-token" : "not found");
       return;
     }
     if (req.url === "/latest/meta-data/iam/security-credentials/") {
@@ -638,6 +629,120 @@ it("does not retry a terminal role-less metadata response", async () => {
     expect(tokenRequests).toBe(1);
     expect(roleRequests).toBe(1);
   });
+});
+
+it("retries a transient 503 role lookup after a successful IMDSv2 token PUT", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-role-503-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      if (roleRequests === 1) {
+        res.statusCode = 503;
+        res.end("service unavailable");
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_ROLE_503",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    const credentials = await bedrockCredentialDefaultProvider({})();
+    expect(credentials.accessKeyId).toBe("TEST_ROLE_503");
+    expect(tokenRequests).toBe(2);
+    expect(roleRequests).toBe(2);
+  });
+});
+
+it("stops credential retries when the chat turn is cancelled after a retryable IMDS failure", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-cancel-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const controller = new AbortController();
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      res.statusCode = 401;
+      res.end("token required");
+      setTimeout(() => controller.abort(new Error("user stopped turn")), 20);
+      return;
+    }
+    res.statusCode = 500;
+    res.end("unexpected");
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const startedAt = Date.now();
+      const result = await streamSimpleBedrock(
+        bedrockModel({ id: "amazon.nova-lite-v1:0", baseUrl: url }),
+        userContext(),
+        { signal: controller.signal },
+      ).result();
+      expect(result.stopReason).toBe("aborted");
+      expect(Date.now() - startedAt).toBeLessThan(600);
+      expect(tokenRequests).toBe(1);
+      expect(roleRequests).toBe(1);
+      expect(signed).toHaveLength(0);
+    });
+  });
+});
+
+it("preserves the SDK console warning when AWS_PROFILE and static env credentials are both set", async () => {
+  const { credentialsFile, configFile } = await awsFiles(
+    "bedrock-credential-conflict-warn-",
+    "[conflict]\naws_access_key_id = TEST_PROFILE\naws_secret_access_key = synthetic-secret\n",
+  );
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_PROFILE", "conflict");
+  vi.stubEnv("AWS_ACCESS_KEY_ID", "TEST_ENV");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "synthetic-env-secret");
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.resetModules();
+  try {
+    const { createBedrockStreamClient: freshCreateClient } = await import("./bedrock-client.js");
+    const client = await freshCreateClient(bedrockModel(), {});
+    try {
+      const credentials = await client.config.credentials();
+      expect(credentials.accessKeyId).toBe("TEST_PROFILE");
+    } finally {
+      client.destroy();
+    }
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Multiple credential sources detected"),
+    );
+  } finally {
+    vi.resetModules();
+  }
 });
 
 it("does not retry a configured credential_process failure", async () => {
