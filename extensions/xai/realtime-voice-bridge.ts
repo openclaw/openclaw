@@ -270,13 +270,7 @@ export class XaiRealtimeVoiceBridge
     const responseId = event.response_id ?? event.response?.id;
     // A terminal retires all output from that response. Fence late deltas and
     // duplicate terminals before they reach the relay or mutate the next response.
-    if (
-      event.type.startsWith("response.") &&
-      event.type !== "response.created" &&
-      this.outputResponse &&
-      (this.outputResponse.ended ||
-        (responseId && this.outputResponse.id && responseId !== this.outputResponse.id))
-    ) {
+    if (this.shouldFenceResponseEvent(event.type, responseId, this.outputResponse)) {
       return;
     }
     if (event.type === "response.created" && this.acceptsEvent(connection)) {
@@ -319,7 +313,10 @@ export class XaiRealtimeVoiceBridge
       ...(responseId ? { responseId } : {}),
     } as const;
     const emitBridgeEvent = () => this.config.onEvent?.(bridgeEvent);
-    if (event.type !== "response.done" || !this.acceptsEvent(connection)) {
+    if (
+      (event.type !== "response.done" && event.type !== "response.cancelled") ||
+      !this.acceptsEvent(connection)
+    ) {
       emitBridgeEvent();
     }
     if (!this.acceptsEvent(connection)) {
@@ -531,6 +528,32 @@ export class XaiRealtimeVoiceBridge
         }
         return;
       }
+      case "response.cancelled": {
+        if (this.isCurrentInputResponse(event)) {
+          this.inputResponseFinished = true;
+          this.flushPendingInputTranscript();
+          if (!this.acceptsEvent(connection)) {
+            return;
+          }
+        }
+        try {
+          if (this.acceptsEvent(connection)) {
+            this.flushAssistantTranscript();
+            if (!this.acceptsEvent(connection)) {
+              return;
+            }
+          }
+          if (this.outputResponse) {
+            this.outputResponse.ended = true;
+          }
+          emitBridgeEvent();
+        } finally {
+          this.clearActiveResponseTurn();
+          this.finalizedToolCallItems.clear();
+          this.flushPendingResponseCreate();
+        }
+        return;
+      }
       case "response.function_call_arguments.delta": {
         const key = event.item_id ?? "unknown";
         const existing = this.toolCallBuffers.get(key);
@@ -678,6 +701,9 @@ export class XaiRealtimeVoiceBridge
   private handleErrorEvent(error: unknown): void {
     const detail = readXaiRealtimeErrorDetail(error);
     if (detail.startsWith(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX)) {
+      if (this.outputResponse?.ended) {
+        this.outputResponse = undefined;
+      }
       this.responseActive = true;
       this.responseCreateInFlight = false;
       this.responseCreatePending = true;
@@ -692,6 +718,7 @@ export class XaiRealtimeVoiceBridge
         return;
       }
       this.responseActive = false;
+      this.responseCreateInFlight = false;
       this.responseCancelInFlight = false;
       this.flushPendingResponseCreate();
       return;
