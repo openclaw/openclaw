@@ -108,6 +108,7 @@ async function runSubagentAnnounceFlowBound(
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let shouldDeleteChildSession = params.cleanup === "delete";
   let continuationCoordinated = false;
+  let bracketElectionUnresolved = false;
   let suppressPostCompletionAnnounce = false;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
@@ -417,6 +418,9 @@ async function runSubagentAnnounceFlowBound(
         loadFallback: readSessionEntryByKey,
       }),
       invalidateSessionEntry,
+      onBracketElectionUnresolved: () => {
+        bracketElectionUnresolved = true;
+      },
     });
     findings = continuation.findings;
     if (continuation.bracketElectionUnresolved) {
@@ -673,7 +677,10 @@ async function runSubagentAnnounceFlowBound(
       });
     }
   }
-  if (params.hasPendingContinuationElection && !continuationCoordinated) {
+  if (
+    bracketElectionUnresolved ||
+    (params.hasPendingContinuationElection && !continuationCoordinated)
+  ) {
     return "election_unresolved";
   }
   return obligation.outcome;
