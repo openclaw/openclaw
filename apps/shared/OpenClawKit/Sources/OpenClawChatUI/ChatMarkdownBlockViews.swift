@@ -411,12 +411,15 @@ struct ChatMarkdownListView: View {
         switch content {
         case let .markdown(markdown):
             if self.isStreaming {
-                ChatStreamingAssistantTextBody(
-                    text: ChatStreamingAssistantText(
-                        markdown: markdown,
-                        kind: self.typography == .thinking ? .thinking : .response),
-                    markdownVariant: self.variant,
-                    textColor: self.textColor)
+                let kind: AssistantTextSegment.Kind = self.typography == .thinking ? .thinking : .response
+                let variant = self.variant
+                let ink = self.textColor
+                ChatDeferredContent {
+                    ChatStreamingAssistantTextBody(
+                        text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
+                        markdownVariant: variant,
+                        textColor: ink)
+                }
             } else {
                 self.markdownRenderer(markdown)
             }
