@@ -23,6 +23,14 @@ Migrated heartbeat monitors run as normal automation turns. The `heartbeat_respo
 
 With `appServer.remoteWorkspaceRoot`, a reply can attach `MEDIA:./report.pdf` or an absolute path inside the remote workspace. A file outside it fails with a labeled error; copy it into the workspace first. HTTP links and `media://` attachments also work. For plugin authors, see [reply attachments](/plugins/sdk-agent-harness/attempt-runtime#reply-attachments-from-a-remote-workspace).
 
+## Confirmed final replies
+
+After a confirmed final source reply, OpenClaw gives Codex up to ten seconds to
+complete its native turn. Natural completion preserves the successful tool result
+without adding a false interruption marker to native history. Cancellation and
+`sessions_yield` keep their existing interruption behavior; a turn that does not
+finish within the grace period still uses the interrupt fallback.
+
 ## Final answers after settled tool work
 
 If a turn finishes its tools but gives no answer, OpenClaw asks the same model for a short summary in a private temporary home. It never repeats completed actions. When the history is too long, it leaves out older exchanges and says so.

@@ -34,6 +34,14 @@ export function createTerminalReleaseHarness(options?: {
     [];
   const state = {
     completed: false,
+    terminalTurnNotificationQueued: false,
+    get acceptsSteering() {
+      return (
+        !this.completed &&
+        !options?.telemetry?.finalSourceReplyDelivered &&
+        !this.terminalTurnNotificationQueued
+      );
+    },
     activeAppServerTurnRequests: 0,
     activeLocalProjections: 0,
     currentTurnHadNonTerminalDynamicToolResult: false,
@@ -100,6 +108,7 @@ export function createTerminalReleaseHarness(options?: {
     state: { client, thread: { threadId: "thread-1" } },
     projectorRef: {
       current: options?.projector ?? {
+        settlement: {},
         handleNotification: vi.fn(async () => {}),
         recordMcpToolCallReceipt: vi.fn(),
       },
@@ -134,8 +143,12 @@ export function createTerminalReleaseHarness(options?: {
   );
   let responseIndex = 0;
   const notify = async (notification: CodexServerNotification) => {
-    const prepared = prepareCodexServerNotification(notification, scope);
-    notifications.noteNotificationReceived(prepared, scope, 0);
+    const prepared = prepareCodexServerNotification(notification);
+    notifications.noteNotificationReceived(
+      prepared,
+      { threadId: prepared.threadId ?? scope.threadId, turnId: prepared.turnId },
+      0,
+    );
     await notifications.enqueueNotification(prepared);
   };
   const completeTurn = () => {

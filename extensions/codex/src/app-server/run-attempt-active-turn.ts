@@ -313,7 +313,10 @@ export function activateCodexAttemptTurn(
     }
   };
   const isSteeringAvailable = () =>
-    !state.completed && !state.terminalTurnNotificationQueued && !runAbortController.signal.aborted;
+    !state.completed &&
+    !state.terminalTurnNotificationQueued &&
+    !toolBridge.telemetry.finalSourceReplyDelivered &&
+    !runAbortController.signal.aborted;
   const assertSteeringActive = () => {
     connection.assertCurrent();
     runAbortController.signal.throwIfAborted();
