@@ -72,12 +72,76 @@ describe("linkSourcePluginDependencies", () => {
       } finally {
         warn.mockRestore();
       }
-      // The same missing payload is not optional without a manifest declaration.
+      // The same missing payload is not declared at all: a stale link, not a gap.
       fs.rmSync(destination, { recursive: true, force: true });
       fs.writeFileSync(path.join(plugin, "package.json"), "{}");
-      expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);
+      const staleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        linkSourcePluginDependencies(plugin, destination);
+        expect(staleWarn).toHaveBeenCalledWith(
+          expect.stringContaining("skipping stale link missing; the plugin does not declare it"),
+        );
+      } finally {
+        staleWarn.mockRestore();
+      }
     },
   );
+
+  it("skips a stale undeclared link instead of aborting the build", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-stale-dependency-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    const destination = path.join(root, "dist/extensions/x/node_modules");
+    fs.mkdirSync(modules, { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ dependencies: { kept: "1" } }),
+    );
+    fs.symlinkSync(path.join(root, "absent"), path.join(modules, "dropped"), "junction");
+    fs.mkdirSync(path.join(modules, "kept"));
+    fs.writeFileSync(path.join(modules, "kept/index.js"), "module.exports = 'kept';");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      linkSourcePluginDependencies(plugin, destination);
+      expect(createRequire(path.join(destination, "..", "probe.cjs"))("kept")).toBe("kept");
+      expect(fs.existsSync(path.join(destination, "dropped"))).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("skipping stale link dropped; the plugin does not declare it"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("still fails for a declared dependency whose link cannot be resolved", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-required-dependency-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    fs.mkdirSync(modules, { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ dependencies: { required: "1" } }),
+    );
+    fs.symlinkSync(path.join(root, "absent"), path.join(modules, "required"), "junction");
+    expect(() =>
+      linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
+    ).toThrow(/ENOENT/);
+  });
+
+  it("still fails for a declared scoped dependency whose link cannot be resolved", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-required-scoped-dependency-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    fs.mkdirSync(path.join(modules, "@scope"), { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ dependencies: { "@scope/required": "1" } }),
+    );
+    fs.symlinkSync(path.join(root, "absent"), path.join(modules, "@scope/required"), "junction");
+    expect(() =>
+      linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
+    ).toThrow(/ENOENT/);
+  });
 
   it("does not hide unknown filesystem corruption for optional dependencies", () => {
     const root = fs.realpathSync(createTempDir("openclaw-invalid-dependency-link-"));
