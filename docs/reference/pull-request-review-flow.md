@@ -40,8 +40,8 @@ Use one ClawSweeper review for the final change. Reuse a complete review of the
 same base, head and relevant context. Check for a queued or running review
 before starting another.
 
-- **Contributors:** validate the change before opening a PR. Hosted review starts
-  after you open a non-draft PR or mark a draft ready. No local setup is required.
+- **Contributors:** validate the change before opening a PR. Use [hosted review](#clawsweeper)
+  for feedback. No local reviewer setup is required.
 - **Maintainers:** after focused validation, run local ClawSweeper on the final
   committed range. If it is unavailable, use the hosted review on the PR.
   Do not request a second review just because the first ran elsewhere.
