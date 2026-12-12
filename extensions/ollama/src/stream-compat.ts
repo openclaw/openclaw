@@ -3,7 +3,6 @@ import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
 } from "openclaw/plugin-sdk/lazy-runtime";
-import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   OpenClawConfig,
   ProviderRuntimeModel,
@@ -15,24 +14,24 @@ import {
   resolveMoonshotThinkingType,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import {
-  isOllamaCloudOrigin,
-  OLLAMA_CLOUD_BASE_URL,
-  OLLAMA_CLOUD_PROVIDER_ID,
-} from "./defaults.js";
+import { isOllamaCloudOrigin, OLLAMA_CLOUD_PROVIDER_ID } from "./defaults.js";
 import {
   readOllamaThinkingMapValue,
   supportsOllamaCloudFullThinkingEffort,
   type OllamaThinkValue,
 } from "./model-reasoning.js";
 import {
-  readProviderBaseUrl,
+  resolveConfiguredOllamaProviderConfig,
   resolveOllamaBaseUrlForRun,
-  resolveOllamaChatUrl,
+  resolveOllamaProviderBaseUrlForRun,
 } from "./provider-base-url.js";
 import { isOllamaCloudKimiModelRef } from "./sanitizers/kimi-inline-reasoning.js";
 
 export type { OllamaThinkValue } from "./model-reasoning.js";
+export {
+  resolveConfiguredOllamaProviderConfig,
+  resolveOllamaProviderBaseUrlForRun,
+} from "./provider-base-url.js";
 
 const loadProviderStreamRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/provider-stream-shared"),
@@ -54,41 +53,6 @@ function createLazyPayloadPatchStreamWrapper(
     options?.signal?.throwIfAborted();
     return stream(model, context, options);
   };
-}
-
-export function resolveConfiguredOllamaProviderConfig(params: {
-  config?: OpenClawConfig;
-  providerId?: string;
-}) {
-  const providerId = params.providerId?.trim();
-  if (!providerId) {
-    return undefined;
-  }
-  const providers = params.config?.models?.providers;
-  return providers?.[providerId] ?? findNormalizedProviderValue(providers, providerId);
-}
-
-export function resolveOllamaProviderBaseUrlForRun(params: {
-  config?: OpenClawConfig;
-  providerId: string;
-  modelId: string;
-}): string | undefined {
-  const provider = resolveConfiguredOllamaProviderConfig(params);
-  const model = provider?.models?.find((entry) => entry.id === params.modelId);
-  const providerBaseUrl =
-    readProviderBaseUrl(provider) ??
-    (normalizeProviderId(params.providerId) === OLLAMA_CLOUD_PROVIDER_ID
-      ? OLLAMA_CLOUD_BASE_URL
-      : undefined);
-  // Authored overrides are already on the resolved model, unlike catalog defaults.
-  if (
-    model?.baseUrl?.trim() &&
-    (!providerBaseUrl ||
-      resolveOllamaChatUrl(model.baseUrl) !== resolveOllamaChatUrl(providerBaseUrl))
-  ) {
-    return undefined;
-  }
-  return providerBaseUrl;
 }
 
 export function isOllamaCompatProvider(model: {
