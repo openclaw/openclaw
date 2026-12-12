@@ -620,7 +620,11 @@ it.each(["uncertain", "rejected", "released"] as const)(
         } else if (terminal === "released") {
           extinction.resolve({ status: "released", survivors: [] });
         } else {
-          extinction.resolve({ status: "uncertain", reason: "terminal cleanup failed" });
+          extinction.resolve({
+            status: "uncertain",
+            reason: "job-observation-failed",
+            cause: new Error("terminal cleanup failed"),
+          });
         }
         await expect(attempt).resolves.toMatchObject({ status: "uncertain" });
         expect(owners.some((owner) => owner.cleanupUncertain)).toBe(true);
