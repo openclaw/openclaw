@@ -46,12 +46,14 @@ function run(options: {
   messages?: CheckpointMessage[];
   tools?: string[];
   summaryTokenBudget?: number;
+  fileOps?: CompactionPreparation["fileOps"];
 }) {
   return runCheckpointCompaction({
-    preparation:
-      options.summaryTokenBudget === undefined
-        ? preparation
-        : { ...preparation, summaryTokenBudget: options.summaryTokenBudget },
+    preparation: {
+      ...preparation,
+      summaryTokenBudget: options.summaryTokenBudget,
+      fileOps: options.fileOps ?? preparation.fileOps,
+    },
     source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
@@ -61,6 +63,33 @@ function run(options: {
 }
 
 describe("checkpoint compaction", () => {
+  it("replays a recorded modified path even when successive model replies omit it", async () => {
+    const path = "indigo-4f1133b6-5131-4212-a97a-5473baea1682";
+    const fileOps = createFileOps();
+    fileOps.edited.add(path);
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Done: "- Applied the prepared patch." })),
+    );
+
+    const first = await run({ warm, fileOps, summaryTokenBudget: 600 });
+    const second = await run({
+      warm,
+      fileOps,
+      previousSummary: first.summary,
+      summaryTokenBudget: 600,
+    });
+
+    expect(warm).toHaveBeenCalledTimes(2);
+    for (const checkpoint of [first, second]) {
+      expect(checkpoint.details.modifiedFiles).toEqual([path]);
+      expect(checkpoint.summary.split(path)).toHaveLength(2);
+      expect(
+        estimateMessageTokenPressure({ role: "user", content: checkpoint.summary, timestamp: 0 }),
+      ).toBeLessThanOrEqual(600);
+    }
+    expect(warm.mock.calls[1]?.[0]).not.toContain("## Recorded file operations");
+  });
+
   it("regenerates once with the concrete structural problem", async () => {
     const warm = vi
       .fn<CheckpointRequest>()
