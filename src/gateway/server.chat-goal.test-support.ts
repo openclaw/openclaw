@@ -278,35 +278,18 @@ export function registerGoalChatSpawnCases(fixture: {
     expect(userMessages()).toHaveLength(2);
   });
 
-  it.each([
-    { key: "agent:main:subagent:hidden-goal", entry: { createdVia: "spawn" } },
-    { key: "agent:main:dashboard:leaf-goal", entry: { createdVia: "spawn", subagentRole: "leaf" } },
-    { key: "agent:main:dashboard:unclassified-child", entry: { createdVia: "operator" } },
-  ] as const)("rejects direct Goal input in $key", async ({ key, entry }) => {
-    const { sessionId } = scope();
-    const sessionKey = key;
+  it("starts a Goal in a child conversation without detaching it", async () => {
+    const sessionKey = "agent:main:subagent:child";
     fixture.setSessionKey(sessionKey);
+    const { sessionId } = scope();
+    const lineage = { spawnedBy: "agent:main:main", spawnDepth: 1 };
     await writeSessionStore({
-      entries: {
-        [sessionKey]: {
-          sessionId,
-          updatedAt: Date.now(),
-          spawnedBy: "agent:main:main",
-          spawnDepth: 1,
-          ...entry,
-        },
-      },
+      entries: { [sessionKey]: { sessionId, updatedAt: Date.now(), ...lineage } },
     });
-    const response = await rpc(
-      "chat.send",
-      createGoalChatStartRequest(scope(), "Do not start an unsupported Goal", randomUUID()),
-    );
-    expect(response.mock.calls[0]?.[2]).toMatchObject({
-      code: "INVALID_REQUEST",
-      details: { reason: "goal-invalid" },
-    });
-    expect(loadSessionEntry(scope())?.goal).toBeUndefined();
-    expect(userMessages()).toEqual([]);
-    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    const objective = "Review the child task";
+    await rpc("chat.send", createGoalChatStartRequest(scope(), objective, randomUUID()));
+    await expectDrained();
+    expect(loadSessionEntry(scope())).toMatchObject({ ...lineage, goal: { objective } });
+    expect(runEmbeddedAgent.mock.calls[0]?.[0].prompt).toContain(objective);
   });
 }

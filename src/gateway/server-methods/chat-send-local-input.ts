@@ -1,5 +1,4 @@
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
-import { isVisibleSpawnedSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { resolveChannelResetConfig, resolveSessionResetType } from "../../config/sessions.js";
 import {
   resolvePreparedSessionEntryResetFreshness,
@@ -27,9 +26,7 @@ export function requiresRuntimeApprovedChatInput(
   return hasGlobalHooks("before_agent_run") || isAcpBridgeClient(client);
 }
 
-/** Goals start only in sessions a person chats with directly, including visible spawned tasks. */
-export function isDirectChatSession(params: {
-  goal?: boolean;
+function isDirectChatSession(params: {
   entry?: SessionEntry;
   acpMeta: SessionEntry["acp"] | null;
   requestedSessionId?: string;
@@ -39,13 +36,13 @@ export function isDirectChatSession(params: {
   return Boolean(
     entry?.sessionId &&
     params.sessionKey !== "global" &&
-    (entry.abortedLastRun !== true || params.goal === true) &&
+    entry.abortedLastRun !== true &&
     entry.archivedAt === undefined &&
     entry.initializationPending !== true &&
     entry.pendingFinalDelivery === undefined &&
     entry.pluginOwnerId === undefined &&
-    ((entry.spawnedBy === undefined && (entry.spawnDepth ?? 0) === 0) ||
-      (params.goal === true && isVisibleSpawnedSession(params.sessionKey, { entry }))) &&
+    entry.spawnedBy === undefined &&
+    (entry.spawnDepth ?? 0) === 0 &&
     entry.subagentRole === undefined &&
     params.acpMeta == null &&
     entry.cronRunContinuation === undefined &&
@@ -76,6 +73,7 @@ export function isLocalChatInputAdmission(
   if (
     cfg.cloudWorkers?.requiredProfile ||
     requiresRuntimeApprovedChatInput(params.client) ||
+    (params.request.goalStart && hasGlobalHooks("before_message_write")) ||
     (placement && placement.state !== "local") ||
     !entry ||
     !isDirectChatSession({
@@ -91,7 +89,7 @@ export function isLocalChatInputAdmission(
   return initialEntry !== undefined || isChatSessionResetFresh(params, current, entry);
 }
 
-export function isChatSessionResetFresh(
+function isChatSessionResetFresh(
   params: ChatSendAdmissionParams,
   current: {
     entry?: SessionEntry;

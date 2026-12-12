@@ -14,7 +14,6 @@ import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
-import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -266,8 +265,8 @@ export function chatSubmitState(
         state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
       ),
     goalResumeBusy:
-      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
-      chatGoalResumeBusy(state, session),
+      session?.goal?.status === "active" &&
+      (!nativeChat || unavailable || state.gatewayWorkPaused === true),
     ...(workspaceRemoved || routePending || (connectionPendingReason && !controlCommand)
       ? { canSend: false }
       : {}),
