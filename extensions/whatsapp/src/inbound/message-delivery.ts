@@ -302,6 +302,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
+      authDir: options.authDir,
       mediaMaxMb: options.mediaMaxMb,
     });
     if (!enriched) {
