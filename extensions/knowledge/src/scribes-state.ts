@@ -191,21 +191,39 @@ function statusFromText(text: string): ScribeResult | undefined {
   return undefined;
 }
 
-// The newest assistant message that carries a status line, with its position. `answers`, when
-// given, keeps only lines that answer a sent message it accepts.
-function parseScribeResult(messages: readonly unknown[], answers?: (sent: string) => boolean) {
+function parseScribeResult(
+  messages: readonly unknown[],
+  run?: { start: number; end?: number; shared: boolean },
+) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     const result =
       isRecord(message) && message.role === "assistant"
         ? statusFromText(messageText(message))
         : undefined;
-    if (
-      result &&
-      (!answers || answers(messageText(messages[lastSent(messages.slice(0, index))])))
-    ) {
-      return { result, index };
+    if (!result) {
+      continue;
     }
+    const sent = messages[lastSent(messages.slice(0, index))];
+    const since = messageTime(sent);
+    const until = messageTime(message);
+    if (run && until !== undefined && (until < run.start || until > (run.end ?? Infinity))) {
+      continue;
+    }
+    if (run && (run.shared || sent)) {
+      if (
+        !isRunMessage(messageText(sent)) ||
+        since === undefined ||
+        until === undefined ||
+        since > until
+      ) {
+        continue;
+      }
+      if (run.end === undefined ? since !== run.start : since < run.start) {
+        continue;
+      }
+    }
+    return { result, index, since, until };
   }
   return { result: undefined, index: -1 };
 }
@@ -428,10 +446,10 @@ export async function loadScribes(
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const messages = session ? await readMessages(host, session, agentId) : [];
-      const { result: said, index: resultIndex } = parseScribeResult(messages);
+      const answer = parseScribeResult(messages);
       const sentIndex = lastSent(messages);
       // A status line older than the latest message sent answers an earlier turn.
-      let current = resultIndex > sentIndex ? said : undefined;
+      let current = answer.index > sentIndex ? answer.result : undefined;
       const detail = scribe.id === detailId;
       const settledAt = job?.state.lastRunAtMs;
       const loaded =
@@ -440,7 +458,20 @@ export async function loadScribes(
           : undefined;
       const { latest, runs } = loaded ?? {};
       const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
-      const result = job ? latest?.report : said;
+      const duration = job?.state.lastDurationMs;
+      const fallback =
+        !loaded &&
+        !skipped &&
+        job?.sessionTarget?.startsWith(SESSION_TARGET) &&
+        settledAt !== undefined
+          ? parseScribeResult(messages, {
+              start: settledAt,
+              end: duration === undefined ? undefined : settledAt + duration,
+              shared: true,
+            })
+          : undefined;
+      const reply = job ? fallback : answer;
+      const result = latest?.report ?? reply?.result;
       if (settledAt !== undefined && (skipped || latest)) {
         const sentAt = messageTime(messages[sentIndex]);
         if (sentAt === undefined || settledAt >= sentAt) {
@@ -456,13 +487,12 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && (result?.state === "done" || result?.state === "on")) {
-        const beforeAnswer = messages.slice(0, resultIndex);
         snapshot.savedRecords = await findSavedRecords(
           feature,
           latest ? latest.sessionKey : session?.key,
           latest ? latest.sessionId : session?.sessionId,
-          latest ? latest.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
-          latest ? latest.ts : messageTime(messages[resultIndex]),
+          latest ? latest.runAtMs : reply?.since,
+          latest ? latest.ts : reply?.until,
         );
       }
       if (job?.payload?.message !== undefined) {
@@ -499,16 +529,13 @@ async function loadRuns(
         return;
       }
       run.report = statusFromText(run.summary ?? "");
-      if (run.report || !run.sessionKey) {
+      if (run.report || !run.sessionKey || run.runAtMs === undefined) {
         return;
       }
       const start = run.runAtMs;
       const inSession = run.sessionKey === session?.key;
       let transcript = messages;
       if (!inSession || (session?.sessionId && session.sessionId !== run.sessionId)) {
-        if (!run.runId && start === undefined) {
-          return;
-        }
         const history = await host
           .request<{ messages?: unknown[] }>("cron.history", {
             id: job.id,
@@ -519,13 +546,7 @@ async function loadRuns(
           .catch(() => undefined);
         transcript = history?.messages ?? [];
       }
-      if (inSession) {
-        transcript = transcript.filter((message) => {
-          const time = messageTime(message);
-          return start !== undefined && time !== undefined && time >= start && time <= run.ts;
-        });
-      }
-      run.report = parseScribeResult(transcript, inSession ? isRunMessage : undefined).result;
+      run.report = parseScribeResult(transcript, { start, end: run.ts, shared: inSession }).result;
     }),
   );
   return { runs, latest };

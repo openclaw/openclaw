@@ -697,28 +697,38 @@ it("keeps a transcript failure in the tally and row when a new run succeeds", as
   expect(statusText(await render())).toMatch(/^On.*all succeeded/);
 });
 
-it.each(["delivery failure", "in-place upgrade"])(
+const reviewClaim = (offset: number) => ({
+  at: new Date(reviewAt + offset).toISOString(),
+  id: String(offset),
+  kind: "claim",
+});
+const scheduledReply = () => [
+  { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt },
+  { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
+];
+
+it.each(["delivery failure", "in-place upgrade", "retargeting"])(
   "keeps the completed run's confirmed saves after %s",
   async (scenario) => {
-    const parent = scenario === "in-place upgrade";
+    const failed = scenario === "delivery failure";
     const run = {
       ...childRun(),
       summary: "Truncated",
-      ...(parent ? { sessionKey: "s-review" } : { completionStatus: "failed" }),
+      sessionKey: scenario === "in-place upgrade" ? "s-review" : "s-old",
+      completionStatus: failed ? "failed" : "succeeded",
     };
     const { render, invoke } = reviewHistory([run], {
-      [parent ? "s-review" : run.runId]: [
-        { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt },
-        { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
-        ...(parent ? [{ ...statusLine("failed", "Another run"), timestamp: nextReview }] : []),
+      [run.sessionKey === "s-review" ? run.sessionKey : run.runId]: [
+        ...scheduledReply(),
+        ...(failed ? [] : [{ ...statusLine("failed", "Another run"), timestamp: nextReview }]),
       ],
     });
     invoke.mockResolvedValue({
-      items: [{ id: "one", kind: "claim", at: new Date(reviewAt + 40).toISOString() }],
+      items: [reviewClaim(40)],
       nextBefore: null,
     });
     expect(statusText(await render())).toContain(
-      parent ? "On · 1 claim saved" : "Failing · 1 claim saved",
+      failed ? "Failing · 1 claim saved" : "On · 1 claim saved",
     );
   },
 );
@@ -728,12 +738,7 @@ it("counts only confirmed saves from the settled run across a cancellation and a
     { ts: nextReview + 100, runAtMs: nextReview, status: "skipped", completionStatus: "failed" },
     { ...childRun(), usage: { total_tokens: 7000 } },
   ]);
-  const claim = (offset: number) => ({
-    at: new Date(reviewAt + offset).toISOString(),
-    id: String(offset),
-    kind: "claim",
-  });
-  invoke.mockResolvedValue({ items: [claim(-1), claim(50), claim(101)], nextBefore: null });
+  invoke.mockResolvedValue({ items: [-1, 50, 101].map(reviewClaim), nextBefore: null });
   const view = await render();
   expect(statusText(view)).toMatch(/^On.*1 claim saved.*1 of 2 recent runs failed/);
   expect(view.querySelectorAll(".scribe-run")).toHaveLength(2);
@@ -992,7 +997,16 @@ it.each([
 });
 
 it("keeps failed run-history reads distinct from an empty history and recovers on reopen", async () => {
-  const { render, ui, request, calls } = fixture({ sessions: reviewSession, jobs: [reviewJob] });
+  const job = { ...reviewJob, state: { ...reviewJob.state, lastDurationMs: 100 } };
+  const { render, ui, request, calls, invoke } = fixture({
+    sessions: { review: { key: "s-review", displayName: "Review", sessionId: "sid" } },
+    jobs: [job],
+    history: { "s-review": scheduledReply() },
+  });
+  invoke.mockResolvedValue({
+    items: [40, 60].map(reviewClaim),
+    nextBefore: null,
+  });
   ui.s.scribe = "claim-consolidation";
   const original = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
@@ -1008,6 +1022,12 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   expect(failed.querySelector(".scribe-history")?.textContent).not.toContain(
     "No recent runs to show.",
   );
+  expect(statusText(failed)).toContain("1 claim saved");
+  job.state.lastRunAtMs = nextReview;
+  expect(statusText(await render())).not.toContain("claim saved");
+  job.state.lastRunAtMs = reviewAt;
+  job.state.lastRunStatus = "skipped";
+  expect(statusText(await render())).not.toContain("claim saved");
   request.mockImplementation(original);
   expect((await render()).querySelector(".scribe-history")?.textContent).toContain(
     "9 filed · 2 pages created",
