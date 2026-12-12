@@ -820,19 +820,41 @@ suite.define(() => {
           expect(provisional.cost).toMatch(/^≥ \$/);
           usage.state.costScale += 1;
           gate.resolve();
-          // Hold the last model step until the ring shows the intermediate count, so every read
-          // requested after this boundary follows it and the final count is unknown before it.
+          // The last model step is held, so the final count cannot exist before this boundary.
           // The ring shows the latest model call's prompt plus its 400 output tokens.
-          const shows = (input: number) =>
-            new RegExp(`^${String((input + 400) / 1000).replace(".", "\\.")}k /`);
-          await expect.poll(header, { timeout: 30_000 }).toMatch(shows(60_000));
+          const finalCount = /^70\.4k \//;
           const intermediate = await header();
+          expect(intermediate).not.toMatch(finalCount);
+          // Record in the page when the ring first shows the final count; the read for that count
+          // is requested in the same update, so an earlier read can only be for an older count.
+          await page.evaluate((source) => {
+            const pattern = new RegExp(source);
+            const observer = new MutationObserver(() => {
+              const shown = document.querySelectorAll(
+                ".context-usage__popover .context-usage__context-value",
+              );
+              if ([...shown].some((value) => pattern.test(value.textContent ?? ""))) {
+                Reflect.set(window, "__ringFinalCountAt", Date.now());
+                observer.disconnect();
+              }
+            });
+            observer.observe(document.body, {
+              subtree: true,
+              childList: true,
+              characterData: true,
+            });
+          }, finalCount.source);
           const finalBoundary = usage.state.requests.length;
           usage.state.doubledFrom = finalBoundary;
           finalStep.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
-          await expect.poll(header, { timeout: 30_000 }).toMatch(shows(70_000));
+          await expect.poll(header, { timeout: 30_000 }).toMatch(finalCount);
           const finalHeader = await header();
+          const finalCountAt = await page.evaluate(() => {
+            const at = Reflect.get(window, "__ringFinalCountAt");
+            return typeof at === "number" ? at : null;
+          });
+          expect(finalCountAt).not.toBeNull();
           usage.release();
           await settle(page);
           // The settled figures must come from a complete reply to the newest read requested after
@@ -841,7 +863,10 @@ suite.define(() => {
             const last = usage.state.requests
               .slice(finalBoundary)
               .findLast((request) => request.key === alpha.key);
-            const reply = last && usage.state.responses.find((response) => response.id === last.id);
+            const reply =
+              last && last.at >= (finalCountAt ?? Infinity)
+                ? usage.state.responses.find((response) => response.id === last.id)
+                : undefined;
             return reply?.ok && !reply.computing && !reply.partial && reply.totalCost !== null
               ? reply
               : undefined;
@@ -891,6 +916,7 @@ suite.define(() => {
             },
             intermediate,
             finalHeader,
+            finalCountAt,
             finalBoundary,
             settledReply: settled(),
             usageRequests: usage.state.requests.length - before,
