@@ -22,12 +22,17 @@ function FailedReplyText(props: ChatNoticeProps) {
 }
 
 export function ChatNotice(props: ChatNoticeProps) {
+  const fallback = () => (
+    <Show
+      when={!props.recovery?.isFailureRetired?.(props.item.runError!.runId, props.item.timestamp)}
+      fallback={<span class="chat-retired-failure" hidden />}
+    >
+      <FailedReplyText {...props} />
+    </Show>
+  );
   return (
     <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
-      <ChatLazyBoundary
-        fallback={<FailedReplyText {...props} />}
-        errorContent={<FailedReplyText {...props} />}
-      >
+      <ChatLazyBoundary fallback={fallback()} errorContent={fallback()}>
         <ChatFailedReply
           item={props.item}
           recovery={props.recovery}

@@ -1,5 +1,5 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import {
   describeRunFailureRecovery,
   HARNESS_UPDATE_PRESENTATION,
@@ -30,6 +30,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
+  const presentationRecovery = () => (retired() ? props.recovery : activeRecovery());
   const [resetTick, advanceResetTick] = createSignal(0);
   // Reevaluate the current action at the deadline without sending a continuation.
   createInterval(
@@ -46,7 +47,13 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   );
   const modelsLink = createMemo(() => {
     const { runId, cause } = failure();
-    return cause ? activeRecovery()?.runFailureModelsLink?.(runId, cause.provider) : undefined;
+    const resolveLink = presentationRecovery()?.runFailureModelsLink;
+    if (cause && resolveLink) {
+      return retired()
+        ? resolveLink(runId, cause.provider, true)
+        : resolveLink(runId, cause.provider);
+    }
+    return undefined;
   });
   const resolvedPresentation = createMemo(() => {
     resetTick();
@@ -54,7 +61,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     if (cause?.code === HARNESS_UPDATE_REQUIRED_CODE) {
       return (
         presentation ??
-        (activeRecovery()?.onStartNewSession ? HARNESS_UPDATE_PRESENTATION : undefined)
+        (presentationRecovery()?.onStartNewSession ? HARNESS_UPDATE_PRESENTATION : undefined)
       );
     }
     if (!cause) {
@@ -70,7 +77,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         model: modelName,
       },
       openModelsAvailable: () => Boolean(modelsLink()),
-      chooseModelAvailable: Boolean(activeRecovery()?.onChooseRunFailureModel),
+      chooseModelAvailable: Boolean(presentationRecovery()?.onChooseRunFailureModel),
       locale: getLocale(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
@@ -110,7 +117,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   };
   const actions = createMemo(() => {
     resetTick();
-    const recovery = activeRecovery();
+    const recovery = presentationRecovery();
     if (!recovery) {
       return [];
     }
@@ -176,25 +183,31 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     return curated && curated.length <= 240 ? curated : t("chat.recovery.failedTitle");
   };
   const description = () => {
-    if (props.recovery && !activeRecovery()) {
+    if (props.recovery && !presentationRecovery()) {
       return undefined;
     }
     const presentation = resolvedPresentation();
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
   };
   return (
-    <div
-      class="chat-group assistant chat-run-failure-row"
-      data-chat-row-key={props.item.key}
-      data-ts={String(props.item.timestamp)}
-      data-run-failure={failure().runId}
+    <Show
+      when={!retired() || (!props.recovery?.failurePresentationPending && !description())}
+      fallback={<span class="chat-retired-failure" hidden />}
     >
-      <ChatRunFailureNotice
-        feedback={feedback()}
-        title={title()}
-        description={description()}
-        actions={actions()}
-      />
-    </div>
+      <div
+        class="chat-group assistant chat-run-failure-row"
+        data-chat-row-key={props.item.key}
+        data-ts={String(props.item.timestamp)}
+        data-run-failure={failure().runId}
+      >
+        <ChatRunFailureNotice
+          feedback={feedback()}
+          title={title()}
+          description={description()}
+          actions={actions()}
+          onFocusComposer={props.recovery?.onFocusComposer}
+        />
+      </div>
+    </Show>
   );
 }

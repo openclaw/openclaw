@@ -283,14 +283,33 @@ suite.define(() => {
         const draft = page.locator(".agent-chat__input textarea");
         const retryAction = notice.getByRole("button", { name: "Try again", exact: true });
         const description = notice.locator(".chat-run-failure__description");
-        const richCard = page.locator(".chat-run-failure--card");
-        const assertTextOnly = async () => {
-          await richCard.waitFor({ state: "hidden" });
-          expect(await description.count()).toBe(0);
-          expect(await retryAction.count()).toBe(0);
-          expect(await notice.locator(".chat-run-failure__actions").count()).toBe(0);
-          await title.waitFor();
+        const failureRow = page.locator(".chat-run-failure-row");
+        const failureSlot = await notice.evaluate((node) =>
+          node.closest(".chat-virtual-row")?.getAttribute("data-virtual-row-key"),
+        );
+        assert(failureSlot);
+        const oldSlot = page.locator(`[data-virtual-row-key=${JSON.stringify(failureSlot)}]`);
+        const assertDismissed = async () => {
           await paragraph(page, partial).waitFor();
+          await failureRow.waitFor({ state: "detached" });
+          expect(await notice.count()).toBe(0);
+          await expect
+            .poll(() =>
+              oldSlot.evaluateAll((rows) =>
+                rows.every(
+                  (row) =>
+                    row.getBoundingClientRect().height === 0 &&
+                    row.getAttribute("data-row-size") === "0",
+                ),
+              ),
+            )
+            .toBe(true);
+          expect(
+            await page
+              .getByRole("status")
+              .filter({ hasText: "Couldn’t finish this reply" })
+              .count(),
+          ).toBe(0);
         };
         const draftText = "A new request for this chat";
         await draft.fill(draftText);
@@ -308,9 +327,12 @@ suite.define(() => {
         });
         await retryAction.waitFor();
         await gateway.deferNext("chat.send");
-        await (
-          source === "composer" ? page.getByRole("button", { name: "Send message" }) : retryAction
-        ).click();
+        if (source === "recovery") {
+          await retryAction.focus();
+          await retryAction.press("Enter");
+        } else {
+          await page.getByRole("button", { name: "Send message" }).click();
+        }
         const sent = await gateway.waitForRequest("chat.send");
         const nextText =
           source === "composer"
@@ -319,26 +341,28 @@ suite.define(() => {
         expect(sent.params).toMatchObject({ message: nextText });
         if (source === "recovery") {
           expect(await draft.inputValue()).toBe(draftText);
+          await expect
+            .poll(() => draft.evaluate((node) => node === document.activeElement))
+            .toBe(true);
         }
         await paragraph(page, nextText).waitFor();
-        await assertTextOnly();
+        await assertDismissed();
         await gateway.resolveDeferred("chat.send", {
           __mockError: { code: "INVALID_REQUEST", message: "Synthetic next send was rejected" },
         });
         const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
         await rejected.getByText("Not sent", { exact: true }).waitFor();
-        await assertTextOnly();
+        await assertDismissed();
         await page.reload();
         await rejected.getByText("Not sent", { exact: true }).waitFor();
-        await assertTextOnly();
+        await assertDismissed();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         if (disposition === "discard") {
           await rejected.getByRole("button", { name: "Discard", exact: true }).click();
           await rejected.waitFor({ state: "hidden" });
-          await assertTextOnly();
+          await assertDismissed();
           await page.reload();
-          await title.waitFor();
-          await assertTextOnly();
+          await assertDismissed();
           expect(await paragraph(page, nextText).count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           return;
@@ -350,7 +374,7 @@ suite.define(() => {
         assert(isRecord(retry.params) && typeof retry.params.idempotencyKey === "string");
         const nextRunId = retry.params.idempotencyKey;
         await gateway.resolveDeferred("chat.send", { runId: nextRunId, status: "started" });
-        await assertTextOnly();
+        await assertDismissed();
         expect(await paragraph(page, "The next answer is complete.").count()).toBe(0);
         const settled = {
           key: sessionKey,
@@ -364,11 +388,20 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [settled] });
         await gateway.setMethodResponse("chat.history", {
-          messages: historyMessages,
+          messages: [
+            ...historyMessages,
+            message("user", nextText, now + 1, ["new-input", 4, nextRunId]),
+            message("assistant", "The next answer is complete.", now + 2, [
+              "new-reply",
+              5,
+              nextRunId,
+            ]),
+          ],
           sessionInfo: settled,
         });
         await page.reload();
-        await assertTextOnly();
+        await paragraph(page, "The next answer is complete.").waitFor();
+        await assertDismissed();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       });
     },

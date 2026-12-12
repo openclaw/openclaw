@@ -42,6 +42,20 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           sessionKey,
+          ...(ending === "retired"
+            ? {
+                sessions: [
+                  {
+                    key: sessionKey,
+                    sessionId: "main",
+                    status: "failed",
+                    endedAt: 2,
+                    lastRunId: "failed-example-run",
+                    lastRunError: summary,
+                  },
+                ],
+              }
+            : {}),
           historyMessages: [
             { role: "user", content: "Check the example operation.", timestamp: 1 },
             {
@@ -96,12 +110,13 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await gateway.getRequests("agent")).toHaveLength(0);
         if (ending === "retired") {
+          expect(await notice.locator(".chat-run-failure__description").count()).toBe(1);
           await gateway.deferNext("chat.send");
           await page.locator(".agent-chat__input textarea").fill("Try a different task.");
           await page.getByRole("button", { name: "Send message", exact: true }).click();
           await gateway.waitForRequest("chat.send");
           await expect.poll(() => receipt.count()).toBe(0);
-          expect(await title.count()).toBe(1);
+          await notice.waitFor({ state: "detached" });
           await gateway.resolveDeferred("chat.send", {
             __mockError: { code: "INVALID_REQUEST", message: "Synthetic send rejected" },
           });
@@ -109,7 +124,7 @@ suite.define(() => {
           await rejected.waitFor();
           await page.reload();
           await rejected.waitFor();
-          await title.waitFor();
+          await notice.waitFor({ state: "detached" });
           expect(await receipt.count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           return;

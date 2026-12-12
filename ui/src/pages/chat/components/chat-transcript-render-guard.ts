@@ -121,6 +121,7 @@ export function transcriptContextDependencies(
     | "runFailureModelsLink"
     | "onRefreshRunFailure"
     | "failureActionsRunId"
+    | "failurePresentationPending"
     | "isFailureRetired"
     | "modelCatalog"
     | "displayFacts"
@@ -143,6 +144,7 @@ export function transcriptContextDependencies(
       item.runError ? props.runFailureModelsLink : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
       props.failureActionsRunId,
+      item.runError ? props.failurePresentationPending : undefined,
       item.runError && props.isFailureRetired?.(item.runError.runId, item.timestamp),
       // Model names and the failure heading's provider name come from the catalog.
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,

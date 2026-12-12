@@ -24,6 +24,7 @@ export function ChatRunFailureNotice(props: {
   title: string;
   description?: string;
   actions: readonly ChatRunFailureAction[];
+  onFocusComposer?: () => void;
 }) {
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
@@ -72,7 +73,15 @@ export function ChatRunFailureNotice(props: {
                           primary: index() === props.actions.length - 1,
                         },
                       ]}
-                      onClick={() => action.run()}
+                      onClick={(event) => {
+                        if (
+                          (action.id === "retry" || action.id === "continue") &&
+                          event.currentTarget.ownerDocument.activeElement === event.currentTarget
+                        ) {
+                          props.onFocusComposer?.();
+                        }
+                        action.run();
+                      }}
                     >
                       {t(RECOVERY_LABELS[action.id])}
                     </button>

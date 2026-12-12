@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
@@ -43,6 +44,7 @@ registerSessionOrganizationSharedEnglish();
 const [failedReply, setFailedReply] =
   createSignal<typeof import("./components/chat-failed-reply.tsx")>();
 let failedReplyLoad: Promise<unknown> | undefined;
+const historyHasFailedReply = new WeakMap<readonly unknown[], boolean>();
 
 export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentation {
   readonly sessionCreation = { creatingIncognito: false, creatingHarnessUpdate: false };
@@ -246,14 +248,23 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
     };
     if (!options.latestFailedRunId()) {
-      return dismiss;
+      let hasFailure = historyHasFailedReply.get(state.chatMessages);
+      if (hasFailure === undefined) {
+        hasFailure = state.chatMessages.some(
+          (message) => asNullableRecord(message)?.openclawRunError,
+        );
+        historyHasFailedReply.set(state.chatMessages, hasFailure);
+      }
+      if (!hasFailure) {
+        return dismiss;
+      }
     }
     const recovery = failedReply();
     if (!recovery) {
       failedReplyLoad ??= retryControlUiImport(
         () => import("./components/chat-failed-reply.tsx"),
       ).then(setFailedReply, () => undefined);
-      return dismiss;
+      return { ...dismiss, failurePresentationPending: true };
     }
     const { modelSettingsAgentId } = options;
     return {

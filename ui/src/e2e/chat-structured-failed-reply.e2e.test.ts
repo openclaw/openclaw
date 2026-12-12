@@ -35,6 +35,34 @@ suite.define(() => {
       async ({ page }) => {
         const notice = fixtures[kind];
         const summary = "Synthetic failure summary: do not show in chat.";
+        const historyMessages = [
+          {
+            role: "user",
+            content: "Review the example project.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1 },
+          },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: partial }],
+            timestamp: 2,
+            __openclaw: { id: "partial", seq: 2 },
+          },
+          {
+            role: "custom",
+            customType: "run-failed-before-reply",
+            content: summary,
+            display: true,
+            timestamp: 3,
+            openclawRunError: {
+              runId,
+              summary,
+              ...(kind !== "fallback" ? { presentation: notice } : {}),
+              ...(kind === "card" ? { cause: { provider: "openai", failoverReason: "auth" } } : {}),
+            },
+            __openclaw: { id: "failure", seq: 3, runId },
+          },
+        ];
         const gateway = await installMockGateway(page, {
           sessionKey,
           agentModel: "openai/gpt-4.1",
@@ -77,36 +105,7 @@ suite.define(() => {
               modelProvider: "openai",
             },
           ],
-          historyMessages: [
-            {
-              role: "user",
-              content: "Review the example project.",
-              timestamp: 1,
-              __openclaw: { id: "input", seq: 1 },
-            },
-            {
-              role: "assistant",
-              content: [{ type: "text", text: partial }],
-              timestamp: 2,
-              __openclaw: { id: "partial", seq: 2 },
-            },
-            {
-              role: "custom",
-              customType: "run-failed-before-reply",
-              content: summary,
-              display: true,
-              timestamp: 3,
-              openclawRunError: {
-                runId,
-                summary,
-                ...(kind !== "fallback" ? { presentation: notice } : {}),
-                ...(kind === "card"
-                  ? { cause: { provider: "openai", failoverReason: "auth" } }
-                  : {}),
-              },
-              __openclaw: { id: "failure", seq: 3, runId },
-            },
-          ],
+          historyMessages,
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const row = page.locator('[data-run-failure="failed-run"]');
@@ -182,6 +181,38 @@ suite.define(() => {
           }
         }
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        if (!stage && (kind === "inline" || (kind === "card" && width === 320))) {
+          const newer = "A later accepted request.";
+          const settled = {
+            key: sessionKey,
+            sessionId: "main",
+            status: "done",
+            lastRunId: "later-run",
+            endedAt: 5,
+          };
+          await gateway.setSessionsListResponse({ sessions: [settled] });
+          await gateway.setMethodResponse("chat.history", {
+            sessionInfo: settled,
+            messages: [
+              ...historyMessages,
+              {
+                role: "user",
+                content: newer,
+                timestamp: 4,
+                __openclaw: { id: "later-input", seq: 4, runId: "later-run" },
+              },
+            ],
+          });
+          await page.reload();
+          await page.getByText(newer, { exact: true }).waitFor();
+          await assistant.waitFor();
+          if (kind === "inline") {
+            await row.getByText(notice.title, { exact: true }).waitFor();
+            expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
+          } else {
+            await row.waitFor({ state: "detached" });
+          }
+        }
       },
     );
   });

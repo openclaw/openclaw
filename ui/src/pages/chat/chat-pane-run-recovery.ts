@@ -65,10 +65,10 @@ export function createChatPaneRunRecoveryActions(
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
+  const isCurrentSession = () =>
+    options.isCurrent() && state.sessionKey === sessionKey && state.connected;
   const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
+    isCurrentSession() &&
     !state.chatRunId &&
     state.chatStream == null &&
     options.latestFailedRunId() === runId;
@@ -142,8 +142,8 @@ export function createChatPaneRunRecoveryActions(
           }
         : undefined,
     runFailureModelsLink: options.runFailureModelsLink
-      ? (runId, provider) => {
-          const link = ownsFailure(runId) && options.runFailureModelsLink?.(provider);
+      ? (runId, provider, retired) => {
+          const link = (retired || ownsFailure(runId)) && options.runFailureModelsLink?.(provider);
           return link
             ? {
                 href: link.href,
