@@ -168,7 +168,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
           await fs.writeFile(source, "retained recovery authority proof\n");
           await fs.truncate(source, 64 * 1024 * 1024 + 1);
           await fs.writeFile(editedSource, sourceEdit);
-          await expect(prepared.checkpoint()).rejects.toThrow("result is too large");
+          await prepared.checkpoint();
+          expect(await readLocalWorkspaceProjection(worktree.id)).toMatchObject({
+            pending_ref: null,
+            pending_target: null,
+          });
+          expect(await fs.readFile(path.join(worktree.path, "source.txt"), "utf8")).toBe(
+            sourceEdit,
+          );
         } finally {
           prepared[Symbol.dispose]();
         }

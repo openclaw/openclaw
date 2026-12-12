@@ -42,6 +42,7 @@ import type {
   LocalWorkspaceCapture,
   LocalWorkspacePreparedEntry,
   LocalWorkspaceManifestCheckpoint,
+  LocalWorkspaceManifestScan,
 } from "./local-workspace-store.types.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import {
@@ -79,9 +80,8 @@ export function projectionOperations(
   reason: LocalWorkspacePauseReason = "reconcile",
   markPhase = quiescence?.markPhase,
 ) {
-  let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
-  let oversizedFiles: Map<string, boolean> | undefined;
+  let oversizedFiles: LocalWorkspaceManifestScan["oversizedFiles"];
   let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
@@ -200,6 +200,7 @@ export function projectionOperations(
   const scan = async (
     target: Direction,
     source?: LocalWorkspaceCapture,
+    preparedEntries?: LocalWorkspacePreparedEntry[],
   ): Promise<LocalWorkspaceManifestCheckpoint> => {
     if (target === "projection") {
       await quiescence?.resume();
@@ -211,7 +212,11 @@ export function projectionOperations(
       target,
       canonicalRoot: owner.worktree.path,
       capture: source,
-      preparedEntries: target === "canonical" && !source ? checkpointPreparation : undefined,
+      omitOversizedFiles:
+        target === "canonical" && (reason === "checkpoint" || reason === "preparation")
+          ? true
+          : undefined,
+      preparedEntries,
     });
     current();
     if (snapshot.kind !== "scan") {
@@ -225,7 +230,7 @@ export function projectionOperations(
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
-    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
+    oversizedFiles = observedOversizedFiles;
     if (observation) {
       // Admit host paths and unchanged-file identities without materializing the tree here.
       row = await store.accept(observation, owner.workerAuthority);
@@ -443,8 +448,11 @@ export function projectionOperations(
       capture: target === "canonical" ? quiescence?.capture : undefined,
       ...options,
       settle,
-      scan,
+      scan: (direction, source) => scan(direction, source, options?.preparedEntries),
     });
+    if (target === "canonical") {
+      store.omissions = oversizedFiles;
+    }
     // Public operation callbacks retain their frozen-workspace contract.
     await quiescence?.pause();
   };
@@ -542,13 +550,18 @@ export function projectionOperations(
     current,
     workerAuthority,
     canonicalPaths,
-    prehash: async () => {
-      current();
-      checkpointPreparation = await prehashLocalWorkspaceCheckpoint(store, owner.worktree.path);
-    },
+    prehash: () => prehashLocalWorkspaceCheckpoint(store, owner, current()),
     capture,
+    inspectResult: () =>
+      readManifest({
+        kind: "scan",
+        target: "canonical",
+        canonicalRoot: owner.worktree.path,
+        omitOversizedFiles: true,
+      }),
     buildCacheInputs,
-    oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
+    oversizedFileIsCanonical: (entryPath: string) =>
+      oversizedFiles?.find(([file]) => file === entryPath)?.[1],
     baselineDocument,
     probeUnchanged,
     initialTemplateInputs,

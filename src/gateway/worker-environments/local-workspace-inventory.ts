@@ -61,6 +61,7 @@ export function createLocalWorkspaceManifestReader(params: {
     }
     // Bind the row before observation; acceptance retains the same lease and live authority.
     params.current();
+    let omissions: LocalWorkspaceStore["omissions"];
     for (const target of targets) {
       markProbe?.(target);
       const selected = row;
@@ -71,6 +72,7 @@ export function createLocalWorkspaceManifestReader(params: {
             return await params.store.manifest(selected, {
               kind: "probe",
               target,
+              omitOversizedFiles: target === "canonical" ? true : undefined,
               canonicalRoot: params.owner.worktree.path,
             });
           } catch {
@@ -85,11 +87,15 @@ export function createLocalWorkspaceManifestReader(params: {
       if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
         return undefined;
       }
+      if (target === "canonical") {
+        omissions = snapshot.oversizedFiles;
+      }
       // Acceptance failures must propagate, never retry an uncertain write.
       if (snapshot.observation) {
         row = await params.accept(snapshot.observation);
       }
     }
+    params.store.omissions = omissions;
     return row.projection_path;
   };
   return {

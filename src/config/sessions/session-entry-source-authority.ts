@@ -9,6 +9,8 @@ import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
+  runWithSessionActorStorage,
+  runWithoutSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import {
@@ -53,6 +55,13 @@ export function captureSessionEntryMetadataRead(
   };
   return {
     assertCurrent,
+    storePath: memory.path,
+    withStorage<T>(run: () => T): T {
+      assertCurrent();
+      return memory.binding
+        ? runWithSessionActorStorage(memory.binding, run)
+        : runWithoutSessionActorStorage(run);
+    },
     readCurrent(): SessionEntry | undefined {
       assertCurrent();
       return readCapturedSessionActorEntry(memory, scope.sessionKey);
