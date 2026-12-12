@@ -318,8 +318,12 @@ export function readModelContextNavigationPages(params: {
     }
   }
   const compacted = params.readCompacted?.();
-  const rows =
-    compacted?.rows ?? new Map(Array.from(readRows(-1, through), (row) => [row.entry.seq, row]));
+  const rows = compacted?.rows ?? new Map<number, ModelContextNavigationRow>();
+  if (!compacted) {
+    for (const row of readRows(-1, through)) {
+      rows.set(row.entry.seq, row);
+    }
+  }
   let entries: ContextEntry[];
   let leafId: string | null;
   let appendParentId: string | null;
