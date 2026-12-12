@@ -2,7 +2,11 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../../test/helpers/promise.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { getProcessCleanupBudget, runWithProcessCleanupBudget } from "./cleanup-budget.js";
@@ -781,6 +785,35 @@ describe("process supervisor", () => {
       "Earlier cleanup failed: Error: cleanup identity lost",
     );
     await expect(spawn()).rejects.toThrow("process supervisor is shut down");
+  });
+
+  it("joins accepted handoff cleanup without losing survivors or its failure", async () => {
+    const log = await import("./supervisor-log.runtime.js");
+    vi.spyOn(log, "warnProcessSupervisorFailure").mockImplementation(() => {});
+    const cleanup = supervisor.acquireScopeCleanup("handoff", { processTree: "owned-only" });
+    const { adapter, extinction } = owned();
+    const failure = new Error("handoff backend cleanup failed");
+    const survivors = [{ pid: 4321, command: "handed-off-service" }];
+    adapter.release = async () => survivors;
+    const run = await spawn({ scopeKey: "handoff", releaseOnRootExit: true });
+    const releasing = supervisor.release(run.runId);
+    try {
+      await awaitGateBeforeSettlement(
+        nextEventLoopTurn(),
+        releasing,
+        "release returned before native cleanup settled",
+      );
+      extinction.reject(failure);
+      await expect(releasing).resolves.toEqual(survivors);
+      await expect(cleanup()).rejects.toBe(failure);
+    } finally {
+      extinction.reject(failure);
+      adapter.settle(0);
+      await run.wait();
+      await run.waitForExtinction!().catch(() => undefined);
+      await supervisor.shutdown();
+    }
+    expect(adapter.killMock).not.toHaveBeenCalled();
   });
 
   it.each(["host", "external"] as const)(
