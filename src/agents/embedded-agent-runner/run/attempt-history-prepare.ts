@@ -42,7 +42,10 @@ import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js"
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
-import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
+import {
+  bindToolResultPromptProjectionKeys,
+  TOOL_RESULT_PROJECTION_KEY,
+} from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
@@ -164,16 +167,28 @@ export async function prepareEmbeddedAttemptHistory(
         ? sessionManager[sessionManagerInheritedMessages]?.()
         : undefined;
     explicitChatFork = inherited !== undefined;
+    const replaySource =
+      isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
+        ? boundSettledFinalizationMessages(attempt)
+        : inherited
+          ? projectCopiedForkMessages(activeSession.messages, inherited)
+          : activeSession.messages;
+    const replayBound = bindToolResultPromptProjectionKeys(
+      replaySource,
+      input.prepared.sessionRuntime.toolResultPromptProjectionState,
+    );
+    // A tool result's projection key survives replay copies and provider id rewrites, so the
+    // switch view can find the transcript row a sanitized result came from.
+    const replayOrigins = new Map<unknown, AgentMessage>();
+    replayBound.forEach((message, index) => {
+      const key: unknown = Reflect.get(message, TOOL_RESULT_PROJECTION_KEY);
+      if (key !== undefined) {
+        replayOrigins.set(key, replaySource[index]!);
+      }
+    });
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
-      messages: bindToolResultPromptProjectionKeys(
-        isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
-          ? boundSettledFinalizationMessages(attempt)
-          : inherited
-            ? projectCopiedForkMessages(activeSession.messages, inherited)
-            : activeSession.messages,
-        input.prepared.sessionRuntime.toolResultPromptProjectionState,
-      ),
+      messages: replayBound,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -381,7 +396,9 @@ export async function prepareEmbeddedAttemptHistory(
               }
             }
           }
-          return entryIds.get(message) ?? entryIds.get(replayIdentity(message));
+          const original =
+            replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
+          return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
       });
       if (view) {

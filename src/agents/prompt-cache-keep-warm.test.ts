@@ -235,6 +235,8 @@ describe("keep-warm eligibility", () => {
     direct?: true;
     /** Provider of the earlier answers, when another model answered them. */
     earlierProvider?: string;
+    /** The first earlier answer comes from another provider and is this large. */
+    firstAnswer?: { provider: string; bytes: number };
   }) {
     const scope = {
       agentId: "main",
@@ -274,9 +276,20 @@ describe("keep-warm eligibility", () => {
       });
       await manager.appendMessageAsync({
         role: "assistant",
-        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        content: [
+          {
+            type: "text",
+            text:
+              turn === 0 && params.firstAnswer
+                ? "x".repeat(params.firstAnswer.bytes)
+                : `earlier answer ${turn}. `.repeat(200),
+          },
+        ],
         api: "openai-responses",
-        provider: params.earlierProvider ?? "openai",
+        provider:
+          turn === 0 && params.firstAnswer
+            ? params.firstAnswer.provider
+            : (params.earlierProvider ?? "openai"),
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -527,6 +540,14 @@ describe("keep-warm eligibility", () => {
       earlier: "anthropic",
       slot: "ping",
     },
+    // The same, when that answer lies before the bounded suffix the plan reads.
+    {
+      name: "a large session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
     // Turning idle summaries off retires another model's summary too.
     {
       name: "a session switched away from its held summary's model with idle compaction off",
@@ -632,6 +653,7 @@ describe("keep-warm eligibility", () => {
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
           ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
+          ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);

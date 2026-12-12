@@ -435,6 +435,13 @@ async function summarizeIdleSession(params: {
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  // The plan reads a bounded suffix; another model's reply before it still makes this route's
+  // requests a switch view, which a whole-history summary request would not reuse.
+  if (
+    mayUseSwitchView(manager.buildSessionContext().messages, `${model.provider}/${model.model}`)
+  ) {
+    return { ok: false, error: "the history uses a switch view", cancelled: true };
+  }
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();

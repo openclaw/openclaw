@@ -108,6 +108,21 @@ function observeReplyCacheTtl(
   return "unwritten";
 }
 
+/** The lifetime the route's configuration sets (OpenAI Responses), before observed tiers. */
+function resolveConfiguredPromptCacheLifetimeMs(params: {
+  model: Model;
+  retention: "none" | "short" | "long" | undefined;
+  promptCacheTtl: unknown;
+}): number | undefined {
+  return resolveOpenAIResponsesPromptCacheLifetimeMs(
+    params.model,
+    params.retention ?? "short",
+    params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
+      ? params.promptCacheTtl
+      : undefined,
+  );
+}
+
 /**
  * The route's prompt-cache lifetime as of replay history ending at its own reply: none when
  * caching is off, else the configured OpenAI lifetime, else the tier its latest replies wrote.
@@ -122,13 +137,7 @@ export function resolveReplayCacheLifetimeMs(params: {
   if (params.retention === "none") {
     return undefined;
   }
-  const configured = resolveOpenAIResponsesPromptCacheLifetimeMs(
-    params.model,
-    params.retention ?? "short",
-    params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
-      ? params.promptCacheTtl
-      : undefined,
-  );
+  const configured = resolveConfiguredPromptCacheLifetimeMs(params);
   if (configured !== undefined) {
     return configured;
   }
@@ -155,12 +164,7 @@ export function resolvePromptCacheLifetimeMs(params: {
   promptCacheTtl: unknown;
 }): number | undefined {
   return (
-    resolveOpenAIResponsesPromptCacheLifetimeMs(
-      params.model,
-      params.retention ?? "short",
-      params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
-        ? params.promptCacheTtl
-        : undefined,
-    ) ?? readObservedPromptCacheTtlMs(params.readBranch(), params.route)
+    resolveConfiguredPromptCacheLifetimeMs(params) ??
+    readObservedPromptCacheTtlMs(params.readBranch(), params.route)
   );
 }

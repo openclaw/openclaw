@@ -54,7 +54,10 @@ const mocks = vi.hoisted(() => ({
     >(),
   updateEntry:
     vi.fn<typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore>(),
+  /** Replay rewrites tool call ids, as strict provider id formats do. */
+  rewriteCallIds: { on: false },
 }));
+const rewriteCallId = (id: string) => id.replaceAll("_", "");
 
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryInWorker: mocks.readEntry,
@@ -72,7 +75,21 @@ vi.mock("../../../config/sessions/session-accessor.js", () => ({
 // mock-isolation: Keep normalization real while isolating recovery-history setup.
 vi.mock("../replay-history.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../replay-history.js")>()),
-  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) => [...messages],
+  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) =>
+    mocks.rewriteCallIds.on
+      ? messages.map((message) =>
+          message.role === "toolResult"
+            ? { ...message, toolCallId: rewriteCallId(message.toolCallId) }
+            : message.role === "assistant"
+              ? {
+                  ...message,
+                  content: message.content.map((part) =>
+                    part.type === "toolCall" ? { ...part, id: rewriteCallId(part.id) } : part,
+                  ),
+                }
+              : message,
+        )
+      : [...messages],
   validateReplayTurns: async ({ messages }: { messages: AgentMessage[] }) => messages,
 }));
 
@@ -153,6 +170,7 @@ function createFixture() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.rewriteCallIds.on = false;
 });
 
 it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
@@ -302,6 +320,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
 });
 
 it("names each parallel tool result's own entry in its switch-view stub", async () => {
+  mocks.rewriteCallIds.on = true;
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
@@ -351,6 +370,7 @@ it("names each parallel tool result's own entry in its switch-view stub", async 
     .map((message) => JSON.stringify(message.content).match(/messageId (entry-\d+)/)?.[1]);
   const ids = results.map((result) => entries.find((entry) => entry.message === result)!.id);
   expect(stubs).toEqual(ids);
+  mocks.rewriteCallIds.on = false;
 });
 
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {
