@@ -134,7 +134,9 @@ it("loads a changed locale without replacing the edited profile input", async ()
   input.focus();
   input.setSelectionRange(2, 5);
   f.update({ locale: "sv" });
-  await f.waitForText("Användarnamn");
+  await vi.dynamicImportSettled();
+  flush();
+  expect(f.container.textContent).toContain("Användarnamn");
   expect(f.input("name")).toBe(input);
   expect(input.value).toBe("Alice Updated");
   expect(document.activeElement).toBe(input);

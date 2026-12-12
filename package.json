@@ -2573,7 +2573,7 @@
     "jsdom": "30.1.3",
     "markdown-it": "15.0.3",
     "markdown-it-anchor": "10.1.0",
-    "marked": "18.3.0",
+    "marked": "18.4.0",
     "minipass": "7.1.3",
     "nostr-tools": "2.26.1",
     "oxfmt": "0.74.0",
