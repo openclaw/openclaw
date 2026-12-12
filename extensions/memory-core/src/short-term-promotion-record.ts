@@ -62,7 +62,7 @@ function mergeRecallProvenance(
   };
 }
 
-async function shortTermRecallSourceIsFile(
+export async function shortTermRecallSourceIsFile(
   workspaceDir: string,
   sourcePath: string,
 ): Promise<boolean> {

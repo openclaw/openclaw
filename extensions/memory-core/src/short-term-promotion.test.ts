@@ -1,9 +1,11 @@
 // Memory Core tests cover short term promotion plugin behavior.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { appendMemoryHostEvent } from "openclaw/plugin-sdk/memory-host-events";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
@@ -2672,6 +2674,93 @@ describe("short-term promotion", () => {
         expect((await fs.stat(workspaceDir)).mode & 0o7777).toBe(0o750);
         expect((await fs.stat(memoryPath)).mode & 0o7777).toBe(0o640);
       }
+    });
+
+    it("promotes a regular fallback behind a nonregular legacy alias", async (workspaceDir) => {
+      const source = "2026-04-02.md";
+      const alias = path.join(workspaceDir, source);
+      if (process.platform === "win32") {
+        await fs.mkdir(alias);
+      } else {
+        execFileSync("mkfifo", [alias], { timeout: 5_000 });
+      }
+      const snippet = "Keep the Tuesday deployment window.";
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", ["# Deployment", "", snippet]);
+      await recordMemoryRecalls(workspaceDir, "deployment window", [
+        memoryRecallResult(source, 1, 1, 0.9, snippet),
+      ]);
+      const ranked = await rankAllCandidates(workspaceDir);
+      const { key } = expectDefined(ranked[0], "legacy recall candidate");
+      const result = await applyAllCandidates(workspaceDir, ranked);
+      expect(result.applied).toBe(1);
+      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(
+        "source=memory/2026-04-02.md:3-3",
+      );
+      const citation = { key, path: "memory/2026-04-02.md", startLine: 3, endLine: 3 };
+      expect(appendMemoryHostEvent).toHaveBeenLastCalledWith(
+        workspaceDir,
+        expect.objectContaining({
+          type: "memory.promotion.applied",
+          candidates: [expect.objectContaining(citation)],
+        }),
+      );
+      expect((await readRecallStoreEntries(workspaceDir))[key]).toMatchObject(citation);
+    });
+
+    it("revalidates the matched legacy fallback before committing a promotion", async (workspaceDir) => {
+      const source = "2026-04-02.md";
+      const snippet = "Keep the Tuesday deployment window.";
+      await fs.writeFile(path.join(workspaceDir, source), "Unrelated replacement note.\n");
+      const fallback = await writeDailyMemoryNote(workspaceDir, "2026-04-02", [snippet]);
+      await recordMemoryRecalls(workspaceDir, "deployment window", [
+        memoryRecallResult(source, 1, 1, 0.9, snippet, {
+          provenance: { originClass: "agent", sessionKind: "interactive", observedAt: Date.now() },
+        }),
+      ]);
+      const complete = vi.fn(async () => {
+        await fs.writeFile(fallback, "The deployment window was cancelled.\n");
+        return { text: "" };
+      });
+      const result = await applyAllCandidates(workspaceDir, await rankAllCandidates(workspaceDir), {
+        agentId: "main",
+        consolidation: { subagent: { complete }, logger: { info: vi.fn(), warn: vi.fn() } },
+      });
+      expect(complete).toHaveBeenCalledOnce();
+      expect(result.applied).toBe(0);
+      await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    });
+
+    it("keeps a stale source from pulling an oversized candidate into a fitting batch", async (workspaceDir) => {
+      const small = "Keep the Tuesday deployment window.";
+      const large = "Retain the detailed operational record. ".repeat(80).trim();
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", [small]);
+      await writeDailyMemoryNote(workspaceDir, "2026-04-03", [large]);
+      const candidates = [
+        promotionCandidateFixture({ path: "memory/2026-04-01.md", snippet: "A removed note." }),
+        promotionCandidateFixture({ path: "memory/2026-04-02.md", snippet: small }),
+        promotionCandidateFixture({ path: "memory/2026-04-03.md", snippet: large }),
+      ];
+
+      const result = await applyAllCandidates(workspaceDir, candidates, {
+        limit: 2,
+        memoryFileMaxChars: 1_000,
+        maxPromotedSnippetTokens: 0,
+        nowMs: Date.parse("2026-04-29T10:00:00.000Z"),
+      });
+
+      expect(result.applied).toBe(1);
+      expect(result.rejectedCandidates).toEqual([
+        expect.objectContaining({ candidate: candidates[0], category: "source rehydration" }),
+        expect.objectContaining({ candidate: candidates[2], category: "selection limit" }),
+      ]);
+      const memory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
+      expect(memory).toContain(small);
+      expect(memory).not.toContain(large);
+      expect(memory.length).toBeLessThanOrEqual(1_000);
     });
 
     it("defers promotion when preserved content leaves no room in the file budget", async (workspaceDir) => {

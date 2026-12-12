@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -5,6 +6,7 @@ import { RequestScopedSubagentRuntimeError } from "openclaw/plugin-sdk/error-run
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "openclaw/plugin-sdk/memory-core-host-status";
+import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
@@ -26,9 +28,15 @@ import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
+import * as memoryWorkspaceFiles from "./memory-workspace-files.js";
+import {
+  rankShortTermPromotionCandidates,
+  recordShortTermRecalls,
+} from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
+  dreamingTestState,
   shortTermTestState,
 } from "./test-helpers.js";
 
@@ -50,6 +58,15 @@ const execution = (model: string) => ({ execution: { model }, limit: 10 });
 const logText = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.flat().join("\n");
 const expectHandled = (result: unknown, status = "processed") =>
   expect(result).toEqual({ handled: true, reason: `memory-core: short-term dreaming ${status}` });
+const expectUnreadableHandled = (result: unknown) =>
+  expect(result).toEqual({
+    handled: true,
+    reason: "memory-core: short-term dreaming degraded",
+    reply: {
+      isError: true,
+      text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
+    },
+  });
 
 afterEach(async () => {
   await Promise.all(
@@ -75,6 +92,12 @@ async function createSweep(
     timeoutSeconds?: number | null;
     managedBackground?: boolean;
     remLookbackDays?: number;
+    promotionLimit?: number;
+    phaseLimit?: number;
+    bootstrapMaxChars?: number;
+    maxPromotedSnippetTokens?: number;
+    storageMode?: "inline" | "separate";
+    otherWorkspaceDir?: string;
   } = {},
 ) {
   const workspaceDir = await createTempWorkspace("sweep-narrative-");
@@ -99,12 +122,16 @@ async function createSweep(
   const config: OpenClawConfig = {
     agents: {
       defaults: {
+        ...(options.bootstrapMaxChars ? { bootstrapMaxChars: options.bootstrapMaxChars } : {}),
         workspace: workspaceDir,
         ...(options.timeoutSeconds === null
           ? {}
           : { timeoutSeconds: options.timeoutSeconds ?? 180 }),
       },
-      entries: { main: { workspace: workspaceDir } },
+      entries: {
+        main: { workspace: workspaceDir },
+        ...(options.otherWorkspaceDir ? { other: { workspace: options.otherWorkspaceDir } } : {}),
+      },
     },
     plugins: {
       entries: {
@@ -113,21 +140,30 @@ async function createSweep(
             dreaming: {
               enabled: true,
               timezone: "UTC",
-              storage: { mode: "separate", separateReports: true },
+              storage: {
+                mode: options.storageMode ?? "separate",
+                separateReports: options.storageMode !== "inline",
+              },
               phases: {
                 light: {
                   ...execution("anthropic/claude-haiku-4-5"),
+                  limit: options.phaseLimit ?? 10,
                   enabled: true,
                   lookbackDays: 2,
                 },
                 rem: {
                   ...execution("xai/grok-4.1-fast"),
+                  limit: options.phaseLimit ?? 10,
                   enabled: true,
                   lookbackDays: options.remLookbackDays ?? 2,
                   minPatternStrength: 0,
                 },
                 deep: {
                   ...execution("openai/gpt-5.4"),
+                  limit: options.promotionLimit ?? 10,
+                  ...(options.maxPromotedSnippetTokens
+                    ? { maxPromotedSnippetTokens: options.maxPromotedSnippetTokens }
+                    : {}),
                   minScore: options.promote ? 0 : 1,
                   minRecallCount: options.promote ? 0 : 100,
                   minUniqueQueries: 0,
@@ -342,6 +378,456 @@ describe("dreaming sweep diary publication", () => {
     expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
     expect(dreams).not.toContain(FRAGMENT);
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
+  });
+
+  it("promotes today's note after inline reports update it", async () => {
+    const sweep = await createSweep({ promote: true, storageMode: "inline" });
+    expectHandled(await sweep.run());
+    const note = await fs.readFile(path.join(sweep.workspaceDir, "memory", `${DAY}.md`), "utf8");
+    expect(note).toContain("openclaw:dreaming:light:start");
+    expect(note).toContain("openclaw:dreaming:rem:start");
+    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
+      FRAGMENT,
+    );
+  });
+
+  it.each(["unused EIO", "selected EIO"])(
+    "checks recall files in selection order (%s)",
+    async (scenario) => {
+      const sweep = await createSweep({ empty: true, phaseLimit: 1 });
+      const healthyPath = "memory/2026-03-01.md";
+      const brokenPath = "memory/2026-03-02.md";
+      const brokenSnippet = "Keep the museum reservation.";
+      for (const [sourcePath, snippet] of [
+        [healthyPath, FRAGMENT],
+        [brokenPath, brokenSnippet],
+      ] as const) {
+        const broken = sourcePath === brokenPath;
+        const first = scenario === "unused EIO" ? !broken : broken;
+        await fs.writeFile(path.join(sweep.workspaceDir, sourcePath), snippet);
+        await recordShortTermRecalls({
+          workspaceDir: sweep.workspaceDir,
+          query: snippet,
+          nowMs: NOW_MS - (first ? 0 : 1_000),
+          results: [
+            { path: sourcePath, startLine: 1, endLine: 1, score: 0.9, snippet, source: "memory" },
+          ],
+        });
+      }
+      const brokenFile = await fs.realpath(path.join(sweep.workspaceDir, brokenPath));
+      const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
+      const reads = vi
+        .spyOn(memoryWorkspaceFiles, "readWorkspaceFile")
+        .mockImplementation((workspaceDir, file) =>
+          file === brokenFile
+            ? Promise.reject(Object.assign(new Error("Recall input/output error"), { code: "EIO" }))
+            : readWorkspaceFile(workspaceDir, file),
+        );
+
+      const result = await sweep.run();
+      if (scenario === "selected EIO") {
+        expect(await readMemoryHostEvents({ workspaceDir: sweep.workspaceDir })).toContainEqual(
+          expect.objectContaining({
+            type: "memory.dream.completed",
+            phase: "light",
+            outcome: "failed",
+            error: expect.stringContaining("Recall input/output error"),
+          }),
+        );
+        await expect(sweep.readReport("rem")).rejects.toHaveProperty("code", "ENOENT");
+        return;
+      }
+      expectHandled(result);
+      expect(reads).not.toHaveBeenCalledWith(sweep.workspaceDir, brokenFile);
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report).toContain(healthyPath);
+        expect(report).not.toContain(brokenSnippet);
+      }
+      const modelInputs = JSON.stringify(sweep.narratives);
+      expect(modelInputs).toContain(FRAGMENT);
+      expect(modelInputs).not.toContain(brokenSnippet);
+    },
+  );
+
+  it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
+    const sweep = await createSweep({
+      promote: true,
+      storageMode: "inline",
+      promotionLimit: 1,
+      phaseLimit: 1,
+    });
+    const today = path.join(sweep.workspaceDir, "memory", `${DAY}.md`);
+    const recalledPath = "memory/2026-04-04.md";
+    const recalledFile = path.join(sweep.workspaceDir, recalledPath);
+    const olderPath = "memory/2026-03-01.md";
+    const olderFile = path.join(sweep.workspaceDir, olderPath);
+    const olderText = "Keep the museum parking receipt with the reservation.";
+    const directoryPath = "memory/2026-03-02.md";
+    const directoryText = "Keep the retired directory-source reminder.";
+    const aliasPath = "2026-03-03.md";
+    const aliasFile = path.join(sweep.workspaceDir, "memory", aliasPath);
+    const aliasText = "Keep the legacy receipt alias.";
+    const repaired = "Keep the museum reservation under the project account.";
+    for (let day = 4; day >= 0; day -= 1) {
+      await recordShortTermRecalls({
+        workspaceDir: sweep.workspaceDir,
+        query: `museum reservation ${day}`,
+        nowMs: NOW_MS - day * 86_400_000,
+        results: [
+          {
+            path: recalledPath,
+            startLine: 1,
+            endLine: 1,
+            score: 0.9,
+            snippet: repaired,
+            source: "memory",
+          },
+        ],
+      });
+    }
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: "museum parking",
+      nowMs: NOW_MS,
+      results: [
+        {
+          path: olderPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: olderText,
+          source: "memory",
+        },
+        {
+          path: directoryPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: directoryText,
+          source: "memory",
+        },
+        {
+          path: aliasPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: aliasText,
+          source: "memory",
+        },
+      ],
+    });
+    const malformed = Buffer.from([0x93, 0x0a]);
+    await fs.writeFile(today, malformed);
+    await fs.writeFile(recalledFile, malformed);
+    await fs.writeFile(olderFile, malformed);
+    await fs.mkdir(path.join(sweep.workspaceDir, directoryPath));
+    const rootAlias = path.join(sweep.workspaceDir, aliasPath);
+    if (process.platform === "win32") {
+      await fs.mkdir(rootAlias);
+    } else {
+      execFileSync("mkfifo", [rootAlias], { timeout: 5_000 });
+    }
+    await fs.writeFile(aliasFile, malformed);
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
+    const outcome = await sweep.run("cron");
+    const ranked = await rankShortTermPromotionCandidates({
+      workspaceDir: sweep.workspaceDir,
+      minScore: 0,
+      minRecallCount: 0,
+      minUniqueQueries: 0,
+      includePromoted: true,
+      nowMs: NOW_MS,
+    });
+    expect(ranked[0]?.path).toBe(recalledPath);
+    expect(ranked.slice(1)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ snippet: FRAGMENT })]),
+    );
+    expect(outcome).toMatchObject({
+      handled: true,
+      reason: "memory-core: short-term dreaming degraded",
+      reply: { isError: true, text: expect.stringContaining("workspace's DREAMS.md") },
+    });
+    for (const file of [today, recalledFile, olderFile, aliasFile]) {
+      expect(await fs.readFile(file)).toEqual(malformed);
+    }
+    const memoryPath = path.join(sweep.workspaceDir, "MEMORY.md");
+    const memory = await fs.readFile(memoryPath, "utf8");
+    expect(memory).toContain(FRAGMENT);
+    expect(memory).not.toContain(repaired);
+    expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+    const deepReport = await sweep.readDreams();
+    expect(deepReport).toContain("Promoted 1 candidate(s)");
+    expect(deepReport).toContain("Skipped memory files");
+    expect(deepReport).toContain(olderFile);
+    expect(deepReport).toContain(recalledFile);
+    expect(deepReport).toContain("convert a copy to UTF-8");
+    for (const phase of ["light", "rem"]) {
+      const report = await sweep.readReport(phase);
+      expect(report).toContain("Skipped memory files");
+      expect(report).toContain("memory/2026-04-03.md:1-1");
+      expect(report).not.toContain(repaired);
+      expect(report).not.toContain(olderText);
+    }
+    const modelInputs = JSON.stringify([...sweep.narratives, ...sweep.consolidations]);
+    expect(modelInputs).toContain(FRAGMENT);
+    expect(modelInputs).not.toContain(repaired);
+    expect(modelInputs).not.toContain(olderText);
+    expect(modelInputs).not.toContain(directoryText);
+    expect(modelInputs).not.toContain(aliasText);
+    expect(await sweep.readDreams()).toContain(recalledPath);
+    expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0");
+    const ingestion = await dreamingTestState.readDailyIngestionState(sweep.workspaceDir);
+    expect(ingestion.files[recalledPath]?.lastDreamingDayIngested).toBeUndefined();
+
+    await fs.writeFile(today, "# Repaired daily note\n");
+    await fs.writeFile(recalledFile, `${repaired}\n`);
+    await fs.writeFile(olderFile, `${olderText}\n`);
+    await fs.rm(rootAlias, { recursive: true });
+    await fs.writeFile(aliasFile, `${aliasText}\n`);
+    expectHandled(await sweep.run("cron"));
+    expect(await fs.readFile(memoryPath, "utf8")).toContain(repaired);
+    expect(
+      (await dreamingTestState.readDailyIngestionState(sweep.workspaceDir)).files[recalledPath]
+        ?.lastDreamingDayIngested,
+    ).toBe(DAY);
+  });
+
+  it.each([false, true])(
+    "selects dreaming inputs from the matching legacy source (primary matches: %s)",
+    async (primaryMatches) => {
+      const sweep = await createSweep({
+        promote: true,
+        empty: true,
+        promotionLimit: 1,
+        phaseLimit: 1,
+      });
+      const legacyPath = "2026-03-01.md";
+      const legacySnippet = "Keep the museum reservation under the project account.";
+      const fallback = path.join(sweep.workspaceDir, "memory", legacyPath);
+      const malformed = Buffer.from([0x93, 0x0a]);
+      await fs.writeFile(
+        path.join(sweep.workspaceDir, legacyPath),
+        primaryMatches
+          ? [
+              "<!-- openclaw:dreaming:light:start -->",
+              legacySnippet,
+              "<!-- openclaw:dreaming:light:end -->",
+              legacySnippet,
+              "",
+            ].join("\n")
+          : "Unrelated replacement note.\n",
+      );
+      await fs.writeFile(fallback, malformed);
+      await fs.writeFile(path.join(sweep.workspaceDir, "memory/2026-03-02.md"), `${FRAGMENT}\n`);
+      for (let recall = 0; recall < 3; recall += 1) {
+        await recordShortTermRecalls({
+          workspaceDir: sweep.workspaceDir,
+          query: `legacy source ${recall}`,
+          nowMs: NOW_MS,
+          results: [
+            {
+              path: legacyPath,
+              startLine: 2,
+              endLine: 2,
+              score: 0.9,
+              snippet: legacySnippet,
+              source: "memory",
+            },
+            ...(recall === 0
+              ? [
+                  {
+                    path: "memory/2026-03-02.md",
+                    startLine: 1,
+                    endLine: 1,
+                    score: 0.9,
+                    snippet: FRAGMENT,
+                    source: "memory" as const,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
+      const result = await sweep.run();
+      if (primaryMatches) {
+        expectHandled(result);
+      } else {
+        expectUnreadableHandled(result);
+      }
+      const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+      expect(memory).toContain(primaryMatches ? legacySnippet : FRAGMENT);
+      expect(memory).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
+      if (primaryMatches) {
+        expect(memory).toContain("source=2026-03-01.md:4-4");
+      }
+      expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+      expect(await fs.readFile(fallback)).toEqual(malformed);
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report).toContain(primaryMatches ? "2026-03-01.md:2-2" : "memory/2026-03-02.md:1-1");
+        expect(report).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
+      }
+      const modelInputs = JSON.stringify([...sweep.narratives, ...sweep.consolidations]);
+      expect(modelInputs).toContain(primaryMatches ? legacySnippet : FRAGMENT);
+      expect(modelInputs).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
+    },
+  );
+
+  it("reuses a healthy legacy fallback behind a malformed primary", async () => {
+    const sweep = await createSweep({
+      promote: true,
+      empty: true,
+      promotionLimit: 1,
+      phaseLimit: 1,
+    });
+    const alias = "2026-03-01.md";
+    const primary = path.join(sweep.workspaceDir, alias);
+    const fallback = path.join(sweep.workspaceDir, "memory", alias);
+    const malformed = Buffer.from([0x93, 0x0a]);
+    const snippets = Array.from(
+      { length: 50 },
+      (_, index) => `Retain archive record ${index} for the museum project.`,
+    );
+    await fs.writeFile(primary, malformed);
+    await fs.writeFile(fallback, `${snippets.join("\n")}\n`);
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: "archive records",
+      nowMs: NOW_MS,
+      results: snippets.map((snippet, index) => ({
+        path: alias,
+        startLine: index + 1,
+        endLine: index + 1,
+        score: 0.9,
+        snippet,
+        source: "memory",
+      })),
+    });
+    const reads = vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile");
+    expectUnreadableHandled(await sweep.run());
+    const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+    expect(snippets.some((snippet) => memory.includes(snippet))).toBe(true);
+    expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, file]) => file === primary)).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, file]) => file === fallback).length).toBeLessThanOrEqual(3);
+    expect(await fs.readFile(primary)).toEqual(malformed);
+  });
+
+  it.each([false, true])("keeps rank and budget (malformed primary: %s)", async (mixed) => {
+    const sweep = await createSweep({
+      promote: true,
+      empty: true,
+      promotionLimit: 2,
+      bootstrapMaxChars: 1_000,
+      maxPromotedSnippetTokens: 2_000,
+    });
+    const quarantinedPath = "memory/2026-03-01.md";
+    const recallPath = mixed ? "2026-03-01.md" : quarantinedPath;
+    if (mixed) {
+      await fs.writeFile(path.join(sweep.workspaceDir, recallPath), Buffer.from([0x93, 0x0a]));
+    }
+    const quarantinedSnippet = "Keep the museum reservation.";
+    const snippets = [
+      quarantinedSnippet,
+      FRAGMENT,
+      "Retain the detailed operational record. ".repeat(80).trim(),
+    ];
+    for (const [index, snippet] of snippets.entries()) {
+      const sourcePath = `memory/2026-03-0${index + 1}.md`;
+      await fs.writeFile(path.join(sweep.workspaceDir, sourcePath), `${snippet}\n`);
+      for (let recall = 0; recall < 3 - index; recall += 1) {
+        await recordShortTermRecalls({
+          workspaceDir: sweep.workspaceDir,
+          query: `rank window ${index} ${recall}`,
+          nowMs: NOW_MS,
+          results: [
+            {
+              path: index === 0 ? recallPath : sourcePath,
+              startLine: 1,
+              endLine: 1,
+              score: 0.9,
+              snippet,
+              source: "memory",
+            },
+          ],
+        });
+      }
+    }
+    vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
+      {
+        relativePath: recallPath,
+        provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
+      },
+    ]);
+    const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
+    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((workspaceDir, file) => {
+      if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
+        return Promise.reject(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
+      }
+      return readWorkspaceFile(workspaceDir, file);
+    });
+    const result = await sweep.run("cron");
+    if (mixed) {
+      expectUnreadableHandled(result);
+    } else {
+      expectHandled(result);
+    }
+    const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+    expect(memory).toContain(FRAGMENT);
+    expect(memory).not.toContain(quarantinedSnippet);
+    expect(memory).not.toContain("detailed operational record");
+    expect(memory.length).toBeLessThanOrEqual(1_000);
+    expect(await sweep.readReport("deep")).toContain("origin");
+    if (mixed) {
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report).toContain("memory/2026-03-02.md:1-1");
+        expect(report).not.toContain("2026-03-01.md:1-1");
+        expect(report).not.toContain(quarantinedSnippet);
+      }
+      const modelInputs = JSON.stringify(sweep.narratives);
+      expect(modelInputs).toContain(FRAGMENT);
+      expect(modelInputs).not.toContain(quarantinedSnippet);
+    }
+  });
+
+  it("keeps another workspace's unreadable-file details out of the hook reply", async () => {
+    const otherWorkspaceDir = await createTempWorkspace("private-client-");
+    const file = path.join(otherWorkspaceDir, "memory", "2026-04-04.md");
+    const malformed = Buffer.from("- Book the café for Thursday.\n", "latin1");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, malformed);
+    await fs.writeFile(path.join(otherWorkspaceDir, "memory", `${DAY}.md`), `- ${FRAGMENT}\n`);
+    const sweep = await createSweep({ promote: true, otherWorkspaceDir });
+
+    expectUnreadableHandled(await sweep.run("cron"));
+    expect(await fs.readFile(file)).toEqual(malformed);
+    const warnings = logText(sweep.logger.warn);
+    expect(warnings).toContain(path.basename(file));
+    expect(warnings).toMatch(/UTF-8/i);
+    for (const workspaceDir of [sweep.workspaceDir, otherWorkspaceDir]) {
+      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(FRAGMENT);
+    }
+    for (const phase of ["light", "rem", "deep"]) {
+      const report = await fs.readFile(
+        path.join(otherWorkspaceDir, "memory", "dreaming", phase, `${DAY}.md`),
+        "utf8",
+      );
+      expect(report).toContain(file);
+      expect(report).toContain("convert a copy to UTF-8");
+      expect(await sweep.readReport(phase)).not.toContain(file);
+    }
+    expect(await readMemoryHostEvents({ workspaceDir: otherWorkspaceDir })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "memory.dream.completed",
+          phase: "deep",
+          outcome: "failed",
+          error: expect.stringContaining(file),
+        }),
+      ]),
+    );
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {

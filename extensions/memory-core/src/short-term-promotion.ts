@@ -196,7 +196,19 @@ export async function rankShortTermPromotionCandidates(
   );
 
   const limit = resolveNonNegativeIntegerOption(options.limit, sorted.length);
-  return sorted.slice(0, limit);
+  if (!options.isSourceExcluded) {
+    return sorted.slice(0, limit);
+  }
+  const selected: PromotionCandidate[] = [];
+  for (const candidate of sorted) {
+    if (selected.length >= limit) {
+      break;
+    }
+    if (!(await options.isSourceExcluded(candidate))) {
+      selected.push(candidate);
+    }
+  }
+  return selected;
 }
 
 export {

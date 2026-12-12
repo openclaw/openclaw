@@ -5,6 +5,10 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { SessionAdmissionPolicy } from "./session-ingestion.js";
+import type {
+  PreparedPromotionCandidate,
+  PromotionSourceCandidate,
+} from "./short-term-promotion-rehydrate.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type NarrativePhaseData = {
@@ -29,6 +33,17 @@ export type PreparedDreamNarrative = {
 
 export type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
 export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;
+export type DreamingSourceFiles = {
+  errors: Map<string, string>;
+  readText: (sourcePath: string) => Promise<string | undefined>;
+  recordInvalidUtf8: (sourcePath: string, error: string) => void;
+  preparedCandidates: Map<string, PreparedPromotionCandidate>;
+  clearPreparedSources: () => void;
+  isSourceExcluded: (
+    candidate: PromotionSourceCandidate,
+    phase: "light" | "rem" | "deep",
+  ) => Promise<boolean>;
+};
 export type DreamingSweepParams = {
   agentId?: string;
   workspaceDir: string;
@@ -37,6 +52,7 @@ export type DreamingSweepParams = {
   cfg?: OpenClawConfig;
   logger: Pick<OpenClawPluginApi["logger"], "info" | "warn" | "error">;
   nowMs?: number;
+  sourceFiles?: DreamingSourceFiles;
 };
 export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDreamingConfig> =
   DreamingSweepParams & {

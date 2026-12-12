@@ -1,6 +1,16 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { readWorkspaceText } from "./memory-workspace-files.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
+import {
+  decodeWorkspaceText,
+  readWorkspaceFile,
+  resolveWorkspacePath,
+} from "./memory-workspace-files.js";
+import {
+  resolveShortTermSourcePathCandidates,
+  shortTermRecallSourceIsFile,
+} from "./short-term-promotion-record.js";
 import type { PromotionCandidate } from "./short-term-promotion-types.js";
 import {
   isGenericDailyHeading,
@@ -10,6 +20,11 @@ import {
 
 const PROMOTION_LIST_MARKER_RE = /^(?:\d+\.\s+|[-*+]\s+)/;
 const MANAGED_DREAMING_HEADINGS = new Set(["light sleep", "rem sleep"]);
+
+export type PromotionSourceCandidate = Pick<
+  PromotionCandidate,
+  "key" | "path" | "startLine" | "endLine" | "snippet"
+>;
 
 function normalizeRangeSnippet(
   lines: string[],
@@ -51,21 +66,37 @@ function normalizeDailyHeadingForPromotion(line: string): string | null {
   return normalized;
 }
 
-function buildRelocatedDailyHeadingLookup(lines: string[]): (string | null)[] {
-  const headings: (string | null)[] = Array.from({ length: lines.length + 1 }, () => null);
+const DREAMING_FENCE_START_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:start\s*-->/i;
+const DREAMING_FENCE_END_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:end\s*-->/i;
+
+function classifySourceLines(lines: string[]) {
+  const headings: (string | null)[] = [null];
+  const managedCounts = [0];
   let currentHeading: string | null = null;
-  for (let index = 0; index < lines.length; index += 1) {
-    headings[index + 1] = currentHeading;
-    const line = lines[index] ?? "";
-    if (DREAMING_FENCE_START_RE.test(line) || DREAMING_FENCE_END_RE.test(line)) {
-      currentHeading = null;
-      continue;
+  let insideFence = false;
+  let managedCount = 0;
+  for (const line of lines) {
+    const isStart = DREAMING_FENCE_START_RE.test(line);
+    const isEnd = DREAMING_FENCE_END_RE.test(line);
+    const managed = isStart || isEnd || insideFence;
+    headings.push(currentHeading);
+    if (managed) {
+      managedCount += 1;
     }
-    if (/^#{1,6}\s+.+$/.test(line.trim())) {
+    managedCounts.push(managedCount);
+    if (isStart || isEnd) {
+      insideFence = isStart;
+      currentHeading = null;
+    } else if (!managed && /^#{1,6}\s+.+$/.test(line.trim())) {
       currentHeading = normalizeDailyHeadingForPromotion(line);
     }
   }
-  return headings;
+  return {
+    headings,
+    overlapsManagedRange: (startLine: number, endLine: number) =>
+      managedCounts[Math.min(lines.length, endLine)] !==
+      managedCounts[Math.min(lines.length, Math.max(0, startLine - 1))],
+  };
 }
 
 function targetSnippetHasHeadingContext(targetSnippet: string, bodySnippet: string): boolean {
@@ -110,20 +141,25 @@ function compareCandidateWindow(targetSnippet: string, windowSnippet: string): n
 }
 
 function relocateCandidateRange(
-  lines: string[],
-  candidate: PromotionCandidate,
+  source: PromotionSourceFile,
+  candidate: PromotionSourceCandidate,
 ): { startLine: number; endLine: number; snippet: string } | null {
+  const { lines } = source;
+  const { headings, overlapsManagedRange } = (source.lineClassification ??=
+    classifySourceLines(lines));
   const targetSnippet = normalizeSnippet(candidate.snippet);
   const preferredSpan = Math.max(1, candidate.endLine - candidate.startLine + 1);
-  const exactSnippet = normalizeRangeSnippet(lines, candidate.startLine, candidate.endLine);
-  if (!targetSnippet || exactSnippet === targetSnippet) {
-    return exactSnippet
-      ? { startLine: candidate.startLine, endLine: candidate.endLine, snippet: exactSnippet }
-      : null;
+  if (!overlapsManagedRange(candidate.startLine, candidate.endLine)) {
+    const exactSnippet = normalizeRangeSnippet(lines, candidate.startLine, candidate.endLine);
+    if (exactSnippet && (!targetSnippet || exactSnippet === targetSnippet)) {
+      return { startLine: candidate.startLine, endLine: candidate.endLine, snippet: exactSnippet };
+    }
+  }
+  if (!targetSnippet) {
+    return null;
   }
 
   const maxSpan = Math.min(lines.length, Math.max(preferredSpan + 3, 8));
-  const headingLookup = buildRelocatedDailyHeadingLookup(lines);
   let bestMatch:
     | { startLine: number; endLine: number; snippet: string; quality: number; distance: number }
     | undefined;
@@ -131,10 +167,13 @@ function relocateCandidateRange(
     for (let span = 1; span <= maxSpan && startIndex + span <= lines.length; span += 1) {
       const startLine = startIndex + 1;
       const endLine = startIndex + span;
+      if (overlapsManagedRange(startLine, endLine)) {
+        break;
+      }
       const snippet = normalizeRangeSnippet(lines, startLine, endLine);
       const comparison = compareCandidateWindow(targetSnippet, snippet);
       const listMarkerFreeSnippet = normalizeRangeSnippet(lines, startLine, endLine, true);
-      const heading = headingLookup[startLine];
+      const heading = headings[startLine];
       const listMarkerFreeMatchSnippet =
         heading && listMarkerFreeSnippet
           ? `${heading}: ${listMarkerFreeSnippet}`
@@ -210,70 +249,112 @@ function relocateCandidateRange(
   };
 }
 
-const DREAMING_FENCE_START_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:start\s*-->/i;
-const DREAMING_FENCE_END_RE = /<!--\s*openclaw:dreaming:[a-z][a-z0-9-]*:end\s*-->/i;
+type PromotionSourceIdentity = {
+  sourcePath: string;
+  sourceRelativePath: string;
+  sourceFingerprint: string;
+};
 
-function lineRangeOverlapsDreamingFence(
-  lines: string[],
-  startLine: number,
-  endLine: number,
+type PromotionSourceFile = {
+  identity: PromotionSourceIdentity;
+  text: string;
+  lines: string[];
+  lineClassification?: ReturnType<typeof classifySourceLines>;
+};
+
+export function createPromotionSourceReader(workspaceDir: string) {
+  const sources = new Map<string, Promise<PromotionSourceFile | null>>();
+  let workspacePath: Promise<string> | undefined;
+  return {
+    read(sourcePath: string): Promise<PromotionSourceFile | null> {
+      const cached = sources.get(sourcePath);
+      if (cached) {
+        return cached;
+      }
+      const pending = (async () => {
+        if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
+          return null;
+        }
+        const physicalSourcePath = await resolveWorkspacePath(workspaceDir, sourcePath);
+        const bytes = await readWorkspaceFile(workspaceDir, physicalSourcePath);
+        const text = decodeWorkspaceText(bytes, sourcePath);
+        workspacePath ??= resolveWorkspacePath(workspaceDir, workspaceDir);
+        return {
+          identity: {
+            sourcePath,
+            sourceRelativePath: path
+              .relative(await workspacePath, physicalSourcePath)
+              .replaceAll(path.sep, "/"),
+            sourceFingerprint: createHash("sha256").update(bytes).digest("hex"),
+          },
+          text,
+          lines: text.split(/\r?\n/),
+        };
+      })();
+      sources.set(sourcePath, pending);
+      return pending;
+    },
+    clear() {
+      sources.clear();
+      workspacePath = undefined;
+    },
+  };
+}
+
+export type RehydratedPromotionCandidate = PromotionSourceIdentity & {
+  range: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">;
+};
+
+export type PreparedPromotionCandidate = {
+  candidate: PromotionSourceCandidate;
+  source: RehydratedPromotionCandidate | null;
+  invalidUtf8: boolean;
+};
+
+export function promotionSourceCandidateMatches(
+  left: PromotionSourceCandidate,
+  right: PromotionSourceCandidate,
 ): boolean {
-  if (lines.length === 0) {
-    return false;
-  }
-  const safeStart = Math.max(1, Math.min(startLine, lines.length));
-  const safeEnd = Math.max(safeStart, Math.min(endLine, lines.length));
-  let insideFence = false;
-  for (let i = 0; i < safeEnd; i += 1) {
-    const line = lines[i] ?? "";
-    const oneIndexed = i + 1;
-    const isStart = DREAMING_FENCE_START_RE.test(line);
-    const isEnd = DREAMING_FENCE_END_RE.test(line);
-    // Marker lines are managed content too; promoting them would leak
-    // dreaming scratchwork into MEMORY.md.
-    if ((isStart || isEnd || insideFence) && oneIndexed >= safeStart && oneIndexed <= safeEnd) {
-      return true;
-    }
-    if (isStart || isEnd) {
-      insideFence = isStart;
-    }
-  }
-  return false;
+  return (
+    left.path === right.path &&
+    left.startLine === right.startLine &&
+    left.endLine === right.endLine &&
+    left.snippet === right.snippet
+  );
 }
 
 export async function rehydratePromotionCandidate(
   workspaceDir: string,
-  candidate: PromotionCandidate,
-): Promise<PromotionCandidate | null> {
+  candidate: PromotionSourceCandidate,
+  onInvalidUtf8?: (sourcePath: string, error: string) => void,
+  sourceReader = createPromotionSourceReader(workspaceDir),
+): Promise<RehydratedPromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
-    let rawSource: string;
+    let source: PromotionSourceFile | null;
     try {
-      rawSource = await readWorkspaceText(workspaceDir, sourcePath);
+      source = await sourceReader.read(sourcePath);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      if (extractErrorCode(err) === "ENOENT") {
+        continue;
+      }
+      if (extractErrorCode(err) === "ERR_INVALID_UTF8" && onInvalidUtf8) {
+        onInvalidUtf8(sourcePath, formatErrorMessage(err));
         continue;
       }
       throw err;
     }
 
-    const lines = rawSource.split(/\r?\n/);
-    const relocated = relocateCandidateRange(lines, candidate);
+    if (!source) {
+      continue;
+    }
+    const relocated = relocateCandidateRange(source, candidate);
     if (!relocated) {
       continue;
     }
-    // Managed dreaming blocks in daily memory files are scratchwork, not durable
-    // content. If rehydration lands inside an openclaw:dreaming fence (for example
-    // because file edits shifted lines between ranking and apply), refuse the
-    // candidate so dream artifacts cannot be promoted into MEMORY.md.
-    if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {
-      continue;
-    }
     return {
-      ...candidate,
-      startLine: relocated.startLine,
-      endLine: relocated.endLine,
-      snippet: relocated.snippet,
+      ...source.identity,
+      range: relocated,
     };
   }
   return null;
