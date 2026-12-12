@@ -21,11 +21,8 @@ import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
-import { captureSubagentCompletionReply as readCompletionReply } from "../announce/subagent-announce-output.js";
-import {
-  captureSubagentCompletionReply,
-  runSubagentAnnounceFlow,
-} from "../announce/subagent-announce.js";
+import * as announceOutput from "../announce/subagent-announce-output.js";
+import { completionDelivery } from "../subagent-completion-inbox.test-support.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -50,11 +47,18 @@ const MINUTE_MS = 60_000;
 const COLLECTOR_KEY = "agent:main:subagent:legacy-collector";
 const YIELDED_REPLY = "Collector reply written before the yield";
 
+vi.mock("../announce/subagent-announce-output.js", { spy: true });
+
+const readCompletionReply = (
+  await vi.importActual<typeof announceOutput>("../announce/subagent-announce-output.js")
+).captureSubagentCompletionReply;
+
 describe("yielded run settlement", () => {
   const fixture = useSubagentRegistryFixture();
+  const captureSubagentCompletionReply = vi.mocked(announceOutput.captureSubagentCompletionReply);
 
   beforeEach(() => {
-    vi.mocked(captureSubagentCompletionReply).mockReset().mockResolvedValue(undefined);
+    captureSubagentCompletionReply.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -63,7 +67,7 @@ describe("yielded run settlement", () => {
   });
 
   const useRealCapture = () =>
-    vi.mocked(captureSubagentCompletionReply).mockImplementation(readCompletionReply);
+    captureSubagentCompletionReply.mockImplementation(readCompletionReply);
   const freezeTime = () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(T0);
@@ -207,7 +211,7 @@ describe("yielded run settlement", () => {
   };
   const expectSilentResult = async (runId: string, expected: Record<string, unknown>) => {
     expect((await waitSurface(runId)).completed).toMatchObject([expected]);
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(completionDelivery).not.toHaveBeenCalled();
   };
 
   it.each(
@@ -440,7 +444,7 @@ describe("yielded run settlement", () => {
       });
       await sweep();
       expect(cleanupBrowserSessionsForLifecycleEnd).toHaveBeenCalledTimes(1);
-      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(completionDelivery).not.toHaveBeenCalled();
     },
   );
 

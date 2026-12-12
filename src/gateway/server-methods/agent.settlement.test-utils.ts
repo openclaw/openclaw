@@ -253,7 +253,7 @@ export function registerYieldedRequesterSettlementCase(
         const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
         const completion = createDeferred<AgentWaitResult>();
         const previousWait = createDeferred<AgentWaitResult>();
-        const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
+        const announced: unknown[] = [];
         let continuedAtDispatch:
           | Awaited<ReturnType<typeof getSubagentRunByChildSessionKey>>
           | undefined;
@@ -276,9 +276,10 @@ export function registerYieldedRequesterSettlementCase(
             wakeCompleted.resolve();
           }
         });
-        const wake = mocks.registryWake.mockImplementation(async (params) => {
+        const wake = mocks.registryAnnounce.mockImplementation(async (params) => {
           if (params.requesterSessionKey !== childSessionKey) {
-            return false;
+            announced.push(params);
+            return;
           }
           // The transport crosses the real agent admission boundary before the
           // predecessor's lifecycle end is delivered, as in the production race.
@@ -302,7 +303,6 @@ export function registerYieldedRequesterSettlementCase(
               flushDispatch: false,
             },
           );
-          return true;
         });
         mocks.registryCallGateway.mockImplementation(
           async ({ params }) =>
@@ -347,8 +347,7 @@ export function registerYieldedRequesterSettlementCase(
             resultText: "Worker result is ready.",
             capturedAt: Date.now(),
           },
-          delivery: { status: "delivered" },
-          cleanupCompletedAt: Date.now(),
+          delivery: { status: "pending" },
         });
         mockSpawnedChildSessionEntry(childSessionKey, root);
         await replaceSessionEntry(
@@ -447,14 +446,13 @@ export function registerYieldedRequesterSettlementCase(
         expect(
           listSubagentRunsForRequester(requesterSessionKey).map((entry) => entry.runId),
         ).not.toContain(previousRunId);
-        expect(announce).toHaveBeenCalledTimes(1);
-        expect(announce).toHaveBeenCalledWith(
+        expect(announced).toEqual([
           expect.objectContaining({
-            childRunId: nextRunId,
+            sourceSessionKey: childSessionKey,
             requesterSessionKey,
-            terminalReply,
+            triggerMessage: expect.stringContaining(result),
           }),
-        );
+        ]);
         const completed = expectDefined(
           await getSubagentRunByChildSessionKey(childSessionKey),
           "completed orchestrator",

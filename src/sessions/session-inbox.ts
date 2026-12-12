@@ -42,7 +42,7 @@ export async function markSessionInboxRows(marks: readonly SessionInboxMark[]): 
   }
 }
 
-const listOpen = (targetSessionKey: string): Promise<SessionInboxRow[]> =>
+export const listOpenSessionInboxRows = (targetSessionKey: string): Promise<SessionInboxRow[]> =>
   executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
     type: "sessionInbox.listOpen",
     input: { targetSessionKey },
@@ -50,7 +50,8 @@ const listOpen = (targetSessionKey: string): Promise<SessionInboxRow[]> =>
 
 function scheduleRetry(rows: readonly SessionInboxRow[]): void {
   const next = Math.min(...rows.map((row) => row.nextAttemptAt ?? Number.POSITIVE_INFINITY));
-  if (!Number.isFinite(next) || next >= retry.at) {
+  // A due time already past means its timer is gone; schedule again.
+  if (!Number.isFinite(next) || (next >= retry.at && retry.at > Date.now())) {
     return;
   }
   clearTimeout(retry.timer);
@@ -67,7 +68,9 @@ function scheduleRetry(rows: readonly SessionInboxRow[]): void {
 
 async function drainTarget(targetSessionKey: string): Promise<void> {
   const now = Date.now();
-  const due = (await listOpen(targetSessionKey)).filter((row) => (row.nextAttemptAt ?? 0) <= now);
+  const due = (await listOpenSessionInboxRows(targetSessionKey)).filter(
+    (row) => (row.nextAttemptAt ?? 0) <= now,
+  );
   for (const kind of new Set(due.map((row) => row.kind))) {
     const deliverer = deliverers.get(kind);
     if (!deliverer) {
@@ -90,7 +93,7 @@ async function drainTarget(targetSessionKey: string): Promise<void> {
       ]);
     }
   }
-  scheduleRetry(await listOpen(targetSessionKey));
+  scheduleRetry(await listOpenSessionInboxRows(targetSessionKey));
 }
 
 export function drainSessionInbox(targetSessionKey: string): Promise<void> {

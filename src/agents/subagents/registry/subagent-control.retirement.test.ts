@@ -63,7 +63,7 @@ import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { resolveSubagentSessionStatus as status } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
-const { worker, gateway, wake, announce, capture, cleanup } = fixture;
+const { worker, gateway, announce, capture, cleanup } = fixture;
 const controllerSessionKey = "agent:main:main";
 const controller = {
   controllerSessionKey,
@@ -454,15 +454,7 @@ it("does not create a missing child database while binding cancellation", async 
 
 function historicalCancellation(days = 9) {
   vi.mocked(resolveContextEngine).mockReset();
-  wake.mockImplementation(async (params) => {
-    await params.completeBatch([params.settledEntry], 1, {
-      delivered: false,
-      path: "none",
-      error: "requester unavailable",
-    });
-    return false;
-  });
-  announce.mockResolvedValue("delivered");
+  announce.mockResolvedValue(undefined);
   capture.mockResolvedValue(undefined);
   const input = records();
   const endedAt = Date.now() - days * 24 * 60 * 60_000;
@@ -519,7 +511,6 @@ it.each([-1, 1])("ignores killed callbacks after cancellation cleanup (%ims)", a
 
     expect(input.subagent).toEqual(before);
     expect(savedRun(runId)).toEqual(before);
-    expect(driver.wake).not.toHaveBeenCalled();
     expectNoExecutionReplay();
   } finally {
     driver.controller.clearRuntimeState();

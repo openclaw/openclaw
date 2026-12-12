@@ -79,7 +79,6 @@ const mocks = vi.hoisted(() => {
 
   return {
     resolveSessionAgentId: vi.fn(() => "agent-from-key"),
-    reserveSubagentCompletionControllerSource: vi.fn(),
     setInitialOutboundDelivery(value: Record<string, unknown> | null) {
       state.initialOutboundDelivery = value;
     },
@@ -214,16 +213,6 @@ const mocks = vi.hoisted(() => {
 
 vi.unmock("./server-restart-sentinel.js");
 vi.resetModules();
-
-vi.mock(
-  "../agents/subagents/announce/subagent-announce-controller-source.js",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("../agents/subagents/announce/subagent-announce-controller-source.js")
-    >()),
-    reserveSubagentCompletionControllerSource: mocks.reserveSubagentCompletionControllerSource,
-  }),
-);
 
 vi.mock(
   "../agents/subagents/completion/subagent-completion-delivery.js",

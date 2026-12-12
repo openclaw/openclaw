@@ -27,7 +27,6 @@ it.each([false, true])(
   async (fails) => {
     await captureRuntimeConfigAsyncReader()();
     // Only requester delivery is unavailable; lifecycle, registry, and storage stay real.
-    fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       ...parentTarget,

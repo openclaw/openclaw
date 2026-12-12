@@ -10,7 +10,7 @@ import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-featur
 const KINDS = ["subagent_completion", "final_reply", "cron_notice", "session_message"] as const;
 const STATES = ["pending", "appended", "delivered"] as const;
 export type SessionInboxKind = (typeof KINDS)[number];
-export type SessionInboxState = (typeof STATES)[number];
+type SessionInboxState = (typeof STATES)[number];
 
 export type SessionInboxInsert = {
   targetAgentId: string;

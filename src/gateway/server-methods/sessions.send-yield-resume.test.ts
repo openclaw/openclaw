@@ -104,9 +104,6 @@ async function createInitialYieldFixture(label: string) {
 
 it("continues a yielded child and wakes its original parent once per result of the same batch", async () => {
   vi.useFakeTimers();
-  const { runSubagentAnnounceFlow } = await vi.importActual<
-    typeof import("../../agents/subagents/announce/subagent-announce.js")
-  >("../../agents/subagents/announce/subagent-announce.js");
   const archiveRead = vi.spyOn(transcriptArchive, "runSqliteTranscriptArchiveReadWorker");
   const requesterSessionKey = "agent:main:main";
   const childSessionKey = "agent:main:subagent:paused-child";
@@ -242,12 +239,7 @@ it("continues a yielded child and wakes its original parent once per result of t
     expect(markSubagentRunPausedAfterYield({ entry: next })).toBe(true);
     return { value: undefined, postimages: new Map([[next.runId, next]]) };
   });
-  const complete = async (runId: string, sessionKey: string, text: string) => {
-    const announceEntered = createDeferred();
-    fixture.announce.mockImplementationOnce((params) => {
-      announceEntered.resolve();
-      return runSubagentAnnounceFlow(params);
-    });
+  const complete = async (runId: string, sessionKey: string, text: string, wakes: number) => {
     const settleRootWork = observeRootWork();
     emitAgentEvent({
       runId,
@@ -259,11 +251,11 @@ it("continues a yielded child and wakes its original parent once per result of t
         terminalReply: { disposition: "visible", text },
       },
     });
-    await announceEntered.promise;
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(wakes));
     await settleRootWork();
     await fixture.settle();
   };
-  await complete(siblingRunId, siblingSessionKey, "Sibling result is ready.");
+  await complete(siblingRunId, siblingSessionKey, "Sibling result is ready.", 1);
   expectCompletedRun(siblingRunId, "Sibling result is ready.");
   // The finished sibling wakes the parent while the paused child keeps its cohort wake.
   expect(dispatch).toHaveBeenCalledTimes(1);
@@ -295,7 +287,7 @@ it("continues a yielded child and wakes its original parent once per result of t
   expect(resumed.pauseReason).toBeUndefined();
   expectSharedRequesterCohort([nextRunId], [nextRunId, siblingRunId]);
 
-  await complete(nextRunId, childSessionKey, "Recovered child consumed its tool results.");
+  await complete(nextRunId, childSessionKey, "Recovered child consumed its tool results.", 2);
   expectCompletedRun(nextRunId, "Recovered child consumed its tool results.");
   expect(dispatch).toHaveBeenCalledTimes(2);
   expect(dispatch.mock.calls[1]?.[1]).toMatchObject({

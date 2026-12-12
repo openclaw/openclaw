@@ -285,45 +285,6 @@ export function resolveAnnounceCleanupOutcome(
   return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
 }
 
-type AnnounceCleanupAction =
-  | "not_required"
-  | "delivered"
-  | "requester_waiting"
-  | "session_queued"
-  | "inspect_descendants"
-  | "history"
-  | "wait_for_descendants";
-
-/** The history and queue adapters execute this plan; neither chooses a new outcome. */
-export function planAnnounceCleanup(params: {
-  expectsCompletionMessage: boolean | undefined;
-  skipRequesterDelivery: boolean;
-  outcome: SubagentAnnounceFlowOutcome;
-  delivered: boolean;
-  expired?: boolean;
-  activeDescendants?: number;
-}): AnnounceCleanupAction {
-  if (params.expectsCompletionMessage === false || params.skipRequesterDelivery) {
-    return "not_required";
-  }
-  if (params.outcome === "delivered") {
-    return "delivered";
-  }
-  if (params.outcome === "requester_waiting") {
-    return "requester_waiting";
-  }
-  if (params.outcome === "session_queued") {
-    return "session_queued";
-  }
-  if (params.delivered) {
-    return "delivered";
-  }
-  if (params.expired || (params.activeDescendants !== undefined && params.activeDescendants <= 0)) {
-    return "history";
-  }
-  return params.activeDescendants === undefined ? "inspect_descendants" : "wait_for_descendants";
-}
-
 /** A late failed attempt cannot reclaim delivery already settled or transferred. */
 export function acceptsAnnounceDeliveryResult(
   delivery: SubagentAnnounceDeliveryResult,

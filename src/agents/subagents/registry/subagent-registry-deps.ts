@@ -9,8 +9,8 @@ import type { PluginRegistry } from "../../../plugins/registry-types.js";
 import { createLazyImportLoader, createLazyPromiseLoader } from "../../../shared/lazy-promise.js";
 import { importRuntimeModule } from "../../../shared/runtime-import.js";
 
-const subagentAnnounceLoader = createLazyImportLoader(
-  () => import("../announce/subagent-announce.js"),
+const subagentAnnounceDeliveryLoader = createLazyImportLoader(
+  () => import("../announce/subagent-announce-delivery.js"),
 );
 const browserCleanupLoader = createLazyImportLoader(
   () => import("../../../browser-lifecycle-cleanup.js"),
@@ -28,7 +28,7 @@ const preparedRuntimeLoader = createLazyPromiseLoader(
   () => import("../../prepared-model-runtime.js"),
 );
 
-export const loadSubagentAnnounceModule = subagentAnnounceLoader.load;
+export const loadSubagentAnnounceModule = subagentAnnounceDeliveryLoader.load;
 export const loadSubagentBrowserCleanupModule = browserCleanupLoader.load;
 export const callSubagentRegistryGateway: typeof callGateway = (request) =>
   bindGatewayLifecycleRequest()(request);

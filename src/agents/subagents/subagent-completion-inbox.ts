@@ -16,6 +16,7 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
   drainSessionInbox,
+  listOpenSessionInboxRows,
   markSessionInboxRows,
   registerSessionInboxDeliverer,
 } from "../../sessions/session-inbox.js";
@@ -23,6 +24,7 @@ import type { SessionInboxMark, SessionInboxRow } from "../../sessions/session-i
 import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { subagentCompletionForOutcome } from "../../shared/subagent-completion.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
+import { buildAnnounceIdempotencyKey } from "../announce-idempotency.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "../internal-events.js";
 import {
   deliverSubagentAnnouncement,
@@ -32,16 +34,30 @@ import {
   resolveAnnounceOrigin,
   resolveSubagentCompletionOrigin,
 } from "./announce/subagent-announce-origin.js";
+import { readSubagentRunAnnounceResult } from "./announce/subagent-announce-output.js";
+import {
+  getFollowupForCohort,
+  withFollowupSuccessor,
+} from "./completion/session-followup-completion.js";
 import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "./completion/subagent-completion-instructions.js";
+import { withSubagentProgressDraft } from "./registry/subagent-progress-draft.js";
 import { subagentRuns } from "./registry/subagent-registry-memory.js";
 import {
   getLatestLiveSubagentRunByChildSessionKey,
   listSubagentRunsForRequester,
 } from "./registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
+import {
+  captureRequesterContinuationCaller,
+  captureRequesterFollowupContinuationCaller,
+} from "./requester-cron-authority.js";
+import {
+  finalizeRequesterFinalAttachment,
+  transferRequesterFinalAttachment,
+} from "./requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "./spawn/subagent-depth.js";
 import {
   subagentCompletionInboxTarget,
@@ -53,14 +69,19 @@ function readCompletionPayload(row: SessionInboxRow): SubagentCompletionInboxPay
   return row.payload as SubagentCompletionInboxPayload;
 }
 
-function hasRunningCompletionChild(payload: SubagentCompletionInboxPayload): boolean {
-  return listSubagentRunsForRequester(payload.requesterSessionKey, {
-    requesterAgentId: payload.requesterAgentId,
+function hasRunningCompletionChild(
+  first: SubagentCompletionInboxPayload,
+  payloads: readonly SubagentCompletionInboxPayload[],
+): boolean {
+  const reported = new Set(payloads.map((payload) => payload.childSessionKey));
+  return listSubagentRunsForRequester(first.requesterSessionKey, {
+    requesterAgentId: first.requesterAgentId,
   }).some(
     (child) =>
       child.expectsCompletionMessage === true &&
       !child.collect &&
-      child.execution.status !== "terminal",
+      child.execution.status !== "terminal" &&
+      !reported.has(child.childSessionKey),
   );
 }
 
@@ -121,17 +142,27 @@ function buildCompletionEvent(
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
 ): Promise<readonly SessionInboxMark[]> {
-  const payloads = rows.map((row) => readCompletionPayload(row));
-  const first = payloads[0];
-  if (!first) {
-    return [];
-  }
   const appended = rows.filter((row) => row.state === "appended");
   if (appended.length > 0) {
     return [{ ids: appended.map((row) => row.id), state: "delivered" }];
   }
-  if (hasRunningCompletionChild(first)) {
+  const payloads = rows.map(readCompletionPayload);
+  const [first] = payloads;
+  if (!first) {
     return [];
+  }
+  // A yielded cohort wakes its requester per settled partition; other completions batch.
+  const yieldBatch = subagentRuns.get(first.runId)?.requesterSettleWake?.requesterYieldBatch;
+  if (!yieldBatch && hasRunningCompletionChild(first, payloads)) {
+    return [];
+  }
+  // The terminal reply is a bounded preview; review gets the child's complete final answer.
+  for (const payload of payloads) {
+    const child = subagentRuns.get(payload.runId);
+    if (payload.pausedAcknowledgment === undefined && child) {
+      const prepared = await readSubagentRunAnnounceResult(child, (id) => subagentRuns.get(id));
+      payload.result = prepared.text || payload.result;
+    }
   }
   const requesterSessionKey = first.requesterSessionKey;
   const requesterAgentId = first.requesterAgentId;
@@ -167,11 +198,34 @@ export async function deliverSubagentCompletions(
     buildCompletionEvent(payload, requesterIsSubagent, directOrigin),
   );
   const ids = rows.map((row) => row.id);
-  const idempotencyKey = `announce:inbox:${ids.join(",")}`;
+  // A single completion keeps its pre-inbox key, so a delivery begun before an upgrade dedupes.
+  const idempotencyKey =
+    payloads.length === 1 && first.pausedAcknowledgment === undefined
+      ? buildAnnounceIdempotencyKey(`v1:${first.childSessionKey}:${first.runId}`)
+      : `announce:inbox:${ids.join(",")}`;
+  const cohort = payloads.flatMap((payload) => {
+    const entry = subagentRuns.get(payload.runId);
+    return entry ? [entry] : [];
+  });
+  const yieldWake = cohort[0]?.requesterSettleWake;
+  // The requester's automation authority continues only into its own owed continuation.
+  const continuationCaller =
+    yieldWake?.requesterYieldBatch && yieldWake.rearmGeneration !== undefined
+      ? captureRequesterContinuationCaller({
+          requesterSessionKey,
+          requesterSessionId: sessionId,
+          requesterAgentId,
+          batch: cohort,
+          rearmGeneration: yieldWake.rearmGeneration,
+          runId: idempotencyKey,
+          isCurrent: () => true,
+        })
+      : cohort[0] && captureRequesterFollowupContinuationCaller(cohort[0], idempotencyKey);
   const controllerInput = reserveSessionControllerSource(requester.canonicalKey, {
     reservationId: idempotencyKey,
     protocolRunId: idempotencyKey,
     sourceSessionId: sessionId,
+    continuationCaller,
     policy: { mode: "followup" },
     target: captureSessionTarget({
       storeScope: requester.storePath,
@@ -198,7 +252,7 @@ export async function deliverSubagentCompletions(
   // A yield hands the conversation back, so the woken turn's final reply is visible again.
   const yieldedFinalDeliverable = yieldWakes.some((wake) => wake?.yieldedFinalDeliverable === true);
   const settleSource =
-    yieldedRequester !== undefined || yieldWakes.some((wake) => wake?.requesterYieldBatch);
+    Boolean(yieldedRequester) || yieldWakes.some((wake) => wake?.requesterYieldBatch);
   const settle = async (delivery: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>) => {
     const wasAccepted = accepted !== undefined;
     await accepted;
@@ -207,9 +261,31 @@ export async function deliverSubagentCompletions(
     }
     throw new Error(delivery.error ?? delivery.reason ?? "subagent completion was not delivered");
   };
+  const batchRunIds = cohort.map((entry) => entry.runId).toSorted();
+  const pause = payloads.some((payload) => payload.pausedAcknowledgment !== undefined);
+  if (
+    !pause &&
+    yieldWake?.requesterYieldBatch &&
+    yieldWake.rearmGeneration !== undefined &&
+    requesterAgentId
+  ) {
+    transferRequesterFinalAttachment({
+      requesterAgentId,
+      requesterSessionKey,
+      requesterSessionId: sessionId,
+      batchRunIds,
+      rearmGeneration: yieldWake.rearmGeneration,
+      requesterTurnRunId: idempotencyKey,
+    });
+  }
+  const child = subagentRuns.get(first.runId);
+  const resolveGatewayContext =
+    (child && getGatewayContextResolver(child)) ??
+    getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext ??
+    getGatewayContextResolver(subagentRuns);
   try {
-    const deliver = () =>
-      deliverSubagentAnnouncement({
+    const deliver = () => {
+      return deliverSubagentAnnouncement({
         requesterSessionKey,
         requesterAgentId,
         targetRequesterSessionKey: requesterSessionKey,
@@ -244,41 +320,52 @@ export async function deliverSubagentCompletions(
         ...(isPrivate && !yieldedFinalDeliverable ? { completionTarget: "parent" as const } : {}),
         directIdempotencyKey: idempotencyKey,
         controllerInput,
+        resolveGatewayContext,
         onAccepted: markAppended,
         onExecutionStarted: markAppended,
       });
-    const goalCohort = payloads.flatMap((payload) => {
-      const entry = subagentRuns.get(payload.runId);
-      return entry ? [entry] : [];
-    });
+    };
     // A Goal that yielded on these children resumes once their results land.
     const deliverWithGoal = async () => {
+      // A follow-up caller awaits one reply; the delivering turn continues it.
+      const followup = pause ? undefined : getFollowupForCohort(cohort);
       const delivery = await withGoalContinuationSettlement(
-        goalCohort,
+        cohort,
         idempotencyKey,
         () => true,
-        deliver,
+        () =>
+          withSubagentProgressDraft(cohort, idempotencyKey, () =>
+            followup
+              ? withFollowupSuccessor(
+                  followup.successor(cohort, idempotencyKey, () => {}),
+                  deliver,
+                )
+              : deliver(),
+          ),
       );
+      finalizeRequesterFinalAttachment({
+        requesterAgentId,
+        requesterSessionKey,
+        requesterSessionId: sessionId,
+        batchRunIds,
+        rearmGeneration: yieldWake?.rearmGeneration,
+        requesterYieldBatch: yieldWake?.requesterYieldBatch,
+        pause,
+        delivered: delivery.delivered,
+        finalAssistantVisibleText: delivery.finalAssistantVisibleText,
+      });
       // An armed yield batch resumes its Goal after the batch commit, in the settle path.
-      if (goalCohort.length > 0 && goalCohort.every((entry) => !entry.requesterSettleWake)) {
-        await finishGoalContinuationSettlement(goalCohort, delivery.delivered === true);
+      if (cohort.length > 0 && cohort.every((entry) => !entry.requesterSettleWake)) {
+        await finishGoalContinuationSettlement(cohort, delivery.delivered);
       }
       return delivery;
     };
     if (getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority) {
       return await settle(await deliverWithGoal());
     }
-    const child = subagentRuns.get(first.runId);
-    const resolveGatewayContext =
-      (child && getGatewayContextResolver(child)) ??
-      getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext ??
-      getGatewayContextResolver(subagentRuns);
-    const context = resolveGatewayContext?.();
-    if (!context) {
-      throw new Error("Subagent completion has no current Gateway");
-    }
     const source = first.requesterOperatorSource;
-    if (!source) {
+    const context = source && resolveGatewayContext?.();
+    if (!source || !context) {
       return await settle(
         await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, deliverWithGoal),
       );
@@ -315,16 +402,25 @@ export function drainSubagentCompletionInbox(entry: {
   return drainSessionInbox(subagentCompletionInboxTarget(entry));
 }
 
-/** A finishing child drains under its own Gateway and completion custody while both are live. */
-export function drainSubagentCompletionInboxForChild(entry: SubagentRunRecord): Promise<void> {
+/**
+ * A finishing child drains under its own Gateway and completion custody while both are live.
+ * Resolves whether the child's completion is no longer owed.
+ */
+export async function drainSubagentCompletionInboxForChild(
+  entry: SubagentRunRecord,
+): Promise<boolean> {
   const drain = () =>
     withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), () =>
       drainSubagentCompletionInbox(entry),
     );
-  return subagentRuns.runWithCompletionBatchAuthority([entry], (authority) =>
+  await subagentRuns.runWithCompletionBatchAuthority([entry], (authority) =>
     authority?.requesterOrigin || authority?.runtimePolicySessionKey
       ? authority.runWithRequester(drain)
       : drain(),
+  );
+  const open = await listOpenSessionInboxRows(subagentCompletionInboxTarget(entry));
+  return !open.some(
+    (row) => row.kind === "subagent_completion" && readCompletionPayload(row).runId === entry.runId,
   );
 }
 

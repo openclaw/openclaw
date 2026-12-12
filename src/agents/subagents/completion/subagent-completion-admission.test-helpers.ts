@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import { sha256Hex } from "../../../infra/crypto-digest.js";
 import { loadPendingSessionDeliveries } from "../../../infra/session-delivery-queue-storage.js";
 import {
@@ -108,11 +108,6 @@ export function records() {
 }
 
 export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
-  const wake = vi.fn<
-    SubagentLifecycleController["options"]["maybeWakeRequesterAfterAllChildrenSettled"]
-  >(async () => {
-    throw new Error("requester unavailable");
-  });
   const warn = vi.fn();
   const controller = new SubagentLifecycleController({
     runs: subagentRuns,
@@ -133,13 +128,10 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
     confirmProvisionalKill: vi.fn(),
     callGateway: vi.fn(),
     captureSubagentCompletionReply: vi.fn(),
-    runSubagentAnnounceFlow: vi.fn(),
-    maybeWakeRequesterAfterAllChildrenSettled: wake,
     warn,
   });
   return {
     controller,
-    wake,
     warn,
     [Symbol.dispose]: () => controller.clearRuntimeState(),
     async sweep() {
@@ -176,7 +168,6 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
       } finally {
         await settleRootWork();
       }
-      expect(wake).toHaveBeenCalled();
     },
   };
 }

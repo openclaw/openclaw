@@ -72,6 +72,7 @@ const writeFault = useSqliteWorkerFault([
 ]);
 
 const registryGateway = vi.hoisted(() => vi.fn<typeof callGateway>());
+vi.mock("../../agents/subagents/announce/subagent-announce-output.js", { spy: true });
 vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest: () => registryGateway,
@@ -457,9 +458,11 @@ test("reset cannot publish while a terminal completion owns an awaited capture",
   const completion = vi.spyOn(completionOwner, "completeSubagentRunAttempt");
   const entered = createDeferredCore();
   const release = createDeferredCore();
-  const announce = await import("../../agents/subagents/announce/subagent-announce.js");
-  const capture = announce.captureSubagentCompletionReply;
-  vi.spyOn(announce, "captureSubagentCompletionReply").mockImplementation(async (...args) => {
+  const announce = await import("../../agents/subagents/announce/subagent-announce-output.js");
+  const { captureSubagentCompletionReply: capture } = await vi.importActual<typeof announce>(
+    "../../agents/subagents/announce/subagent-announce-output.js",
+  );
+  vi.mocked(announce.captureSubagentCompletionReply).mockImplementation(async (...args) => {
     entered.resolve();
     await release.promise;
     return await capture(...args);

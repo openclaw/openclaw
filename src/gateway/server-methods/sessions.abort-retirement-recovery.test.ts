@@ -41,7 +41,6 @@ const child = () => subagentRuns.get(childRunId);
 beforeEach(async () => {
   await captureRuntimeConfigAsyncReader()();
   // Only external requester delivery is unavailable; registry and persistence stay real.
-  fixture.wake.mockResolvedValue(false);
   await writeChildSession(fixture.stateDir, childKey, childId, "original-incarnation");
   const startedAt = await seedYieldedSession(fixture.stateDir, parentKey, parentId, parentRunId);
   await registerYieldedChild({

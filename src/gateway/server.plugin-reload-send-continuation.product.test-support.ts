@@ -14,7 +14,6 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
-import * as announceController from "../agents/subagents/announce/subagent-announce-controller-source.js";
 import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
 import { SessionFollowupCompletion } from "../agents/subagents/completion/session-followup-completion.js";
@@ -44,6 +43,7 @@ import {
   type SessionControllerInput,
 } from "../sessions/session-controller.contracts.js";
 import * as mailboxSource from "../sessions/session-controller.mailbox-source.js";
+import * as sessionMailbox from "../sessions/session-controller.mailbox.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -112,29 +112,22 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
       cancellations.push({ ...observation, committed });
       return committed;
     });
-    const reserveController = announceController.reserveSubagentControllerSource;
-    vi.spyOn(announceController, "reserveSubagentControllerSource").mockImplementation(
-      (...args) => {
-        const pending = reserveController(...args);
-        // Observe the real owner without delaying or substituting its admission promise.
-        void pending.then(
-          (input) => {
-            const [entry, , protocolRunId] = args;
-            if (
-              !input ||
-              !protocolRunId ||
-              entry.pauseReason !== "sessions_yield" ||
-              !entry.requesterSettleWake?.pauseNotice
-            ) {
-              return;
-            }
-            pauseInputs.set(protocolRunId, { childRunId: entry.runId, input });
-          },
-          () => {},
-        );
-        return pending;
-      },
-    );
+    const reserveController = sessionMailbox.reserveSessionControllerSource;
+    vi.spyOn(sessionMailbox, "reserveSessionControllerSource").mockImplementation((...args) => {
+      const input = reserveController(...args);
+      const protocolRunId = args[1].protocolRunId;
+      // Observe the real owner without changing the inbox reservation.
+      const paused = [...subagentRuns.values()].find(
+        (entry) =>
+          entry.pauseReason === "sessions_yield" &&
+          entry.requesterSettleWake?.pauseNotice &&
+          protocolRunId?.startsWith("announce:inbox:"),
+      );
+      if (paused && protocolRunId) {
+        pauseInputs.set(protocolRunId, { childRunId: paused.runId, input });
+      }
+      return input;
+    });
     const pauseRetirements: Array<Record<string, unknown>> = [];
     const completionOwners = vi.spyOn(SessionFollowupCompletion, "bind");
     const state = await createOpenClawTestState(

@@ -371,9 +371,6 @@ describe("gateway agent completed-child delivery", () => {
         const reads = await vi.importActual<
           typeof import("../../agents/subagents/registry/subagent-registry-read.js")
         >("../../agents/subagents/registry/subagent-registry-read.js");
-        const announce = await vi.importActual<
-          typeof import("../../agents/subagents/announce/subagent-announce.js")
-        >("../../agents/subagents/announce/subagent-announce.js");
         mocks.getLatestSubagentRunByChildSessionKey.mockImplementation(
           reads.getLatestSubagentRunByChildSessionKey,
         );
@@ -457,16 +454,6 @@ describe("gateway agent completed-child delivery", () => {
             }
           }
         });
-        mocks.registryAnnounce.mockImplementation(async (params) => {
-          try {
-            return await announce.runSubagentAnnounceFlow(params);
-          } finally {
-            (params.childRunId === firstRunId
-              ? firstAnnounceFinished
-              : secondAnnounceFinished
-            ).resolve();
-          }
-        });
         const transcript = vi
           .spyOn(sessionAccessor, "findTranscriptEvent")
           .mockImplementation(async (_target, match) => {
@@ -496,23 +483,15 @@ describe("gateway agent completed-child delivery", () => {
             };
           });
         const handoffs: Parameters<typeof announceDelivery.deliverSubagentAnnouncement>[0][] = [];
-        const deliver = vi
-          .spyOn(announceDelivery, "deliverSubagentAnnouncement")
-          .mockImplementation(async (params) => {
-            if (params.sourceRunId === firstRunId && boundary === "delivery admission") {
-              paused.resolve();
-              await release.promise;
-            }
-            if (params.isSourceSessionEffectsAllowed?.() === false) {
-              return { delivered: false, path: "none", reason: "source_owner_changed" };
-            }
-            handoffs.push(params);
-            return {
-              delivered: true,
-              path: "direct",
-              deliveredAt: Date.now(),
-            };
-          });
+        const deliver = mocks.registryAnnounce.mockImplementation(async (params) => {
+          const result = params.internalEvents?.[0]?.result;
+          if (result === "FIRST_ONLY" && boundary === "delivery admission") {
+            paused.resolve();
+            await release.promise;
+          }
+          handoffs.push(params);
+          (result === "FIRST_ONLY" ? firstAnnounceFinished : secondAnnounceFinished).resolve();
+        });
         const provider = createDeferred<{
           payloads: { text: string }[];
           meta: { durationMs: number };
@@ -566,18 +545,11 @@ describe("gateway agent completed-child delivery", () => {
           await withinTest(firstAnnounceFinished.promise, signal);
           expect(handoffs).toHaveLength(1);
           expect(handoffs[0]).toMatchObject({
-            sourceRunId: firstRunId,
-            directIdempotencyKey: `announce:v1:${childSessionKey}:${firstRunId}`,
             internalEvents: [{ taskLabel: "First task", status: "ok", result: "FIRST_ONLY" }],
           });
           await withinTest(receipts.get(firstRunId)!.promise, signal);
-          expect(getSubagentRunByRunId(firstRunId)?.delivery).toMatchObject({
-            status: "delivered",
-            deliveredAt: expect.any(Number),
-          });
           expect(getSubagentRunByRunId(secondRunId)).toMatchObject({
             execution: { status: "running" },
-            delivery: { status: "pending" },
             cleanupHandled: false,
           });
           expect(
@@ -599,13 +571,7 @@ describe("gateway agent completed-child delivery", () => {
           await withinTest(receipts.get(secondRunId)!.promise, signal);
           expect(handoffs).toHaveLength(2);
           expect(handoffs[1]).toMatchObject({
-            sourceRunId: secondRunId,
-            directIdempotencyKey: `announce:v1:${childSessionKey}:${secondRunId}`,
             internalEvents: [{ taskLabel: "Second task", status: "ok", result: "SECOND_ONLY" }],
-          });
-          expect(getSubagentRunByRunId(secondRunId)?.delivery).toMatchObject({
-            status: "delivered",
-            deliveredAt: expect.any(Number),
           });
           resumeSubagentRun(firstRunId);
           resumeSubagentRun(secondRunId);
@@ -627,7 +593,7 @@ describe("gateway agent completed-child delivery", () => {
           await resetSubagentRegistryForTests({ persist: false });
           unsubscribe();
           transcript.mockRestore();
-          deliver.mockRestore();
+          deliver.mockReset();
           mocks.getLatestSubagentRunByChildSessionKey.mockReset();
           mocks.replaceSubagentRunAfterSteer.mockReset();
         }

@@ -7,7 +7,6 @@ import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-re
 import { FailoverError } from "../../agents/failover-error.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
-import { readSubagentRunAnnounceResult } from "../../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
@@ -288,7 +287,7 @@ describe("gateway agent handler", () => {
         const result = `${"Completed follow-up detail. ".repeat(200)}The separately requested follow-up is complete.`;
         const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
         const completion = createDeferred<AgentWaitResult>();
-        const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
+        const announce = mocks.registryAnnounce.mockResolvedValue(undefined);
         mocks.registryCallGateway.mockReturnValue(completion.promise);
         await addSubagentRunForTests({
           runId: previousRunId,
@@ -377,7 +376,6 @@ describe("gateway agent handler", () => {
           await getSubagentRunByChildSessionKey(childSessionKey),
           "expected separately registered plugin subagent run",
         );
-        expectRecordFields(run.delivery, { status: "delivered" });
         expectRecordFields(run, {
           runId,
           requesterSessionKey: followUpRequester.sessionKey,
@@ -385,16 +383,11 @@ describe("gateway agent handler", () => {
         });
         expect(announce).toHaveBeenCalledWith(
           expect.objectContaining({
-            childSessionKey,
-            childRunId: runId,
+            sourceSessionKey: childSessionKey,
             requesterSessionKey: followUpRequester.sessionKey,
-            terminalReply,
+            triggerMessage: expect.stringContaining(result),
           }),
         );
-        // Keep the live owner read independent of post-cleanup payload compaction.
-        const prepared = await readSubagentRunAnnounceResult(run, (id) => subagentRuns.get(id));
-        expect(prepared.text).toBe(result);
-        expect(prepared.isCurrent()).toBe(true);
       },
     );
   });

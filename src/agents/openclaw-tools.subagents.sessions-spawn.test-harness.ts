@@ -14,9 +14,10 @@ type SessionsSpawnTestConfig = ReturnType<
 >;
 type SessionsSpawnHookRunner = SubagentLifecycleHookRunner | null;
 type CaptureSubagentCompletionReply =
-  (typeof import("./subagents/announce/subagent-announce.js"))["captureSubagentCompletionReply"];
-type RunSubagentAnnounceFlow =
-  (typeof import("./subagents/announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
+  (typeof import("./subagents/announce/subagent-announce-output.js"))["captureSubagentCompletionReply"];
+type RunSubagentAnnounceFlow = (
+  payload: import("./subagents/subagent-completion-inbox.kernel.js").SubagentCompletionInboxPayload,
+) => Promise<unknown>;
 type CreateSessionsSpawnTool =
   (typeof import("./tools/sessions-spawn-tool.js"))["createSessionsSpawnTool"];
 type SubagentSpawnTesting =
@@ -62,8 +63,7 @@ const hoisted = vi.hoisted(() => {
   } as SessionsSpawnTestConfig;
   let configOverride = defaultConfigOverride;
   const defaultRunSubagentAnnounceFlow: RunSubagentAnnounceFlow = async (params) => {
-    const statusLabel =
-      params.outcome?.status === "timeout" ? "timed out" : "completed successfully";
+    const statusLabel = params.status === "timeout" ? "timed out" : "completed successfully";
     const requesterSessionKey = resolveRequesterStoreKey(
       configOverride,
       params.requesterSessionKey,
@@ -77,27 +77,6 @@ const hoisted = vi.hoisted(() => {
         deliver: false,
       },
     });
-
-    if (params.label) {
-      await callGatewayMock({
-        method: "sessions.patch",
-        params: {
-          key: params.childSessionKey,
-          label: params.label,
-        },
-      });
-    }
-
-    if (params.cleanup === "delete") {
-      await callGatewayMock({
-        method: "sessions.delete",
-        params: {
-          key: params.childSessionKey,
-          deleteTranscript: true,
-          emitLifecycleHooks: params.spawnMode === "session",
-        },
-      });
-    }
 
     return "delivered";
   };
@@ -253,7 +232,7 @@ export async function getSessionsSpawnTool(opts: CreateOpenClawToolsOpts) {
     });
   }
   // Prepare the async announcement mock before lifecycle assertions start waiting.
-  await import("./subagents/announce/subagent-announce.js");
+  await import("./subagents/subagent-completion-inbox.js");
   if (!cachedCreateSessionsSpawnTool) {
     ({ createSessionsSpawnTool: cachedCreateSessionsSpawnTool } =
       await import("./tools/sessions-spawn-tool.js"));
@@ -402,13 +381,32 @@ vi.mock("./runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
   return { loadAgentRuntimePluginRegistryHandle: vi.fn(() => createEmptyPluginRegistry()) };
 });
-vi.mock("./subagents/announce/subagent-announce.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./subagents/announce/subagent-announce.js")>()),
+vi.mock("./subagents/announce/subagent-announce-output.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/announce/subagent-announce-output.js")>()),
   captureSubagentCompletionReply: (sessionKey: Parameters<CaptureSubagentCompletionReply>[0]) =>
     hoisted.state.captureSubagentCompletionReplyOverride(sessionKey),
-  runSubagentAnnounceFlow: (params: Parameters<RunSubagentAnnounceFlow>[0]) =>
-    hoisted.state.runSubagentAnnounceFlowOverride(params),
 }));
+vi.mock("../sessions/session-inbox.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../sessions/session-inbox.js")>();
+  return {
+    ...actual,
+    registerSessionInboxDeliverer: (
+      ...[kind, deliverer]: Parameters<typeof actual.registerSessionInboxDeliverer>
+    ) =>
+      actual.registerSessionInboxDeliverer(kind, async (rows) => {
+        if (kind !== "subagent_completion") {
+          return await deliverer(rows);
+        }
+        for (const row of rows) {
+          await hoisted.state.runSubagentAnnounceFlowOverride(
+            // SAFETY: completion rows carry the payload their kernel wrote.
+            row.payload as Parameters<RunSubagentAnnounceFlow>[0],
+          );
+        }
+        return [{ ids: rows.map((row) => row.id), state: "delivered" }];
+      }),
+  };
+});
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => hoisted.state.configOverride,
   resolveGatewayPort: () => 18789,

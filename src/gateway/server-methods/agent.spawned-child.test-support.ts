@@ -483,7 +483,6 @@ export function registerPluginSubagentAdmissionTests() {
           const cleanupCompleted = createDeferred();
           mocks.registryCallGateway.mockReturnValue(completion.promise);
           mocks.registryAnnounce.mockResolvedValue("delivered");
-          mocks.registryWake.mockResolvedValue(false);
           if (kind !== "fresh") {
             await addSubagentRunForTests({
               runId: previousRunId,

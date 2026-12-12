@@ -144,7 +144,7 @@ it("persists overlapping completion timing without warnings or duplicate announc
   expect(readRun()).toMatchObject({
     cleanupCompletedAt: expect.any(Number),
     execution: { status: "terminal", outcome: { status: "ok" }, endedAt },
-    delivery: { status: "delivered" },
+    delivery: { status: "not_required" },
   });
   expect(announce).toHaveBeenCalledTimes(1);
   await flushLogger();

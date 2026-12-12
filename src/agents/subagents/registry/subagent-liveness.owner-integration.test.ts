@@ -27,7 +27,6 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSpawnAdmission } from "../../spawn-plan.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import {
@@ -237,37 +236,6 @@ it("retains quiet admitted execution in listing, admission count, and requester 
         ).active.map((row) => ({ runId: row.runId, execution: row.execution.state })),
       )
       .toEqual([{ runId: entry.runId, execution: "running" }]);
-    // This sibling owes a continuation; fire-and-forget wakes retire independently.
-    await addSubagentRunForTests({
-      runId: "settled-sibling",
-      childSessionKey: "agent:main:subagent:settled-sibling",
-      requesterSessionKey: parent,
-      requesterAgentId: "main",
-      requesterDisplayKey: parent,
-      task: "completed sibling",
-      cleanup: "keep",
-      createdAt: start,
-      startedAt: start,
-      endedAt: start + 1,
-      outcome: { status: "ok" },
-      cleanupCompletedAt: start + 2,
-      expectsCompletionMessage: true,
-      completion: { required: true },
-      delivery: { status: "pending" },
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-    });
-    const sibling = subagentRuns.get("settled-sibling")!;
-    const completeBatch = vi.fn();
-    await maybeWakeRequesterAfterAllChildrenSettled({
-      isSourceCurrent: () => true,
-      requesterSessionKey: parent,
-      settledEntry: sibling,
-      transitionBatch: () => {
-        throw new Error("A live sibling cannot transition requester delivery");
-      },
-      completeBatch,
-    });
-    expect.soft(completeBatch).not.toHaveBeenCalled();
   } finally {
     finish.resolve();
     await task;

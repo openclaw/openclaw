@@ -53,13 +53,6 @@ export function registerYieldedRequesterBatchCase(
         await import("../registry/subagent-registry-state.fixture.test-support.js");
       const { settleSubagentRegistryPersistenceWork } =
         await import("../registry/subagent-registry.persistence.test-support.js");
-      const announce = await import("../announce/subagent-announce.js");
-      const nativeAnnounce = await vi.importActual<typeof announce>(
-        "../announce/subagent-announce.js",
-      );
-      vi.mocked(announce.runSubagentAnnounceFlow).mockImplementation(
-        nativeAnnounce.runSubagentAnnounceFlow,
-      );
       const guest = actor === "guest" ? await options.createGuestParent(false) : undefined;
       const bound = guest?.bound ?? (await options.createBoundParent());
       const { context, runtime } = await options.createBoundGateway(bound);

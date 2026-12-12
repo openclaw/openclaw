@@ -26,7 +26,7 @@ import type { AnyAgentTool } from "../../agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "../../plugin-native-subagent.types.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
+import * as announceDelivery from "../announce/subagent-announce-delivery.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { activateSubagentRegistry } from "../registry/subagent-registry.js";
 import {
@@ -389,7 +389,6 @@ export function registerNativePluginRewriteCases(options: NativePluginSpawnTestO
       expect(await keys()).toEqual(before);
       expect(subagentRuns.size).toBe(0);
       expect(runEmbeddedAgent).not.toHaveBeenCalled();
-      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     });
   });
 
@@ -431,6 +430,10 @@ export function registerNativePluginRewriteCases(options: NativePluginSpawnTestO
   });
 
   it("native plugin permits task rewrites and nested ordinary noncollector calls", async () => {
+    // The parent turn stays live in this fixture; a real completion would queue behind it.
+    const announced = vi
+      .spyOn(announceDelivery, "deliverSubagentAnnouncement")
+      .mockResolvedValue({ delivered: true, path: "direct" });
     await withRewriteFixture(async ({ native, ordinary, bound, runtime, modelsStarted }) => {
       vi.mocked(runtime.lifecycle.waitForAgent).mockRestore();
       await activateSubagentRegistry(bound.resolveGatewayContext);
@@ -496,7 +499,10 @@ export function registerNativePluginRewriteCases(options: NativePluginSpawnTestO
       });
       await bound.execution.runWhenIdle(() => {});
       await settleRootWork(true);
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      expect(
+        announced.mock.calls.filter(([params]) => params.sourceTool === "subagent_announce"),
+      ).toHaveLength(1);
+      announced.mockRestore();
     });
   });
 }

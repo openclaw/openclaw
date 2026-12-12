@@ -7,11 +7,7 @@ import type { createSubagentRegistryContextCleanup } from "./subagent-registry-c
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
 
 type CaptureSubagentCompletionReply =
-  (typeof import("../announce/subagent-announce.js"))["captureSubagentCompletionReply"];
-type RunSubagentAnnounceFlow =
-  (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
-type MaybeWakeRequesterAfterAllChildrenSettled =
-  (typeof import("../announce/subagent-announce.requester-settle-wake.js"))["maybeWakeRequesterAfterAllChildrenSettled"];
+  (typeof import("../announce/subagent-announce-output.js"))["captureSubagentCompletionReply"];
 type BrowserCleanup = typeof cleanupBrowserSessionsForLifecycleEnd;
 type ContextCleanup = ReturnType<typeof createSubagentRegistryContextCleanup>;
 
@@ -53,8 +49,6 @@ export type SubagentLifecycleOptions = {
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
   cleanupBrowserSessionsForLifecycleEnd?: BrowserCleanup;
   loadCleanupBrowserSessionsForLifecycleEnd?: () => Promise<BrowserCleanup>;
-  runSubagentAnnounceFlow: RunSubagentAnnounceFlow;
-  maybeWakeRequesterAfterAllChildrenSettled: MaybeWakeRequesterAfterAllChildrenSettled;
   warn(message: string, meta?: Record<string, unknown>): void;
 };
 

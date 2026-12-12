@@ -1,10 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import {
-  buildAnnounceIdFromChildRun,
-  buildAnnounceIdempotencyKey,
-} from "../agents/announce-idempotency.js";
+import { buildAnnounceIdempotencyKey } from "../agents/announce-idempotency.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -76,9 +73,7 @@ export async function createRegisteredCompletionPair(context: GatewayRequestCont
     return {
       runId,
       result: index === 0 ? "FIRST_ONLY" : "SECOND_ONLY",
-      idempotencyKey: buildAnnounceIdempotencyKey(
-        buildAnnounceIdFromChildRun({ childSessionKey, childRunId: runId }),
-      ),
+      idempotencyKey: buildAnnounceIdempotencyKey(`v1:${childSessionKey}:${runId}`),
       revoked,
       source,
       client,
