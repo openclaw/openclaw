@@ -1,4 +1,5 @@
 // Resolves whether one sandboxed session is confined to its writable workspace.
+import type { AgentElevatedAllowFromConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeExecTarget } from "../../infra/exec-approvals.js";
@@ -42,6 +43,29 @@ const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "web_search",
   "write",
 ]);
+
+function providerAllowFromCanGrant(
+  allowFrom: AgentElevatedAllowFromConfig | undefined,
+  provider: string,
+): boolean {
+  const entries = allowFrom?.[provider];
+  return Array.isArray(entries) && entries.some((entry) => String(entry).trim().length > 0);
+}
+
+function defaultOnElevatedCanGrant(
+  globalAllowFrom: AgentElevatedAllowFromConfig | undefined,
+  agentAllowFrom: AgentElevatedAllowFromConfig | undefined,
+): boolean {
+  if (!globalAllowFrom) {
+    return false;
+  }
+  return Object.keys(globalAllowFrom).some((provider) => {
+    if (!providerAllowFromCanGrant(globalAllowFrom, provider)) {
+      return false;
+    }
+    return agentAllowFrom === undefined || providerAllowFromCanGrant(agentAllowFrom, provider);
+  });
+}
 
 function findUnconfinedAllowedTool(
   policies: Array<SandboxToolPolicy | undefined>,
@@ -107,8 +131,16 @@ export function resolveSandboxWorkspaceAuthority(params: {
     confinementError = "target sandbox enables dangerous Docker isolation overrides.";
   } else {
     const agentConfig = resolveAgentConfig(params.config, runtime.agentId);
+    const globalElevated = params.config.tools?.elevated;
     const elevated = agentConfig?.tools?.elevated;
-    if (params.config.tools?.elevated?.enabled === true && elevated?.enabled !== false) {
+    // An omitted enabled flag is on. Explicit true reports with an empty allow
+    // list. Otherwise the global allowFrom entry must be able to match, and a
+    // present agent allowFrom list must allow that same provider.
+    const elevatedEnabled = globalElevated?.enabled !== false && elevated?.enabled !== false;
+    const elevatedCanGrant =
+      globalElevated?.enabled === true ||
+      defaultOnElevatedCanGrant(globalElevated?.allowFrom, elevated?.allowFrom);
+    if (elevatedEnabled && elevatedCanGrant) {
       confinementError = "target agent can request host-level elevated execution.";
     }
     const rawSessionExecHost = params.sessionEntry?.execHost?.trim();
