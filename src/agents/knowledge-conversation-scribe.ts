@@ -167,7 +167,7 @@ export class ConversationScribeWork {
         if (data.messages.length > 0) {
           this.historyMessages.add(key);
           this.emptyHistory.delete(key);
-        } else if (data.hasMore === false && !this.historyMessages.has(key)) {
+        } else if (!data.hasMore && !this.historyMessages.has(key)) {
           this.emptyHistory.add(key);
         }
         for (const message of data.messages) {
