@@ -5,7 +5,7 @@ import {
   hasLiveDeliveryQueueClaim,
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
-import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./outbound/delivery-queue-types.js";
+import { resolveFinalTextRecoveryMaxAttempts } from "./outbound/delivery-queue-recovery-policy.js";
 import { generateSecureUuid } from "./secure-random.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
@@ -161,7 +161,7 @@ export function claimDeliveryQueueEntryPlatformSendInDatabase(
         // The replay of an unconfirmed final text keeps its two-attempt ceiling even after a
         // later proven-unsent failure clears the unconfirmed state.
         ...(reconciledForReplay && params.allowUnknownSendReplay === true
-          ? { maxRetries: Math.min(entry.maxRetries ?? Infinity, FINAL_TEXT_RECOVERY_MAX_ATTEMPTS) }
+          ? { maxRetries: resolveFinalTextRecoveryMaxAttempts(entry) }
           : {}),
       };
     },
