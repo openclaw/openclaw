@@ -430,6 +430,41 @@ struct ChatViewModelOlderHistoryTests {
         #expect(!Self.texts(model).contains("one"))
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `discarding an invalid cached page waits for the reader`(reset: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let cached = await OpenClawChatViewModel.decodeMessages([historyRow("cached", seq: 1)])
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let invalid = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [],
+            thinkingLevel: "off",
+            olderCursor: reset ? nil : "page",
+            windowReset: reset)
+        let (_, reader) = self.fixture(
+            newest: [historyPage([historyRow("latest", seq: 2)], olderCursor: "page")],
+            older: ["page": invalid],
+            cache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        reader.olderHistoryCanPublish = { [weak reader] in
+            guard reader?.messages.count == 2 else { return true }
+            gate.checks += 1
+            return gate.checks > 1
+        }
+
+        #expect(await !(reader.loadOlderHistory()))
+        #expect(gate.checks > 1)
+        #expect(Self.texts(reader) == ["latest"])
+        #expect(reader.canLoadOlderHistory == reset)
+    }
+
     @Test @MainActor
     func `same older boundary returned twice stops paging`() async {
         let (log, model) = self.fixture(

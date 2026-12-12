@@ -71,6 +71,11 @@ extension OpenClawChatViewModel {
             }
             let payload = try await request
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            let next = payload.hasMore == false ? nil : payload.olderCursor
+            if !self.provisionalOlderHistoryIDs.isEmpty, payload.windowReset == true || next == cursor {
+                guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
+                else { return .stopped }
+            }
             if payload.windowReset == true {
                 guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
                 _ = self.replaceProvisionalOlderHistory(with: [])
@@ -87,7 +92,6 @@ extension OpenClawChatViewModel {
                 }
                 return .stopped
             }
-            let next = payload.hasMore == false ? nil : payload.olderCursor
             if next == cursor {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
                 chatUILogger.error("older history returned the same boundary")
