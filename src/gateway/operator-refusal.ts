@@ -131,7 +131,7 @@ const refusalCauses = {
     nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
   "automation-edit-sign-in": {
-    why: "This chat can’t confirm the sign-in used to run it.",
+    why: "I can’t confirm the sign-in used to run this automation.",
     nextStep:
       "Sign in with that account and choose Edit on the Automations page. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },

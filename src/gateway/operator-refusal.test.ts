@@ -60,7 +60,7 @@ const SENTENCES = {
   "automation-requester-source-required":
     "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
   "automation-edit-sign-in":
-    "I did not start this request. This chat can’t confirm the sign-in used to run it. Sign in with that account and choose Edit on the Automations page. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
+    "I did not start this request. I can’t confirm the sign-in used to run this automation. Sign in with that account and choose Edit on the Automations page. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-edit-chat-unrecorded":
     "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
