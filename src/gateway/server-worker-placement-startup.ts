@@ -531,7 +531,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
             return;
           }
           await reconcilePhase("reconcile.publications", () =>
-            reconcilePublications(isReconciliationPaused),
+            reconcilePublications(isReconciliationPaused, "scheduled"),
           );
           if (!isReconciliationPaused()) {
             void nodeWorkspaceRetention.schedule();
@@ -720,7 +720,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
           )
           .then(() =>
             reconcilePhase("startup.publications", () =>
-              reconcilePublications(isReconciliationPaused),
+              reconcilePublications(isReconciliationPaused, "scheduled"),
             ),
           ),
         "Worker placement reconcile sweep failed",

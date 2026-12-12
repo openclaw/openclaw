@@ -269,7 +269,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     },
 
     /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
-    async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
+    async resumeSessionRequests(isStopping?: () => boolean): Promise<void> {
       const paused = () => params.signal.aborted || isStopping?.();
       if (scanning || recovering.size >= recoveryLimit || paused()) {
         return;
@@ -278,13 +278,10 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       const busy = new Set(recovering);
       const queues = new Map<string, PublicationRow[]>();
       try {
-        const pendingRows = await listSharedGitHubPublicationsAsync({
+        const rows = await listSharedGitHubPublicationsAsync({
           claimNull: true,
           pending: true,
         });
-        const rows = requestId
-          ? pendingRows.filter((row) => row.request_id === requestId)
-          : pendingRows;
         if (paused() || rows.length === 0) {
           return;
         }

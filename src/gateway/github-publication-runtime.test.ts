@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
@@ -25,6 +26,8 @@ import {
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
   seedLocalPublication,
+  persistPublicationTestSession,
+  publicationTranscriptMessages,
 } from "./github-publication.test-support.js";
 import {
   insertSharedWorktreeReceipt,
@@ -62,6 +65,86 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("reports a later worktree on scheduled ticks and drains stalled recovery on close", async () => {
+    const { createGatewaySchedulerClock, createTestGatewayScheduler } =
+      await import("../test-utils/gateway-scheduler-clock.js");
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    const placements = withEngineStoreAdmission(() => {
+      for (const id of ["a1", "a2"]) {
+        insertSharedWorktreeReceipt(id, {
+          session: { ...sharedPublicationSession, sessionId: "a", sessionKey: "agent:main:a" },
+          worktreeId: "a",
+        });
+      }
+      return createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
+    });
+    const gate = Promise.withResolvers<void>();
+    const exclude = placements.withWorkspaceExclusion;
+    const calls = vi
+      .spyOn(placements, "withWorkspaceExclusion")
+      .mockImplementation(async (id, run) => {
+        if (id === "a") {
+          await gate.promise;
+          throw new Error("stalled reservation");
+        }
+        return exclude(id, run);
+      });
+    const { scheduleGitHubPublicationRecovery } = await import("./server-lifetime-sidecars.js");
+    const { loadTranscriptEvents } = await import("../config/sessions/session-accessor.js");
+    const session = await persistPublicationTestSession();
+    const runtime = createTestGitHubPublicationRuntime({
+      placements,
+      warn: vi.fn(),
+      loadSessionRuntime: async () => ({
+        resolveCanonicalSessionEntryFromStoreKeys: (await import("./session-utils.js"))
+          .resolveCanonicalSessionEntryFromStoreKeys,
+        resolveGatewaySessionStoreTargetInWorker: (await import("./session-utils-store-worker.js"))
+          .resolveGatewaySessionStoreTargetInWorker,
+      }),
+    });
+    const reports = vi.spyOn(runtime.coordinator, "listUnreportedResultsAsync");
+    const sidecar = scheduleGitHubPublicationRecovery(scheduler, runtime, vi.fn());
+    const first = clock.wake();
+    try {
+      await vi.waitFor(() => expect(calls).toHaveBeenCalled(), { timeout: 5000 });
+      withEngineStoreAdmission(() =>
+        insertSharedWorktreeReceipt("b", {
+          session: {
+            ...sharedPublicationSession,
+            lifecycleRevision: session.read().lifecycleRevision ?? null,
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(scheduler.nextWakeAtMs).toBe(60_000));
+      await clock.advanceBy(60_000);
+      await vi.waitFor(
+        async () =>
+          expect(await runtime.coordinator.readAsync("b")).toMatchObject({ status: "published" }),
+        { timeout: 5000 },
+      );
+      await clock.advanceBy(60_000);
+      expect(reports).toHaveBeenCalledTimes(3);
+      expect(
+        publicationTranscriptMessages(await loadTranscriptEvents(sharedPublicationSession), "b"),
+      ).toHaveLength(1);
+      expect(await runtime.coordinator.listUnreportedResultsAsync()).toEqual([]);
+      const closed = vi.fn();
+      const closing = sidecar.stop().then(closed);
+      await setImmediate();
+      expect(closed).not.toHaveBeenCalled();
+      gate.resolve();
+      await closing;
+      expect(scheduler.nextWakeAtMs).toBeNull();
+      expect(calls.mock.calls.map(([id]) => id)).toEqual(["a", sharedPublicationSession.sessionId]);
+    } finally {
+      gate.resolve();
+      await first;
+      await sidecar.stop();
+      await scheduler.stop();
+    }
+  });
 
   it("recovers independent worktrees while preserving worktree order", async () => {
     const placements = withEngineStoreAdmission(() => {
@@ -103,15 +186,12 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       expect(starts).toEqual(["a1", "b1"]);
       second.resolve();
       await vi.waitFor(() => expect([...starts]).toEqual(["a1", "b1", "c1"]));
-      withEngineStoreAdmission(() => insertSharedWorktreeReceipt("late", { worktreeId: "late" }));
-      await coordinator.resumeSessionRequests(undefined, "late");
-      expect(starts).toEqual(["a1", "b1", "c1", "late"]);
     } finally {
       second.resolve();
       gate.resolve();
       await sweep;
     }
-    expect(starts).toEqual(["a1", "b1", "c1", "late", "a2"]);
+    expect(starts).toEqual(["a1", "b1", "c1", "a2"]);
   });
 
   it("reads pending queues serially once during empty startup and still reads unreported results", async () => {

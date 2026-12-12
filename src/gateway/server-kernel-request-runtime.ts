@@ -198,7 +198,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
               : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime
-            ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }
+            ? { githubPublicationRuntime }
             : {}),
           publishSidecars: runtimeState.gatewayLifetimeSidecars.publish,
         }),

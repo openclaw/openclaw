@@ -625,15 +625,18 @@ export function createGitHubPublicationCoordinator(params: {
     async resumeSessionRequests(
       isStopping?: () => boolean,
       isPendingEmpty?: (kind: "shared" | "repository") => boolean,
-      sharedRequestId?: string,
+      scheduleShared?: (run: () => Promise<void>) => void,
     ) {
       const failures: unknown[] = [];
       if (!isPendingEmpty?.("shared")) {
-        await methods.resumeSessionRequests(isStopping, sharedRequestId).catch((error: unknown) => {
-          failures.push(error);
-        });
+        const resume = () => methods.resumeSessionRequests(isStopping);
+        if (scheduleShared) {
+          scheduleShared(resume);
+        } else {
+          await resume().catch((error: unknown) => failures.push(error));
+        }
       }
-      if (!sharedRequestId && !isPendingEmpty?.("repository") && !isStopping?.()) {
+      if (!isPendingEmpty?.("repository") && !isStopping?.()) {
         await repository.resumeSessionRequests(isStopping).catch((error: unknown) => {
           failures.push(error);
         });
