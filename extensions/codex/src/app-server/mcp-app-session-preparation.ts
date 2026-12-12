@@ -1,4 +1,8 @@
-import { loadCodexBundleMcpThreadConfig } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  embeddedAgentLog,
+  formatErrorMessage,
+  loadCodexBundleMcpThreadConfig,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type AgentHarnessSessionPreparationV1,
   buildCodexUserMcpServersThreadConfigPatchForRuntime,
@@ -208,18 +212,28 @@ export async function prepareCodexMcpAppSession(params: {
         });
         // Static projections use the configuration/credential owner; they do not
         // create a second MCP client to discover policy before native startup.
+        const oauthProjection = {
+          agentDir: input.agentDir,
+          allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
+          signal: input.abortSignal,
+          onServerUnavailable: (serverName: string, error: unknown) =>
+            embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
+              serverName,
+              error: formatErrorMessage(error),
+            }),
+        };
         const bundle = await loadCodexBundleMcpThreadConfig({
           workspaceDir: input.workspaceDir,
           agentId: input.agentId,
+          oauthProjection,
           cfg: input.config,
           toolOverrides: input.toolOverrides,
         });
         assertCurrent();
         const user = await buildCodexUserMcpServersThreadConfigPatchForRuntime(input.config, {
+          ...oauthProjection,
           agentId: input.agentId,
-          agentDir: input.agentDir,
           toolOverrides: input.toolOverrides,
-          allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
         });
         assertCurrent();
         const modelSource = input.hostCapabilities.retainSourceAuthority?.();
