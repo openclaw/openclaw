@@ -149,6 +149,10 @@ export class SessionListViewCache {
     return this.lists.values();
   }
 
+  accountsForRowEncoding(row: GatewaySessionRow) {
+    return this.rowEncodings.has(row);
+  }
+
   hasRowBaselines() {
     for (const view of this.lists.values()) {
       if (hasRowBaseline(view)) {
@@ -582,20 +586,18 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
     }
     return { sessions: rows, sharedFacts };
   };
-  return {
-    share,
-    encodingBytes: (row: T) => {
-      const retained = prepared.get(row);
-      return retained
-        ? retained.bytes +
-            Math.max(0, retained.rawBytes - sessionRowEncodingBytes(row)) +
-            (retained.packed
-              ? sessionRowEncodingBytes(retained.packed.row) +
-                (retained.packed.prefix?.retainedBytes ?? 0)
-              : 0)
-        : 0;
-    },
-  };
+  function encodingBytes(row: T, reserveRaw = true) {
+    const retained = prepared.get(row);
+    return retained
+      ? retained.bytes +
+          (reserveRaw ? Math.max(0, retained.rawBytes - sessionRowEncodingBytes(row)) : 0) +
+          (retained.packed
+            ? sessionRowEncodingBytes(retained.packed.row) +
+              (retained.packed.prefix?.retainedBytes ?? 0)
+            : 0)
+      : 0;
+  }
+  return { share, encodingBytes };
 }
 
 export const { share: shareSessionRowFacts, encodingBytes: sessionRowFactEncodingBytes } =

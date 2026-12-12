@@ -1,7 +1,9 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
-import { SessionListViewCache } from "./session-list-view-cache.js";
+import { SessionListViewCache, sessionRowFactEncodingBytes } from "./session-list-view-cache.js";
 import type * as records from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
@@ -34,10 +36,41 @@ const publications = new WeakMap<
   SessionRowProjection,
   {
     revision: object | undefined;
-    cfg: SessionRowProjection["state"]["cfg"];
+    cfg: OpenClawConfig;
     identityRevision: object | undefined;
   } & Publication
 >();
+
+export function unlistedSessionRowEncodingBytes(
+  projection: SessionRowProjection,
+  rows: Iterable<records.Row>,
+): number {
+  const publication = publications.get(projection);
+  if (!publication) {
+    return 0;
+  }
+  const seen = new Set<GatewaySessionRow>();
+  let bytes = 0;
+  const addEncodingBytes = (row: GatewaySessionRow) => {
+    if (!publication.lists.accountsForRowEncoding(row) && !seen.has(row)) {
+      seen.add(row);
+      bytes += sessionRowEncodingBytes(row) + sessionRowFactEncodingBytes(row, false);
+    }
+  };
+  for (const { materialized } of rows) {
+    const view = materialized && publication.rows.get(materialized);
+    if (view) {
+      for (const variants of view.views.values()) {
+        for (const { row, modelRows } of variants) {
+          addEncodingBytes(row);
+          modelRows?.forEach(addEncodingBytes);
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
 /** Retained comparison witnesses follow the projection lifecycle, independently of readers. */
 export function prepareSessionRowPublicationView(
   projection: SessionRowProjection,

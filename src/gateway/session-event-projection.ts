@@ -21,12 +21,12 @@ import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import {
   createSessionRowDeltaDiffer,
   prepareSessionRowDeltaFields,
+  type SessionRowDeltaFields,
 } from "./session-row-delta-fields.js";
 import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { serializeSessionRow } from "./session-row-serialization.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 type PublicationEnvelope = {
@@ -197,6 +197,24 @@ export function prepareSessionEventProjection(
       }
     >();
     const diff = createSessionRowDeltaDiffer();
+    const rowMemo = new WeakMap<SessionRow, { fields?: SessionRowDeltaFields; json?: string }>();
+    const memoForRow = (row: SessionRow) => {
+      let memo = rowMemo.get(row);
+      if (!memo) {
+        memo = {};
+        rowMemo.set(row, memo);
+      }
+      return memo;
+    };
+    const serializeRow = (row: SessionRow) => (memoForRow(row).json ??= JSON.stringify(row));
+    const publicationRows = {
+      fields: (row: SessionRow, primary: boolean) =>
+        (memoForRow(row).fields ??= prepareSessionRowDeltaFields(
+          row,
+          primary ? record.materialized.publicationIdentity : undefined,
+        )),
+      serialize: serializeRow,
+    };
     const envelopeFields: [string, unknown][] = [];
     let revision = projection.state.revision;
     let accessRevision = readGatewayAccessRevision();
@@ -293,6 +311,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
+          publicationRows,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
@@ -336,7 +355,7 @@ export function prepareSessionEventProjection(
             if (!sessionBytes) {
               let sessionJSON = plan.rows?.encoded[0];
               if (sessionJSON === undefined) {
-                const encoded = serializeSessionRow(row);
+                const encoded = serializeRow(row);
                 const wire = plan.rows?.wire[0];
                 // Patches already carry their encoding; full wrappers vary only by history.
                 sessionJSON = wire
