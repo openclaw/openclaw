@@ -2290,7 +2290,7 @@ function Install-OpenClawFromGit {
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    node $entryPath --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
@@ -2562,7 +2562,7 @@ function Main {
                     Fail-Install
                     return
                 }
-                & $npmCandidate --version 2>$null | Out-Null
+                & $npmCandidate --version | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Fail-Install
                     return
