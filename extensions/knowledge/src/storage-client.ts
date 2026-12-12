@@ -169,6 +169,7 @@ export class StorageClient {
       let current = false;
       try {
         if (call) {
+          call.access.onWorkerCheck?.();
           call.inCallerContext(() => call.access.assertCurrent());
         }
         current = Boolean(call);

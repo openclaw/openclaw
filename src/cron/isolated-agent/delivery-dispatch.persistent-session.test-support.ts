@@ -38,7 +38,7 @@ export function registerPersistentSessionDeliveryTests({
       expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionKey: params.agentSessionKey,
-          text: "The release approval is ready.",
+          text: "[Test Job]\nThe release approval is ready.",
           displayOnly: true,
         }),
       );
@@ -115,7 +115,7 @@ export function registerPersistentSessionDeliveryTests({
         channel: "telegram",
         to: "-100123",
         threadId: destinationThread,
-        payloads: [{ text: "Persistent session report" }],
+        payloads: [{ text: "[Test Job]\nPersistent session report" }],
       });
       expect(outboundSend.mock.calls[0]?.[0]).toMatchObject({ transcriptRoute: sessionRoute });
       expect(commitBackgroundResultToSessionMock).toHaveBeenCalledTimes(commits);
@@ -123,7 +123,7 @@ export function registerPersistentSessionDeliveryTests({
         expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: destinationKey,
-            text: "Persistent session report",
+            text: "[Test Job]\nPersistent session report",
             displayOnly: true,
           }),
         );

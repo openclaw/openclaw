@@ -14,6 +14,7 @@ import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
 import type { StorageOperations } from "./storage-host.js";
+import { scopeKey } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -463,11 +464,24 @@ export class Stores {
   ) {
     caller.assertCurrent();
     const owner = this.openMaintenance(vaultId, caller.scope);
-    try {
-      return await owner.runtime.client.call(op, owner.access, ...input);
-    } finally {
-      caller.assertCurrent();
-    }
+    return owner.runtime.read(
+      JSON.stringify([scopeKey(caller.scope), op, input]),
+      caller.assertCurrent,
+      (checkWaiters, seal) =>
+        owner.runtime.client.call(
+          op,
+          {
+            ...owner.access,
+            onWorkerCheck: seal,
+            assertCurrent() {
+              checkWaiters();
+              owner.access.assertCurrent();
+            },
+          },
+          ...input,
+        ),
+      caller.signal,
+    );
   }
   // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {

@@ -544,17 +544,16 @@ export function createHookRunner(
             : policy.isolateEventPerHandler
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
-          const invocation = hookName === "before_prompt_build" ? { active: true } : undefined;
+          const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
           const handlerContext = (cacheOnly = false) =>
             invocation
               ? {
                   ...ctx,
                   hookInvocation: Object.freeze({
                     ...(cacheOnly ? { cacheOnly } : {}),
+                    signal: invocation.signal,
                     assertActive() {
-                      if (!invocation.active) {
-                        throw new Error("prompt hook invocation is no longer active");
-                      }
+                      invocation.signal.throwIfAborted();
                     },
                   }),
                 }
@@ -586,9 +585,7 @@ export function createHookRunner(
                 : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             // Expiry closes this handler even while its work or a later handler continues.
-            if (invocation) {
-              invocation.active = false;
-            }
+            invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {
             registration = selection.current(hook);
