@@ -105,8 +105,14 @@ it.each([
     expect(choices.map((choice) => choice.textContent?.trim())).toEqual(["Website", "Billing"]);
     return choices;
   });
+  const projectIcon = (element: Element) =>
+    expectDefined(element.querySelector("openclaw-workspace-icon"), "project icon");
+  expect(projectIcon(options[0]!).routeUrl).toMatch(/\/project-icon\/project-1$/);
+  expect(projectIcon(options[0]!).querySelector(".workspace-icon-fallback svg")).not.toBeNull();
+  expect(projectIcon(options[1]!).routeUrl).toMatch(/\/project-icon\/project-2$/);
   options[1]!.click();
   flush();
+  expect(projectIcon(picker).routeUrl).toMatch(/\/project-icon\/project-2$/);
   expect(document.body.textContent).toContain("Changes to 2 files will be copied.");
   expect(document.body.textContent).not.toContain("eac9b90e94b1");
   expectDefined(
