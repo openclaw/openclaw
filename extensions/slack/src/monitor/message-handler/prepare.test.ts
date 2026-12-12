@@ -2069,7 +2069,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         ),
       });
-      ctx.mediaMaxBytes = 4096;
+      ctx.mediaLimit = { ...ctx.mediaLimit, maxBytes: 4096 };
       ctx.resolveChannelName = async () => ({ name: "voice chat", type: channelType });
       ctx.resolveUserName = async () => ({ name: "Sender" });
 
@@ -2153,7 +2153,12 @@ describe("prepareSlackMessage sender prefix", () => {
     ctx.useAccessGroups = false;
     ctx.threadHistoryScope = "channel";
     ctx.textLimit = 2000;
-    ctx.mediaMaxBytes = 1000;
+    ctx.mediaLimit = {
+      maxBytes: 1000,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    };
     ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
     return ctx;
   }
@@ -2244,7 +2249,12 @@ describe("prepareSlackMessage sender prefix", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test",
-      mediaMaxBytes: 1000,
+      mediaLimit: {
+        maxBytes: 1000,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       resolveUserName,
     });
 

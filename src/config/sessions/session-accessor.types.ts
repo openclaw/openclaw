@@ -732,6 +732,7 @@ export type SessionMessageCutMutationResult =
       entry: SessionEntry;
       editorText?: string;
       editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
+      editorAttachmentsIncomplete?: boolean;
       editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
     }
   | { status: "missing-session" }

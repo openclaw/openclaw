@@ -272,3 +272,20 @@ describe("buildInboundMediaNote", () => {
     );
   });
 });
+
+it("omits inputs the turn could not copy while keeping the remaining indexes", () => {
+  const projection = buildInboundMediaNoteProjection(
+    {
+      media: [
+        { path: "/tmp/report.zip", url: "media://inbound/report.zip" },
+        { path: "media/inbound/openclaw-staged-x/input-small.txt" },
+      ],
+    },
+    new Set([0]),
+  );
+  expect(projection.text).toBe("[media attached: media/inbound/openclaw-staged-x/input-small.txt]");
+  expect(projection.mediaIndexes).toEqual([1]);
+  expect(projection.media.map((fact) => fact.path)).toEqual([
+    "media/inbound/openclaw-staged-x/input-small.txt",
+  ]);
+});
