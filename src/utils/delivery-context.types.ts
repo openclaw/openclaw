@@ -26,6 +26,4 @@ export type DeliveryContext = Pick<
 
 export type FinalDelivery = {
   status: "confirmed" | "pending";
-  route: DeliveryContext;
-  unsentMediaIndices?: readonly number[];
-};
+} & ({ route: DeliveryContext } | { mediaRoutes: readonly (DeliveryContext | undefined)[] });

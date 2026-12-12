@@ -92,7 +92,7 @@ describe("prepared reply routing", () => {
     },
   );
 
-  it.each(["decline", "throw"])(
+  it.each(["decline", "throw", "other room"])(
     "recovers only the unsent attachments after a partial send (%s)",
     async (mode) => {
       const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
@@ -104,7 +104,18 @@ describe("prepared reply routing", () => {
         sendText: vi.fn(),
         sendMedia: async ({ mediaUrl }) => {
           if (mediaUrl === mediaUrls[0]) {
-            return { channel: "matrix", messageId: "first" };
+            return {
+              channel: "matrix",
+              messageId: "first",
+              target: { kind: "room", id: destination.to },
+            };
+          }
+          if (mode === "other room") {
+            return {
+              channel: "matrix",
+              messageId: "second",
+              target: { kind: "room", id: "!other:example.invalid" },
+            };
           }
           if (mode === "throw") {
             throw new PlatformMessageNotDispatchedError("declined", {

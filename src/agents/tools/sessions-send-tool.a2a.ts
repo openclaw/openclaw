@@ -40,10 +40,10 @@ const log = createSubsystemLogger("agents/sessions-send");
 type SourceTarget = Parameters<typeof sourceDeliveryTargetsMatch>[1];
 
 function coversPart(delivery: FinalDelivery | undefined, target: SourceTarget, index = 0): boolean {
-  const route = delivery?.route;
+  const route =
+    delivery && ("mediaRoutes" in delivery ? delivery.mediaRoutes[index] : delivery.route);
   return Boolean(
     route &&
-    !delivery.unsentMediaIndices?.includes(index) &&
     route.accountId === target.accountId &&
     sourceDeliveryTargetsMatch(
       { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
@@ -85,6 +85,7 @@ function resolveSelfReplyParts(
       coversPart(block.delivery, target) &&
       blockReplySourceTextKey(block.sourceText) === sourceText
     ) {
+      matchedStream = true;
       textOwed = "";
     }
   }
@@ -97,15 +98,31 @@ function resolveSelfReplyParts(
       continue;
     }
     matchedStream = true;
-    const outstanding = group.filter((block) => !coversPart(block.delivery, target));
-    if (outstanding.length !== group.length) {
+    const outstanding = group.map((block) =>
+      coversPart(block.delivery, target) ? undefined : block.sourceText,
+    );
+    if (outstanding.includes(undefined)) {
       textOwed = outstanding
-        .map((block) => block.sourceText)
+        .map((fragment) => fragment ?? " ")
         .join("")
         .trim();
     }
+    break;
   }
   const preparedText = blockReplySourceTextKey(finals.map((part) => part.text).join(""));
+  const remaining = finals.map((part) => {
+    const caption =
+      matchedStream && blockReplySourceTextKey(part.text) === sourceText ? textOwed : part.text;
+    return {
+      text: coversPart(part.delivery, target) ? "" : caption,
+      mediaUrls: part.mediaUrls?.filter(
+        (url, index) =>
+          !coversPart(part.delivery, target, index) &&
+          !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
+      ),
+      audioAsVoice: part.audioAsVoice,
+    };
+  });
   if (
     preparedText &&
     (!matchedStream ||
@@ -123,8 +140,8 @@ function resolveSelfReplyParts(
     (url) => !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
   );
   return textOwed || mediaUrls?.length
-    ? [{ text: textOwed, mediaUrls, audioAsVoice: reply.audioAsVoice }, ...finals]
-    : finals;
+    ? [{ text: textOwed, mediaUrls, audioAsVoice: reply.audioAsVoice }, ...remaining]
+    : remaining;
 }
 
 /**

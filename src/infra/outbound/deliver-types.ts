@@ -128,7 +128,7 @@ export function isPlatformMessageRejectedError(
 
 /** Per-payload delivery status emitted to callers and channel send summaries. */
 export type OutboundPayloadDeliveryOutcome = PayloadOutcome & {
-  unsentMediaIndices?: readonly number[];
+  mediaResults?: readonly (readonly OutboundDeliveryResult[] | undefined)[];
 };
 
 type PayloadOutcome =

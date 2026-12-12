@@ -178,6 +178,33 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves missing spans when a different topic gets the caption ($0)",
+    async (caption) => {
+      const mediaUrl = "https://example.org/result.png";
+      const text = "alpha beta gamma";
+      const sent = (threadId: number) => ({
+        status: "confirmed" as const,
+        route: { channel: "telegram", to: "-100123", threadId },
+      });
+      await runFlow({
+        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+        reply: {
+          ...visibleReply(`${text}\nMEDIA:${mediaUrl}`),
+          streamedParts: ["alpha", " beta ", "gamma"].map((sourceText, i) => ({
+            sourceText,
+            mediaUrls: [],
+            delivery: sent(i === 1 ? 554 : 555),
+          })),
+          finalParts: caption ? [{ text, mediaUrls: [mediaUrl], delivery: sent(555) }] : [],
+        },
+      });
+      expect(gatewayCalls.filter((call) => call.method === "send")).toMatchObject([
+        { params: { message: "alpha gamma", mediaUrls: [mediaUrl], threadId: "554" } },
+      ]);
+    },
+  );
+
   it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),

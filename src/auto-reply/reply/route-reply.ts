@@ -2,7 +2,10 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveEffectiveMessagesConfig } from "../../agents/identity.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
+import {
+  createMessageReceiptFromOutboundResults,
+  listMessageReceiptSourceTargets,
+} from "../../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
 import type { MessageReceipt } from "../../channels/message/types.js";
 import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
@@ -13,6 +16,7 @@ import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/tran
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
+  type OutboundPayloadDeliveryOutcome,
   isOutboundDeliveryError,
   isPlatformMessageNotDispatchedError,
   PlatformMessageNotDispatchedError,
@@ -347,11 +351,8 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
-  let unsentMediaIndices: readonly number[] | undefined;
-  const reportFinalDelivery = (status: FinalDelivery["status"], receipt?: MessageReceipt) => {
-    if (!params.onFinalDelivery) {
-      return;
-    }
+  let mediaResults: OutboundPayloadDeliveryOutcome["mediaResults"];
+  const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
     const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
     if (
@@ -360,11 +361,24 @@ async function routeReplyOperation(
         (part) => part.threadId !== undefined && part.threadId !== String(thread),
       )
     ) {
-      params.onFinalDelivery({
-        status,
-        ...(unsentMediaIndices?.length ? { unsentMediaIndices } : {}),
-        route: { channel: channelId, to: recipients[0] ?? to, accountId, threadId: thread },
-      });
+      return { channel: channelId, to: recipients[0] ?? to, accountId, threadId: thread };
+    }
+    return undefined;
+  };
+  const reportFinalDelivery = (status: FinalDelivery["status"], receipt?: MessageReceipt) => {
+    if (!params.onFinalDelivery) {
+      return;
+    }
+    if (mediaResults) {
+      const mediaRoutes = mediaResults.map(
+        (results) => results && receiptRoute(createMessageReceiptFromOutboundResults({ results })),
+      );
+      params.onFinalDelivery({ status, mediaRoutes });
+      return;
+    }
+    const route = receiptRoute(receipt);
+    if (route) {
+      params.onFinalDelivery({ status, route });
     }
   };
 
@@ -453,7 +467,7 @@ async function routeReplyOperation(
             params.sessionGeneration,
           );
     if (send.status !== "failed" && send.payloadOutcomes?.length === 1) {
-      unsentMediaIndices = send.payloadOutcomes[0]?.unsentMediaIndices;
+      mediaResults = send.payloadOutcomes[0]?.mediaResults;
     }
     if (params.sessionKey && deliveredPayloads && deliveredPayloads.length > 0) {
       const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
