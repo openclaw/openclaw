@@ -13,10 +13,11 @@ import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-iden
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { decodeReadTextBuffer } from "./sessions/tools/read-text-capture.js";
 
-type SandboxFileOperationsParams = {
+export type SandboxFileOperationsParams = {
   abortSignal?: AbortSignal;
   root: string;
   bridge: SandboxFsBridge;
+  stagedMediaPaths?: ReadonlyMap<string, string>;
   memoryWriteProvenance?: MemoryWriteProvenanceObserver;
 };
 
@@ -27,7 +28,11 @@ export function createSandboxReadOperations(params: SandboxFileOperationsParams)
     resolvePath: (filePath: string) => {
       const normalizedMediaSource = normalizeMediaReferenceSource(filePath);
       if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
-        return resolveMediaReferenceSandboxPath(normalizedMediaSource, "media/inbound").resolved;
+        return resolveMediaReferenceSandboxPath(
+          normalizedMediaSource,
+          "media/inbound",
+          params.stagedMediaPaths,
+        ).resolved;
       }
       return resolveContainerPathCandidate(filePath);
     },

@@ -186,6 +186,8 @@ export function* assembleOpenClawCodingTools(
     preparedSurface?.policy ?? prepareCoreToolPolicy({ ...options, agentId }, execConfig);
   const sandboxRoot = sandbox?.workspaceDir;
   const sandboxFsBridge = sandbox?.fsBridge;
+  const sandboxFiles =
+    sandboxRoot && sandboxFsBridge ? { root: sandboxRoot, bridge: sandboxFsBridge } : undefined;
   const allowWorkspaceWrites = sandbox?.workspaceAccess !== "ro";
   const { workspaceRoot, runtimeRoot } = capabilityProfile.workspace;
   const codingRoot = sandboxRoot ?? runtimeRoot;
@@ -261,6 +263,7 @@ export function* assembleOpenClawCodingTools(
             shellTools: includeShellTools ? "full" : "disabled",
             ...coreToolPolicy,
             sandbox,
+            stagedMediaPaths: options?.stagedMediaPaths,
             skillsSnapshot: options?.skillsSnapshot,
             skillReadResources,
             skillInstructionPaths: options?.skillUsagePaths?.map((entry) => entry.readPath),
@@ -577,10 +580,7 @@ export function* assembleOpenClawCodingTools(
           relativePath: memoryFlushWritePath,
           memoryWriteProvenance,
           containerWorkdir: sandbox?.containerWorkdir,
-          sandbox:
-            sandboxRoot && sandboxFsBridge
-              ? { root: sandboxRoot, bridge: sandboxFsBridge }
-              : undefined,
+          sandbox: sandboxFiles,
         }
       : isMemoryFlushRun
         ? options?.memoryFlushTools
@@ -710,9 +710,7 @@ export function* assembleOpenClawCodingTools(
     workspaceDir: workspaceRoot,
     ...(options?.skillsSnapshot ? { skillsSnapshot: options.skillsSnapshot } : {}),
     ...(options?.skillUsagePaths ? { skillUsagePaths: options.skillUsagePaths } : {}),
-    ...(sandboxRoot && sandboxFsBridge && allowWorkspaceWrites
-      ? { sandbox: { root: sandboxRoot, bridge: sandboxFsBridge } }
-      : {}),
+    ...(sandboxFiles && allowWorkspaceWrites ? { sandbox: sandboxFiles } : {}),
     sessionKey: executionSessionKey,
     sessionId: options?.sessionId,
     runId: options?.runId,

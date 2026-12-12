@@ -3,9 +3,12 @@ import path, { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
+import { resolveSandboxedBridgeMediaPath } from "../agents/sandbox-media-paths.js";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
+import { createSandboxFsBridgeFromResolver } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { setStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { CONFIG_DIR } from "../utils.js";
 import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
@@ -90,6 +93,8 @@ async function setupSandboxWorkspace(home: string) {
 const it = baseTest.extend<{ media: Awaited<ReturnType<typeof setupSandboxWorkspace>> }>({
   media: async ({ task }, use) => {
     await withSandboxMediaTempHome(`openclaw-staging-${task.id}-`, async (home) => {
+      // Staging resolves its source, so a symlinked temp dir must not hide the media store.
+      setStateDirEnv(join(await fs.realpath(home), ".openclaw"));
       await use(await setupSandboxWorkspace(home));
     });
   },
@@ -189,8 +194,30 @@ describe("stageSandboxMedia", () => {
       new Map([
         ["file_upload.jpg", stagedPath],
         ["file_upload", stagedPath],
+        ["media://inbound/file_upload.jpg", stagedPath],
       ]),
     );
+  });
+
+  it("resolves a media:// ref to the staged copy of a channel image", async ({ media: m }) => {
+    const ref = "media://inbound/IMG_9854.jpg";
+    await m.inbound("IMG_9854.jpg", "jpeg-bytes");
+    const staged = await m.stageMedia(ref);
+    const resolved = await resolveSandboxedBridgeMediaPath({
+      sandbox: {
+        root: m.sandboxDir,
+        bridge: createSandboxFsBridgeFromResolver((filePath) => ({
+          hostPath: join(m.sandboxDir, filePath),
+          relativePath: filePath,
+          containerPath: `/work/${filePath}`,
+        })),
+        stagedMediaPaths: resolveStagedInputMediaPaths(staged.ctx.media),
+      },
+      mediaPath: ref,
+      inboundFallbackDir: "media/inbound",
+    });
+    const stagedPath = expectStaged(staged, m.sandboxDir);
+    expect(resolved).toEqual({ resolved: join(m.sandboxDir, stagedPath), rewrittenFrom: ref });
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {

@@ -53,10 +53,11 @@ export function classifyMediaReferenceSource(
   };
 }
 
-/** Rewrites inbound media-store URIs to sandbox-relative paths for staged agent inputs. */
+/** Rewrites inbound media-store URIs to this turn's staged copy, or their flat inbound path. */
 export function resolveMediaReferenceSandboxPath(
   source: string,
   inboundDir = "media/inbound",
+  stagedMediaPaths?: ReadonlyMap<string, string>,
 ): { resolved: string; rewrittenFrom?: string } {
   const normalizedSource = normalizeMediaReferenceSource(source);
   const uri = parseInboundMediaUri(normalizedSource);
@@ -64,7 +65,9 @@ export function resolveMediaReferenceSandboxPath(
     return { resolved: normalizedSource };
   }
   return {
-    resolved: path.posix.join(inboundDir.replace(/\\/g, "/"), uri.id),
+    resolved:
+      stagedMediaPaths?.get(`media://inbound/${uri.id}`) ??
+      path.posix.join(inboundDir.replace(/\\/g, "/"), uri.id),
     rewrittenFrom: uri.normalizedSource,
   };
 }
