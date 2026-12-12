@@ -16,6 +16,7 @@ import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import { hasActiveGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { runWithLeaseBoundSqliteHeaderProbe } from "../infra/sqlite-header-probe.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { createUpdateDatabaseBackup } from "../infra/update-database-backup.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -334,19 +335,21 @@ export async function createDatabaseMigrationCapture(options: {
               requestId: suspension.requestId,
               suspensionId: suspension.suspensionId,
               run: (held) =>
-                capture({
-                  env,
-                  signal: held.signal,
-                  assertCurrent: held.assertCurrent,
-                  revalidate: held.revalidate,
-                  quiescence: () => ({
-                    requestId: suspension.requestId,
-                    suspensionId: suspension.suspensionId,
-                    ownerId: held.owner.ownerId,
-                    pid: held.owner.pid,
-                    expiresAtMs: held.expiresAtMs,
+                runWithLeaseBoundSqliteHeaderProbe(() =>
+                  capture({
+                    env,
+                    signal: held.signal,
+                    assertCurrent: held.assertCurrent,
+                    revalidate: held.revalidate,
+                    quiescence: () => ({
+                      requestId: suspension.requestId,
+                      suspensionId: suspension.suspensionId,
+                      ownerId: held.owner.ownerId,
+                      pid: held.owner.pid,
+                      expiresAtMs: held.expiresAtMs,
+                    }),
                   }),
-                }),
+                ),
             })
         : "refuse",
       runLocal: async (scope) => {

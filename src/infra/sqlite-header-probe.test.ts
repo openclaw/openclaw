@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { shortenHomePath } from "../utils.js";
-import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
+import {
+  probeSqliteDatabaseHeaders,
+  runWithLeaseBoundSqliteHeaderProbe,
+} from "./sqlite-header-probe.js";
 import { injectHeaderReadFailure } from "./sqlite-header-probe.test-support.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { preparePublicUpdateFailureIdentifiers } from "./update-failure-public-identifiers.js";
@@ -15,6 +18,7 @@ await preparePublicUpdateFailureIdentifiers();
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -83,7 +87,7 @@ const failed = (code: string) => ({
 });
 
 it.each([
-  ["ETIMEDOUT", /timed out after 10000 ms while checking 4097 backup paths.*alternative-manual/u],
+  ["ETIMEDOUT", /timed out while checking 4097 backup paths.*alternative-manual/u],
   ["ENOENT", /Check that the backup worker can run and the source files are readable/u],
 ] as const)("refuses an incomplete inventory on %s", (code, message) => {
   const failure = failed(code);
@@ -136,6 +140,20 @@ it.each([
   },
 );
 
+it("gives a lone path on a busy host a deadline sized for slow hardware", () => {
+  const spawn = vi.spyOn(childProcess, "spawnSync").mockImplementation((_cmd, _args, options) => {
+    const batch = JSON.parse(String((options as { input?: string }).input)) as string[];
+    const needed = 30_000;
+    return (options?.timeout ?? 0) < needed
+      ? failed("ETIMEDOUT")
+      : answered(...batch.map(() => true));
+  });
+  expect(probeSqliteDatabaseHeaders(["/backup/only.db"])).toEqual(
+    new Map([["/backup/only.db", true]]),
+  );
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
 it("splits a batch that misses its deadline so slow storage still gets an answer", () => {
   const spawn = vi.spyOn(childProcess, "spawnSync").mockReturnValueOnce(failed("ETIMEDOUT"));
   spawn.mockReturnValueOnce(failed("ETIMEDOUT")).mockReturnValueOnce(answered(false, true));
@@ -143,5 +161,112 @@ it("splits a batch that misses its deadline so slow storage still gets an answer
   const paths = ["/backup/a", "/backup/b.db", "/backup/c", "/backup/d", "/backup/e.db"];
   const expected = new Map(paths.map((pathname) => [pathname, pathname.endsWith("db")]));
   expect(probeSqliteDatabaseHeaders(paths)).toEqual(expected);
-  expect(spawn).toHaveBeenCalledTimes(5);
+  expect(spawn.mock.calls.map(([, , options]) => options?.timeout)).toEqual([
+    10_000, 10_000, 10_000, 60_000, 10_000,
+  ]);
+});
+
+it("bounds the time spent recovering from missed deadlines", () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const start = performance.now();
+  vi.spyOn(childProcess, "spawnSync").mockImplementation((_cmd, _args, options) => {
+    const batch = JSON.parse(String((options as { input?: string }).input)) as string[];
+    const takes = batch.length > 1 ? Number.POSITIVE_INFINITY : 50_000;
+    const timeout = options?.timeout ?? 0;
+    vi.advanceTimersByTime(Math.min(takes, timeout));
+    return takes > timeout ? failed("ETIMEDOUT") : answered(...batch.map(() => true));
+  });
+  const paths = Array.from({ length: 8 }, (_, index) => `/backup/file-${index}`);
+  expect(() => probeSqliteDatabaseHeaders(paths)).toThrowError(
+    expect.objectContaining({
+      code: "backup-sqlite-probe-timeout",
+      cause: expect.objectContaining({ message: expect.stringMatching(/budget exhausted/u) }),
+    }),
+  );
+  expect(performance.now() - start).toBeLessThanOrEqual(300_000);
+});
+
+it("spends one recovery budget across top-level batches and ignores wall-clock steps", () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const start = performance.now();
+  const lastTimeouts: number[] = [];
+  vi.spyOn(childProcess, "spawnSync").mockImplementation((_cmd, _args, options) => {
+    const batch = JSON.parse(String((options as { input?: string }).input)) as string[];
+    const timeout = options?.timeout ?? 0;
+    // Batches of 512 or more miss; smaller ones answer after 9 s, a lone path after 50 s.
+    const takes =
+      batch.length >= 512 ? Number.POSITIVE_INFINITY : batch.length > 1 ? 9_000 : 50_000;
+    if (batch.length === 1) {
+      lastTimeouts.push(timeout);
+    }
+    vi.advanceTimersByTime(Math.min(takes, timeout));
+    vi.setSystemTime(Date.now() - 60_000);
+    return takes > timeout ? failed("ETIMEDOUT") : answered(...batch.map(() => true));
+  });
+  const paths = Array.from({ length: 4097 }, (_, index) => `/backup/file-${index}`);
+  expect(() => probeSqliteDatabaseHeaders(paths)).toThrowError(
+    expect.objectContaining({ code: "backup-sqlite-probe-timeout" }),
+  );
+  expect(lastTimeouts.at(-1)).toBeLessThanOrEqual(10_000);
+  expect(performance.now() - start).toBeLessThanOrEqual(300_000);
+});
+
+it("passes whole milliseconds to spawnSync when the budget balance is fractional", () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const spawn = vi.spyOn(childProcess, "spawnSync").mockImplementation(() => {
+    clock += 295_996.125;
+    return failed("ETIMEDOUT");
+  });
+  expect(() => probeSqliteDatabaseHeaders(["/backup/a", "/backup/b"])).toThrowError(
+    expect.objectContaining({ code: "backup-sqlite-probe-timeout" }),
+  );
+  expect(spawn.mock.calls.at(1)?.[2]?.timeout).toBe(4_003);
+});
+
+it("counts parent-side time between children against the recovery budget", () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const parse = JSON.parse;
+  vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+    if (text === "[true]") {
+      clock += 400_000;
+    }
+    return parse(text, reviver);
+  });
+  const spawn = vi.spyOn(childProcess, "spawnSync").mockImplementation((_cmd, _args, options) => {
+    const batch = JSON.parse(String((options as { input?: string }).input)) as string[];
+    return batch.length > 1 ? failed("ETIMEDOUT") : answered(true);
+  });
+  expect(() => probeSqliteDatabaseHeaders(["/backup/a", "/backup/b"])).toThrowError(
+    expect.objectContaining({
+      code: "backup-sqlite-probe-timeout",
+      cause: expect.objectContaining({ message: expect.stringMatching(/budget exhausted/u) }),
+    }),
+  );
+  expect(spawn).toHaveBeenCalledTimes(2);
+});
+
+it("keeps every child at 10 s for a caller that renews a lease between probes", () => {
+  const spawn = vi.spyOn(childProcess, "spawnSync").mockReturnValue(failed("ETIMEDOUT"));
+  expect(() =>
+    runWithLeaseBoundSqliteHeaderProbe(() => probeSqliteDatabaseHeaders(["/backup/a"])),
+  ).toThrowError(expect.objectContaining({ code: "backup-sqlite-probe-timeout" }));
+  expect(spawn.mock.calls.map(([, , options]) => options?.timeout)).toEqual([10_000]);
+});
+
+it("does not call a source read ETIMEDOUT a missed probe deadline", () => {
+  vi.spyOn(childProcess, "spawnSync").mockReturnValue({
+    ...child,
+    stdout: "",
+    status: 3,
+    signal: null,
+    stderr: JSON.stringify({ code: "ETIMEDOUT", path: "/backup/nfs.db" }),
+  });
+  expect(() => probeSqliteDatabaseHeaders(["/backup/nfs.db"])).toThrowError(
+    expect.objectContaining({
+      code: "backup-sqlite-probe-failed",
+      message: expect.stringMatching(/could not be read \(ETIMEDOUT\)/u),
+    }),
+  );
 });
