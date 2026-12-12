@@ -176,7 +176,8 @@ export class MxcFsBridge implements SandboxFsBridge {
   }
 
   private resolveTarget(params: { filePath: string; cwd?: string }): ResolvedMxcPath {
-    const input = params.filePath.trim();
+    // Preserve literal whitespace in filePath; only optional cwd keeps trim() blank fallback.
+    const input = params.filePath;
     const cwd = params.cwd?.trim() ? path.resolve(params.cwd) : this.defaultContainerRoot;
     const containerPath = path.isAbsolute(input) ? path.resolve(input) : path.resolve(cwd, input);
 
