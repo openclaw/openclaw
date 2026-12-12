@@ -715,6 +715,51 @@ describe("printDaemonStatus", () => {
     expect(combinedOutput).not.toContain("openclaw plugins update");
     expect(combinedOutput).not.toContain("openclaw gateway stop");
   });
+  it("withholds the stop procedure while another drift target is unresolved", () => {
+    printDaemonStatus(
+      {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            {
+              pluginId: "whatsapp",
+              installedVersion: "2026.9.2",
+              gatewayVersion: "2026.9.4",
+              source: "clawhub",
+              targetResolution: {
+                status: "resolved",
+                requestedTarget: "latest",
+                packageName: "@openclaw/whatsapp",
+                version: "2026.9.4",
+              },
+            },
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1-beta.2",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1-beta.2",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "npm registry did not resolve @openclaw/brave-plugin@2026.9.4: HTTP 404",
+              },
+            },
+          ],
+        },
+      },
+      { json: false, deep: true },
+    );
+
+    expectMockLineContains(runtime.error, "Plugin repair target resolution failed");
+    expectMockLineContains(runtime.log, formatCliCommand("openclaw plugins update whatsapp"));
+    const combinedOutput = [output(), output(runtime.error)].join("\n");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+    expect(combinedOutput).not.toContain("openclaw gateway start");
+  });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(
       {

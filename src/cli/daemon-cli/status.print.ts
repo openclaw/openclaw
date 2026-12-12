@@ -683,7 +683,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
         );
       }
-      if (updateCommands.length === 1 && unresolvedRepairs.length === 0) {
+      if (unresolvedRepairs.length > 0 && updateCommands.length > 0) {
+        defaultRuntime.log(
+          "Confirmed plugin updates. Wait to apply them until every target above resolves:",
+        );
+        for (const command of updateCommands) {
+          defaultRuntime.log(`- ${command}`);
+        }
+      } else if (updateCommands.length === 1) {
         defaultRuntime.log(
           `${label("Fix:")} ${formatCliCommand("openclaw gateway stop")} && ${updateCommands[0]} && ${formatCliCommand("openclaw gateway start")}.`,
         );
@@ -694,9 +701,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         for (const command of updateCommands) {
           defaultRuntime.log(`- ${command}`);
         }
-        if (unresolvedRepairs.length === 0) {
-          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
-        }
+        defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
       }
     } else {
       defaultRuntime.log(
