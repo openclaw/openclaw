@@ -194,8 +194,8 @@ export async function loadCostUsageSummary(params: {
   agentId: string;
 }): Promise<CostUsageSummary> {
   const now = Date.now();
-  const defaultStart = new Date(now);
-  defaultStart.setDate(defaultStart.getDate() - 29);
+  const today = new Date(now);
+  const defaultStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29);
   return loadAggregateCostUsageSummary(
     {
       ...params,
