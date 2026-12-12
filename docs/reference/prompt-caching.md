@@ -340,9 +340,16 @@ A session gets prewarms only when all of these hold:
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
   clock, so a prewarm cannot match the tier of the session's last request.
+- On OpenAI Responses, fast mode is not `ultrafast`: OpenAI rejects a prewarm on
+  that tier, so the session is skipped before any request is sent and other
+  sessions on the provider keep their prewarms.
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
-  still has headroom below the model's compaction threshold.
+  still has headroom below the model's compaction threshold. A turn that handed
+  off to subagents with `sessions_yield` also counts as settled once every tool
+  call in that batch has its result, so the cache stays warm while the parent
+  waits for its children. A handoff gets prewarms only, never an idle summary.
+  A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none. With
   [idle summaries](#idle-summary) turned on, sessions that get one are the
@@ -359,6 +366,10 @@ more than it read), after an error (the provider pauses for 15 minutes), after
 one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
 most 24, or 3 when the route has no prices. A wake that arrives after the cache
 may have expired sends nothing.
+
+When a session with a prompt of at least 50,000 tokens gets no prewarm, the
+Gateway logs `Prompt cache keep-warm skipped` with the reason and a hash of the
+session key, once per session until the reason changes.
 
 The schedule comes from stored facts: the transcript's last reply and the
 session row's `promptCacheKeepWarm` record of the last prewarm (its time, route,
