@@ -1016,6 +1016,7 @@ describe("ComposerDictationOwner", () => {
         await expect(pendingSend).resolves.toBe(false);
       }
       expect(onCommit).not.toHaveBeenCalled();
+      await vi.dynamicImportSettled();
       await waitForFast(() => expect(reads).toBe(1));
       await vi.advanceTimersByTimeAsync(2000);
       expect(restore).toHaveBeenCalledExactlyOnceWith(
