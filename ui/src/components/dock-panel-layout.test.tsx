@@ -2,6 +2,7 @@
 
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -170,6 +171,43 @@ it("lets only the standalone bottom dock own the shared reservation", () => {
   expect(reservation()).toEqual({ bottom: "320px", right: "0px" });
   standalone.dispose();
   expect(reservation()).toEqual(cleared);
+});
+
+it("keeps the page usable when a second right dock opens and restores the preferred width", () => {
+  vi.stubGlobal("innerWidth", 1540);
+  setShellSidebarWidth(52);
+  const layout = createLayout("right", { minWidth: 380 });
+  layout.save({ ...layout.defaults, open: true, width: 1230 });
+  const browser = createDock("browser", { layout });
+  const home = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
+  const assistant = createDock("assistant", {
+    layout: createLayout("bottom"),
+    rightSidebar: () => home,
+  });
+  try {
+    browser.connect();
+    browser.syncReservation();
+    expect(reserve("browser")).toBe("1008px");
+    assistant.connect();
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("648px");
+    expect(reserve("assistant")).toContain("360px");
+    browser.resize(new CustomEvent("resize", { detail: { splitRatio: 0 } }));
+    expect(browser.width).toBe(648);
+    browser.setDock("bottom");
+    expect(reserve("assistant")).toContain("400px");
+    expect(home.width).toBe(400);
+    browser.setDock("right");
+    expect(browser.width).toBe(608);
+    vi.stubGlobal("innerWidth", 1024);
+    window.dispatchEvent(new Event("resize"));
+    expect(browser.width).toBe(380);
+    expect(reserve("assistant")).toContain("360px");
+  } finally {
+    assistant.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
 });
 
 it("resizes and restores a width without reserving the global viewport", async () => {

@@ -70,6 +70,7 @@ function attachAnnotationOverlay(panel: HTMLElement) {
 describe("Browser panel", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("innerWidth", 1440);
     stubResizeObserver();
   });
 

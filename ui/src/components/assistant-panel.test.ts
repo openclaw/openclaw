@@ -706,6 +706,7 @@ describe("assistant panel", () => {
   });
 
   it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
+    vi.stubGlobal("innerWidth", 1440);
     localStorage.setItem(
       "openclaw.custodian.panel.v1",
       JSON.stringify({ open: true, dock: "bottom", height: 350, width: 720 }),

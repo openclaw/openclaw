@@ -21,6 +21,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -653,7 +654,17 @@ export function ApplicationShell(props: {
     <>
       <Show when={(props.host.navigationRevision(), view(), {})} keyed>
         {(_view) => {
-          onSettled(() => props.host.commitRenderedPresentation(view()));
+          onSettled(() => {
+            const shell = view();
+            setShellSidebarWidth(
+              shell.mobileNavLayout || shell.nativeEmbed || shell.onboarding
+                ? 0
+                : shell.navCollapsed
+                  ? shell.railWidth
+                  : shell.expandedNavWidth,
+            );
+            props.host.commitRenderedPresentation(shell);
+          });
           return null;
         }}
       </Show>
