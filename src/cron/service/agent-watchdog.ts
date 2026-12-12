@@ -62,6 +62,7 @@ export function createCronAgentWatchdog(params: {
   let timeoutStartedAt = 0;
   let remainingTimeoutMs = params.jobTimeoutMs;
   let setupTimeoutId: NodeJS.Timeout | undefined;
+  const setupPhases = new Set<CronAgentExecutionPhase>();
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let waitingForLane = false;
@@ -189,6 +190,10 @@ export function createCronAgentWatchdog(params: {
     notePhase: (info: CronAgentExecutionPhaseUpdate) => {
       if (state === "disposed" || state === "timed_out") {
         return;
+      }
+      if (setupTimeoutId && params.executionKind !== "command" && !setupPhases.has(info.phase)) {
+        setupPhases.add(info.phase);
+        setupTimeoutId.refresh();
       }
       noteExecutionProgress(info);
     },
