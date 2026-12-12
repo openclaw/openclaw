@@ -45,6 +45,8 @@ export type SubagentAnnounceFlowParams = Omit<
   ) => boolean | Promise<boolean>;
   /** A restart found this delegate's child session entry, and so its spawn lineage, missing. */
   continuationLineageMissing?: boolean;
+  /** Durable bracket-election retry obligation: only election resolution may clear it. */
+  hasPendingContinuationElection?: boolean;
   traceparent?: string;
   onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
   resolveGatewayContext?: GatewayContextResolver;

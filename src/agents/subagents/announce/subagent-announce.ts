@@ -107,6 +107,7 @@ async function runSubagentAnnounceFlowBound(
   let failureStage = "session-owner-resolution";
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let shouldDeleteChildSession = params.cleanup === "delete";
+  let continuationCoordinated = false;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -341,7 +342,7 @@ async function runSubagentAnnounceFlowBound(
       });
       if (woke) {
         shouldDeleteChildSession = false;
-        return "delivered";
+        return params.hasPendingContinuationElection ? "election_unresolved" : "delivered";
       }
     }
 
@@ -356,6 +357,10 @@ async function runSubagentAnnounceFlowBound(
       followUpActive,
     });
     if (preparedReply.silent) {
+      if (params.hasPendingContinuationElection) {
+        shouldDeleteChildSession = false;
+        return "election_unresolved";
+      }
       return "delivered";
     }
     reply = preparedReply.reply;
@@ -410,6 +415,7 @@ async function runSubagentAnnounceFlowBound(
       shouldDeleteChildSession = false;
       return "election_unresolved";
     }
+    continuationCoordinated = true;
     if (
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||
@@ -652,6 +658,9 @@ async function runSubagentAnnounceFlowBound(
         expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
       });
     }
+  }
+  if (params.hasPendingContinuationElection && !continuationCoordinated) {
+    return "election_unresolved";
   }
   return obligation.outcome;
 }

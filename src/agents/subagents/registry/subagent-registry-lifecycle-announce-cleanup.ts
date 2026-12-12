@@ -587,6 +587,9 @@ export const startSubagentAnnounceCleanupFlow = (
             controllerInput,
             childAgentId: entry.childAgentId,
             childSessionIdentity: entry.childSessionIdentity,
+            ...(hasUnresolvedContinuationElection(entry)
+              ? { hasPendingContinuationElection: true }
+              : {}),
             signal: deadline.signal,
             onAccepted: releasePreparation,
             // Delivery expiry bounds admission; the requester owns its execution budget.
