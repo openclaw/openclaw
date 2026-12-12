@@ -723,28 +723,37 @@ extension OpenClawChatViewModel {
         from previous: [OpenClawChatMessage],
         into reconciled: [OpenClawChatMessage]) -> [OpenClawChatMessage]
     {
-        var result = reconciled
-        let reconciledIDs = Set(reconciled.map(\.id))
-        var present = reconciledIDs
+        guard !retainedIDs.isEmpty else { return reconciled }
+        let anchors = Set(reconciled.lazy.map(\.id))
+        var retained: [UUID?: [Int]] = [:]
+        var firstAnchor: UUID?
         var anchor: UUID?
-        for (offset, message) in previous.enumerated() {
-            if present.contains(message.id) {
-                anchor = message.id
-            } else if retainedIDs.contains(message.id) {
-                let index = if let anchor, let position = result.firstIndex(where: { $0.id == anchor }) {
-                    result.index(after: position)
-                } else if let successor = previous[(offset + 1)...].first(where: { reconciledIDs.contains($0.id) }),
-                          let position = result.firstIndex(where: { $0.id == successor.id })
-                {
-                    position
-                } else {
-                    result.endIndex
-                }
-                result.insert(message, at: index)
-                present.insert(message.id)
-                anchor = message.id
+        var count = 0
+        for index in previous.indices {
+            let id = previous[index].id
+            if anchors.contains(id) {
+                firstAnchor = firstAnchor ?? id
+                anchor = id
+            } else if retainedIDs.contains(id) {
+                retained[anchor, default: []].append(index)
+                count += 1
             }
         }
+        guard count > 0 else { return reconciled }
+        var result: [OpenClawChatMessage] = []
+        result.reserveCapacity(reconciled.count + count)
+        func appendRetained(after anchor: UUID?) {
+            guard let indices = retained.removeValue(forKey: anchor) else { return }
+            for index in indices {
+                result.append(previous[index])
+            }
+        }
+        for message in reconciled {
+            if message.id == firstAnchor { appendRetained(after: nil) }
+            result.append(message)
+            appendRetained(after: message.id)
+        }
+        if firstAnchor == nil { appendRetained(after: nil) }
         return result
     }
 
@@ -911,46 +920,18 @@ extension OpenClawChatViewModel {
         // These local echoes outlive old route run IDs until history confirms them.
         self.historyRouteLocalUserEchoIDs.subtract(canonical.map(\.id))
         let unmatchedProvisionalFinalIDs = Set(provisionalFinalMessagesMissing(from: incoming).map(\.id))
-        var retainedMessageIDs = unmatchedProvisionalFinalIDs
         // A queued refresh can observe a lagging page after its predecessor has already
         // published the durable answer. Serializing the reads must not erase that answer.
         let retainsAnsweredTurn = !isDelta && !replacingCanonicalHistory && preservingOptimisticLocalMessages &&
             request.latestUserTurn.map {
                 Self.hasAnsweredUser($0, in: self.messages) && !Self.hasAnsweredUser($0, in: incoming)
             } == true
-        if retainsAnsweredTurn {
-            var start = max(
-                self.messages.startIndex,
-                Self.indexAfterLatestUserTurn(request.latestUserTurn, in: self.messages) - 1)
-            // An earlier durable copy of the same turn can precede the latest user row.
-            // Keep every row after the last one the lagging page still contains.
-            let pageIDs = Set(canonical.map(\.id))
-            if let lastOnPage = self.messages.lastIndex(where: { pageIDs.contains($0.id) }) {
-                start = min(start, self.messages.index(after: lastOnPage))
-            }
-            retainedMessageIDs.formUnion(self.messages[start...].map(\.id))
-        }
-        if request.historyMutationGeneration != self.historyMutationGeneration {
-            for message in self.messages where request.visibleMessagesByID[message.id] != message {
-                let isMatchedProvisional = self.provisionalFinalMessagesByID[message.id] != nil &&
-                    !unmatchedProvisionalFinalIDs.contains(message.id)
-                if !isMatchedProvisional {
-                    retainedMessageIDs.insert(message.id)
-                }
-            }
-        }
-        // Durable outbox rows remain authoritative until canonical history
-        // confirms their idempotency key. Keep their bubbles through lagging
-        // snapshots; a cold open reconstructs them from client state.
-        retainedMessageIDs.formUnion(self.outboxCommandIDsByMessageID.keys)
-        retainedMessageIDs.formUnion(self.pendingLocalUserEchoMessageIDsByRunID.values)
-        retainedMessageIDs.formUnion(self.historyRouteLocalUserEchoIDs)
-        // The message shown at the Send tap, still on its way to the outbox or a run.
-        retainedMessageIDs.formUnion(optimisticSendMessageID.map { [$0] } ?? [])
-        var nextMessages = if isDelta {
+        var nextMessages = if isDelta, canonical.isEmpty {
+            self.messages
+        } else if isDelta {
             // The canonical prefix and ordered delta precede local/live-only rows retained by anchor.
             Self.insertingRetainedMessages(
-                Set(self.messages.map(\.id)),
+                Set(self.messages.lazy.map(\.id)),
                 from: self.messages,
                 into: Self.dedupeMessages(
                     self.messages.filter { self.historyDeltaMessageIDs.contains($0.id) } + canonical))
@@ -964,18 +945,14 @@ extension OpenClawChatViewModel {
         } else {
             Self.reconcileMessageIDs(previous: self.messages, incoming: incoming)
         }
-        // A retained row that precedes a retained provisional answer keeps its place before it. A lagging
-        // snapshot can lack both a submitted question and its answer, and appending only one reverses them.
-        // Keep the existing tail placement for retained rows after the last answer.
-        let lastAnswerIndex = self.messages.lastIndex { unmatchedProvisionalFinalIDs.contains($0.id) }
-        let placedRetainedIDs = lastAnswerIndex.map { index in
-            Set(self.messages[...index].map(\.id)).intersection(retainedMessageIDs)
-        } ?? []
-        nextMessages = Self.insertingRetainedMessages(placedRetainedIDs, from: self.messages, into: nextMessages)
-        let reconciledMessageIDs = Set(nextMessages.map(\.id))
-        nextMessages.append(contentsOf: self.messages.filter { message in
-            retainedMessageIDs.contains(message.id) && !reconciledMessageIDs.contains(message.id)
-        })
+        if !isDelta {
+            nextMessages = self.retainingLocalMessages(
+                in: nextMessages,
+                for: request,
+                canonical: canonical,
+                retainsAnsweredTurn: retainsAnsweredTurn,
+                unmatchedProvisionalFinalIDs: unmatchedProvisionalFinalIDs)
+        }
         nextMessages = Self.dedupeMessages(nextMessages)
         self.applyOlderHistoryBoundary(
             payload,
@@ -1069,6 +1046,51 @@ extension OpenClawChatViewModel {
         self.refreshProgressCard(from: payload.sessionInfo, for: request)
         self.applyDeferredExternalStateIfReady()
         return true
+    }
+
+    private func retainingLocalMessages(
+        in reconciled: [OpenClawChatMessage],
+        for request: HistoryRequest,
+        canonical: [OpenClawChatMessage],
+        retainsAnsweredTurn: Bool,
+        unmatchedProvisionalFinalIDs: Set<UUID>) -> [OpenClawChatMessage]
+    {
+        var retainedMessageIDs = unmatchedProvisionalFinalIDs
+        if retainsAnsweredTurn {
+            var start = max(
+                self.messages.startIndex,
+                Self.indexAfterLatestUserTurn(request.latestUserTurn, in: self.messages) - 1)
+            let pageIDs = Set(canonical.map(\.id))
+            if let lastOnPage = self.messages.lastIndex(where: { pageIDs.contains($0.id) }) {
+                start = min(start, self.messages.index(after: lastOnPage))
+            }
+            retainedMessageIDs.formUnion(self.messages[start...].map(\.id))
+        }
+        if request.historyMutationGeneration != self.historyMutationGeneration {
+            for message in self.messages where request.visibleMessagesByID[message.id] != message {
+                let isMatchedProvisional = self.provisionalFinalMessagesByID[message.id] != nil &&
+                    !unmatchedProvisionalFinalIDs.contains(message.id)
+                if !isMatchedProvisional {
+                    retainedMessageIDs.insert(message.id)
+                }
+            }
+        }
+        retainedMessageIDs.formUnion(self.outboxCommandIDsByMessageID.keys)
+        retainedMessageIDs.formUnion(self.pendingLocalUserEchoMessageIDsByRunID.values)
+        retainedMessageIDs.formUnion(self.historyRouteLocalUserEchoIDs)
+        retainedMessageIDs.formUnion(optimisticSendMessageID.map { [$0] } ?? [])
+        guard !retainedMessageIDs.isEmpty else { return reconciled }
+        var nextMessages = reconciled
+        let lastAnswerIndex = self.messages.lastIndex { unmatchedProvisionalFinalIDs.contains($0.id) }
+        let placedRetainedIDs = lastAnswerIndex.map { index in
+            Set(self.messages[...index].map(\.id)).intersection(retainedMessageIDs)
+        } ?? []
+        nextMessages = Self.insertingRetainedMessages(placedRetainedIDs, from: self.messages, into: nextMessages)
+        let reconciledMessageIDs = Set(nextMessages.map(\.id))
+        nextMessages.append(contentsOf: self.messages.filter { message in
+            retainedMessageIDs.contains(message.id) && !reconciledMessageIDs.contains(message.id)
+        })
+        return nextMessages
     }
 
     private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {
