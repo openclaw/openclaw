@@ -68,6 +68,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    /// Nil omits `auth.roleAllowsAdmin`, as Gateways that predate the field do.
+    var advertisedRoleAllowsAdmin: Bool? {
+        get { self.queue.sync { self.roleAllowsAdmin } }
+        set { self.queue.sync { self.roleAllowsAdmin = newValue } }
+    }
+
+    private var roleAllowsAdmin: Bool?
     var issuedDeviceTokensByRole: [String: String]? {
         get { self.queue.sync { self.roleDeviceTokens } }
         set { self.queue.sync { self.roleDeviceTokens = newValue } }
@@ -527,6 +534,9 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         if role == "operator", let scopes = self.operatorScopes {
             auth["role"] = "operator"
             auth["scopes"] = scopes
+            if let roleAllowsAdmin = self.roleAllowsAdmin {
+                auth["roleAllowsAdmin"] = roleAllowsAdmin
+            }
         }
         let token: String? = if let roleDeviceTokens = self.roleDeviceTokens {
             roleDeviceTokens[role]
