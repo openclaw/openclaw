@@ -93,9 +93,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     dispose() {
+      clearPreview();
       stopResize?.();
       stopResize = undefined;
-      clearPreview();
       if (reservesViewport()) {
         const root = document.documentElement.style;
         root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
