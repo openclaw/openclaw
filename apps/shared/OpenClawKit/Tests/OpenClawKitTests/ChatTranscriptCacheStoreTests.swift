@@ -399,6 +399,26 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(reopened.store(gatewayID: "gw-b").loadAgentIdentities().isEmpty)
     }
 
+    @Test func `agent refresh writes only changed identities and rejects duplicates atomically`() async throws {
+        func agent(_ id: String, avatar: UInt8) -> OpenClawChatCachedAgentIdentity {
+            OpenClawChatCachedAgentIdentity(
+                agentID: id, rosterName: id, identityName: nil, emoji: nil, isDefault: false, avatar: Data([avatar]))
+        }
+        let first = agent("a", avatar: 1)
+        let old = agent("b", avatar: 2)
+        let updated = agent("b", avatar: 3)
+        await store.storeAgentIdentities([first, old])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        await store.storeAgentIdentities([first, old])
+        await store.storeAgentIdentities([first, updated])
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        await store.storeAgentIdentities([old, old])
+        #expect(store.loadAgentIdentities() == [first, updated])
+        await store.storeAgentIdentities([updated])
+        #expect(store.loadAgentIdentities() == [updated])
+    }
+
     @Test func `agent identity written by a newer build loads and ignores keys it does not know`() async throws {
         try await databases.cacheQueue.write { db in
             try db.execute(
