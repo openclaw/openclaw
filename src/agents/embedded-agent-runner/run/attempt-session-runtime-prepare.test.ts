@@ -391,6 +391,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     fixture.input.attempt.model.baseUrl = "https://example.test/other";
     expect(await turn("New route", true)).toEqual({ prefix: "## Policy\nNew route", listed: [] });
     expect(fixture.agentState.messages).toEqual([]);
+    expect((await turn("Enabled", false)).prefix).toBe("## Policy\nEnabled");
   });
 
   it.each(["direct", "search", "code-mode"] as const)(

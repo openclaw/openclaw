@@ -410,6 +410,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               prepared.restart,
             );
           }
+          if (toolBase.toolFree && prepared.restart) {
+            return { systemPrompt: freshSystemPrompt };
+          }
           projectedSystemPrompt = prepared.systemPrompt;
           return { ...prepared, commit: () => prepared.commit(restartRecorded) };
         }
