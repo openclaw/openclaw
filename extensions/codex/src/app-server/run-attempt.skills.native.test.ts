@@ -190,6 +190,8 @@ async function writeCodexFixtureConfig(options: {
           support_verbosity: false,
           truncation_policy: { mode: "bytes", limit: 10000 },
           experimental_supported_tools: [],
+          supports_search_tool: false,
+          tool_mode: "direct",
           context_window: options.contextWindow,
           model_messages: {
             instructions_template: "You are a test assistant.",
@@ -351,8 +353,20 @@ describe("native Codex skill delivery", () => {
         expect(developerText).not.toContain("Synthetic model-owned Default policy.");
         expect(developerText).not.toContain("# Collaboration Mode: Default");
         expect(developerText.includes("request_user_input")).toBe(defaultQuestions);
-        const tools = JSON.stringify(fixture.requests[0]?.tools);
-        expect(tools.includes('"name":"request_user_input"')).toBe(nativeTool);
+        const tools = fixture.requests[0]?.tools;
+        const nativeQuestionNamespace = Array.isArray(tools)
+          ? tools.find(
+              (tool) =>
+                isJsonObject(tool) && tool.type === "namespace" && tool.name === "message_user",
+            )
+          : undefined;
+        if (nativeTool) {
+          expect(nativeQuestionNamespace).toMatchObject({
+            tools: [{ type: "function", name: "request_user_input" }],
+          });
+        } else {
+          expect(nativeQuestionNamespace).toBeUndefined();
+        }
         expect(JSON.stringify(fixture.requests[0]).includes("ask_user")).toBe(askUser);
         expect(developerText).toContain(params.skillsSnapshot.prompt);
       } finally {
