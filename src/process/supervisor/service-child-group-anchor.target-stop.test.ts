@@ -285,6 +285,15 @@ it.each(["control-retained", "control-lost"] as const)(
           outcome: expect.objectContaining({ status: "uncertain" }),
         }),
       );
+      const uncertain = io.frames.find((frame) => frame.type === "stop-result")!;
+      const before = io.frames.length;
+      process.emit("SIGTERM");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(io.frames).toHaveLength(before);
+      await send({ type: "cancel", signal: "SIGTERM" });
+      expect(io.frames.slice(before)).toContainEqual(
+        expect.objectContaining({ type: "stop-result", outcome: uncertain.outcome }),
+      );
     }
     await vi.advanceTimersByTimeAsync(5_000);
     expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual([
@@ -386,6 +395,37 @@ it("restarts failed native cleanup on a later Stop without releasing custody", a
   io.denyTerm = false;
   await send({ type: "cancel", signal: "SIGTERM" });
   expect(io.live.size).toBe(0);
+  const closing = io.frames.find((frame) => frame.type === "closing");
+  expect(closing).toMatchObject({ descendantsReaped: true });
+  await send({ type: "closing-ack", closingSequence: closing!.sequence });
+  expect(io.finish).toHaveBeenCalledWith(io.socket, 0);
+});
+
+it("replays timed native uncertainty without restarting its ongoing drain", async () => {
+  const { send, lineage } = await fixture(true);
+  lineage.end();
+  io.drain.mockImplementation(() => io.live.size === 0);
+  await send({ type: "cancel", signal: "SIGTERM" });
+  await vi.advanceTimersByTimeAsync(7_000);
+  const uncertain = io.frames.find((frame) => frame.type === "stop-result");
+  expect(uncertain).toMatchObject({
+    outcome: { status: "uncertain", reason: "Command descendants did not exit after SIGKILL" },
+  });
+  const before = io.frames.length;
+  const drained = io.drain.mock.calls.length;
+  process.emit("SIGTERM");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(io.frames).toHaveLength(before);
+  await send({ type: "cancel", signal: "SIGTERM" });
+  expect(io.frames.slice(before)).toContainEqual(
+    expect.objectContaining({ type: "stop-result", outcome: uncertain!.outcome }),
+  );
+  expect(io.drain.mock.calls).toHaveLength(drained);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(io.drain.mock.calls).toHaveLength(drained + 1);
+  expect(io.frames.some((frame) => frame.type === "closing")).toBe(false);
+  io.live.clear();
+  await vi.advanceTimersByTimeAsync(10);
   const closing = io.frames.find((frame) => frame.type === "closing");
   expect(closing).toMatchObject({ descendantsReaped: true });
   await send({ type: "closing-ack", closingSequence: closing!.sequence });

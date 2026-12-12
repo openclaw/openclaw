@@ -4,6 +4,15 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { adoptExecSurvivors } from "../../agents/bash-process-adopted.js";
+import { drainAgentExecProcesses } from "../../agents/bash-process-control.js";
+import {
+  addSession,
+  deleteSession,
+  getFinishedSession,
+  markExited,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
@@ -1364,3 +1373,58 @@ it.each(["stopped", "uncertain"] as const)(
     adapter.dispose();
   },
 );
+
+it("refreshes future Stop receipts after extinction before draining a finished agent record", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("linux");
+  vi.spyOn(childAdapter, "createChildAdapter").mockResolvedValue({
+    adapter,
+    ready: Promise.resolve(),
+  });
+  const supervisor = createProcessSupervisor();
+  const session = createProcessSessionFixture({ id: "confirmed-receipt", backgrounded: true });
+  session.agentId = "confirmed-receipt-agent";
+  addSession(session);
+  const run = await supervisor.spawn({
+    runId: session.id,
+    mode: "child",
+    argv: ["synthetic-command"],
+    releaseOnRootExit: true,
+    retainOwnerOnRootExit: true,
+  });
+  try {
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({
+      type: "survivors",
+      survivors: [{ pid: 1236, startTime: 100, ownedBySupervisor: true }],
+    });
+    stub.stdout.end();
+    stub.stderr.end();
+    await run.wait();
+    adoptExecSurvivors(session, [], run);
+    markExited(session, 0, null, "completed");
+    const first = run.waitForStop!();
+    const attempt = session.requestCleanup!.stop();
+    const uncertain = { status: "uncertain" as const, reason: "target still unconfirmed" };
+    emit({ type: "stop-result", outcome: uncertain });
+    await expect(first).resolves.toEqual(uncertain);
+    await expect(attempt).resolves.toEqual(uncertain);
+    emit({ type: "closing", reason: "lineage-closed" });
+    stub.lineage.end();
+    await nextTurn();
+    closeStub(stub);
+    await run.waitForExtinction!();
+    await nextTurn();
+    expect(session.requestCleanup!.active).toBe(false);
+    expect(getFinishedSession(session.id)).toBe(session);
+    await expect.soft(first).resolves.toEqual(uncertain);
+    await expect.soft(run.waitForStop!()).resolves.toEqual({ status: "stopped" });
+    await expect(drainAgentExecProcesses(session.agentId, () => {})).resolves.toBeUndefined();
+    expect(session.cleanupUncertain).toBe(false);
+    expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(1);
+  } finally {
+    closeStub(stub);
+    await supervisor.shutdown();
+    deleteSession(session.id);
+    adapter.dispose();
+  }
+});
