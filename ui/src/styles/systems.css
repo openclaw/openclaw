@@ -401,10 +401,13 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
 .systems-session-link:hover .systems-session-link__title {
   color: var(--accent);
 }
-/* Outranks the shared select's display so the picker stays phone-only. */
-.systems-workspace .systems-toolbar > select.systems-mobile-picker {
+.systems-mobile-picker {
   display: none;
   min-width: 0;
+}
+
+.systems-mobile-picker .picker-select__description {
+  overflow-wrap: anywhere;
 }
 .systems-sidebar {
   padding: 6px 0 12px;
@@ -548,6 +551,18 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   background: var(--danger);
   opacity: 1;
 }
+.systems-machine__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.systems-machine__name,
+.systems-machine__identity {
+  overflow-wrap: anywhere;
+}
+
 .systems-machine__name {
   flex: 1 1 auto;
   line-height: var(--sidebar-title-line-height, 18px);
@@ -595,15 +610,14 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   .systems-heading {
     display: none;
   }
-  /* Level with the 32px icon buttons beside it, and drawn with the same border. */
-  .systems-workspace .systems-toolbar > select.systems-mobile-picker {
+  .systems-mobile-picker {
     --settings-control-height: 32px;
 
-    display: -webkit-inline-box;
+    display: block;
     flex: 1;
-    max-width: none;
-    height: 32px;
-    min-height: 32px;
+  }
+
+  .systems-mobile-picker .picker-select__trigger {
     border-color: var(--border);
   }
   .systems-desktop .desktop-toolbar select.settings-select {
@@ -692,11 +706,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
         order: 2;
       }
     }
-  }
-
-  .systems-toolbar > .systems-mobile-picker {
-    padding-inline-end: 28px;
-    text-overflow: ellipsis;
   }
 }
 

@@ -50,6 +50,25 @@ export function systemName(row: SystemsInventoryRow): string {
   return row.environment.id;
 }
 
+export function countSystemNames(rows: readonly SystemsInventoryRow[]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const name = systemName(row);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function systemTargetIdentity(
+  row: SystemsInventoryRow,
+  counts: ReadonlyMap<string, number>,
+): string | undefined {
+  const name = systemName(row);
+  return name !== row.environment.id && (counts.get(name) ?? 0) > 1
+    ? row.environment.id
+    : undefined;
+}
+
 /** Short, stable fragment of a Gateway-owned id for telling same-profile workers apart. */
 function shortId(id: string): string {
   return id.slice(id.lastIndexOf(":") + 1, id.lastIndexOf(":") + 7);
@@ -114,6 +133,7 @@ function SystemsInventory(props: { controller: Systems }) {
   const query = createMemo(() =>
     controller().state.query.trim().toLocaleLowerCase().normalize("NFC"),
   );
+  const nameCounts = createMemo(() => countSystemNames(controller().state.rows));
   const rows = createMemo(() => {
     const sortMode = controller().state.sortMode;
     return controller()
@@ -151,22 +171,43 @@ function SystemsInventory(props: { controller: Systems }) {
       });
   });
   let list: HTMLDivElement;
-  // A keyed move can blur the same button. Recover only a surviving row, not one filtered out.
+  let search: HTMLInputElement;
   createPendingFocus(
     () => {
       rows();
       const button = list?.ownerDocument.activeElement;
-      return button instanceof HTMLButtonElement && list.contains(button) ? { button } : null;
+      if (!(button instanceof HTMLButtonElement) || !list.contains(button)) {
+        return null;
+      }
+      return {
+        button,
+        removed: !controller().state.rows.some(
+          (row) => row.environment.id === button.dataset.systemId,
+        ),
+        neighbors: [button.nextElementSibling, button.previousElementSibling],
+      };
     },
     {
       requested: (target) =>
         Boolean(
           target &&
-          list.contains(target.button) &&
-          target.button.isConnected &&
-          target.button.ownerDocument.activeElement === target.button.ownerDocument.body,
+          (target.removed || list.contains(target.button)) &&
+          list.ownerDocument.activeElement === list.ownerDocument.body,
         ),
-      focus: (target) => target?.button.focus({ preventScroll: true }),
+      focus: (target) => {
+        if (!target) {
+          return;
+        }
+        if (list.contains(target.button)) {
+          target.button.focus({ preventScroll: true });
+          return;
+        }
+        const neighbor = target.neighbors.find(
+          (element): element is HTMLButtonElement =>
+            element instanceof HTMLButtonElement && list.contains(element),
+        );
+        (neighbor ?? search).focus();
+      },
     },
   );
   const filterItem = (
@@ -213,23 +254,30 @@ function SystemsInventory(props: { controller: Systems }) {
     const online = () => row().environment.status === "available";
     const platform = createMemo(() => systemPlatform(row()));
     const status = () => systemStatus(row());
+    const identity = () => systemTargetIdentity(row(), nameCounts());
     return (
       <button
         class="systems-machine systems-focus"
         type="button"
         data-status={row().environment.status}
+        data-system-id={row().environment.id}
         aria-pressed={row().environment.id === controller().state.selectedId ? "true" : "false"}
         aria-description={platform() ? `${status()} · ${platform()}` : status()}
         onClick={() => controller().select(row().environment.id)}
       >
         <i class="systems-machine__dot" aria-hidden="true" />
-        <span class="systems-machine__text sidebar-recent-session__text">
-          <span class="systems-machine__name text-ellipsis">{systemName(row())}</span>
+        <span class="systems-machine__text">
+          <span class="systems-machine__name">{systemName(row())}</span>
+          <Show when={identity()}>
+            {(id) => <span class="systems-machine__meta systems-machine__identity">{id()}</span>}
+          </Show>
           <span class="systems-machine__meta text-ellipsis">
             {!online()
               ? status()
               : row().environment.worker
-                ? shortId(row().environment.id)
+                ? identity()
+                  ? null
+                  : shortId(row().environment.id)
                 : (platform() ?? null)}
           </span>
         </span>
@@ -250,6 +298,7 @@ function SystemsInventory(props: { controller: Systems }) {
         </span>
         <input
           type="search"
+          ref={(element) => (search = element)}
           aria-label={t("systems.search")}
           placeholder={t("systems.search")}
           value={controller().state.query}

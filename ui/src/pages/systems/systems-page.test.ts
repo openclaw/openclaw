@@ -13,6 +13,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { DesktopClient } from "../../components/desktop/desktop-client.ts";
 import { createConnectionHandle } from "../../components/desktop/desktop-panel.test-support.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
+import type { SelectPicker } from "../../components/select-picker.ts";
 import type { SparklineSample } from "../../components/sparkline-tile.tsx";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setupSidebarTest } from "../../test-helpers/app-sidebar-setup.ts";
@@ -462,7 +463,9 @@ describe("Systems workspace", () => {
     await choose("status:offline");
     expect(names()).toEqual(["Álpha", "Delta laptop", "Retained worker"]);
     expect(text(page, ".systems-heading h1")).toBe("Zulu laptop");
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(offline.id);
+    expect(page.querySelector<SelectPicker>(".systems-mobile-picker")?.params.value).toBe(
+      offline.id,
+    );
 
     await choose("status:online");
     expect(names()).toEqual(["Test Gateway", "Be\u0301ta", "Zulu laptop", "Cloud worker"]);
@@ -741,6 +744,35 @@ describe("Systems workspace", () => {
     unmount();
   });
 
+  it("names identical devices before choosing their exact inventory IDs", async () => {
+    const east = environment("node:ops-east", "node", "Operations");
+    const west = environment("node:ops-west", "node", "Operations");
+    const { controller } = harness(async () => [host, east, west]);
+    const { page, sidebar, unmount } = await mount(controller);
+    const inventoryChoices = [
+      ...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine"),
+    ].filter((button) => button.textContent?.includes("Operations"));
+    expect(inventoryChoices.map((button) => button.textContent?.trim())).toEqual([
+      "Operationsnode:ops-east",
+      "Operationsnode:ops-west",
+    ]);
+    inventoryChoices[1]!.click();
+    expect(controller.state.selectedId).toBe(west.id);
+
+    const picker = page.querySelector<SelectPicker>(".systems-mobile-picker")!;
+    await picker.updateComplete;
+    picker.querySelector<HTMLButtonElement>(".picker-select__trigger")!.click();
+    const choices = () => [...picker.querySelectorAll<HTMLElement>("[role=option]")];
+    await waitForSolid(() => expect(choices()).toHaveLength(3));
+    expect(choices().find((option) => option.dataset.value === west.id)?.textContent).toContain(
+      west.id,
+    );
+    const eastChoice = choices().find((option) => option.textContent?.includes(east.id));
+    eastChoice!.click();
+    expect(controller.state.selectedId).toBe(east.id);
+    unmount();
+  });
+
   it("shares inventory, keeps a single view-only connection through presentation changes, and retains a removed selection", async () => {
     let environments = [host, worker, offline];
     const { controller, request } = harness(async () => environments);
@@ -772,13 +804,15 @@ describe("Systems workspace", () => {
     flush();
     expect(page.querySelector("openclaw-desktop-panel")).toBe(viewer);
     expect(connect).toHaveBeenCalledOnce();
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(worker.id);
+    expect(page.querySelector<SelectPicker>(".systems-mobile-picker")?.params.value).toBe(
+      worker.id,
+    );
     environments = [host, offline];
     await controller.refresh();
     flush();
     expect(controller.state.selectedId).toBe(worker.id);
     expect(page.textContent).toContain("This device is no longer listed");
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe("");
+    expect(page.querySelector<SelectPicker>(".systems-mobile-picker")?.params.value).toBeNull();
     expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
     await waitForSolid(() => expect(handle.disconnect).toHaveBeenCalled());
     openDesktop("worker-no-longer-known");

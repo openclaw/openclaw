@@ -14,6 +14,7 @@ import {
 } from "solid-js";
 import { hostDesktopSetupCopy } from "../../components/desktop/host-desktop-setup.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
+import { Picker } from "../../components/select-picker.ts";
 import "../../components/desktop/desktop-panel-solid.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
@@ -36,7 +37,14 @@ import {
 import { indexSystemsAttachedSessions, type SystemsInventoryRow } from "./systems-data.ts";
 import { SystemMeasurements } from "./systems-measurements.tsx";
 import { createSystemsRead } from "./systems-read.ts";
-import { systemKindLabel, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
+import {
+  countSystemNames,
+  systemKindLabel,
+  systemName,
+  systemPlatform,
+  systemStatus,
+  systemTargetIdentity,
+} from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import "../../styles/systems.css";
 
@@ -366,6 +374,15 @@ function SystemsWorkspace(props: {
       props.presented,
     );
   const title = () => (row() ? systemName(row()!) : t("systems.select"));
+  const deviceOptions = createMemo(() => {
+    const rows = controller().state.rows;
+    const counts = countSystemNames(rows);
+    return rows.map((entry) => ({
+      value: entry.environment.id,
+      label: systemName(entry),
+      description: systemTargetIdentity(entry, counts),
+    }));
+  });
   const auxiliaryErrors = () => Object.values(controller().state.inventory?.errors ?? {});
   const emptyTitle = () =>
     !controller().connected()
@@ -437,27 +454,28 @@ function SystemsWorkspace(props: {
               : t("systems.selectHint")}
           </span>
         </div>
-        <select
-          class="settings-select systems-mobile-picker"
-          aria-label={t("systems.select")}
-          title={row() ? systemName(row()!) : undefined}
-          onChange={(event) => controller().select(event.currentTarget.value)}
-        >
-          <option value="" disabled selected={!row()}>
-            {t("systems.select")}
-          </option>
-          <For each={controller().state.rows}>
-            {(entry) => (
-              <option
-                value={entry.environment.id}
-                title={systemName(entry)}
-                selected={entry.environment.id === controller().state.selectedId}
-              >
-                {systemName(entry)}
-              </option>
-            )}
-          </For>
-        </select>
+        <Picker
+          class="picker-select systems-mobile-picker"
+          style=""
+          params={{
+            get label() {
+              return t("systems.select");
+            },
+            get value() {
+              return row()?.environment.id ?? null;
+            },
+            get options() {
+              return deviceOptions();
+            },
+            get disabled() {
+              return deviceOptions().length === 0;
+            },
+            searchable: true,
+            phoneSheet: true,
+            showSelectedDescription: true,
+            onChange: (id) => controller().select(id),
+          }}
+        />
         <button
           class="systems-icon-button systems-focus"
           title={t(controller().statsVisible() ? "systems.hideStats" : "systems.stats")}

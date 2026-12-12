@@ -167,6 +167,44 @@ suite.define(() => {
       );
     },
   );
+  it("keeps keyboard focus in the phone inventory when the focused device disappears", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const surviving = {
+          id: "node:surviving",
+          type: "node",
+          label: "Alpha device",
+          status: "available",
+        };
+        const removed = {
+          id: "node:removed",
+          type: "node",
+          label: "Beta device",
+          status: "available",
+        };
+        const gateway = await installSystemsGateway(page, 0, {
+          "environments.list": { environments: [surviving, removed] },
+        });
+        await page.goto(suite.server.baseUrl + "systems");
+        await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+        const inventory = page.locator(".systems-sidebar");
+        const alpha = inventory.getByRole("button", { name: "Alpha device" });
+        const beta = inventory.getByRole("button", { name: "Beta device" });
+        await alpha.focus();
+        await page.keyboard.press("Tab");
+        await expect.poll(() => beta.evaluate((el) => el === document.activeElement)).toBe(true);
+        await gateway.setMethodResponse("environments.list", { environments: [surviving] });
+        await gateway.emitGatewayEvent("node.runnerInventory.changed", {});
+        await beta.waitFor({ state: "detached" });
+        await expect.poll(() => alpha.evaluate((el) => el === document.activeElement)).toBe(true);
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(() => page.locator(".systems-heading h1").textContent())
+          .toBe("Alpha device");
+      },
+    );
+  });
   it.each([
     { width: 390, locale: "en", textScale: 100, actual: "Actual" },
     { width: 390, locale: "en", textScale: 140, actual: "Actual" },
@@ -347,8 +385,9 @@ suite.define(() => {
         };
         await page.goto(suite.server.baseUrl + "systems");
         await page
-          .locator('.systems-mobile-picker option[value="worker-one"]')
-          .waitFor({ state: "attached" });
+          .locator(".systems-mobile-picker .picker-select__trigger")
+          .getByText("Gateway machine", { exact: true })
+          .waitFor();
         await capture("cold");
         const cold = await gutter();
         await navigate("activity");
@@ -473,7 +512,8 @@ suite.define(() => {
           // Selecting a worker may have no telemetry; the overview keeps its space.
           const picker = page.locator(".systems-mobile-picker");
           if (await picker.isVisible()) {
-            await picker.selectOption("worker-one");
+            await picker.getByRole("button").click();
+            await picker.getByRole("option", { name: "Cloud worker", exact: true }).click();
           } else {
             const worker = page
               .locator(".systems-sidebar")
@@ -497,9 +537,10 @@ suite.define(() => {
       async ({ page }) => {
         await installSystemsGateway(page, 0);
         await page.goto(suite.server.baseUrl + "systems");
-        await page.locator(".systems-mobile-picker option[value='worker-one']").waitFor({
-          state: "attached",
-        });
+        await page
+          .locator(".systems-mobile-picker .picker-select__trigger")
+          .getByText("Gateway machine", { exact: true })
+          .waitFor();
         const overview = page.locator(".systems-overview");
         const stats = page.locator(".systems-overview__telemetry");
         const toolbarBottom = () =>
@@ -873,10 +914,11 @@ suite.define(() => {
       await page.setViewportSize({ width: 640, height: 900 });
       const picker = page.locator(".systems-mobile-picker");
       await expect.poll(() => picker.isVisible()).toBe(true);
-      expect(await picker.inputValue()).toBe("worker-one");
-      expect(await picker.locator("option").allTextContents()).not.toEqual(
-        expect.arrayContaining([expect.stringContaining("worker history")]),
-      );
+      await picker.getByRole("button").click();
+      const selectedWorker = picker.getByRole("option", { name: "Cloud worker", exact: true });
+      await expect.poll(() => selectedWorker.getAttribute("aria-selected")).toBe("true");
+      expect(await picker.getByRole("option", { name: /worker history/i }).count()).toBe(0);
+      await page.keyboard.press("Escape");
       expect(await page.locator("openclaw-systems-page").count()).toBe(1);
       await gateway.setMethodResponse("environments.list", {
         environments: [
