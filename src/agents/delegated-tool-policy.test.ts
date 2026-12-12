@@ -321,7 +321,7 @@ describe("native tool delegation", () => {
     const cfg = config();
     cfg.agents!.entries!.front!.tools = {};
     expect(() => select({ config: cfg, floor: prepareFloor(profile(cfg)) })).toThrow(
-      "no local tool list to delegate",
+      "host-prepared deny-only policy",
     );
   });
 
@@ -568,7 +568,7 @@ describe("native tool delegation", () => {
   });
 
   it("refuses an explicit target when its producer cannot safely project the floor", () => {
-    expect(() => select()).toThrow("can’t pass on its tool limits");
+    expect(() => select()).toThrow("host-prepared deny-only policy");
   });
 
   it("rechecks runtime-owned configuration after asynchronous preparation", async () => {

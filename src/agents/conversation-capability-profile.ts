@@ -311,19 +311,16 @@ export function prepareDelegatedToolDenyFloor(
 ): DelegatedToolDenyFloor | undefined {
   const policy = profile.policy;
   const continuation = policy.delegatedToolPolicy;
-  const localAllow = hasRestrictiveAllowPolicy(policy.agentPolicy);
   const delegateAllow = continuation
     ? continuation.allow !== undefined
-    : policy.delegateToolAllowlist && localAllow;
+    : policy.delegateToolAllowlist && hasRestrictiveAllowPolicy(policy.agentPolicy);
   if (
     !policy.agentId ||
     policy.inheritedToolPolicySource === "sender" ||
-    policy.runtimeToolPolicyForInheritance?.allow.length === 0
+    policy.runtimeToolPolicyForInheritance?.allow.length === 0 ||
+    (!continuation && !delegateAllow && !policy.agentPolicy?.deny?.length)
   ) {
     return undefined;
-  }
-  if (!continuation && !localAllow && !policy.agentPolicy?.deny?.length) {
-    return null;
   }
   const completionPolicy =
     !continuation &&

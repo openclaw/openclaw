@@ -130,9 +130,7 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
             await fixture.client.request("sessions.create", { agentId: "main", key: parent });
             await sendChatAndWait(fixture.client, parent, request);
             if (mode === "default off" || mode === "independent profile") {
-              expect(JSON.stringify(creationOutput)).toMatch(
-                /profile or another tool restriction prevents this handoff/,
-              );
+              expect(JSON.stringify(creationOutput)).toContain("host-prepared deny-only policy");
               expect(workerResults).toEqual([]);
               return;
             }
