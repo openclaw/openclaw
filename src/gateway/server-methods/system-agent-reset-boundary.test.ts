@@ -127,6 +127,7 @@ describe("openclaw.chat reset boundary", () => {
           error: "no configured model",
         });
       },
+      true,
     ],
     [
       "welcome construction fails",
@@ -135,14 +136,15 @@ describe("openclaw.chat reset boundary", () => {
           new SystemAgentInferenceUnavailableError("conversation"),
         );
       },
+      false,
     ],
-  ])("keeps the boundary when %s", async (_label, arrangeFailure) => {
+  ])("keeps the boundary when %s", async (_label, arrangeFailure, ok) => {
     expect(await nextSessionSeed()).toEqual(PRE_RESET_TURNS);
     const dispose = vi.fn(async () => undefined);
     const sessions = discardableSessions(dispose);
     arrangeFailure();
     const respond = await resetSession({ sessions });
-    expect(respond.mock.calls[0]?.[0]).toBe(false);
+    expect(respond.mock.calls[0]?.[0]).toBe(ok);
     expect(dispose).toHaveBeenCalled();
     expect(sessions.has("s1")).toBe(false);
     expect(await nextSessionSeed()).toEqual([]);
@@ -156,7 +158,8 @@ describe("openclaw.chat reset boundary", () => {
     });
     const sessions = new Map<string, SystemAgentChatSession>();
     const respond = await resetSession({ sessions });
-    expect(respond.mock.calls[0]?.[0]).toBe(false);
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(sessions.size).toBe(0);
     expect(await nextSessionSeed()).toEqual([]);
   });
 
