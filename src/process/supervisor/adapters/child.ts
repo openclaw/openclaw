@@ -178,7 +178,7 @@ export async function createChildAdapter(
   const adjusted = params.exactEnv
     ? { command: invocation.command, args: invocation.args, argv0, env: baseEnv, wrapped: false }
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
-  const nativeTarget = onArgvSubmitted && adjusted.wrapped;
+  const nativeTarget = params.onInputSubmitted && adjusted.wrapped;
   const preparedSpawn = nativeTarget
     ? { ...invocation, argv0, env: adjusted.env, wrapped: false }
     : adjusted;
@@ -317,7 +317,7 @@ export async function createChildAdapter(
               return owned.child;
             },
           }
-        : onArgvSubmitted
+        : onArgvSubmitted || nativeTarget
           ? {
               spawnImpl: (...args) => {
                 const child = spawnProcess(...args);

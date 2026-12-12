@@ -59,6 +59,7 @@ import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targe
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
+  enqueueAutomationSystemEvent,
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
   resetSystemEventsForTest,
@@ -161,6 +162,57 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it("settles a scheduled notice when dispatch is reported after Stop", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("scheduled-dispatch-stop", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:scheduled-dispatch-stop" };
+    await replaceSessionEntry(scope, { sessionId: "scheduled-dispatch-stop", updatedAt: 1 });
+    const job = makeCronJob({
+      agentId: scope.agentId,
+      sessionTarget: `session:${scope.sessionKey}`,
+    });
+    let stopped = false;
+    const onSettled = vi.fn();
+    enqueueAutomationSystemEvent(
+      "pending notice",
+      { sessionKey: resolveSystemEventQueueKey(scope.sessionKey, scope.agentId) },
+      {
+        jobId: job.id,
+        assertCurrent() {},
+        onSettled,
+      },
+    );
+    using execution = vi
+      .spyOn(agentExecution, "executeAgentTurn")
+      .mockImplementationOnce(async (params) => {
+        const event = expectDefined(
+          params.followupRun.run.internalEventExecution,
+          "scheduled event",
+        );
+        await event.beforeScheduledStart?.("launched");
+        expect(onSettled).not.toHaveBeenCalled();
+        stopped = expectDefined(params.replyOperation, "event operation").abortByUser();
+        event.onStarted("launched");
+        throw new Error("operation stopped after dispatch");
+      });
+    const result = await runCronSessionTurn({
+      ...TEST_SCHEDULED_TURN,
+      ...scope,
+      cfg,
+      job,
+      text: request,
+      abortSignal: signal,
+      deliveryAttemptFence: null,
+    });
+    expect(execution).toHaveBeenCalledOnce();
+    expect(stopped).toBe(true);
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
+    expect(result).toMatchObject({ status: "error", executionStarted: true });
+  }));
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,
