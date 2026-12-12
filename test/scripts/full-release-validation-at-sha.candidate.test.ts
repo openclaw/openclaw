@@ -126,7 +126,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const retained = f.record();
     const admitted = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
     const sent = f.readPayload().body;
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     expect(retained.request).toMatchObject({
       targetSha: f.targetSha,
       workflowSha: f.workflowSha,
@@ -316,7 +316,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const advancedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
     expect(advancedP).not.toBe(f.workflowSha);
     expect(result.stdout.match(/Admission P advanced with main/gu)).toHaveLength(3);
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     const retained = f.record();
     expect(retained.admission.workflowSha).toBe(advancedP);
     expect(retained.request.workflowSha).toBe(f.targetSha);
@@ -1015,7 +1015,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         .filter((args) => ghApiMethod(args) !== "GET"),
     ).toEqual([]);
     const mismatch = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=main-qualification"],
       true,
     );
     expectDispatchFailure(mismatch, "conflict with the retained request");
