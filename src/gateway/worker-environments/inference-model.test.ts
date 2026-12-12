@@ -54,7 +54,7 @@ async function modelFixture(
   });
   return Object.assign(lease, {
     runtime,
-    approve: (overrides: Partial<Approval> = {}) =>
+    approve: (overrides: Partial<Approval>) =>
       resolveApprovedWorkerModel({
         target: target(),
         modelRef: request().modelRef,
