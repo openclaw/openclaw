@@ -21,6 +21,7 @@ const skipBrokerTests = !supportsSpawnBrokerCommandTransport();
 
 it.skipIf(skipBrokerTests).for([false, true])(
   "cleans partial handoff on broker death (timeout first=%s)",
+  { timeout: 15_000 },
   async (timeout, { signal }) => {
     const wait = <T>(work: PromiseLike<T>) => withinTest(work, signal);
     const receipts = await openFixtureReceiptChannel();
@@ -148,5 +149,4 @@ fixtureReceiptSocket.end();`,
     await wait(supervisor.shutdown());
     expect(onInputSubmitted).toHaveBeenCalledOnce();
   },
-  15_000,
 );
