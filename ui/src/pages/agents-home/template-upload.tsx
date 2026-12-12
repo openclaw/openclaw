@@ -35,7 +35,9 @@ export function TemplateUpload() {
   const [review, setReview] = createSignal<TemplateAddReviewPlan | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [message, setMessage] = createSignal("");
-  const [failedChat, setFailedChat] = createSignal<ImportedChat | null>(null);
+  const [chatToOpen, setChatToOpen] = createSignal<
+    (ImportedChat & { greetingPending?: true }) | null
+  >(null);
   // Only a failed review may pick again; an uncertain apply must not invite a blind retry.
   const [canChooseAgain, setCanChooseAgain] = createSignal(false);
   const [opening, setOpening] = createSignal(false);
@@ -56,7 +58,7 @@ export function TemplateUpload() {
     setReview(null);
     setBusy(false);
     setMessage("");
-    setFailedChat(null);
+    setChatToOpen(null);
     setCanChooseAgain(false);
     setOpening(false);
   }
@@ -149,7 +151,7 @@ export function TemplateUpload() {
       if (isCurrent()) {
         // The archive has already been applied. Retry only the chat handoff.
         setReview(null);
-        setFailedChat({ agentId, sessionKey });
+        setChatToOpen({ agentId, sessionKey });
         setMessage(t("templatesCatalog.openChatFailed"));
         setOpening(false);
       }
@@ -224,7 +226,14 @@ export function TemplateUpload() {
       if (gateway.isCurrent(scope) && current === generation) {
         source = undefined;
         if (result.status === "complete" && result.sessionKey) {
-          await openChat({ agentId: result.agentId, sessionKey: result.sessionKey });
+          const chat = { agentId: result.agentId, sessionKey: result.sessionKey };
+          if (result.greetingPending) {
+            setReview(null);
+            setChatToOpen({ ...chat, greetingPending: true });
+            setMessage(t("templatesCatalog.greetingPending"));
+          } else {
+            await openChat(chat);
+          }
         } else {
           setReview(null);
           setMessage(result.error?.message ?? t("templatesCatalog.incompleteImport"));
@@ -273,7 +282,7 @@ export function TemplateUpload() {
               {t("templatesCatalog.chooseAnotherArchive")}
             </button>
           </Show>
-          <Show when={failedChat()} keyed>
+          <Show when={chatToOpen()} keyed>
             {(chat) => (
               <button
                 type="button"
@@ -281,7 +290,11 @@ export function TemplateUpload() {
                 disabled={opening()}
                 onClick={() => void openChat(chat)}
               >
-                {t("templatesCatalog.retryOpenChat")}
+                {t(
+                  chat.greetingPending
+                    ? "templatesCatalog.openChat"
+                    : "templatesCatalog.retryOpenChat",
+                )}
               </button>
             )}
           </Show>
@@ -378,7 +391,7 @@ export function TemplateUpload() {
                       </div>
                     </Show>
                     <Show when={message()}>
-                      <InlineAlert tone="danger" role="alert">
+                      <InlineAlert tone={chatToOpen()?.greetingPending ? "info" : "danger"}>
                         {message()}
                       </InlineAlert>
                     </Show>

@@ -324,8 +324,18 @@ it("reconciles an exact unpublished session when preparation throws after commit
   });
 });
 
+it("lets a reviewed import continue when the admitted greeting is still pending", async () => {
+  sendInternalChat.mockReset().mockImplementation(async (request: GatewayRequestHandlerOptions) => {
+    request.respond(true, { status: "started" });
+  });
+  waitForAgentJob.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const open = (prompt?: string) =>
+    startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template", prompt);
+  await expect(open()).resolves.toBe("greeting-pending");
+  await expect(open("Run setup")).rejects.toThrow(/Template opening/);
+});
+
 it.each([
-  null,
   { status: "error", error: "Fixture provider failed" },
   { status: "ok", terminalReply: { disposition: "silent" } },
 ])("does not report the Template opening ready without visible output: %j", async (terminal) => {

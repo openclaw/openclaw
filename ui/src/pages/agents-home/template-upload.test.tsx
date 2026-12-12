@@ -187,18 +187,20 @@ describe("TemplateUpload", () => {
     expect(slot.querySelector("button")).toBeNull();
   });
 
-  it("retries opening the saved chat without applying the archive again", async () => {
+  it.each([false, true])("opens the saved chat (late reply %s)", async (pending) => {
     gateway.plan.mockResolvedValue(plan);
     gateway.apply.mockResolvedValue({
       status: "complete",
+      greetingPending: pending || undefined,
       agentId: "example-2",
       sessionKey: "agent:example-2:welcome",
     });
-    gateway.refreshList
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(
-        makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
-      );
+    if (!pending) {
+      gateway.refreshList.mockResolvedValueOnce(null);
+    }
+    gateway.refreshList.mockResolvedValueOnce(
+      makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
+    );
     const view = mountUpload();
     view.choose();
     await waitFor(() =>
@@ -206,12 +208,14 @@ describe("TemplateUpload", () => {
     );
     view.button("Import").click();
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+      expect(view.getByRole(pending ? "status" : "alert").textContent).toBe(
+        pending
+          ? "Your agent was added. Its first reply is taking longer than usual."
+          : "The agent was added, but its chat didn’t open. Select Retry opening chat.",
       ),
     );
     expect(gateway.navigate).not.toHaveBeenCalled();
-    view.button("Retry opening chat").click();
+    view.button(pending ? "Open chat" : "Retry opening chat").click();
     await waitFor(() =>
       expect(gateway.navigate).toHaveBeenCalledWith("chat", {
         pathname: "/chat/example-2/welcome",

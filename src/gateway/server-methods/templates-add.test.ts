@@ -13,6 +13,7 @@ import { TemplateGatewayConsentError } from "../../templates/gateway-plugin-cons
 import { TemplateSkillConsentError } from "../../templates/gateway-skill-consent.js";
 import { TemplateProjectError } from "../../templates/project.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import * as onboarding from "./agents-onboarding.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
 import { templatesAddHandlers } from "./templates-add.js";
 import type { RespondFn } from "./types.js";
@@ -111,6 +112,7 @@ async function callAdd(
   operation: "plan" | "apply",
   getRuntimeConfig: () => unknown = () => enabled,
   options: {
+    caps?: string[];
     hasCurrentClientAuthority?: () => boolean;
     source?: TemplateAddSource;
     cron?: unknown;
@@ -119,6 +121,7 @@ async function callAdd(
   } = {},
 ) {
   const {
+    caps,
     hasCurrentClientAuthority,
     source: sourceOverride = source,
     applyParams = params,
@@ -137,7 +140,7 @@ async function callAdd(
     context: { getRuntimeConfig, ...runtime } as never,
     client:
       operation === "apply" || "kind" in sourceOverride
-        ? ({ connect: { role: "operator", scopes: ["operator.admin"] } } as never)
+        ? ({ connect: { role: "operator", scopes: ["operator.admin"], caps } } as never)
         : null,
     hasCurrentClientAuthority,
     isWebchatConnect: () => false,
@@ -177,6 +180,31 @@ it.each(["plan", "apply"] as const)(
     }));
     expect(request[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
     expect(operation === "plan" ? planAdd : applyAdd).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  "preserves a completed import with greeting support %s",
+  async (supportsGreeting) => {
+    const opening = vi
+      .spyOn(onboarding, "startAgentOnboardingConversation")
+      .mockResolvedValueOnce("greeting-pending");
+    try {
+      const reply = await applyThrough(
+        async (input) => {
+          if (input.mode === "chat") {
+            throw new Error("Expected a reviewed import");
+          }
+          await input.onAgentReady!({ agentId, sessionKey: "agent:workflow-operator:main" });
+        },
+        supportsGreeting ? { caps: ["template-greeting-pending"] } : {},
+      );
+      expect(reply[0]?.[1]).toEqual(
+        supportsGreeting ? { ...complete, greetingPending: true } : complete,
+      );
+    } finally {
+      opening.mockRestore();
+    }
   },
 );
 

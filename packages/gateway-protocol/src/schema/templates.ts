@@ -382,6 +382,7 @@ export const TemplatesAddApplyResultSchema = closedObject({
   ),
   status: stringLiteralUnion(["complete", "partial"]),
   agentRetained: Type.Optional(Type.Literal(true)),
+  greetingPending: Type.Optional(Type.Literal(true)),
   initializationPending: Type.Optional(Type.Literal(true)),
   sessionKey: Type.Optional(NonEmptyString),
   readiness: closedObject({

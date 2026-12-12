@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   GatewayErrorDetailCodes,
   errorShape,
@@ -312,6 +316,7 @@ export async function applyTemplateAddForRequest(
         )
       : Promise.resolve(undefined);
   options.onStage?.("apply");
+  let greetingPending = false;
   const result = await withTemplateAddTimings(
     options.req.id,
     async () =>
@@ -386,12 +391,13 @@ export async function applyTemplateAddForRequest(
               onAgentReady: async (agent) => {
                 assertCurrent();
                 publishProgress("agent-ready", agent);
-                await startAgentOnboardingConversation(
+                const opening = await startAgentOnboardingConversation(
                   options,
                   agent.agentId,
                   agent.sessionKey,
                   "template",
                 );
+                greetingPending = opening === "greeting-pending";
               },
               onSetupEvent: async (event) => {
                 assertCurrent();
@@ -554,7 +560,11 @@ export async function applyTemplateAddForRequest(
         },
       }),
   );
-  return result;
+  return greetingPending &&
+    result.status === "complete" &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING)
+    ? { ...result, greetingPending: true }
+    : result;
 }
 
 export const templatesAddHandlers: GatewayRequestHandlers = {
