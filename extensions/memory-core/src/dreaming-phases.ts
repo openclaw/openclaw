@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -27,6 +27,7 @@ import {
 import type {
   DreamingPhasePreparation,
   DreamingPhaseRunParams,
+  DreamingSourceFiles,
   LightDreamingConfig,
   RemDreamingConfig,
 } from "./dreaming-phase-types.js";
@@ -609,7 +610,6 @@ type DailyIngestionCollectionResult = {
   batches: DailyIngestionBatch[];
   nextState: DailyIngestionState;
   changed: boolean;
-  errors: string[];
 };
 
 const DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS = 14;
@@ -627,6 +627,7 @@ async function collectDailyIngestionBatches(params: {
   nowMs: number;
   ingestionDreamingDay: string;
   state: DailyIngestionState;
+  sourceFiles?: DreamingSourceFiles;
 }): Promise<DailyIngestionCollectionResult> {
   const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
   const memoryDir = path.join(params.workspaceDir, "memory");
@@ -647,7 +648,6 @@ async function collectDailyIngestionBatches(params: {
     .toSorted(compareDailyMemoryFilesByNewestDay);
 
   const batches: DailyIngestionBatch[] = [];
-  const errors: string[] = [];
   const currentPaths = new Set(files.map((file) => `memory/${file.fileName}`));
   // A bounded sweep must retain checkpoints for current files it never reaches.
   // Files absent from the current lookback remain pruned from the next state.
@@ -688,16 +688,14 @@ async function collectDailyIngestionBatches(params: {
     }
     changed = true;
 
-    const raw = await readWorkspaceText(params.workspaceDir, filePath).catch((err: unknown) => {
-      if (extractErrorCode(err) === "ENOENT") {
-        return "";
-      }
-      if (extractErrorCode(err) === "ERR_INVALID_UTF8") {
-        errors.push(formatErrorMessage(err));
-        return "";
-      }
-      throw err;
-    });
+    const raw = params.sourceFiles
+      ? await params.sourceFiles.readText(filePath)
+      : await readWorkspaceText(params.workspaceDir, filePath).catch((err: unknown) => {
+          if (extractErrorCode(err) === "ENOENT") {
+            return "";
+          }
+          throw err;
+        });
     if (!raw) {
       continue;
     }
@@ -736,7 +734,6 @@ async function collectDailyIngestionBatches(params: {
 
   return {
     batches,
-    errors,
     nextState: {
       version: 1,
       files: nextFiles,
@@ -983,7 +980,7 @@ export function previewRemDreaming(params: {
 
 export async function ingestDreamingPhaseSignals(
   params: DreamingPhaseRunParams<LightDreamingConfig | RemDreamingConfig>,
-): Promise<string[]> {
+): Promise<void> {
   const { workspaceDir, nowMs } = params;
   const ingestionParams = {
     workspaceDir,
@@ -1008,7 +1005,7 @@ export async function ingestDreamingPhaseSignals(
       });
     }
   };
-  const errors = await withMemoryWorkspaceLock(workspaceDir, async () => {
+  await withMemoryWorkspaceLock(workspaceDir, async () => {
     const state = await readDailyIngestionState(workspaceDir);
     const ingestionDreamingDay = formatMemoryDreamingDay(nowMs, ingestionParams.timezone);
     const collected = await collectDailyIngestionBatches({
@@ -1017,12 +1014,12 @@ export async function ingestDreamingPhaseSignals(
       limit: params.config.limit,
       ingestionDreamingDay,
       state,
+      sourceFiles: params.sourceFiles,
     });
     await recordBatches(collected.batches, "daily");
     if (collected.changed) {
       await writeDailyIngestionState(workspaceDir, collected.nextState);
     }
-    return collected.errors;
   });
   await withMemoryWorkspaceLock(workspaceDir, async () => {
     const state = await readSessionIngestionState(workspaceDir);
@@ -1039,7 +1036,6 @@ export async function ingestDreamingPhaseSignals(
       await writeSessionIngestionState(workspaceDir, collected.nextState);
     }
   });
-  return errors;
 }
 
 async function readDreamingPhaseEntries(
@@ -1054,6 +1050,15 @@ async function readDreamingPhaseEntries(
   });
   if (phase === "light") {
     entries = await filterFreshLightDreamingEntries({ workspaceDir, nowMs, entries });
+  }
+  if (params.sourceFiles) {
+    const readable: ShortTermRecallEntry[] = [];
+    for (const entry of entries) {
+      if (!(await params.sourceFiles.hasInvalidUtf8(entry.path))) {
+        readable.push(entry);
+      }
+    }
+    entries = readable;
   }
   return (
     await filterLiveShortTermRecallEntries({

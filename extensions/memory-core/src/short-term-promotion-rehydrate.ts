@@ -1,3 +1,4 @@
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readWorkspaceText } from "./memory-workspace-files.js";
 import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
@@ -244,6 +245,7 @@ function lineRangeOverlapsDreamingFence(
 export async function rehydratePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionCandidate,
+  onInvalidUtf8?: (sourcePath: string, error: string) => void,
 ): Promise<PromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
@@ -251,8 +253,12 @@ export async function rehydratePromotionCandidate(
     try {
       rawSource = await readWorkspaceText(workspaceDir, sourcePath);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      if (extractErrorCode(err) === "ENOENT") {
         continue;
+      }
+      if (extractErrorCode(err) === "ERR_INVALID_UTF8" && onInvalidUtf8) {
+        onInvalidUtf8(sourcePath, formatErrorMessage(err));
+        return null;
       }
       throw err;
     }

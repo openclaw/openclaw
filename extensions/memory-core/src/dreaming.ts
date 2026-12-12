@@ -125,7 +125,7 @@ async function runShortTermDreamingPromotion(params: {
   const [
     { writeDeepDreamingReport },
     { appendFallbackNarrativeEntry, runDreamNarrative },
-    { runDreamingSweepPhases },
+    { runDreamingSweepPhases, createDreamingSourceFiles },
     {
       applyShortTermPromotions,
       repairShortTermPromotionArtifacts,
@@ -143,9 +143,11 @@ async function runShortTermDreamingPromotion(params: {
         ? resolveAgentConfig(params.cfg, agentId)?.workspaceFileMode
         : undefined) ?? params.cfg?.agents?.defaults?.workspaceFileMode;
     const sweepNowMs = Date.now();
+    const sourceFiles = createDreamingSourceFiles({ workspaceDir, logger: params.logger });
     let phaseResult: Awaited<ReturnType<typeof runDreamingSweepPhases>>;
     try {
       phaseResult = await runDreamingSweepPhases({
+        sourceFiles,
         agentId,
         workspaceDir,
         workspaceFileMode,
@@ -163,14 +165,8 @@ async function runShortTermDreamingPromotion(params: {
     }
 
     const { narratives, failed } = phaseResult;
-    const workspaceErrors = new Set(phaseResult.errors);
+    const workspaceErrors = sourceFiles.errors;
     let workspaceFailed = failed;
-    const recordInvalidUtf8 = (error: string) => {
-      if (!workspaceErrors.has(error)) {
-        workspaceErrors.add(error);
-        params.logger.warn(`memory-core: dreaming skipped a memory file: ${error}`);
-      }
-    };
     if (!failed) {
       try {
         const reportLines: string[] = [];
@@ -183,6 +179,8 @@ async function runShortTermDreamingPromotion(params: {
         }
         const candidates = await rankShortTermPromotionCandidates({
           workspaceDir,
+          limit: params.config.limit,
+          isSourceExcluded: sourceFiles.hasInvalidUtf8,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -213,7 +211,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceFileMode,
           candidates,
           limit: params.config.limit,
-          onInvalidUtf8: recordInvalidUtf8,
+          onInvalidUtf8: sourceFiles.recordInvalidUtf8,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -287,7 +285,7 @@ async function runShortTermDreamingPromotion(params: {
           reportLines.push(
             "",
             "### Skipped memory files",
-            ...[...workspaceErrors].map((error) => `- ${error}`),
+            ...[...workspaceErrors.values()].map((error) => `- ${error}`),
           );
         }
         const deepHasContent =
@@ -326,7 +324,7 @@ async function runShortTermDreamingPromotion(params: {
       await appendFailedDreamingEvent({
         workspaceDir,
         phase: "deep",
-        error: [...workspaceErrors].join("\n"),
+        error: [...workspaceErrors.values()].join("\n"),
         storageMode: params.config.storage?.mode ?? "separate",
         nowMs: sweepNowMs,
         logger: params.logger,

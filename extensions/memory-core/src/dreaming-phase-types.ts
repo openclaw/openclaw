@@ -29,6 +29,12 @@ export type PreparedDreamNarrative = {
 
 export type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
 export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;
+export type DreamingSourceFiles = {
+  errors: Map<string, string>;
+  readText: (sourcePath: string) => Promise<string | undefined>;
+  recordInvalidUtf8: (sourcePath: string, error: string) => void;
+  hasInvalidUtf8: (sourcePath: string) => Promise<boolean>;
+};
 export type DreamingSweepParams = {
   agentId?: string;
   workspaceDir: string;
@@ -37,6 +43,7 @@ export type DreamingSweepParams = {
   cfg?: OpenClawConfig;
   logger: Pick<OpenClawPluginApi["logger"], "info" | "warn" | "error">;
   nowMs?: number;
+  sourceFiles?: DreamingSourceFiles;
 };
 export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDreamingConfig> =
   DreamingSweepParams & {

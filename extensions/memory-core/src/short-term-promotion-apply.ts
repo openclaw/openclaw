@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
@@ -66,7 +65,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   candidates: PromotionCandidate[];
-  onInvalidUtf8?: (error: string) => void;
+  onInvalidUtf8?: (sourcePath: string, error: string) => void;
   limit?: number;
   nowMs?: number;
   timezone?: string;
@@ -320,28 +319,20 @@ export async function applyShortTermPromotions(
                       )
                     : true;
   });
+  const selected = eligible.slice(0, limit);
+  for (const candidate of eligible.slice(limit)) {
+    reject(candidate.key, "selection limit", `selection limit (${limit})`);
+  }
+
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
-  let selectedCount = 0;
-  for (const candidate of eligible) {
-    if (selectedCount >= limit) {
-      reject(candidate.key, "selection limit", `selection limit (${limit})`);
-      continue;
-    }
+  for (const candidate of selected) {
     const sourceFingerprintBefore = await promotionSourceFingerprint(workspaceDir, candidate);
-    let rehydrated: PromotionCandidate | null;
-    try {
-      rehydrated = await rehydratePromotionCandidate(workspaceDir, candidate);
-    } catch (error) {
-      if (extractErrorCode(error) !== "ERR_INVALID_UTF8") {
-        throw error;
-      }
-      const detail = formatErrorMessage(error);
-      options.onInvalidUtf8?.(detail);
-      reject(candidate.key, "source rehydration", detail);
-      continue;
-    }
-    selectedCount += 1;
+    const rehydrated = await rehydratePromotionCandidate(
+      workspaceDir,
+      candidate,
+      options.onInvalidUtf8,
+    );
     const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, candidate);
     // Integrity is guarded by source-fingerprint stability during rehydration,
     // successful rehydration (the snippet still exists in the live file), the

@@ -77,7 +77,7 @@ type DreamingReportParams = {
   nowMs?: number;
   timezone?: string;
   storage: MemoryDreamingStorageConfig;
-  onInvalidUtf8?: (error: string) => void;
+  onInvalidUtf8?: (sourcePath: string, error: string) => void;
 };
 
 async function writeDreamingReport(
@@ -107,7 +107,7 @@ async function writeDreamingReport(
         }
         if (extractErrorCode(err) === "ERR_INVALID_UTF8" && params.onInvalidUtf8) {
           inlineError = formatErrorMessage(err);
-          params.onInvalidUtf8(inlineError);
+          params.onInvalidUtf8(candidatePath, inlineError);
           return undefined;
         }
         throw err;
