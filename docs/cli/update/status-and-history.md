@@ -42,10 +42,12 @@ run asynchronously so a blocked snapshot does not freeze the command.
 Channel connectivity and account warnings belong to `openclaw channels status`,
 not update inspection. A fresh profile does not need Gateway credentials to check updates.
 
-Status also reports policy drift in a Gateway service definition that OpenClaw
-installed. A service OpenClaw did not write, such as a system unit under
-`/etc/systemd/system`, has no installer policy to compare: status, `openclaw gateway status`,
-and Doctor report nothing for it, and installer repairs still leave it unchanged.
+Status also reports policy drift in the Gateway service definition. The
+definition comparison covers only units at the managed user-unit path. For a
+unit selected elsewhere, such as a system unit under `/etc/systemd/system`,
+status, `openclaw gateway status`, and Doctor do not warn that the comparison was
+skipped. Installer repairs still leave such a unit unchanged. Other service
+configuration findings are still reported.
 When the service command cannot be read, for example when root inspects a system
 unit that runs as another account, status reports that once, under `inspectionErrors`.
 
