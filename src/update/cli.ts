@@ -324,6 +324,12 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
+function localGitCommit(opts: ReleaseUpdateOptions) {
+  return !opts.restart && opts.channel === undefined && opts.sha && isFullGitObjectId(opts.sha)
+    ? opts.sha
+    : undefined;
+}
+
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
@@ -392,8 +398,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
-  const needsUpstream =
-    opts.sha && (opts.restart || channel !== undefined || !isFullGitObjectId(opts.sha));
+  const needsUpstream = opts.sha && !localGitCommit(opts);
   const upstreamRef = needsUpstream
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
     : undefined;
@@ -765,6 +770,7 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
     }).channel;
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,
@@ -774,8 +780,8 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
