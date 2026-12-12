@@ -65,6 +65,11 @@ export type WhatsAppGroupHistoryEntry = WhatsAppGroupText & {
   media?: HistoryMediaEntry[];
 };
 
+export type WhatsAppAdmittedGroupHistoryCheckpoint = {
+  id?: string;
+  entries: WhatsAppGroupHistoryEntry[];
+};
+
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;
   event: {
@@ -137,8 +142,7 @@ export type WebInboundCallbackMessage = {
     wasMentioned: boolean;
     requireMention: boolean;
   };
-  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
-  admittedGroupHistoryCheckpointId?: string;
+  admittedGroupHistoryCheckpoints?: WhatsAppAdmittedGroupHistoryCheckpoint[];
 };
 
 export type WebInboundMessage = WebInboundCallbackMessage;

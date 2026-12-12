@@ -112,13 +112,26 @@ export function createWhatsAppIngressMonitor(params: {
   onActivityChange?: (active: boolean) => void;
   pollIntervalMs: number;
 }) {
+  const queue: WhatsAppDurableInboundQueue = params.queue.updateMetadata
+    ? {
+        ...params.queue,
+        fail: async (value, failOptions) => {
+          if (typeof value !== "string") {
+            try {
+              await params.queue.updateMetadata?.(value, { metadata: undefined });
+            } catch {}
+          }
+          return await params.queue.fail(value, failOptions);
+        },
+      }
+    : params.queue;
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
     WhatsAppDurableInboundPayload,
     WhatsAppDurableInboundMetadata
   >({
-    queue: params.queue,
+    queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,

@@ -436,8 +436,18 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           }
         : undefined,
       group,
-      admittedGroupHistory: context.admittedGroupHistory,
-      admittedGroupHistoryCheckpointId: context.admittedGroupHistoryCheckpointId,
+      ...(context.admittedGroupHistory?.length
+        ? {
+            admittedGroupHistoryCheckpoints: [
+              {
+                ...(context.admittedGroupHistoryCheckpointId
+                  ? { id: context.admittedGroupHistoryCheckpointId }
+                  : {}),
+                entries: context.admittedGroupHistory,
+              },
+            ],
+          }
+        : {}),
       turnAdoptionLifecycle: lifecycle,
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,

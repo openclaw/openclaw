@@ -12,7 +12,11 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage, WhatsAppGroupHistoryEntry } from "../../inbound/types.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppAdmittedGroupHistoryCheckpoint,
+  WhatsAppGroupHistoryEntry,
+} from "../../inbound/types.js";
 
 export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
@@ -28,6 +32,7 @@ type GroupHistoryOwner = {
   windows: Map<string, Set<PendingWindow>>;
   checkpoints: Map<string, Set<GroupHistoryCheckpoint>>;
   consumedCheckpoints: Map<string, Set<string>>;
+  inFlightCheckpoints: Map<string, Set<string>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -40,52 +45,117 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
       windows: new Map(),
       checkpoints: new Map(),
       consumedCheckpoints: new Map(),
+      inFlightCheckpoints: new Map(),
     };
     historyOwners.set(histories, owner);
   }
   return owner;
 }
 
-export function isGroupHistoryCheckpointConsumed(
+export function reserveGroupHistoryCheckpoints(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   authDir: string | undefined,
-  checkpointId: string | undefined,
-): boolean {
-  if (!checkpointId) {
-    return false;
-  }
-  return (
-    historyOwners
-      .get(histories)
-      ?.consumedCheckpoints.get(JSON.stringify([key, authDir]))
-      ?.has(checkpointId) ?? false
-  );
-}
-
-export function markGroupHistoryCheckpointConsumed(
-  histories: Map<string, GroupHistoryEntry[]>,
-  key: string,
-  authDir: string | undefined,
-  checkpointId: string | undefined,
-): void {
-  if (!checkpointId) {
-    return;
+  checkpoints: readonly WhatsAppAdmittedGroupHistoryCheckpoint[] | undefined,
+  reserve: boolean,
+): {
+  entries: GroupHistoryEntry[] | undefined;
+  markConsumed: () => void;
+  [Symbol.dispose]: () => void;
+} {
+  if (!checkpoints?.length) {
+    return {
+      entries: undefined,
+      markConsumed: () => {},
+      [Symbol.dispose]: () => {},
+    };
   }
   const scope = JSON.stringify([key, authDir]);
-  const { consumedCheckpoints } = ensureGroupHistoryOwner(histories);
-  let consumed = consumedCheckpoints.get(scope);
-  if (!consumed) {
-    consumed = new Set<string>();
-    consumedCheckpoints.set(scope, consumed);
+  const owner = ensureGroupHistoryOwner(histories);
+  const consumed = owner.consumedCheckpoints.get(scope);
+  const inFlight = owner.inFlightCheckpoints.get(scope);
+  const active = checkpoints.filter(
+    (checkpoint) =>
+      checkpoint.entries.length > 0 &&
+      (!checkpoint.id || (!consumed?.has(checkpoint.id) && !inFlight?.has(checkpoint.id))),
+  );
+  if (!active.length) {
+    return {
+      entries: undefined,
+      markConsumed: () => {},
+      [Symbol.dispose]: () => {},
+    };
   }
-  consumed.add(checkpointId);
-  if (consumed.size > 256) {
-    const oldest = consumed.values().next().value;
-    if (oldest !== undefined) {
-      consumed.delete(oldest);
+  const reservedIds = reserve
+    ? active.map((checkpoint) => checkpoint.id).filter((id): id is string => Boolean(id))
+    : [];
+  if (reservedIds.length > 0) {
+    let activeInFlight = inFlight;
+    if (!activeInFlight) {
+      activeInFlight = new Set<string>();
+      owner.inFlightCheckpoints.set(scope, activeInFlight);
+    }
+    for (const id of reservedIds) {
+      activeInFlight.add(id);
     }
   }
+  const entries = [
+    ...new Map(
+      active
+        .flatMap((checkpoint) => checkpoint.entries)
+        .map((row, index) => [row.id ?? index, row]),
+    ).values(),
+  ];
+  let settled = false;
+  const releaseInFlight = () => {
+    if (!reservedIds.length) {
+      return;
+    }
+    const activeInFlight = owner.inFlightCheckpoints.get(scope);
+    if (!activeInFlight) {
+      return;
+    }
+    for (const id of reservedIds) {
+      activeInFlight.delete(id);
+    }
+    if (!activeInFlight.size) {
+      owner.inFlightCheckpoints.delete(scope);
+    }
+  };
+  return {
+    entries,
+    markConsumed: () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      releaseInFlight();
+      if (!reservedIds.length) {
+        return;
+      }
+      let scopeConsumed = owner.consumedCheckpoints.get(scope);
+      if (!scopeConsumed) {
+        scopeConsumed = new Set<string>();
+        owner.consumedCheckpoints.set(scope, scopeConsumed);
+      }
+      for (const id of reservedIds) {
+        scopeConsumed.add(id);
+        if (scopeConsumed.size > 256) {
+          const oldest = scopeConsumed.values().next().value;
+          if (oldest !== undefined) {
+            scopeConsumed.delete(oldest);
+          }
+        }
+      }
+    },
+    [Symbol.dispose]: () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      releaseInFlight();
+    },
+  };
 }
 
 export function registerGroupHistoryCheckpoint(

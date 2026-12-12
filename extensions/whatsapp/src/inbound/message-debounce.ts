@@ -4,7 +4,11 @@ import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
-import type { AdmittedWebInboundCallbackMessage } from "./types.js";
+import type {
+  AdmittedWebInboundCallbackMessage,
+  WhatsAppAdmittedGroupHistoryCheckpoint,
+  WhatsAppGroupHistoryEntry,
+} from "./types.js";
 
 export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   debounceKey?: string;
@@ -145,20 +149,40 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                         context.type === "external_ad_reply",
                     ) ?? [],
                 );
-              const admittedGroupHistory = [
-                ...new Map(
-                  orderedEntries
-                    .flatMap((entry) => entry.admittedGroupHistory ?? [])
-                    .map((row, index) => [row.id ?? index, row]),
-                ).values(),
-              ];
-              const admittedGroupHistoryCheckpointId = orderedEntries.find(
-                (entry) => entry.admittedGroupHistoryCheckpointId,
-              )?.admittedGroupHistoryCheckpointId;
+              const checkpointsById = new Map<string, WhatsAppGroupHistoryEntry[]>();
+              const admittedGroupHistoryCheckpoints: WhatsAppAdmittedGroupHistoryCheckpoint[] = [];
+              for (const entry of orderedEntries) {
+                for (const checkpoint of entry.admittedGroupHistoryCheckpoints ?? []) {
+                  if (!checkpoint.entries.length) {
+                    continue;
+                  }
+                  if (checkpoint.id) {
+                    const existing = checkpointsById.get(checkpoint.id);
+                    if (existing) {
+                      const merged = [
+                        ...new Map(
+                          [...existing, ...checkpoint.entries].map((row, index) => [
+                            row.id ?? index,
+                            row,
+                          ]),
+                        ).values(),
+                      ];
+                      existing.splice(0, existing.length, ...merged);
+                      continue;
+                    }
+                    const copy = [...checkpoint.entries];
+                    checkpointsById.set(checkpoint.id, copy);
+                    admittedGroupHistoryCheckpoints.push({ id: checkpoint.id, entries: copy });
+                  } else {
+                    admittedGroupHistoryCheckpoints.push({ entries: [...checkpoint.entries] });
+                  }
+                }
+              }
               message = {
                 ...last,
-                ...(admittedGroupHistory.length > 0 ? { admittedGroupHistory } : {}),
-                ...(admittedGroupHistoryCheckpointId ? { admittedGroupHistoryCheckpointId } : {}),
+                ...(admittedGroupHistoryCheckpoints.length > 0
+                  ? { admittedGroupHistoryCheckpoints }
+                  : {}),
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,
