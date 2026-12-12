@@ -46,6 +46,30 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         let saved = shorter.presentation(current: [note, next], deletionRevision: 0, previous: leading)
         XCTAssertEqual(saved, [edited, note, next])
         XCTAssertEqual(moved.presentation(current: [note, later], deletionRevision: 0), [note, later])
+        let captured = ChatReaderHistorySnapshot(messages: [first, live, next], deletionRevision: 0)
+        let retracted = captured.presentation(current: [next], deletionRevision: 0, previous: projected)
+        XCTAssertEqual(retracted, recent)
+        let restored = captured.presentation(current: [live, next], deletionRevision: 0, previous: retracted)
+        XCTAssertEqual(restored, projected)
+        XCTAssertEqual(captured.presentation(current: [note, next], deletionRevision: 0, previous: retracted), saved)
+        let foreign = [note, next]
+        XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 0, previous: recent), foreign)
+        XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 1, previous: leading), foreign)
+        let reply = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 1.5)
+        let longer = ChatReaderHistorySnapshot(messages: [first, live, reply, next], deletionRevision: 0)
+        let before = [edited, reply, next]
+        let returned = longer.presentation(current: [live, next], deletionRevision: 0, previous: before)
+        XCTAssertEqual(returned, [edited, live, reply, next])
+        var other = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Earlier")],
+            timestamp: 0.5,
+            transcriptRunID: "run",
+            streamFallback: .init(source: "segment", itemId: "other", runId: "run"))
+        let pair = [note, other, next]
+        other.isTransientNarration = true
+        let known = ChatReaderHistorySnapshot(messages: [first, live, other, next], deletionRevision: 0)
+        XCTAssertEqual(known.presentation(current: pair, deletionRevision: 0, previous: recent), [edited] + pair)
     }
 
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {

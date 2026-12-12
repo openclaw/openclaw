@@ -72,6 +72,17 @@ struct ChatNarration {
             runID: runID, itemID: nil, eventID: tool.id, followingCallID: tool.id, sequence: nil, message: message))
     }
 
+    static func insertionIndex(for note: OpenClawChatMessage, in messages: [OpenClawChatMessage]) -> Int {
+        let owner = (note.transcriptRunID ?? note.streamFallback?.runId).flatMap { run in
+            messages.firstIndex {
+                $0.role.lowercased() == "user" && ($0.transcriptRunID == run || $0.idempotencyKey == "\(run):user")
+            }
+        }
+        let start = owner.map { messages.index(after: $0) } ?? messages.startIndex
+        guard let timestamp = note.timestamp else { return messages.endIndex }
+        return messages[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true } ?? messages.endIndex
+    }
+
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         var result = messages
         for segment in self.segments {
@@ -84,14 +95,7 @@ struct ChatNarration {
                 continue
             }
             guard ChatMessageVisibleText.hasVisibleText(in: segment.message) else { continue }
-            let owner = result.firstIndex {
-                $0.role.lowercased() == "user" &&
-                    ($0.transcriptRunID == segment.runID || $0.idempotencyKey == "\(segment.runID):user")
-            }
-            let start = owner.map { result.index(after: $0) } ?? result.startIndex
-            let index = segment.message.timestamp.flatMap { timestamp in
-                result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
-            } ?? result.endIndex
+            let index = Self.insertionIndex(for: segment.message, in: result)
             result.insert(segment.message, at: index)
             #if os(iOS)
             result[index].isTransientNarration = true
