@@ -78,12 +78,7 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-async function holdHistoryResponse(
-  page: Page,
-  key: string,
-  holdRefresh = false,
-  method = "chat.history",
-) {
+async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
   let heldId: string | undefined;
   let refreshId: string | undefined;
   const held = Promise.withResolvers<() => void>();
@@ -95,7 +90,7 @@ async function holdHistoryResponse(
       const params = asOptionalRecord(frame?.params);
       if (
         !heldId &&
-        frame?.method === method &&
+        frame?.method === "chat.history" &&
         typeof frame.id === "string" &&
         params?.sessionKey === key &&
         (params.cursor || (holdRefresh && params.messageId)) &&
@@ -150,27 +145,41 @@ suite.define(() => {
       { viewport, colorScheme: "light", serviceWorkers: "block" },
       async ({ page }) => {
         await pairFixture(page, instance);
-        const history = await holdHistoryResponse(page, key, true, "chat.message.get");
+        await page.routeWebSocket("**/*", (socket) => {
+          const server = socket.connectToServer();
+          socket.onMessage((data) => {
+            const frame = asOptionalRecord(JSON.parse(data.toString()));
+            const params = asOptionalRecord(frame?.params);
+            if (frame?.method === "chat.message.get" && params?.sessionKey === key) {
+              server.send(
+                JSON.stringify({ ...frame, params: { ...params, messageId: "missing" } }),
+              );
+            } else {
+              server.send(data);
+            }
+          });
+        });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await page.locator(".chat-group.user").waitFor();
         const { pane, composer } = chatControls(page);
         await composer.fill(draft);
         await composer.press("Control+Home");
+        await page.route("**/chat-notices-runtime-*.js*", (route) =>
+          route.abort("internetdisconnected"),
+        );
         await composer.press("ArrowUp");
-        await withTimeout(history.received, 10_000);
-        await page.context().setOffline(true);
+        const topbar = pane.locator(".chat-topbar-notices:visible");
+        const notice = topbar.getByRole("alert");
+        await notice
+          .getByText(
+            "Some interface files could not be downloaded. Check your connection, then reload.",
+            { exact: true },
+          )
+          .waitFor();
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
-          const topbar = pane.locator(".chat-topbar-notices:visible");
-          const notice = topbar.getByRole("alert");
-          await notice
-            .getByText(
-              "Some interface files could not be downloaded. Check your connection, then reload.",
-              { exact: true },
-            )
-            .waitFor();
           expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
           const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
           expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
@@ -236,7 +245,7 @@ suite.define(() => {
     });
     const page = await context.newPage();
     await pairFixture(page, instance);
-    const history = await holdHistoryResponse(page, key, true);
+    const history = await holdOlderHistory(page, key, true);
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
     await waitForControlUiGatewayReady(page);
     await assertServedUi(page, suite.server.baseUrl);
@@ -517,7 +526,7 @@ suite.define(() => {
       { viewport: { width: 1280, height: 800 }, colorScheme: "light", serviceWorkers: "block" },
       async ({ page }) => {
         await pairFixture(page, instance);
-        const history = await holdHistoryResponse(page, key);
+        const history = await holdOlderHistory(page, key);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await assertServedUi(page, suite.server.baseUrl);
@@ -620,7 +629,7 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       await pairFixture(page, instance);
-      const history = await holdHistoryResponse(page, key);
+      const history = await holdOlderHistory(page, key);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
       await waitForControlUiGatewayReady(page);
       await assertServedUi(page, suite.server.baseUrl);
