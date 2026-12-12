@@ -14,8 +14,10 @@ import {
   launchFallbackTaskScript,
   resolveFallbackRuntime,
   restartStartupEntry,
+  SCHEDULED_TASK_FALLBACK_TIMEOUT_MS,
   stopStartupEntry,
 } from "./schtasks-runtime.js";
+import { parseScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
 import {
   createSpawnChild,
   inspectPortUsageMock,
@@ -222,8 +224,8 @@ describe("Windows Startup launcher", () => {
     },
   );
 
-  it.each(["stop", "restart", "reinstall"] as const)(
-    "%s extinguishes the installed supervisor tree without touching another checkout",
+  it.each(["stop", "restart", "reinstall", "takeover", "stopped", "rejected", "queued", "pending"])(
+    "%s stops only the old Startup supervisor tree",
     async (action) => {
       await withWindowsEnv("openclaw-win-supervisor-stop-", async ({ env }) => {
         const command = '"C:\\node.exe" "C:\\openclaw\\dist\\index.js" gateway --port 18789';
@@ -248,6 +250,9 @@ describe("Windows Startup launcher", () => {
           { ProcessId: 5151, CommandLine: command + " --task-supervisor" },
         ];
         const alive = new Set(processes.map(({ ProcessId }) => ProcessId));
+        let queued = false;
+        let now = performance.now();
+        const unsettled = action === "pending";
         spawnSync.mockImplementation((executable, args) => {
           if (args?.some((arg) => arg.includes("Win32_Process"))) {
             return makeSpawnSyncResult({
@@ -255,6 +260,16 @@ describe("Windows Startup launcher", () => {
             });
           }
           if (args?.includes("-EncodedCommand")) {
+            if (schtasksRegistration.response?.code === 0) {
+              const enabled = parseScheduledTaskXmlEnabled(schtasksRegistration.response.stdout);
+              if (queued && (enabled || unsettled)) {
+                now += SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+                return makeSpawnSyncResult({ stdout: JSON.stringify({ state: 2, enabled }) });
+              }
+              return makeSpawnSyncResult({
+                stdout: JSON.stringify({ state: enabled ? 4 : 1, enabled }),
+              });
+            }
             return makeSpawnSyncResult({ status: 1, stdout: "-2147024894" });
           }
           if (executable.endsWith("taskkill.exe")) {
@@ -272,19 +287,58 @@ describe("Windows Startup launcher", () => {
           pid: 4242,
         });
 
-        if (action === "reinstall") {
+        const stopped = action === "stopped";
+        const rollback = action === "rejected" || action === "queued";
+        const startReplacement = () => {
+          processes.push({ ProcessId: 7272, CommandLine: command + " --task-supervisor" });
+          alive.add(7272);
+        };
+        if (rollback || unsettled) {
+          let runs = 0;
+          schtasksRegistration.onCommand = ([operation], response) => {
+            if (operation !== "/Run" || ++runs !== 2) {
+              return;
+            }
+            if (action === "rejected") {
+              response.code = 1;
+              response.stderr = "Restart rejected";
+            } else {
+              queued = true;
+              vi.spyOn(performance, "now").mockImplementation(() => now);
+            }
+          };
+          spawn.mockImplementationOnce(() => {
+            expect(schtasksRegistration.response?.code).toBe(1);
+            startReplacement();
+            return createSpawnChild(childUnref);
+          });
+        }
+        if (stopped) {
+          alive.delete(4242);
+          alive.delete(5151);
+          schtasksRegistration.onCommand = ([operation]) => {
+            if (operation === "/Run") {
+              startReplacement();
+              delete schtasksRegistration.onCommand;
+            }
+          };
+        }
+        if (action !== "stop" && action !== "restart") {
+          const port = action === "reinstall" || action === "takeover" ? "18790" : "18789";
           const startup = resolveStartupEntryPath(env);
           await fs.mkdir(path.dirname(startup), { recursive: true });
           await fs.writeFile(startup, "@echo off\r\n");
           schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
-          schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          if (action === "reinstall") {
+            schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          }
           inspectPortUsageMock.mockResolvedValue({
-            port: 18790,
+            port: Number(port),
             status: "free",
             listeners: [],
             hints: [],
           });
-          await installScheduledTask({
+          const installation = installScheduledTask({
             env,
             stdout: new PassThrough(),
             programArguments: [
@@ -292,12 +346,29 @@ describe("Windows Startup launcher", () => {
               "C:\\openclaw\\dist\\index.js",
               "gateway",
               "--port",
-              "18790",
+              port,
             ],
-            environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: "18790" },
+            environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: port },
           });
-          expect(spawn.mock.calls[0]?.[1]).toContain("18790");
-          await fs.access(startup);
+          if (unsettled) {
+            await expect(installation).rejects.toThrow("could not be restored");
+            expect(schtasksRegistration.response.code).toBe(0);
+          } else if (rollback) {
+            await expect(installation).rejects.toThrow(
+              action === "rejected" ? "Restart rejected" : "did not produce running evidence",
+            );
+            expect(schtasksRegistration.response.code).toBe(1);
+          } else {
+            await installation;
+          }
+          if (action === "reinstall" || rollback || unsettled) {
+            if (!unsettled) {
+              expect(spawn.mock.calls[0]?.[1]).toContain(port);
+            }
+            await fs.access(startup);
+          } else {
+            await expect(fs.access(startup)).rejects.toMatchObject({ code: "ENOENT" });
+          }
         } else {
           await (action === "stop" ? stopStartupEntry : restartStartupEntry)(
             env,
@@ -305,8 +376,10 @@ describe("Windows Startup launcher", () => {
           );
         }
 
-        expect(alive).toEqual(new Set([6161]));
-        expect(spawn).toHaveBeenCalledTimes(action === "stop" ? 0 : 1);
+        expect(alive).toEqual(new Set(stopped || rollback ? [6161, 7272] : [6161]));
+        expect(spawn).toHaveBeenCalledTimes(
+          action === "restart" || action === "reinstall" || rollback ? 1 : 0,
+        );
       });
     },
   );
