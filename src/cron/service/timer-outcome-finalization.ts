@@ -23,7 +23,6 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
@@ -175,13 +174,12 @@ export async function finalizeCompletedCronRunOutcomes(
         }
         finalized.push(outcome);
         const toMs = plan.job.state.nextRunAtMs;
+        const noticeIds = outcome.activeJobMarker?.deferredNoticeIds;
         if (
           toMs !== undefined &&
-          outcome.job.pacing &&
-          outcome.job.schedule.kind !== "at" &&
+          noticeIds &&
           !outcome.request?.preserveCadence &&
-          !outcome.activeJobMarker?.scheduleMutated &&
-          preparesCronSessionEvents(outcome.job)
+          !outcome.activeJobMarker?.scheduleMutated
         ) {
           try {
             const fromMs = resolveDeferredReceiverRunAt(
@@ -194,7 +192,7 @@ export async function finalizeCompletedCronRunOutcomes(
                 plan.job.id,
                 fromMs,
                 toMs,
-                "pacing",
+                noticeIds,
               );
             }
           } catch (error) {

@@ -137,12 +137,16 @@ it("keeps a webhook received during a run for its next paced check, not an early
       }),
     );
     now = job.state.nextRunAtMs!;
+    const tomorrow = now + 86_400_000;
+    await adapter.deferSessionEvent("Older", job, expectedTarget, () => {}, tomorrow);
     await cron.run(job.id, "due");
     now += 120_000;
     await cron.run(job.id, "force");
     now += 180_000;
     await cron.run(job.id, "due");
-    expect(turns).toEqual([[], [], ["Scheduled", "Forced"]]);
+    now = tomorrow;
+    await cron.run(job.id, "force");
+    expect(turns).toEqual([[], [], ["Scheduled", "Forced"], ["Older"]]);
   } finally {
     cron.stop();
   }

@@ -245,7 +245,7 @@ export type CronServiceDeps = {
     jobId: string,
     fromMs: number,
     toMs: number,
-    reason?: "pacing",
+    pacedNoticeIds?: ReadonlySet<string>,
   ) => Promise<void>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
