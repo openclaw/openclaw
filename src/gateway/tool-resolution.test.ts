@@ -10,6 +10,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
 import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
@@ -17,6 +18,7 @@ import {
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
+import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -236,6 +238,20 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
   }
+});
+
+it("keeps the parent room when spawning from a threaded CLI turn", async () => {
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({
+    messageProvider: "matrix",
+    currentConversationOrigin: "run-bound-grant",
+    currentChannelId: "!room:example.org",
+    currentThreadTs: "t-123",
+  });
+  expect(resolveSpawnRequesterConversationTarget(spawn.mock.calls[0]?.[0] ?? {})).toEqual({
+    to: "!room:example.org",
+    threadId: "t-123",
+  });
 });
 
 it("adds the message tool for Telegram room delivery", async () => {

@@ -114,6 +114,7 @@ export type McpLoopbackRequestContext = {
   excludedToolNames?: string[];
   /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */
   toolBindings?: Readonly<Record<string, unknown>>;
+  nativeSpawnToolAllowlist?: string[];
   /** Canonical observed native authority; null awaits this turn's initialization. */
   nativeCronCreatorToolAllowlist?: string[] | null;
   /**
