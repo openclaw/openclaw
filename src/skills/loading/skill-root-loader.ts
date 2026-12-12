@@ -210,6 +210,7 @@ export function loadSkillRootRecords(
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       rootRealPath: candidate.skillDirRealPath,
+      readDir: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
       maxBytes: limits.maxSkillFileBytes,
