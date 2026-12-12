@@ -455,7 +455,9 @@ describe("archive confirmation for bound automations", () => {
         }),
       );
       expect(document.body.textContent).toContain("Archive “Batch 1”?");
-      expect(document.body.textContent).toContain("This session’s automations will pause.");
+      expect(document.body.textContent).toContain(
+        "This session’s automations will pause. Restoring the session doesn’t resume them; resume them in Automations.",
+      );
       expect(document.body.textContent?.match(/Batch 1/g)).toHaveLength(1);
       expect(document.body.textContent).not.toContain("openclaw automations");
       expect(document.body.textContent).toContain("Nightly digest");
