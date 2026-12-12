@@ -238,6 +238,25 @@ export function exactLookup(
   return result;
 }
 
+const HANGUL_PARTICLES = [
+  "에서",
+  "에게",
+  "으로",
+  "은",
+  "는",
+  "이",
+  "가",
+  "을",
+  "를",
+  "의",
+  "와",
+  "과",
+  "로",
+  "도",
+  "만",
+  "에",
+];
+
 /** Deliberately literal modes, never raw FTS syntax/SQL/regex. Punctuation is token separation. */
 export function keywordExpression(input: SearchInput, mode = input.mode): string {
   if (!Check(SearchInput, input)) {
@@ -281,8 +300,18 @@ export function keywordExpression(input: SearchInput, mode = input.mode): string
   }
   return tokens
     .map((t) => {
-      const forms = spellingsOf(t);
-      return forms.length === 1 ? `"${forms[0]!}"` : `(${forms.map((f) => `"${f}"`).join(" OR ")})`;
+      const nfc = t.normalize("NFC");
+      const particle = HANGUL_PARTICLES.find((p) => nfc.endsWith(p) && nfc.length - p.length >= 2);
+      const prefixes = /^[\uAC00-\uD7A3]{2,}$/u.test(nfc)
+        ? spellingsOf(particle ? nfc.slice(0, -particle.length) : nfc)
+        : [];
+      const forms = [
+        ...prefixes.map((p) => `"${p}"*`),
+        ...spellingsOf(t)
+          .filter((f) => !prefixes.some((p) => f.startsWith(p)))
+          .map((f) => `"${f}"`),
+      ];
+      return forms.length === 1 ? forms[0]! : `(${forms.join(" OR ")})`;
     })
     .join(mode === "any" ? " OR " : " AND ");
 }

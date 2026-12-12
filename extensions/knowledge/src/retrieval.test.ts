@@ -655,6 +655,43 @@ it("a default search with no all-word match retries any-word; explicit all stays
   expect((await f.agent.grep({ query: "orchid water" }, f.owner)).queryMode).toBeUndefined();
 });
 
+it("Korean nouns find records that attach a particle or ending to them", async () => {
+  const f = await fixture();
+  await f.put("posting_rule", "Posting", "슬랙 게시를 본인 계정으로 하기로 결정했다");
+  await f.put("template_rule", "Template", "알림톡 템플릿은 검수가 필요하다");
+  await f.put("account_rule", "Accounts", "회사 계정과 개인 계정을 분리한다");
+  await f.put("meeting_note", "Meeting", "회의를 열었다");
+  await f.put("company_note", "Company", "회사 소식");
+  await f.put("refund_note", "Refund", "고객이 환불을 요청했다".normalize("NFD"));
+  const sorted = async (input: any) => ids(await f.service.grep(input, f.owner)).toSorted();
+  for (const [query, expected] of [
+    ["결정", ["posting_rule"]],
+    ["게시", ["posting_rule"]],
+    ["템플릿을", ["template_rule"]],
+    ["계정으로", ["account_rule", "posting_rule"]],
+    ["회의", ["meeting_note"]],
+    ["환불이", ["refund_note"]],
+    ["템플릿 검수", ["template_rule"]],
+  ] as const) {
+    expect([query, await sorted({ query, mode: "all" })]).toStrictEqual([query, expected]);
+  }
+  expect(await sorted({ query: "템플릿 환불", mode: "any" })).toStrictEqual([
+    "refund_note",
+    "template_rule",
+  ]);
+  const hit = (await f.service.grep({ query: "템플릿" }, f.owner)).hits[0]!;
+  expect(hit.snippet.text).toContain("템플릿은");
+  expect(hit.matches).toStrictEqual(["body"]);
+  expect(await f.total({ query: "회", mode: "any" })).toBe(0);
+  expect(await f.total({ query: "결정", mode: "phrase" })).toBe(0);
+  expect(keywordExpression({ query: "orchid 東京 API를" })).toBe(
+    `"orchid" AND "東京" AND ("API를" OR "${"API를".normalize("NFD")}")`,
+  );
+  expect(keywordExpression({ query: "템플릿을", mode: "any" })).toBe(
+    `("템플릿"* OR "${"템플릿".normalize("NFD")}"*)`,
+  );
+});
+
 it("a default keyword search cannot match on English stopwords alone", async () => {
   const f = await fixture();
   await f.put("dispatch_log", "Dispatch log", "Tamarind Finch deployed the orchid crate.");
