@@ -1000,7 +1000,7 @@ even with `historyRecovery.attestNativeLogin` enabled. Native Claude resume rema
 
 ## Reseed history size
 
-A fresh CLI session can be seeded from a prior OpenClaw transcript, for example after a `session_expired` retry or a switch from another model. The `<conversation_history>` block holds whole messages, chosen without a model call, up to 8% of the model's context window in bytes and at most 256 KB (64,000 bytes for a 200,000-token window). Its first line points to the full transcript through `sessions_history`. Tool results longer than 4,000 characters appear as short stubs. See [History after a switch](/concepts/model-failover#history-after-a-switch).
+A fresh CLI session can be seeded from a prior OpenClaw transcript, for example after a `session_expired` retry or a switch from another model. The `<conversation_history>` block holds whole messages, chosen without a model call, up to 8% of the model's context window in bytes and at most 64,000 bytes. Its first line points to the full transcript through `sessions_history`. Tool results longer than 4,000 characters appear as short stubs. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
 ## Limitations
 
