@@ -49,16 +49,17 @@ Prompts are otherwise identical to normal onboarding.
 
 ### Updating with a rescue bot
 
-Both profiles run from the same installation. On releases that update in place (the 2026.11 stable line and earlier), if an update stops with `runtime-artifact-publication` and names another Gateway, such as `"rescue"`, that still uses this installation, the rescue bot's Gateway is still running from the files the update replaces. The updater does not stop another profile's Gateway for you, and both Gateways keep serving the old version. Stop the rescue bot, update, then start it again:
+Both profiles can run from the same installation. If an update stops with `runtime-artifact-publication` and says that another Gateway, such as `"rescue"`, still uses this installation, the rescue bot is still running from files the update would replace. The updater does not stop or restart another profile's Gateway. Stop the rescue bot, update, run Doctor for the rescue profile, then start it again:
 
 ```bash
 openclaw --profile rescue gateway stop --force
 openclaw update
-openclaw --profile rescue gateway start
+openclaw --profile rescue doctor --fix
 openclaw --profile rescue gateway status
+openclaw --profile rescue gateway start
 ```
 
-`--force` is needed when the shell is not interactive, for example over SSH without a terminal.
+`--force` is needed when the shell is not interactive, for example over SSH without a terminal. Doctor migrates the rescue profile's own state if the new version needs it, and it may start the rescue service itself, so check the status before you start it. [How updates run](/cli/update/how-updates-run) describes Gateways that share an installation.
 
 ## General multi-gateway setup
 
