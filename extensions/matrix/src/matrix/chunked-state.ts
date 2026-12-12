@@ -7,30 +7,86 @@ export function chunkMatrixStateJson(
   maxChunks: number,
   limitMessage: string,
 ): string[] {
-  const chunks: string[] = [];
-  const pushChunk = (chunk: string) => {
-    if (chunks.length >= maxChunks) {
+  if (value.length === 0) {
+    return [];
+  }
+  const totalBytes = Buffer.byteLength(value, "utf8");
+  if (totalBytes <= maxBytes) {
+    if (maxChunks <= 0) {
       throw new Error(limitMessage);
     }
-    chunks.push(chunk);
-  };
+    return [value];
+  }
+  const chunks: string[] = [];
+  if (totalBytes === value.length) {
+    const needed = Math.ceil(value.length / maxBytes);
+    if (needed > maxChunks) {
+      throw new Error(limitMessage);
+    }
+    for (let offset = 0; offset < value.length; offset += maxBytes) {
+      chunks.push(value.slice(offset, offset + maxBytes));
+    }
+    return chunks;
+  }
+  const len = value.length;
   let chunkStart = 0;
   let currentBytes = 0;
-  // Slice whole code points instead of allocating and concatenating one string
-  // per character. Crypto snapshots can contain millions of characters.
-  for (let index = 0; index < value.length;) {
-    const codePoint = value.codePointAt(index)!;
-    const charBytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  for (let index = 0; index < len;) {
+    const remaining = maxBytes - currentBytes;
+    if (remaining > 0) {
+      const runStart = index;
+      const runLimit = index + remaining < len ? index + remaining : len;
+      while (index < runLimit && value.charCodeAt(index) < 0x80) {
+        index += 1;
+      }
+      currentBytes += index - runStart;
+      if (index >= len) {
+        break;
+      }
+      if (currentBytes >= maxBytes) {
+        if (chunks.length >= maxChunks) {
+          throw new Error(limitMessage);
+        }
+        chunks.push(value.slice(chunkStart, index));
+        chunkStart = index;
+        currentBytes = 0;
+        continue;
+      }
+    }
+    const unit = value.charCodeAt(index);
+    let charBytes: number;
+    let step = 1;
+    if (unit < 0x80) {
+      charBytes = 1;
+    } else if (unit < 0x800) {
+      charBytes = 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < len) {
+      const low = value.charCodeAt(index + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        charBytes = 4;
+        step = 2;
+      } else {
+        charBytes = 3;
+      }
+    } else {
+      charBytes = 3;
+    }
     if (index > chunkStart && currentBytes + charBytes > maxBytes) {
-      pushChunk(value.slice(chunkStart, index));
+      if (chunks.length >= maxChunks) {
+        throw new Error(limitMessage);
+      }
+      chunks.push(value.slice(chunkStart, index));
       chunkStart = index;
       currentBytes = 0;
     }
     currentBytes += charBytes;
-    index += codePoint > 0xffff ? 2 : 1;
+    index += step;
   }
-  if (chunkStart < value.length) {
-    pushChunk(value.slice(chunkStart));
+  if (chunkStart < len) {
+    if (chunks.length >= maxChunks) {
+      throw new Error(limitMessage);
+    }
+    chunks.push(value.slice(chunkStart));
   }
   return chunks;
 }
