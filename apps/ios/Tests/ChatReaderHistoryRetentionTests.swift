@@ -87,6 +87,25 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         var otherRun = note
         otherRun.transcriptRunID = "other"
         XCTAssertEqual(tail.presentation(current: [otherRun], deletionRevision: 0, previous: projected), [otherRun])
+        let two = ChatReaderHistorySnapshot(messages: [first, live, other], deletionRevision: 0)
+        let alone = two.presentation(current: [other], deletionRevision: 0, previous: [edited, other])
+        XCTAssertEqual(alone, [edited, other])
+        let both = two.presentation(current: [live, other], deletionRevision: 0, previous: alone)
+        XCTAssertEqual(both, [edited, live, other])
+        var cli = ChatNarration()
+        let tool = OpenClawChatPendingToolCall(
+            toolCallId: "next", name: "read", args: nil, startedAt: 1.5, isError: nil)
+        cli.appendCLICommentary("Step", before: tool, runID: "run")
+        let comment = try XCTUnwrap(cli.projecting([]).first)
+        let active = ChatReaderHistorySnapshot(messages: [first, comment], deletionRevision: 0)
+        let reading = active.presentation(current: [comment], deletionRevision: 0, previous: [edited, comment])
+        XCTAssertEqual(reading, [edited, comment])
+        let advanced = active.presentation(current: [comment, next], deletionRevision: 0, previous: reading)
+        XCTAssertEqual(advanced, [edited, comment, next])
+        var foreignCLI = comment
+        foreignCLI.transcriptRunID = "other"
+        XCTAssertEqual(active.presentation(current: [foreignCLI], deletionRevision: 0, previous: reading), [foreignCLI])
+        XCTAssertEqual(active.presentation(current: [comment], deletionRevision: 0, previous: [edited]), [comment])
     }
 
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {

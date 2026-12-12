@@ -327,6 +327,49 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
     }
 
+    @Test(arguments: ["page", "refresh", "delayed", "ordinary"]) @MainActor
+    func `an old reader prefix expires when a partial replacement reaches the first message`(end: String) async {
+        let old = historyRow("old", id: "m1", seq: 1)
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: nil, windowReset: true)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([old, shared], olderCursor: "expired"),
+                historyPage([shared], olderCursor: "more"),
+                historyPage(end == "delayed" ? [] : [shared]),
+            ],
+            older: ["expired": expired, "more": historyPage([])])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        @MainActor func visible() -> [String] {
+            let rows = held.presentation(
+                current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+            return rows.map(\.rawText)
+        }
+
+        if end == "ordinary" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+        } else {
+            #expect(await !(reader.loadOlderHistory()))
+        }
+        #expect(visible() == ["old", "shared"])
+        if end == "delayed" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+            #expect(visible() == ["old", "shared"])
+            #expect(reader.historyOlderCursor == "more")
+        }
+        if end == "refresh" {
+            #expect(await reader.refreshHistoryAfterRun().applied)
+        } else {
+            #expect(await !(reader.loadOlderHistory()))
+        }
+        #expect(reader.historyOlderCursor == nil)
+        #expect(visible() == (end == "ordinary" ? ["old", "shared"] : ["shared"]))
+    }
+
     @Test @MainActor
     func `newest page refresh keeps prepended rows and their boundary`() async {
         let (log, model) = self.fixture(

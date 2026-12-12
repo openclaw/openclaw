@@ -5,22 +5,29 @@ struct ChatReaderHistorySnapshot: Equatable {
     let messages: [OpenClawChatMessage]
     let deletionRevision: UInt64
 
-    private func overlap(in current: [OpenClawChatMessage]) -> (Int, Int)? {
+    private func overlap(
+        in current: [OpenClawChatMessage],
+        previous: [OpenClawChatMessage]) -> (Int, Int)?
+    {
         lazy var positions = Dictionary(
             self.messages.indices.lazy.map { (self.messages[$0].id, $0) },
             uniquingKeysWith: { first, _ in first })
-        var continuing: (Int, Int)?
+        lazy var visible = Set(previous.lazy.map(\.id))
+        var continuing: (index: Int, captured: Int)?
         for (index, row) in current.enumerated() {
-            guard let segment = row.streamSegmentID else {
-                if row.isTransientNarration { continue }
-                return self.messages.firstIndex { $0.id == row.id }.map { (index, $0) } ?? continuing
+            let segment = row.streamSegmentID
+            let note = row.isTransientNarration || segment != nil
+            let match = note && index > 0 ? positions[row.id] : self.messages.firstIndex { $0.id == row.id }
+            guard let prior = match else {
+                if note { continue }
+                break
             }
-            guard let prior = positions[row.id] else { continue }
             let captured = self.messages[prior]
             guard captured.isTransientNarration else { return (index, prior) }
-            guard captured.streamSegmentID == segment, let run = captured.transcriptRunID,
-                  run == row.transcriptRunID ?? row.streamFallback?.runId else { return nil }
-            if continuing == nil { continuing = (index, prior) }
+            guard captured.streamSegmentID == segment, let run = captured.transcriptRunID else { return nil }
+            if let owner = row.transcriptRunID ?? row.streamFallback?.runId, owner != run { return nil }
+            if let continuing, visible.contains(current[continuing.index].id) { continue }
+            continuing = (index, prior)
         }
         return continuing
     }
@@ -31,7 +38,10 @@ struct ChatReaderHistorySnapshot: Equatable {
         previous: @autoclosure () -> [OpenClawChatMessage]? = nil) -> [OpenClawChatMessage]
     {
         guard self.deletionRevision == deletionRevision,
-              let (start, overlap) = self.overlap(in: current), overlap > 0
+              self.messages.first?.isTransientNarration == true || current.first?.id != self.messages.first?.id
+        else { return current }
+        let previous = previous() ?? self.messages
+        guard let (start, overlap) = self.overlap(in: current, previous: previous), overlap > 0
         else { return current }
         var matched = 0
         var firstInsertion = current.endIndex
@@ -49,7 +59,6 @@ struct ChatReaderHistorySnapshot: Equatable {
                 return current
             }
         }
-        let previous = previous() ?? self.messages
         guard let boundary = previous.firstIndex(where: { $0.id == current[start].id }) else { return current }
         let held = self.messages[..<overlap]
         let latest = previous[..<boundary]
@@ -69,8 +78,10 @@ struct ChatReaderHistorySnapshot: Equatable {
         captured.subtract(appended.lazy.map(\.id))
         var prefix = latest.filter { !$0.isTransientNarration && captured.remove($0.id) != nil }
         var next = prefix.startIndex
-        for note in current[..<start] {
+        for row in 0..<start {
+            let note = current[row]
             let index = max(next, ChatNarration.insertionIndex(for: note, in: prefix))
+            if index == prefix.endIndex { return prefix + current[row...] }
             prefix.insert(note, at: index)
             next = index + 1
         }

@@ -99,13 +99,20 @@ extension OpenClawChatViewModel {
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             var unique = self.provisionalOlderHistoryIDs.isEmpty ? self.unloadedOlderHistory(older) : []
-            if !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+            let finishesReplacement = self.isReplacingPagedHistory && payload.hasMore == false
+            if finishesReplacement || !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty,
+               self.olderHistoryCanPublish?() == false
+            {
                 guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
                 else { return .stopped }
                 if self.provisionalOlderHistoryIDs.isEmpty { unique = self.unloadedOlderHistory(older) }
             }
             if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
                 self.olderHistoryWillFinishCachedPage?()
+            }
+            if finishesReplacement {
+                self.isReplacingPagedHistory = false
+                self.readerHistoryDeletionRevision &+= 1
             }
             self.historyOlderCursor = next
             self.olderHistoryDepth += 1
@@ -242,8 +249,12 @@ extension OpenClawChatViewModel {
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
-        if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
-        if replacingCanonicalHistory { self.resetOlderHistory() }
+        if self.isReplacingPagedHistory, !replacingCanonicalHistory, page.isEmpty { return }
+        if replacingCanonicalHistory || (self.isReplacingPagedHistory && payload.hasMore == false) {
+            self.resetOlderHistory()
+            self.isReplacingPagedHistory = payload.hasMore != false && payload.olderCursor != nil
+            if payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
+        }
         let pageIDs = Set(page.map(\.id))
         let pageSources = Set(page.compactMap(Self.historySourceIdentity(for:)))
         let isOnPage = { (message: OpenClawChatMessage) in
