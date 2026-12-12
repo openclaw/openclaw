@@ -886,7 +886,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Send message", exact: true }).click();
         await expect.poll(() => receipts.length).toBe(before + 1);
         expect(receipts[before]?.access).toEqual({ cyber: "standard" });
-        expect((await row()).cyberAccessProgram).toBeUndefined();
+        await expect.poll(async () => (await row()).cyberAccessProgram).toBe("standard");
         await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
       },
     );
