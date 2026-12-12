@@ -104,6 +104,7 @@ export const channelIngressOperations = {
   "channelIngress.claimNext": write(kernel.claimNextChannelIngressInDatabase, true),
   "channelIngress.recover": write(kernel.recoverChannelIngressClaimInDatabase),
   "channelIngress.refresh": write(kernel.refreshChannelIngressClaimInDatabase),
+  "channelIngress.updateMetadata": write(kernel.updateChannelIngressMetadataInDatabase),
   "channelIngress.complete": write(kernel.completeChannelIngressInDatabase),
   "channelIngress.release": write(kernel.releaseChannelIngressInDatabase),
   "channelIngress.fail": write(kernel.failChannelIngressInDatabase),

@@ -42,6 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
+import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -55,6 +56,7 @@ import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
 import {
   editGroupHistory,
+  restoreGroupHistoryCheckpoints,
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
@@ -257,15 +259,20 @@ export function createWebOnMessageHandler(params: {
         getSenderIdentity(msg, account.authDir),
         editId,
         groupText(msg.payload),
+        msg.wasMentioned === false ? msg.admittedGroupHistoryCheckpoints : undefined,
       );
       if (!edit) {
         return;
       }
+      const refreshed = await edit.refreshed;
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
       if (msg.wasMentioned === false) {
+        if (refreshed?.every(Boolean)) {
+          await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+        }
         return;
       }
     }
@@ -601,6 +608,27 @@ export function createWebOnMessageHandler(params: {
       await transcribeAudioOnce();
     }
 
+    const checkpoints = msg.admittedGroupHistoryCheckpoints;
+    const isGroupConversation = conversationKind === "group";
+    if (
+      isGroupConversation &&
+      !editHistory &&
+      admission.ingress.admission === "dispatch" &&
+      checkpoints?.length
+    ) {
+      restoreGroupHistoryCheckpoints(
+        params.groupHistories,
+        groupHistoryKey,
+        account.authDir,
+        checkpoints,
+        params.groupHistoryLimit,
+      );
+    }
+    using snapshot =
+      isGroupConversation && !editHistory && (broadcastGroup || checkpoints?.length)
+        ? snapshotHistory()
+        : undefined;
+
     if (broadcastGroup) {
       // Group ack eligibility belongs to each target agent/session.
       const broadcastAckAlreadySent =
@@ -608,9 +636,6 @@ export function createWebOnMessageHandler(params: {
       whatsappInboundLog.info(
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
-      const isGroupConversation = admission.conversation.kind === "group";
-      using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
-
       await runGroupThread({
         cfg,
         group: broadcastGroup,
@@ -667,7 +692,7 @@ export function createWebOnMessageHandler(params: {
     recordAcceptedConfiguredGroupRoute?.();
 
     await processForRoute(cfg, msg, route, groupHistoryKey, {
-      groupHistory: editHistory,
+      groupHistory: editHistory ?? snapshot,
       ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
       ...(ackAlreadySent ? { ackAlreadySent: true } : {}),
       ...(ackReaction ? { ackReaction } : {}),

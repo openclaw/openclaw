@@ -430,6 +430,19 @@ export function createChannelIngressDrainOwner<
         // prior retry fact while reopening the canonical row for replacement.
         await releaseUnadopted(state, { recordAttempt: false });
       },
+      ...(queue.updateMetadata
+        ? {
+            updateMetadata: async (metadata: unknown) => {
+              if (!isPreAdoptionState(state)) {
+                return false;
+              }
+              return await queue.updateMetadata!(state.claim, {
+                metadata: metadata as TMetadata,
+                updatedAt: now(),
+              });
+            },
+          }
+        : {}),
       onAbandoned: () => releaseUnadopted(state, { lastError: "turn-abandoned" }),
       onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };

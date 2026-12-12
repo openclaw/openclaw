@@ -13,6 +13,7 @@ import {
   WhatsAppIngressPermanentError,
   type SerializedWhatsAppDurableInboundMessage,
 } from "./durable-payload.js";
+import type { WhatsAppGroupHistoryEntry } from "./types.js";
 
 const WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION = 1;
 
@@ -31,8 +32,15 @@ type WhatsAppDurableInboundPayload = {
   receiveOrder?: number;
 };
 
+export type WhatsAppDurableInboundMetadata = {
+  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  admittedGroupHistoryCheckpointId?: string;
+};
+
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {
   message: WAMessage;
+  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  admittedGroupHistoryCheckpointId?: string;
 };
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
@@ -66,11 +74,17 @@ function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts
   };
 }
 
-export type WhatsAppDurableInboundQueue = ChannelIngressQueue<WhatsAppDurableInboundPayload>;
+export type WhatsAppDurableInboundQueue = ChannelIngressQueue<
+  WhatsAppDurableInboundPayload,
+  WhatsAppDurableInboundMetadata
+>;
 
 /** Account-scoped queue shared with the pre-drain WhatsApp receive journal. */
 export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDurableInboundQueue {
-  return getWhatsAppRuntime().state.openChannelIngressQueue<WhatsAppDurableInboundPayload>({
+  return getWhatsAppRuntime().state.openChannelIngressQueue<
+    WhatsAppDurableInboundPayload,
+    WhatsAppDurableInboundMetadata
+  >({
     accountId: sha256Hex(accountId).slice(0, 24),
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
@@ -97,9 +111,15 @@ export function createWhatsAppIngressMonitor(params: {
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
-    WhatsAppDurableInboundPayload
+    WhatsAppDurableInboundPayload,
+    WhatsAppDurableInboundMetadata
   >({
-    queue: params.queue,
+    queue: {
+      ...params.queue,
+      fail: (claim, options) => params.queue.fail(claim, { ...options, clearMetadata: true }),
+      recoverStaleClaims: (options) =>
+        params.queue.recoverStaleClaims({ ...options, clearCorruptClaimMetadata: true }),
+    },
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
@@ -126,7 +146,15 @@ export function createWhatsAppIngressMonitor(params: {
     },
     // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
-    deliver: (admission, lifecycle) => params.dispatch(admission, lifecycle),
+    deliver: (admission, lifecycle, claim) =>
+      params.dispatch(
+        {
+          ...admission,
+          admittedGroupHistory: claim.metadata?.admittedGroupHistory,
+          admittedGroupHistoryCheckpointId: claim.metadata?.admittedGroupHistoryCheckpointId,
+        },
+        lifecycle,
+      ),
     pollIntervalMs: params.pollIntervalMs,
     retention: {
       completedTtlMs: 7 * 24 * 60 * 60 * 1_000,

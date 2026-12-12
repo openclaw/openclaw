@@ -218,7 +218,9 @@ export type GetReplyOptions = {
       until: AbortSignal,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
+    entries?: Pick<WeakMap<HistoryEntry, unknown>, "get">;
     includesSender: (senderIds: readonly string[]) => boolean;
+    onCarried?: (entries: readonly unknown[]) => void | Promise<unknown>;
   };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;

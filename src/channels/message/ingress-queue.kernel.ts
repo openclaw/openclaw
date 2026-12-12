@@ -113,6 +113,7 @@ function tombstoneCorruptRow(
   row: ChannelIngressRow,
   now: number,
   reason: "corrupt_payload" | "corrupt_claim",
+  clearMetadata = false,
 ) {
   return executeSqliteQueryTakeFirstSync(
     db,
@@ -126,6 +127,7 @@ function tombstoneCorruptRow(
         ...(reason === "corrupt_payload"
           ? { payload_json: "null", metadata_json: null }
           : {
+              ...(clearMetadata ? { metadata_json: null } : {}),
               payload_json: eb
                 .case()
                 .when("payload_json", "=", "null")
@@ -329,7 +331,7 @@ export function claimNextChannelIngressInDatabase(
 
 export function recoverChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: { row: ChannelIngressRow; cutoff: number; now: number },
+  input: { row: ChannelIngressRow; cutoff: number; now: number; clearMetadata?: boolean },
 ): boolean {
   const current = selectRow(db, input.row.queue_name, input.row.event_id);
   if (!current || JSON.stringify(current) !== JSON.stringify(input.row)) {
@@ -337,7 +339,13 @@ export function recoverChannelIngressClaimInDatabase(
   }
   const claim = decodeClaimColumns(current);
   if (!claim || !claimedRecord(current)) {
-    tombstoneCorruptRow(db, current, input.now, claim ? "corrupt_payload" : "corrupt_claim");
+    tombstoneCorruptRow(
+      db,
+      current,
+      input.now,
+      claim ? "corrupt_payload" : "corrupt_claim",
+      input.clearMetadata,
+    );
     return true;
   }
   return executeMutation(
@@ -432,6 +440,19 @@ export function completeChannelIngressInDatabase(
   );
 }
 
+export function updateChannelIngressMetadataInDatabase(
+  db: EngineConnection,
+  input: ChannelIngressMutation & { metadataJson: string | null },
+): boolean {
+  return executeMutation(
+    db,
+    selectedMutation(db, input).set({
+      metadata_json: input.metadataJson,
+      updated_at: input.now,
+    }),
+  );
+}
+
 export function releaseChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressMutation & { recordAttempt?: boolean; lastError?: string },
@@ -454,7 +475,7 @@ export function releaseChannelIngressInDatabase(
 
 export function failChannelIngressInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation & { reason: string; message?: string },
+  input: ChannelIngressMutation & { reason: string; message?: string; clearMetadata?: boolean },
 ): boolean {
   return executeMutation(
     db,
@@ -462,6 +483,7 @@ export function failChannelIngressInDatabase(
       status: "failed",
       failed_at: input.now,
       failed_reason: input.reason,
+      ...(input.clearMetadata ? { metadata_json: null } : {}),
       last_error: input.message ?? null,
       payload_json: eb
         .case()

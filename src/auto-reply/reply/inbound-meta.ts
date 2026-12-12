@@ -576,6 +576,7 @@ export function buildInboundUserContext(
           key: pending.key,
           retainQueuedRows: pending.retainQueuedRows,
           includesSender: pending.includesSender,
+          ...(pending.onCarried ? { onCarried: pending.onCarried } : {}),
           own: [],
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),
@@ -625,6 +626,7 @@ export function buildInboundUserContext(
           line,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
           senderIds: pending.senders.get(entry)!,
+          ...(pending.entries ? { entry: pending.entries.get(entry) } : {}),
         });
       }
       return line ? [line] : [];

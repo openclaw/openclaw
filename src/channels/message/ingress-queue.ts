@@ -240,7 +240,13 @@ export function createChannelIngressQueue<
         }
       }
       assertQueueCurrent(context);
-      if (await execute("channelIngress.recover", { row, cutoff, now: current }, context)) {
+      if (
+        await execute(
+          "channelIngress.recover",
+          { row, cutoff, now: current, clearMetadata: recoverOptions?.clearCorruptClaimMetadata },
+          context,
+        )
+      ) {
         recovered++;
       }
     }
@@ -503,6 +509,12 @@ export function createChannelIngressQueue<
         "channelIngress.refresh",
         mutation(claim, refreshOptions?.refreshedAt ?? now()),
       ),
+    updateMetadata: async (claim, updateOptions) =>
+      await execute("channelIngress.updateMetadata", {
+        ...mutation(claim, updateOptions.updatedAt ?? now()),
+        metadataJson:
+          updateOptions.metadata === undefined ? null : JSON.stringify(updateOptions.metadata),
+      }),
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
@@ -521,6 +533,7 @@ export function createChannelIngressQueue<
         ...mutation(value, failOptions.failedAt ?? now()),
         reason: failOptions.reason,
         message: failOptions.message,
+        clearMetadata: failOptions.clearMetadata,
       }),
     async resubmit(id, resubmitOptions) {
       const result = await execute("channelIngress.resubmit", {
