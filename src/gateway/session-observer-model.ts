@@ -442,7 +442,6 @@ export function buildSessionObserverPrompt(
           headline: previous.headline,
           assessment: previous.assessment,
           health: previous.health,
-          planProgress: previous.planProgress,
         }
       : null,
     newNotes: notes,
