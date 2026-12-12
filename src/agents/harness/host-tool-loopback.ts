@@ -132,11 +132,13 @@ export async function openHarnessToolLoopback(params: {
   } as RunCliAgentParams; // SAFETY: the grant helpers never read the CLI-only fields.
   const runtimeToolsAllowPolicy = attempt.toolsAllow ? [...attempt.toolsAllow] : undefined;
   const policySessionKey = run.runtimePolicySessionKey ?? attempt.sessionKey;
-  const policyAgentId = resolveSessionAgentIds({
-    sessionKey: policySessionKey,
-    config,
-    fallbackAgentId: agentId,
-  }).sessionAgentId;
+  const policyAgentId =
+    attempt.sandboxAgentId ??
+    resolveSessionAgentIds({
+      sessionKey: policySessionKey,
+      config,
+      fallbackAgentId: agentId,
+    }).sessionAgentId;
   const workspaceDir = attempt.workspaceDir?.trim()
     ? resolveUserPath(attempt.workspaceDir)
     : resolveUserPath(resolveAgentWorkspaceDir(config, agentId));
@@ -177,7 +179,8 @@ export async function openHarnessToolLoopback(params: {
     agentDir: resolveRuntimeAuthProfileAgentDir(attempt.agentDir),
     store,
   };
-  const releases: Array<() => void> = [];
+  const sandboxResources = new DisposableStack();
+  const releases: Array<() => void> = [() => sandboxResources.dispose()];
   const forGrant = async (sessionKey: string) => {
     const { memoryAudience, release } = await resolveCliMcpMemoryAudience(run, {
       agentId,
@@ -203,6 +206,10 @@ export async function openHarnessToolLoopback(params: {
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
       context,
+      resources: sandboxResources,
+      policySessionKey,
+      policyAgentId,
+      preparedSandbox: attempt.sandbox ?? undefined,
       runtimeToolsAllowPolicy,
       defaultMediatedToolNames: hostOwnedTools,
       scope: {
@@ -236,6 +243,7 @@ export async function openHarnessToolLoopback(params: {
       ...mcpGrant,
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
+      preparedSandbox: projection.preparedSandbox,
       ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
       ...(params.questionAnswerAuthority
         ? { bindQuestionAnswerAuthority: () => params.questionAnswerAuthority! }

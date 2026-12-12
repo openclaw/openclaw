@@ -57,19 +57,6 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-/** Legacy jobs keep their execution semantics until their human owner changes. */
-export function hasTransferredCronOwner(
-  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
-): boolean {
-  if (!job.ownerProfileId) {
-    return false;
-  }
-  const creator = job.createdActor;
-  return (
-    creator?.type !== "human" || creator.source !== "profile" || creator.id !== job.ownerProfileId
-  );
-}
-
 /** A label cannot authorize a script copy; it can only reject a mismatched authenticated source. */
 export function isCronScriptClonerSource(
   job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,

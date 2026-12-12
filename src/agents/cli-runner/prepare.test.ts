@@ -1262,7 +1262,10 @@ describe("prepareCliRunContext", () => {
 
     const context = await fixture.prepare({
       sessionKey: "agent:main:main",
-      config: createCliBackendConfig({ bundleMcp: true }),
+      config: {
+        ...createCliBackendConfig({ bundleMcp: true }),
+        tools: { fs: { workspaceOnly: true } },
+      },
       prompt: "side question prompt",
       executionMode: "side-question",
       timeoutMs: 120_000,
