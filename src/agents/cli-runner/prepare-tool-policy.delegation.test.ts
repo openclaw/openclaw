@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -200,6 +201,11 @@ it.each([
 );
 
 it.each<[string, Overrides, Input]>([
+  [
+    "a wildcard narrowed by a second policy",
+    { params: { toolsAllow: attachToolAllowlistIntersection(["*"], [["*"], ["read"]]) } },
+    ordinary,
+  ],
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
   ["a caller tool cap", { params: { ...completion, toolsAllow: ["read"] } }, ordinary],

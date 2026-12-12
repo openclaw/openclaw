@@ -181,12 +181,13 @@ describe("configured MCP servers on CLI turns", () => {
       sessionKey: sessionTarget.sessionKey,
       provider: "claude-cli",
       config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
-      toolsAllow: intersectSessionEventToolsAllow(["r*"], ["*ead"]),
+      toolsAllow: intersectSessionEventToolsAllow(["r*", "write"], ["*ead", "exec"]),
     });
     try {
       const approved = mintGrant.mock.lastCall?.[0].context.toolsAllow;
       expect(approved).toContain("read");
       expect(approved).not.toContain("write");
+      expect(approved).not.toContain("exec");
     } finally {
       await prepared.preparedBackend.cleanup?.();
     }

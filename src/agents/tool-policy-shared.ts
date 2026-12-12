@@ -48,6 +48,17 @@ export function readToolAllowlistIntersection(
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 
+export function copyToolAllowlist(names: readonly string[]): string[] {
+  const copy = [...names];
+  const restrictions = readToolAllowlistIntersection(names);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((list) => list.slice()),
+      )
+    : copy;
+}
+
 /**
  * Normal (non-error) result for a tool that keeps its schema but sits outside the run's
  * execution allowlist. Background runs treat it as guidance, never as a run failure.

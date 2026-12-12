@@ -8,11 +8,8 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import {
-  attachToolAllowlistIntersection,
-  expandToolGroups,
-  readToolAllowlistIntersection,
-} from "../tool-policy.js";
+import { copyToolAllowlist } from "../tool-policy-shared.js";
+import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
@@ -53,14 +50,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
-      const restrictions = readToolAllowlistIntersection(params.toolsAllow);
-      if (restrictions) {
-        attachToolAllowlistIntersection(
-          runtimeToolsAllowPolicy,
-          restrictions.map((list) => list.slice()),
-        );
-      }
+      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
       const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
       if (
         fallbackOpenClawTools.includes("write") &&

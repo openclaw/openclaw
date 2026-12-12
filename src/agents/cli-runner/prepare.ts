@@ -721,7 +721,9 @@ async function prepareCliRunContextWithinReadFence(
       skipPreparation: skipsTurnPrefix,
     });
   const shouldMaterializeRuntimePolicy =
-    runtimeToolsAllowPolicy !== undefined && canUseGatewayTools && params.disableTools !== true;
+    runtimeToolsAllowPolicy !== undefined &&
+    (canUseGatewayTools || nodeWorkshopEnabled) &&
+    params.disableTools !== true;
   const skillLibraryAuthoring: RunCliAgentParams["skillLibraryAuthoring"] =
     resolveStableCliSkillAuthoring(
       params.sessionKey,
@@ -843,7 +845,11 @@ async function prepareCliRunContextWithinReadFence(
       ...params,
       cliToolAvailability: {
         native: params.cliToolAvailability?.native ?? [], // empty or operator-managed
-        openClaw: hookFilteredProjectedTools.flatMap(toolPolicyNames),
+        openClaw: nodeClaudePlacement
+          ? hookFilteredProjectedTools
+              .filter((tool) => tool.name === "skill_library")
+              .map((tool) => tool.name)
+          : hookFilteredProjectedTools.flatMap(toolPolicyNames),
       },
     };
   }
