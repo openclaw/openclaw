@@ -60,20 +60,22 @@ export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
-  code === "model_chat_unsupported"
-    ? MODEL_CHAT_UNSUPPORTED_TEXT
-    : code === MODEL_CHAT_REJECTED_CODE
-      ? MODEL_CHAT_REJECTED_TEXT
-      : code === "selected_auth_profile_unavailable"
-        ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
-        : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-          ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
-            RATE_LIMIT_ERROR_USER_MESSAGE
-          : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
-              ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
-              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+  code === "claude_cli_fast_mode_unsupported"
+    ? "⚠️ Claude Code rejected --fast-mode. Turn Fast mode off for this chat, or use a Claude Code version that supports the option."
+    : code === "model_chat_unsupported"
+      ? MODEL_CHAT_UNSUPPORTED_TEXT
+      : code === MODEL_CHAT_REJECTED_CODE
+        ? MODEL_CHAT_REJECTED_TEXT
+        : code === "selected_auth_profile_unavailable"
+          ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
+          : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
+            ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
+              RATE_LIMIT_ERROR_USER_MESSAGE
+            : code === "refresh_contention"
+              ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+              : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
+                ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
+                : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =

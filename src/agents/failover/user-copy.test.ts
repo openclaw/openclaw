@@ -261,3 +261,8 @@ describe("failover user copy", () => {
     expect(copy).not.toContain("in a moment");
   });
 });
+
+it("offers recovery for a Claude Code build that rejects Fast mode at startup", () => {
+  expect(codeCopy("claude_cli_fast_mode_unsupported")).toContain("Turn Fast mode off");
+  expect(codeCopy("claude_cli_fast_mode_unsupported")).toContain("--fast-mode");
+});

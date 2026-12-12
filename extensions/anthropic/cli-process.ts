@@ -101,7 +101,7 @@ export function createClaudeCliProcessOwner(
       observeStderr(spawned);
       return spawned;
     },
-    async withDiagnostics(error: unknown): Promise<unknown> {
+    async withDiagnostics(error: unknown, startupArgs?: readonly string[]): Promise<unknown> {
       const context = currentContext();
       if (disposed || !context || context.abortSignal?.aborted) {
         return error;
@@ -143,14 +143,33 @@ export function createClaudeCliProcessOwner(
         redactSensitiveText(diagnostic, { mode: "tools" }),
         -STDERR_PREVIEW_CHARS,
       ).trim();
-      if (diagnostic && error instanceof Error) {
+      const unsupportedOption = diagnostic.match(
+        /(?:^|\n)error: unknown option ['"](--[a-z][a-z0-9-]*)['"](?:\r?\n|$)/iu,
+      )?.[1];
+      const failure =
+        startupArgs &&
+        error instanceof Error &&
+        /^Claude Code process exited with code \d+$/u.test(error.message) &&
+        unsupportedOption &&
+        startupArgs.includes(unsupportedOption)
+          ? Object.assign(
+              new Error(
+                `Claude Code does not support ${unsupportedOption}. Update Claude Code or disable the setting that adds this option.`,
+                { cause: error },
+              ),
+              unsupportedOption === "--fast-mode"
+                ? { code: "claude_cli_fast_mode_unsupported" }
+                : {},
+            )
+          : error;
+      if (diagnostic && failure instanceof Error) {
         // Independent pipes cannot attribute warm stderr to a turn or classify its failure.
         attachErrorDiagnostic(
-          error,
+          failure,
           `stderr (process-wide; may include earlier turns): ${diagnostic}`,
         );
       }
-      return error;
+      return failure;
     },
   };
 }
