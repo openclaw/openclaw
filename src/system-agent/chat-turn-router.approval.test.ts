@@ -7,7 +7,6 @@ import {
   createChatEngine,
   SystemAgentChatEngine,
   setupResult,
-  classifySystemAgentApprovalText,
   mocks,
   useTempStateDir,
   SystemAgentInferenceUnavailableError,
@@ -245,7 +244,6 @@ describe("SystemAgentChatEngine wizard", () => {
     }));
     const engine = createWizardEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -276,7 +274,6 @@ describe("SystemAgentChatEngine wizard", () => {
     });
     const engine = createWizardEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
 
     await engine.handle("prepare a change for me");
@@ -442,7 +439,7 @@ describe("SystemAgentChatEngine approval", () => {
       const engine = createChatEngine(
         {
           ...(requesterAgentId ? { requesterAgentId, operatorApprovalOnly: true } : {}),
-          classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
+
           runAgentTurn: async ({ session }) => {
             session.proposalRef.current = unrecordedHash;
             session.proposalRef.operation = operation;
@@ -575,7 +572,7 @@ describe("SystemAgentChatEngine approval", () => {
       const engine = createChatEngine({
         ...(valid ? { surface: "gateway" as const } : {}),
         runAgentTurn: async () => (valid ? null : { text: "repair suggestion" }),
-        classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
+
         deps: { loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }) },
       });
       engine.propose({ kind: "setup", workspace: "/tmp/hatch-work" });
@@ -623,7 +620,6 @@ describe("SystemAgentChatEngine approval", () => {
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
 
     await engine.handle("change the model");
@@ -646,7 +642,6 @@ describe("SystemAgentChatEngine approval", () => {
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -672,7 +667,6 @@ describe("SystemAgentChatEngine approval", () => {
     }));
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose(operation);
 
@@ -700,7 +694,6 @@ describe("SystemAgentChatEngine approval", () => {
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -769,7 +762,6 @@ describe("SystemAgentChatEngine approval", () => {
     const rawRef = "123:actual-gateway-token";
     const observedInputs: string[] = [];
     const engine = createChatEngine({
-      classifyApproval: async () => "other",
       runAgentTurn: async (params) => {
         observedInputs.push(params.input);
         return { text: "still pending" };
@@ -858,7 +850,6 @@ describe("SystemAgentChatEngine approval", () => {
       const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "noted" }));
       const engine = createChatEngine({
         runAgentTurn,
-        classifyApproval: async () => "other",
       });
 
       const proposed = await engine.handle(command);

@@ -3283,7 +3283,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/status/status-text.test.ts",
   "src/system-agent/agent-turn.terminal.test.ts",
   "src/system-agent/agent-turn.test.ts",
-  "src/system-agent/approval-intent.resources.test.ts",
   "src/system-agent/chat-turn-router.approval.test.ts",
   "src/system-agent/config-write-validation.test.ts",
   "src/system-agent/inference-route-runtime.test.ts",

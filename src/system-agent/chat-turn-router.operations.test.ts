@@ -10,7 +10,6 @@ import {
   fakeOverviewLoader,
   createChatEngine,
   sharedVerifiedInferenceConfig,
-  classifySystemAgentApprovalText,
   mocks,
   useTempStateDir,
   configSnapshot,
@@ -101,9 +100,6 @@ describe("SystemAgentChatEngine operations", () => {
   it("retires an agent proposal before a reusable Gateway handoff", async () => {
     const armed: boolean[] = [];
     let turn = 0;
-    const classifyApproval = vi.fn(async ({ message }: { message: string }) =>
-      classifySystemAgentApprovalText(message),
-    );
     const engine = createEngine({
       runAgentTurn: async (params) => {
         turn += 1;
@@ -118,7 +114,6 @@ describe("SystemAgentChatEngine operations", () => {
             }
           : { text: "Agent reply." };
       },
-      classifyApproval: classifyApproval as never,
     });
 
     await engine.handle("prepare a change");
@@ -128,7 +123,6 @@ describe("SystemAgentChatEngine operations", () => {
     expect(handoff.action).toBe("open-tui");
     expect(handoff.handoff).toMatchObject({ kind: "open-tui", agentId: "work" });
     expect(handoff.text).toContain("Handing you over");
-    expect(classifyApproval).toHaveBeenCalledOnce();
     expect(armed).toEqual([false, false, false]);
   });
 
@@ -335,7 +329,7 @@ describe("SystemAgentChatEngine operations", () => {
     const engine = createChatEngine({
       verifiedInference,
       runAgentTurn,
-      classifyApproval: async () => "approve",
+
       deps: {
         loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }),
       },

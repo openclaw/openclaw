@@ -165,15 +165,10 @@ it.for([
         await metadata.run(async () => {
           const fixture = await createSystemAgentVerifiedInferenceTestFixture(config);
           let modelReview: TemplateLifecyclePlanResult | undefined;
-          const classificationInputs: Array<{ message: string; proposal?: string }> = [];
           const engine = new SystemAgentChatEngine({
             verifiedInference: fixture.binding,
             surface: "gateway",
             operatorApprovalOnly: scenario !== "direct",
-            classifyApproval: async ({ message, proposal }) => {
-              classificationInputs.push({ message, proposal });
-              return message === "yes" ? "approve" : "other";
-            },
             deps: { loadOverview: () => loadSystemAgentOverview({ agentId: "main" }) },
             runAgentTurn: async (turn) => {
               if (turn.input.endsWith("Why these dependencies?")) {
@@ -306,11 +301,12 @@ it.for([
                 expect((await engine.handle("Why these dependencies?")).text).toBe(
                   "The reviewed plan describes the dependencies.",
                 );
-                expect(classificationInputs).toContainEqual({
-                  message: "Why these dependencies?",
-                  proposal: `add ClawHub Template @fixture/setup-template@1.0.0 as agent setup-template using reviewed plan ${modelReview?.planIntegrity}`,
-                });
-                expect(engine.getPendingOperatorProposal()?.hash).toBe(proposal.hash);
+                expect(proposed.question?.options).toEqual([
+                  { label: "Yes", reply: "yes" },
+                  { label: "No", reply: "no" },
+                ]);
+                expect(proposed.question?.isOther).toBe(true);
+                expect(engine.getPendingOperatorProposal()).toEqual(proposal);
                 expect(
                   (await readConfigFileSnapshot()).config.agents?.entries?.[agentId],
                 ).toBeUndefined();

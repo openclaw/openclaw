@@ -112,7 +112,11 @@ export async function dismissCustodianQuestion(
   }
   const key = `${message.id}:${question.id}`;
   const pending = owner.send(
-    question.isOther ? t("optionCard.skip") : "cancel",
+    question.id === "operation-approval"
+      ? "no"
+      : question.isOther
+        ? t("optionCard.skip")
+        : "cancel",
     t("optionCard.skip"),
     true,
   );

@@ -3,6 +3,8 @@
 import type { SystemAgentChatParams, SystemAgentChatQuestion } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { i18n, t } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -77,6 +79,46 @@ it("renders complete operation questions outside message Markdown and sends ordi
       expect.any(Object),
     ),
   );
+});
+
+it("declines an operation when its localized approval card is skipped", async () => {
+  const restoreLocale = captureI18nStateForTesting();
+  try {
+    await i18n.setLocale("de");
+    const skipLabel = t("optionCard.skip");
+    expect(skipLabel).not.toMatch(/^(?:no|skip|cancel|stop|abort|later|decline)\b/i);
+    const question: SystemAgentChatQuestion = {
+      id: "operation-approval",
+      header: "Apply change",
+      question: "Apply this operation: set config agents.defaults.userTimezone to UTC?",
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    };
+    const { store, request, surface } = mountSurface("Review the operation.", false, question);
+    await waitForSolid(() => expect(store.canSend).toBe(true));
+    request.mockResolvedValue({
+      sessionId: "custodian-session",
+      reply: "Cancelled.",
+      action: "none",
+      question: undefined,
+    });
+    const skip = surface.querySelector<HTMLButtonElement>(".option-card__skip");
+    expect(skip?.textContent).toContain(skipLabel);
+    skip?.click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenLastCalledWith(
+        "openclaw.chat",
+        expect.objectContaining({ message: "no" }),
+        expect.any(Object),
+      ),
+    );
+  } finally {
+    document.body.replaceChildren();
+    await restoreLocale();
+  }
 });
 
 it("connects native initial properties and coalesces route intent changes", async () => {
