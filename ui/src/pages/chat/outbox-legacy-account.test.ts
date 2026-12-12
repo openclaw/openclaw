@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as durableStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
@@ -10,6 +11,7 @@ import {
 import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission as capture,
+  readRetiredOutboxFailureRuns,
   storageTargetForGateway,
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
@@ -17,10 +19,12 @@ import {
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   resumeStoredChatOutboxes as resume,
   retryQueuedChatMessage as retry,
 } from "./chat-send-actions.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
 import {
   loadChatComposerState,
   persistChatComposerState as persist,
@@ -180,6 +184,31 @@ it("delivers a stored v4 input that predates failure retirement markers", async 
   expect(requestCalls(host.request, "chat.send")).toEqual([
     ["chat.send", expect.objectContaining({ message: legacy.text }), expect.anything()],
   ]);
+});
+
+it("keeps a rejected send's discarded failure retired across 21 distinct chats", async () => {
+  const { host, switchAccount } = fixture({
+    "chat.send": () => {
+      throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Synthetic rejection" });
+    },
+  });
+  for (let i = 0; i < 21; i++) {
+    host.sessionKey = "agent:main:retire-" + i;
+    host.chatRunError = { runId: "failed-" + i, summary: "The reply failed." };
+    host.chatMessage = "A new request";
+    await handleSendChat(host);
+    const rejected = host.chatQueue[0];
+    assert(rejected);
+    expect(rejected).toMatchObject({ sendState: "failed", supersededFailureRunId: "failed-" + i });
+    expect(removeQueuedMessage(host, rejected.id, { discard: true })).toBe("removed");
+  }
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(21);
+  const { host: reopened } = fixture();
+  reopened.sessionKey = "agent:main:retire-0";
+  const scope = capture(reopened, reopened.sessionKey).scope;
+  expect(readRetiredOutboxFailureRuns(reopened, scope)).toEqual(["failed-0"]);
+  switchAccount("account-b");
+  expect(readRetiredOutboxFailureRuns(host, scope)).toEqual([]);
 });
 
 const accountState = (account = "account-a") => ({

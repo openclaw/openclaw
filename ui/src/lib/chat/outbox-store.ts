@@ -15,7 +15,6 @@ import {
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
-  MAX_STORED_QUEUE_ITEMS,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
   type StoredComposerRecovery,
@@ -397,7 +396,7 @@ export function readStoredOutboxStore(
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
     }
     if (isRecord(store.retiredFailureRuns)) {
-      store.retiredFailureRuns = retainOutboxFailureRetirements(store.retiredFailureRuns);
+      store.retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns);
     } else {
       delete store.retiredFailureRuns;
     }
@@ -573,19 +572,21 @@ export function readProjectedOutboxStore(
   return store;
 }
 
-function retainOutboxFailureRetirements(retirements: Record<string, unknown>) {
+function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>) {
   return Object.fromEntries(
-    Object.entries(retirements)
-      .flatMap(([key, value]) => {
-        if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
-          return [];
-        }
-        const runIds = value
-          .filter((runId): runId is string => typeof runId === "string" && runId.trim().length > 0)
-          .slice(-MAX_STORED_QUEUE_ITEMS);
-        return runIds.length ? [[key, runIds] as const] : [];
-      })
-      .slice(-MAX_STORED_SESSIONS),
+    Object.entries(retirements).flatMap(([key, value]) => {
+      if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
+        return [];
+      }
+      const runIds = [
+        ...new Set(
+          value.filter(
+            (runId): runId is string => typeof runId === "string" && runId.trim().length > 0,
+          ),
+        ),
+      ];
+      return runIds.length ? [[key, runIds] as const] : [];
+    }),
   );
 }
 
@@ -676,7 +677,7 @@ export function writeStoredOutboxStore(
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
-  const retiredFailureRuns = retainOutboxFailureRetirements(store.retiredFailureRuns ?? {});
+  const retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns ?? {});
   const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
   if (
     retained.length === 0 &&

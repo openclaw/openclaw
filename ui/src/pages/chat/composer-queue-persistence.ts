@@ -245,9 +245,7 @@ export function updateStoredChatComposerQueueItems(
         if (discardRejected && row.sendState === "failed" && row.supersededFailureRunId) {
           const retired = (store.retiredFailureRuns ??= {});
           const runId = row.supersededFailureRunId;
-          const older = retired[storeSessionKey]?.filter((id) => id !== runId) ?? [];
-          delete retired[storeSessionKey];
-          retired[storeSessionKey] = [...older, runId];
+          (retired[storeSessionKey] ??= []).push(runId);
         }
         nextQueue.splice(index, 1);
       } else {
