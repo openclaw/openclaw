@@ -15,6 +15,7 @@ import type {
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import type { DraftLaneState, LaneName } from "./lane-delivery-text-deliverer.js";
+import { turnEmitsReasoningInContent } from "./model-reasoning-compat.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { splitTelegramReasoningText } from "./reasoning-lane-coordinator.js";
 import { buildTelegramRichMarkdownPlan, TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
@@ -346,6 +347,12 @@ export async function ingestDraftLaneSegments(
   if (isReasoning !== true) {
     const stream = turn.answerLane.stream;
     if (!stream) {
+      return;
+    }
+    // Models flagged emitsReasoningInContent cannot be told reasoning from reply
+    // inside a content delta. Buffer the whole stream and skip the answer preview;
+    // the final delivery carries the actual reply.
+    if (turnEmitsReasoningInContent(turn)) {
       return;
     }
     const rotationPending =

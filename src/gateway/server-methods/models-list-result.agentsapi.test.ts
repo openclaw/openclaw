@@ -121,7 +121,7 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
       const rejectsChange = (change: (config: OpenClawConfig) => void) => {
         const restricted = structuredClone(cfg);
         change(restricted);
-        expect(() => selectPrepared(restricted)).toThrow();
+        expect(() => selectPrepared(restricted)).toThrow("requires the official API-key route");
       };
       rejectsChange((c) => {
         c.agents!.defaults!.models!["openai/" + modelId]!.params!.store = false;
@@ -132,6 +132,19 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
       rejectsChange((c) => {
         c.models!.providers!.openai!.models[0]!.compat!.supportsStore = false;
       });
+      // Channel delivery metadata leaves the request transport unchanged, and
+      // does not hide a real transport override authored beside it.
+      for (const emitsReasoningInContent of [false, true]) {
+        const delivery = structuredClone(cfg);
+        delivery.models!.providers!.openai!.models[0]!.compat = { emitsReasoningInContent };
+        expect(selectPrepared(delivery).selectedHarnessId).toBe("agentsapi");
+        rejectsChange((c) => {
+          c.models!.providers!.openai!.models[0]!.compat = {
+            emitsReasoningInContent,
+            supportsStore: false,
+          };
+        });
+      }
       expect(cfg).toEqual(original);
     },
     { agentEnv: "main", env: WITHOUT_OPENAI_ENV_AUTH },

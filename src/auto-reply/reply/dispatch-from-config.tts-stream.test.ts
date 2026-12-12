@@ -123,6 +123,59 @@ it.each(["See [", "Example:\n```text\nkeep two spaces  \nkeep a tab\t\n```"])(
   },
 );
 
+const heldBlockText = "Untagged reasoning the channel holds back.";
+const heldBlockMedia = "https://example.com/chart.png";
+
+it.each([
+  {
+    name: "a text-only block",
+    block: { text: heldBlockText },
+    // The channel receives the block on its own and decides whether it shows.
+    sentBlock: { text: heldBlockText, kind: "block" },
+  },
+  {
+    name: "the text of a media-bearing block",
+    block: { text: heldBlockText, mediaUrl: heldBlockMedia },
+    // The attachment still goes, without the held text as its caption.
+    sentBlock: { text: undefined, mediaUrl: heldBlockMedia, kind: "block" },
+  },
+])(
+  "dispatchReplyFromConfig keeps $name the channel holds back out of the captioned final",
+  async ({ block, sentBlock }) => {
+    installCaptionedVoiceTestPlugin("telegram");
+    ttsMocks.state.synthesizeFinalAudio = true;
+    const delivered: Array<{ text?: string; mediaUrl?: string; kind: string }> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload, { kind }) => {
+        delivered.push({ text: payload.text, mediaUrl: payload.mediaUrl, kind });
+      },
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "always" } },
+      dispatcher,
+      replyOptions: { blockRepliesJoinFinalReply: () => false },
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.(block);
+        return { text: "The actual reply." };
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    // The caption and its speech read only the final's own text.
+    expect(delivered).toEqual([
+      sentBlock,
+      { text: "The actual reply.", mediaUrl: "https://example.com/tts-synth.opus", kind: "final" },
+    ]);
+    const finalSpeech = (text: unknown) =>
+      expect.objectContaining({ kind: "final", payload: expect.objectContaining({ text }) });
+    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(finalSpeech("The actual reply."));
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
+      finalSpeech(expect.stringContaining(heldBlockText)),
+    );
+  },
+);
+
 it("settles retained followup streams before external cleanup", async () => {
   let retained: GetReplyOptions | undefined;
   const delivered: string[] = [];

@@ -82,7 +82,12 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      if (payload.text && contributesToFinalReply) {
+      // A channel that cannot trust block text as answer text keeps it out of the final's
+      // caption and speech; the block then delivers on its own, where the channel decides.
+      const joinsFinalReply =
+        contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
+      const deferThisBlock = deferFinalTtsText && joinsFinalReply;
+      if (payload.text && joinsFinalReply) {
         if (state.progressState.accumulatedBlockText.length > 0) {
           state.progressState.accumulatedBlockText += "\n";
         }
@@ -96,7 +101,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
       if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
-        if (!deferFinalTtsText) {
+        if (!deferThisBlock) {
           source = pendingBlockSource ?? createBlockReplySource();
         }
         const text = cleanBlockTtsDirectiveText.push(payload.text);
@@ -114,8 +119,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         if (terminal) {
           setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }), visiblePayload);
         }
-        const deferThisBlock = deferFinalTtsText && contributesToFinalReply;
-        if (deferThisBlock) {
+        if (deferFinalTtsText && contributesToFinalReply) {
           const hasNonTextContent = Boolean(
             visiblePayload.mediaUrl ||
             visiblePayload.mediaUrls?.length ||
@@ -123,13 +127,16 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             visiblePayload.interactive ||
             visiblePayload.channelData,
           );
-          if (!hasNonTextContent) {
+          if (hasNonTextContent) {
+            // Block media goes without its text in final-mode speech. Joined text moves to
+            // the final; held text must not become this block's caption either.
+            visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
+              ...visiblePayload,
+              text: undefined,
+            });
+          } else if (deferThisBlock) {
             return;
           }
-          visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
-            ...visiblePayload,
-            text: undefined,
-          });
         }
         if (!hasOutboundReplyContent(visiblePayload, { trimText: true })) {
           return;
@@ -215,7 +222,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       };
       if (cleanBlockTtsDirectiveText && contributesToFinalReply && payload.text) {
         drain = async (text) => {
-          if (!text || deferFinalTtsText) {
+          if (!text || deferThisBlock) {
             source?.setComplete(true);
             return;
           }

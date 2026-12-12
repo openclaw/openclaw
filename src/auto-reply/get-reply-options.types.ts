@@ -368,6 +368,10 @@ export type GetReplyOptions = {
     context?: BlockReplyContext,
   ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   onBlockReply?: (payload: ReplyPayload, context?: BlockReplyContext) => Promise<void> | void;
+  /** Read for each answer block. False keeps the block out of the final reply: it is delivered
+   * on its own, and captioned-final text and final-mode speech do not read it. In final-mode
+   * speech its media is delivered without its text. */
+  blockRepliesJoinFinalReply?: () => boolean;
   /** Receives a block whose producer has already resolved inline directives. */
   onPreparedBlockReply?: (
     plan: OutboundPayloadPlan,
