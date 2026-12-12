@@ -5,13 +5,6 @@
 // operator has not opened.
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
-import { UserFacingError } from "../lib/connection-error.ts";
-import { t } from "../lib/reactive/i18n.ts";
-import {
-  isStaleChunkImportError,
-  retryControlUiImport,
-  scheduleStaleChunkReload,
-} from "./stale-chunk-reload.ts";
 
 /** The live server-owned run and request state shown by the update dialog. */
 export type UpdateProgress = {
@@ -96,15 +89,6 @@ export type ConfirmAndStartUpdateParams = {
 };
 
 export async function confirmAndStartUpdate(params: ConfirmAndStartUpdateParams): Promise<void> {
-  const { confirmAndStartUpdateRuntime } = await retryControlUiImport(
-    () => import("./update-confirmation.runtime.tsx"),
-  ).catch((error: unknown) => {
-    if (!isStaleChunkImportError(error)) {
-      throw error;
-    }
-    // Failed styles cannot be retried in place; a fresh document loads the refreshed assets.
-    void scheduleStaleChunkReload();
-    throw new UserFacingError(t("lazyView.staleSubtitle"), { cause: error });
-  });
+  const { confirmAndStartUpdateRuntime } = await import("./update-confirmation.runtime.tsx");
   await confirmAndStartUpdateRuntime(params);
 }
