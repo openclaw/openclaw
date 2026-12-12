@@ -404,11 +404,16 @@ export class VaultScanner {
       const settled = settledStamp(published.stamp);
       if (await this.verifiesInstalledRecord(published)) {
         this.cache.published = undefined;
+        const files = this.cache.files;
+        const parsed = files?.get(published.record.path);
+        if (parsed && parsed.record?.hash !== published.record.hash) {
+          files?.delete(published.record.path);
+        }
         this.observe?.(
           published.data.records,
           this.scope,
           published.evidence,
-          this.cache.files,
+          files,
           verified.directories,
         );
         const data = freeze(catalogWithLinks(published.data, true));
