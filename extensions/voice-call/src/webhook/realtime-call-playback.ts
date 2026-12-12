@@ -14,6 +14,7 @@ import {
   REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS,
   REALTIME_DISCONNECT_HANGUP_GRACE_MS,
 } from "./realtime-call-session-control.js";
+import { createRealtimeEndCallDrain } from "./realtime-end-call.js";
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
@@ -53,10 +54,19 @@ export function createRealtimeCallPlayback(params: {
     return checkBackpressure("after");
   };
   const pendingMarkAcks = new Map<string, () => void>();
+  const endCallDrain = createRealtimeEndCallDrain({
+    getEstimatedCarrierBufferedMs: () => audioPacer.getEstimatedCarrierBufferedMs(),
+    pendingMarkAcks,
+    sendMark: (name, onSent) => audioPacer.sendMark(name, onSent),
+  });
   const audioPacer = new RealtimeAudioPacer({
     // Every pacer reset discards queued marks, so their stored provider
-    // acknowledgements can never fire and must be retired with them.
-    onPlaybackReset: () => pendingMarkAcks.clear(),
+    // acknowledgements can never fire and must be retired with them. A reset
+    // during a farewell drain (for example caller barge-in) cancels the hangup.
+    onPlaybackReset: () => {
+      pendingMarkAcks.clear();
+      endCallDrain.onPlaybackReset();
+    },
     // Model audio can arrive long before the callee hears it; host speech and the
     // speech-idle timer follow what is actually played out on the call.
     onAudioSent: (audio) => {
@@ -154,7 +164,9 @@ export function createRealtimeCallPlayback(params: {
     callId,
     harness,
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
-    isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
+    // A pending end-call drain fences new model audio behind the terminal mark.
+    isBlocked: () =>
+      endCallDrain.isOutputFenced() || (outboundGreeting.isBlocked() && !hostSpeech.isActive()),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
     onAudibleOutput: outboundGreeting.claim,
     pendingMarkAcks,
@@ -188,6 +200,7 @@ export function createRealtimeCallPlayback(params: {
   });
   return {
     audioPacer,
+    endCallDrain,
     pendingMarkAcks,
     outboundGreeting,
     audioController,
