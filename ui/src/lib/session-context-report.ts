@@ -155,8 +155,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
           (!report.model || !target.model || report.model === target.model) &&
           (!report.provider || !target.provider || report.provider === target.provider);
+        const unhydrated = row && sameInstance && row.contextWeight === undefined;
         entry.snapshot = {
-          report: matches ? report : null,
+          report: matches ? report : unhydrated ? entry.snapshot.report : null,
           cost: usage
             ? {
                 usd: usage.totalCost,

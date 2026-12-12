@@ -319,13 +319,17 @@ it("shows a read that lands after the token count moved, then refreshes the tota
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("keeps a priced session's total while a drifting read reports it still computing", async () => {
-  const priced = (totalCost: number | null, computing = false) => ({
+it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {
+  const priced = (
+    totalCost: number | null,
+    computing = false,
+    weight: SessionSystemPromptReport | null | "omitted" = report,
+  ) => ({
     sessions: [
       {
         key: target.sessionKey,
         sessionId: target.sessionId,
-        contextWeight: report,
+        contextWeight: weight === "omitted" ? undefined : weight,
         computing,
         usage:
           totalCost === null
@@ -358,20 +362,25 @@ it("keeps a priced session's total while a drifting read reports it still comput
   const latest = { ...target, used: target.used + 8000 };
   store.watch(owner, latest);
   const read = store.refresh(latest);
-  pending.resolve(priced(null, true));
+  pending.resolve(priced(null, true, "omitted"));
   await read;
   expect(store.get(latest)).toMatchObject({
+    report,
     cost: { usd: 1.5, partial: true, cacheHitRate: null },
     loading: true,
   });
   const refresh = store.refresh(latest);
-  next.resolve(priced(2.5));
+  next.resolve(priced(2.5, false, { ...report, generatedAt: 2 }));
   await refresh;
   expect(store.get(latest)).toMatchObject({
+    report: { generatedAt: 2 },
     cost: { usd: 2.5, partial: false, cacheHitRate: 0.75 },
     loading: false,
   });
   expect(request).toHaveBeenCalledTimes(3);
+  request.mockResolvedValueOnce(priced(2.5, false, null));
+  await store.refresh(latest);
+  expect(store.get(latest).report).toBeNull();
 });
 
 it.each(["sessionId", "model", "provider"] as const)(
