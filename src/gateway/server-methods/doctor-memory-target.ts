@@ -11,13 +11,7 @@ import {
 } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { refuseAgentOutsideRole } from "./agent-id-shared.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  GatewayRequestHandler,
-  RespondFn,
-} from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandler, RespondFn } from "./types.js";
 
 export type DoctorMemoryDreamActionPayload = {
   agentId: string;
@@ -49,7 +43,6 @@ export function resolveDoctorMemoryAgent(
   context: GatewayRequestContext,
   params: unknown,
   respond: RespondFn,
-  client: GatewayClient | null,
 ): { cfg: OpenClawConfig; agentId: string; requestedAgentId?: string } | null {
   const cfg = context.getRuntimeConfig();
   const rawAgentId = asOptionalRecord(params)?.agentId;
@@ -83,9 +76,6 @@ export function resolveDoctorMemoryAgent(
     );
     return null;
   }
-  if (refuseAgentOutsideRole(client, cfg, agentId, respond)) {
-    return null;
-  }
   return { cfg, agentId, ...(requestedAgentId ? { requestedAgentId } : {}) };
 }
 
@@ -93,9 +83,8 @@ export function resolveDoctorMemoryTarget(
   context: GatewayRequestContext,
   params: unknown,
   respond: RespondFn,
-  client: GatewayClient | null,
 ): { cfg: OpenClawConfig; agentId: string; workspaceDir: string } | null {
-  const resolved = resolveDoctorMemoryAgent(context, params, respond, client);
+  const resolved = resolveDoctorMemoryAgent(context, params, respond);
   if (!resolved) {
     return null;
   }
@@ -113,8 +102,8 @@ export function memoryActionHandler(
     target: NonNullable<ReturnType<typeof resolveDoctorMemoryTarget>>,
   ) => Promise<Omit<DoctorMemoryDreamActionPayload, "agentId" | "action">>,
 ): GatewayRequestHandler {
-  return async ({ respond, context, params, client }) => {
-    const target = resolveDoctorMemoryTarget(context, params, respond, client);
+  return async ({ respond, context, params }) => {
+    const target = resolveDoctorMemoryTarget(context, params, respond);
     if (!target) {
       return;
     }
