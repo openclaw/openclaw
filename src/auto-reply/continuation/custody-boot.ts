@@ -7,12 +7,16 @@
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
 import {
   pruneContinuationRecords,
   pruneOrphanContinuationFoldCohorts,
   whenContinuationCustodyReady,
 } from "./custody/custody-store.js";
+import { reconcileContinuationFoldPayments } from "./delegate-fold-payment.js";
 
 const log = createSubsystemLogger("continuation/custody-boot");
 
@@ -55,6 +59,15 @@ export async function maintainContinuationCustody(params: {
   const now = params.now ?? Date.now();
   const pruned = await pruneExpiredContinuationCustody(now);
   const { reaped } = await reapOrphanedContinuationCustody({ aliveSince: params.aliveSince, now });
+  const store = getRuntimeConfig().session?.store;
+  await reconcileContinuationFoldPayments({
+    resolveScope: (sessionKey) => ({
+      sessionKey,
+      storePath: resolveSessionStorePathCore(store, {
+        agentId: parseAgentSessionKey(sessionKey)?.agentId,
+      }),
+    }),
+  });
   const { dropped } = await pruneOrphanContinuationFoldCohorts({
     unpaidCreatedBefore: params.aliveSince,
     heldUpdatedBefore: now - CONTINUATION_CUSTODY_RETENTION_MS,

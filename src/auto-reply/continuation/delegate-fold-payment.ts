@@ -21,7 +21,8 @@ const log = createSubsystemLogger("continuation/fold-payment");
 /** Receipts kept per session entry; an absent receipt proves nothing once this many exist. */
 export const CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT = 64;
 
-const processPayer = crypto.randomUUID();
+// Payers this process is running now; any other payer's intent belongs to a payer that died.
+const payersInFlight = new Set<string>();
 
 /** The child session whose chain a cohort is owed to, and the store its entry lives in. */
 export type ContinuationChainChargeScope = {
@@ -204,7 +205,24 @@ export async function payContinuationFoldCohorts(params: {
   } catch {
     // The intent records the target only when it could be read.
   }
-  const payer = `${processPayer}:${crypto.randomUUID()}`;
+  const payer = crypto.randomUUID();
+  payersInFlight.add(payer);
+  try {
+    return await payClaimedCohorts({ ...params, payer, targetSessionId });
+  } finally {
+    payersInFlight.delete(payer);
+  }
+}
+
+async function payClaimedCohorts(params: {
+  scope: ContinuationChainChargeScope;
+  recordIds?: readonly string[];
+  cohortIds?: readonly string[];
+  excludeCohortIds?: readonly string[];
+  payer: string;
+  targetSessionId: string | undefined;
+}): Promise<ContinuationFoldPayment> {
+  const { scope, payer, targetSessionId } = params;
   const { claimed: cohorts } = await claimContinuationFoldPayment({
     ownerSessionKey: scope.sessionKey,
     recordIds: [...(params.recordIds ?? [])],
@@ -232,7 +250,7 @@ export async function payContinuationFoldCohorts(params: {
       entry = readEntry(scope);
     } catch (readError) {
       log.warn(
-        `[continuation:fold-charge-unknown] session=${scope.sessionKey} cohorts=${cohorts.map((cohort) => cohort.cohortId).join(",")} error=${formatErrorMessage(readError)}: kept for startup reconciliation`,
+        `[continuation:fold-charge-unknown] session=${scope.sessionKey} cohorts=${cohorts.map((cohort) => cohort.cohortId).join(",")} error=${formatErrorMessage(readError)}: kept for reconciliation`,
       );
       return { charged: [], uncharged: cohorts, addedTokens: 0 };
     }
@@ -241,17 +259,17 @@ export async function payContinuationFoldCohorts(params: {
 }
 
 /**
- * Startup: decide every intent a dead payer left. A receipt on the owner's entry
- * settles it; a provably absent one is charged now, idempotently; an entry that
- * can no longer tell holds it visibly; an unreadable one leaves it for the next
- * start.
+ * Decide every intent a payer left behind, at startup and in custody upkeep. A
+ * receipt on the owner's entry settles it; a provably absent one is charged now,
+ * idempotently; an entry that can no longer tell holds it visibly; an unreadable
+ * one waits for the next pass.
  */
 export async function reconcileContinuationFoldPayments(params: {
   resolveScope: (ownerSessionKey: string) => ContinuationChainChargeScope;
 }): Promise<{ settled: number; charged: number; held: number; pending: number }> {
   const totals = { settled: 0, charged: 0, held: 0, pending: 0 };
   const stale = (await listContinuationFoldCohorts({ states: ["paying"] })).filter(
-    (cohort) => !cohort.payer?.startsWith(`${processPayer}:`),
+    (cohort) => cohort.payer === undefined || !payersInFlight.has(cohort.payer),
   );
   const byOwner = new Map<string, ContinuationFoldCohort[]>();
   for (const cohort of stale) {
@@ -265,7 +283,7 @@ export async function reconcileContinuationFoldPayments(params: {
     } catch (error) {
       totals.pending += cohorts.length;
       log.warn(
-        `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next start`,
+        `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,
       );
       continue;
     }
