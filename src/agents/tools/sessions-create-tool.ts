@@ -18,7 +18,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     label: "New session",
     name: "sessions_create",
     description:
-      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
+      "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Select a registered project with projectId (exclusive with cwd), or use worktree=true with optional worktreeName/worktreeBaseRef for a managed checkout. Work waits for preparation. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
     parameters: SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
@@ -32,10 +32,22 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
       // Spawn treats non-string destination values as absent; reject them like sessions.create.
-      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+      for (const key of [
+        "label",
+        "agentId",
+        "cwd",
+        "group",
+        "model",
+        "projectId",
+        "worktreeName",
+        "worktreeBaseRef",
+      ]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
+      }
+      if (params.worktree !== undefined && typeof params.worktree !== "boolean") {
+        throw new ToolInputError("worktree must be a boolean");
       }
       const { message: _message, ...destination } = params;
       // An unlinked source has no person to select. Ignore only this stray model selector,
