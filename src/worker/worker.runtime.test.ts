@@ -189,6 +189,10 @@ type InferencePlan =
   | "oversized-text"
   | "oversized-error"
   | "empty-terminal"
+  | "empty-length"
+  | "media-text"
+  | "voice-media-text"
+  | "voice-tag-text"
   | ToolCallPlan;
 type WorkerDoneMessage = Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"];
 type InferenceOutput = {
@@ -642,11 +646,21 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       );
       return;
     }
-    if (plan === "empty-terminal") {
-      this.sendEmptyTerminalTurn(output);
+    if (plan === "empty-terminal" || plan === "empty-length") {
+      this.sendEmptyTerminalTurn(output, plan === "empty-length" ? "length" : "stop");
       return;
     }
-    this.sendTextTurn(output, plan === "length" ? "length" : "stop");
+    this.sendTextTurn(
+      output,
+      plan === "length" ? "length" : "stop",
+      plan === "media-text"
+        ? "MEDIA:./reply.txt"
+        : plan === "voice-media-text"
+          ? "[[audio_as_voice]]\nMEDIA:./reply.txt"
+          : plan === "voice-tag-text"
+            ? "[[audio_as_voice]]"
+            : "worker reply",
+    );
   }
 
   private sendTurn(
@@ -694,28 +708,35 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     );
   }
 
-  private sendEmptyTerminalTurn(output: InferenceOutput): void {
+  private sendEmptyTerminalTurn(
+    output: InferenceOutput,
+    stopReason: "stop" | "length" = "stop",
+  ): void {
     this.sendTurn(
       output,
       [
         { type: "text_start", contentIndex: 0 },
         { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
       ],
-      () => ({ type: "done", message: assistantMessage([], "stop") }),
+      () => ({ type: "done", message: assistantMessage([], stopReason) }),
     );
   }
 
-  private sendTextTurn(output: InferenceOutput, stopReason: "stop" | "length" = "stop"): void {
+  private sendTextTurn(
+    output: InferenceOutput,
+    stopReason: "stop" | "length" = "stop",
+    text = "worker reply",
+  ): void {
     this.sendTurn(
       output,
       [
         { type: "text_start", contentIndex: 0 },
-        { type: "text_delta", contentIndex: 0, delta: "worker reply" },
+        { type: "text_delta", contentIndex: 0, delta: text },
         { type: "text_end", contentIndex: 0 },
       ],
       () => ({
         type: "done",
-        message: assistantMessage([{ type: "text", text: "worker reply" }], stopReason),
+        message: assistantMessage([{ type: "text", text }], stopReason),
       }),
     );
   }

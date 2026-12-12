@@ -10,13 +10,13 @@ import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
 import type { HookContext } from "../agents/agent-tools.before-tool-call.types.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.wrapper.js";
 import { projectMemoryFlushTools } from "../agents/agent-tools.memory-flush.js";
-import { listRunningSessions } from "../agents/bash-process-registry.js";
 import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { readCodeModeSkill } from "../agents/code-mode-skills.js";
 import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
 import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
 import { classifyAssistantTurn } from "../agents/embedded-agent-runner/run/incomplete-turn-classification.js";
 import { resolveSettledToolTerminalContinuation } from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
+import { resolveIncompleteTurnPayloadText } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
 import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
@@ -35,7 +35,6 @@ import { createAgentSession } from "../agents/sessions/sdk.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { SettingsManager } from "../agents/sessions/settings-manager.js";
 import { resolveRuntimeShell } from "../agents/shell-utils.js";
-import { buildAssistantMessage, buildUsageWithNoCost } from "../agents/stream-message-shared.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
 import { wrapToolWithGatewayCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -566,7 +565,6 @@ export async function runWorkerEmbeddedTurn(
       codeModeExecToolNames: new Set(toolSurfaceRuntime?.codeModeControlsEnabled ? ["exec"] : []),
     });
     const unsubscribe = session.subscribe(liveRuntime.handleSessionEvent);
-    const existingProcesses = new Set(listRunningSessions().map(({ id }) => id));
 
     const abortTurn = () => session.agent.abort();
     params.signal?.addEventListener("abort", abortTurn, { once: true });
@@ -606,9 +604,6 @@ export async function runWorkerEmbeddedTurn(
         await completion.waitForPendingEvents();
         params.signal?.throwIfAborted();
         let terminalAssistant = completion.getCurrentAttemptAssistant();
-        const running = listRunningSessions().filter(
-          ({ id, scopeKey }) => scopeKey === params.sessionKey && !existingProcesses.has(id),
-        );
         const attempt = {
           ...readSubscriptionCompletionEvidence(completion),
           currentAttemptAssistant: terminalAssistant,
@@ -616,6 +611,7 @@ export async function runWorkerEmbeddedTurn(
           terminal: { kind: "ok" as const },
         };
         const answer = classifyAssistantTurn({ attempt, payloadCount: 0 });
+        const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
         const continuation = resolveSettledToolTerminalContinuation({
           provider: model.provider,
           modelId: model.id,
@@ -626,9 +622,11 @@ export async function runWorkerEmbeddedTurn(
           timedOut: false,
           attempt,
           allowEmptyStopContinuation: !answer.silent,
-          payloadCount: answer.visibleText || running.length ? 1 : 0,
+          payloadCount,
         });
-        if (continuation && terminalAssistant?.stopReason === "stop") {
+        const settledStop =
+          terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
+        if (continuation && settledStop) {
           if (continuation.disableTools) {
             session.agent.state.tools = [];
           }
@@ -642,6 +640,17 @@ export async function runWorkerEmbeddedTurn(
           );
           terminalAssistant = completion.getCurrentAttemptAssistant();
           assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
+        } else if (settledStop) {
+          const incompleteTurnText = resolveIncompleteTurnPayloadText({
+            payloadCount,
+            aborted: false,
+            externalAbort: false,
+            timedOut: false,
+            attempt,
+          });
+          if (incompleteTurnText) {
+            throw new Error(incompleteTurnText);
+          }
         }
         params.signal?.throwIfAborted();
         if (
@@ -651,22 +660,6 @@ export async function runWorkerEmbeddedTurn(
           throw new Error(
             terminalAssistant.errorMessage ?? `Worker inference ${terminalAssistant.stopReason}.`,
           );
-        }
-        if (running.length > 0) {
-          const message = buildAssistantMessage({
-            model,
-            stopReason: "stop",
-            usage: buildUsageWithNoCost({}),
-            content: [
-              {
-                type: "text",
-                text: `Background commands are still running (process sessions: ${running.map(({ id }) => id).join(", ")}). This turn has ended before their results were available.`,
-              },
-            ],
-          });
-          liveRuntime.handleSessionEvent({ type: "message_start", message });
-          liveRuntime.handleSessionEvent({ type: "message_end", message });
-          await sessionManager.appendMessageAsync(message);
         }
       }
     } catch (error) {

@@ -509,7 +509,19 @@ type WorkerManagedExecGateway = {
 
 type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
   setup: (options: {
-    inferencePlans: Array<"background-tool" | "text" | "hold" | "process-poll" | "process-kill">;
+    inferencePlans: Array<
+      | "background-tool"
+      | "empty-terminal"
+      | "empty-length"
+      | "length"
+      | "media-text"
+      | "voice-media-text"
+      | "voice-tag-text"
+      | "text"
+      | "hold"
+      | "process-poll"
+      | "process-kill"
+    >;
     backgroundCommand?: string;
     backgroundYieldMs?: number;
   }) => Promise<{ gateway: Gateway; launch: WorkerLaunchDescriptor; workspaceDir: string }>;
@@ -592,16 +604,14 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         const running = workerSessions();
         expect(running).toHaveLength(1);
         const sessionId = running[0]!.id;
-        const messages = gateway.messages;
-        expect(messages.at(-1)).toMatchObject({
+        expect(gateway.messages.at(-1)).toMatchObject({
           role: "assistant",
-          content: [{ type: "text", text: expect.stringContaining("still running") }],
+          content: [{ type: "text", text: "worker reply" }],
         });
-        expect(JSON.stringify(messages.at(-1))).toContain(sessionId);
         expect(gateway.inferenceRequests).toHaveLength(2);
         expect(
           gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
-        ).toMatchObject({ event: { payload: { text: expect.stringContaining("still running") } } });
+        ).toMatchObject({ event: { payload: { text: "worker reply" } } });
         expect(settled).not.toHaveBeenCalled();
         if (processState === "completed") {
           releaseBackground.resolve();
@@ -656,6 +666,102 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
             });
           }
         }
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
+  it("finalizes an empty stop after a background command and keeps the command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "text"],
+    });
+    const { send, waitResults, results, settled, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(workerSessions()).toHaveLength(1);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it.each([
+    ["empty-length", 3],
+    ["length", 2],
+  ] as const)(
+    "keeps the answer after a %s stop following a background command",
+    async (plan, requests) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        expect(gateway.inferenceRequests).toHaveLength(requests);
+        if (requests === 3) {
+          expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+        }
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "worker reply" }],
+        });
+      } finally {
+        await close();
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
+  it("finalizes a voice tag without media after a background command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "voice-tag-text", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it.each(["media-text", "voice-media-text"] as const)(
+    "keeps a media-only final (%s) after a background command without a follow-up",
+    async (plan) => {
+      const { gateway, launch, workspaceDir } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const replyFile = path.join(workspaceDir, "reply.txt");
+      await writeFile(replyFile, "media reply attachment");
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        expect(workerSessions()).toHaveLength(1);
+        expect(gateway.inferenceRequests).toHaveLength(2);
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "MEDIA:./reply.txt" }],
+        });
+        expect(await readFile(replyFile, "utf8")).toBe("media reply attachment");
+      } finally {
+        await close();
       }
       expect(workerSessions()).toHaveLength(0);
     },
