@@ -104,6 +104,25 @@ extension OpenClawChatSQLiteTranscriptCache {
                     """, arguments: [gateway, agent, sessionKey, cursor])
                     return
                 }
+                if depth > 0, try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT SUM(message_count) > ? OR SUM(length(payload)) > ?
+                    FROM history_pages
+                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND depth < ? AND cursor != ?
+                    """,
+                    arguments: [
+                        Self.maxHistoryPageMessagesPerSession - count,
+                        Self.maxHistoryPageBytesPerSession - data.count,
+                        gateway, agent, sessionKey, depth, cursor,
+                    ]) == true
+                {
+                    try db.execute(sql: """
+                    DELETE FROM history_pages
+                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND (depth >= ? OR cursor = ?)
+                    """, arguments: [gateway, agent, sessionKey, depth, cursor])
+                    return
+                }
                 try db.execute(sql: """
                 INSERT INTO history_pages(gateway_id, agent_id, session_key, cursor, depth, payload, message_count,
                     touched_at)
@@ -130,21 +149,36 @@ extension OpenClawChatSQLiteTranscriptCache {
                     Self.maxHistoryPageBytesPerSession,
                     Self.maxHistoryPagesPerSession,
                 ])
+                if try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT 1 FROM history_pages WHERE gateway_id = ?
+                    GROUP BY agent_id, session_key LIMIT 1 OFFSET ?
+                    """,
+                    arguments: [gateway, Self.maxCachedTranscripts]) == true
+                {
+                    try db.execute(sql: """
+                    DELETE FROM history_pages WHERE gateway_id = ? AND (agent_id, session_key) IN (
+                        SELECT agent_id, session_key FROM history_pages WHERE gateway_id = ?
+                        GROUP BY agent_id, session_key ORDER BY MAX(touched_at) DESC, MAX(rowid) DESC LIMIT -1 OFFSET ?
+                    );
+                    """, arguments: [gateway, gateway, Self.maxCachedTranscripts])
+                }
+                guard try Bool.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) > ? OR SUM(length(payload)) > ? FROM history_pages",
+                    arguments: [Self.maxHistoryPagesPerInstallation, Self.maxHistoryPageBytesPerInstallation]) == true
+                else { return }
                 try db.execute(sql: """
-                DELETE FROM history_pages WHERE gateway_id = ? AND (agent_id, session_key) IN (
-                    SELECT agent_id, session_key FROM history_pages WHERE gateway_id = ?
-                    GROUP BY agent_id, session_key ORDER BY MAX(touched_at) DESC, MAX(rowid) DESC LIMIT -1 OFFSET ?
-                );
-                """, arguments: [gateway, gateway, Self.maxCachedTranscripts])
-                try db.execute(sql: """
+                WITH sizes AS MATERIALIZED (
+                    SELECT rowid AS id, depth, touched_at, length(payload) AS size FROM history_pages
+                )
                 DELETE FROM history_pages WHERE rowid IN (
-                    SELECT rowid FROM (
-                        SELECT rowid,
-                            SUM(length(payload)) OVER (ORDER BY depth, touched_at DESC, rowid DESC) AS bytes,
-                            ROW_NUMBER() OVER (ORDER BY depth, touched_at DESC, rowid DESC) AS pages
-                        FROM history_pages
+                    SELECT id FROM (
+                        SELECT id, SUM(size) OVER ranked AS bytes, ROW_NUMBER() OVER ranked AS pages
+                        FROM sizes WINDOW ranked AS (ORDER BY depth, touched_at DESC, id DESC)
                     ) WHERE bytes > ? OR pages > ?
-                );
+                )
                 """, arguments: [Self.maxHistoryPageBytesPerInstallation, Self.maxHistoryPagesPerInstallation])
             }
         } catch is CancellationError {
