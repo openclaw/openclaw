@@ -10,16 +10,20 @@ import {
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import * as snapshots from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
 import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
@@ -247,18 +251,141 @@ it("propagates selection failure without a mutation or synchronous fallback", as
   expectHistoryUnchanged();
 });
 
-function selectSingleColdWindow() {
-  const selected = selectSessionColdBatch({
-    databaseOptions: fixture.options,
+function selectColdWindowBatch(beforeMs = 100, databaseOptions = fixture.options) {
+  return selectSessionColdBatch({
+    databaseOptions,
     admissionIdentities: [],
     liveSessionKeys: [],
     cooledSessionIds: [],
-    beforeMs: 100,
+    beforeMs,
     maxTranscripts: 1,
     maxBytes: 64 * 1024 * 1024,
   });
+}
+
+function selectSingleColdWindow(beforeMs = 100) {
+  const selected = selectColdWindowBatch(beforeMs);
   return selected.found && selected.value.plans.map((plan) => plan.sessionId);
 }
+
+function observesColdNodeProtection(sql: string) {
+  return (
+    sql.includes('from "session_nodes"') &&
+    sql.includes('"last_activity_at"') &&
+    sql.includes('"last_interaction_at"')
+  );
+}
+
+function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.options) {
+  const protection = { statements: 0, rows: 0, textBytes: 0 };
+  let windowReads = 0;
+  const snapshot = snapshots.runSqliteReadSnapshotSync;
+  const observer = vi.spyOn(snapshots, "runSqliteReadSnapshotSync").mockImplementation(
+    (database, run, options) => {
+      if (options?.operationLabel !== "cold transcript selection") {
+        return snapshot(database, run, options);
+      }
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database),
+        ["windows", "protection"],
+        (sql) =>
+          observesColdNodeProtection(sql)
+            ? "protection"
+            : sql.includes('from "session_windows"')
+              ? "windows"
+              : null,
+      );
+      try {
+        return snapshot(database, run, options);
+      } finally {
+        windowReads += reads.counts.windows;
+        protection.statements += reads.counts.protection;
+        protection.rows += reads.rowCounts.protection;
+        protection.textBytes += reads.textBytes.protection;
+        reads.restore();
+      }
+    },
+  );
+  try {
+    const selected = selectColdWindowBatch(beforeMs, databaseOptions);
+    if (!selected.found) {
+      throw new Error("Cold selection database was not found");
+    }
+    expect(selected.value.plans).toEqual([]);
+    expect(windowReads).toBeGreaterThan(0);
+    return { selection: selected.value, protection };
+  } finally {
+    observer.mockRestore();
+  }
+}
+
+it("skips logical-session protection on the next sweep after all old windows are archived", async () => {
+  // Restoration keeps a per-store cooldown across database reopenings.
+  const store = await createSessionColdStorageFixture(state.statePath("second-cold-sweep.sqlite"));
+  const config = maintenanceConfig(store.scope.storePath);
+  setTranscriptActivity(store.options, currentId);
+  await expect(maintain(config)).resolves.toEqual({
+    archivedTranscripts: 2,
+    externalizedTranscripts: 0,
+  });
+  const db = store.database();
+  const archived = db.prepare(`
+    SELECT window.session_id
+    FROM session_windows AS window
+    JOIN session_transcript_cold_archives AS cold ON cold.session_id = window.session_id
+    JOIN transcript_events AS event ON event.session_id = window.session_id AND event.seq = 0
+    WHERE window.updated_at < 100 AND window.transcript_updated_at < 100 AND cold.storage = 'file'
+    ORDER BY window.session_id
+  `).all();
+  expect(archived.map((row) => row.session_id)).toEqual([historicalId, currentId].toSorted());
+  // Leave physical work for the next pass without adding a transcript candidate.
+  db.exec(`
+    INSERT INTO cache_entries(scope, key, value_json, blob, updated_at)
+    VALUES ('cold-selection-test', 'free-pages', '{}', zeroblob(131072), 1);
+    DELETE FROM cache_entries WHERE scope = 'cold-selection-test' AND key = 'free-pages';
+  `);
+  const freePages = Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+  expect(freePages).toBeGreaterThan(0);
+  const { selection: second, protection } = observeEmptyColdSelection(100, store.options);
+  expect(second.cleanupCursor).toEqual({ sessionId: historicalId });
+  expect(second.cleanupSessionIds).toEqual([]);
+  expect(second.freePages).toBe(freePages);
+  const mutations = vi.spyOn(coldMutations, "runColdMutation");
+  await expect(maintain(config)).resolves.toEqual({
+    archivedTranscripts: 0,
+    externalizedTranscripts: 0,
+  });
+  expect(mutations.mock.calls.map(([plan]) => plan.kind)).toEqual(["cold-maintain"]);
+  await restoreSessionColdTranscript(store.scope);
+  expect(store.snapshot().events.filter((row) => row.session_id === historicalId)).toEqual(
+    store.original.events.filter((row) => row.session_id === historicalId),
+  );
+  const restored = store.database();
+  expect(readSessionColdTranscript(restored, historicalId)).toBeUndefined();
+  expect(readSessionColdTranscript(restored, currentId)).toBeDefined();
+  expect(protection).toEqual({ statements: 0, rows: 0, textBytes: 0 });
+});
+
+it("skips logical-session protection when the only old window has no transcript events", async () => {
+  await replaceTranscriptEvents({ ...fixture.scope, sessionId: currentId }, []);
+  const beforeMs = Date.now() + 86_400_000;
+  setTranscriptActivity(fixture.options, historicalId, beforeMs);
+  const db = fixture.database();
+  expect(readSessionColdTranscript(db, currentId)).toBeUndefined();
+  const old = db.prepare(`
+    SELECT window.session_id, count(event.seq) AS events
+    FROM session_windows AS window
+    LEFT JOIN transcript_events AS event ON event.session_id = window.session_id
+    WHERE window.updated_at < ? AND window.transcript_updated_at < ?
+    GROUP BY window.session_id
+  `).all(beforeMs, beforeMs);
+  expect(old).toEqual([{ session_id: currentId, events: 0 }]);
+  const { protection } = observeEmptyColdSelection(beforeMs);
+  setTranscriptActivity(fixture.options, currentId, 1);
+  setTranscriptActivity(fixture.options, historicalId, 2);
+  expect(selectSingleColdWindow()).toEqual([historicalId]);
+  expect(protection).toEqual({ statements: 0, rows: 0, textBytes: 0 });
+});
 
 it("fills an archive slot past an older window protected by another session", () => {
   setTranscriptActivity(fixture.options, historicalId, 1);
@@ -356,14 +483,7 @@ it("scans protection only when a batch slot and an old window remain", async () 
         historicalId,
       ]);
       expect(selected.value.plans).toEqual([]);
-      expect(
-        observer.queries.some(
-          (sql) =>
-            sql.includes('from "session_nodes"') &&
-            sql.includes('"last_activity_at"') &&
-            sql.includes('"last_interaction_at"'),
-        ),
-      ).toBe(needsProtection);
+      expect(observer.queries.some(observesColdNodeProtection)).toBe(needsProtection);
     } finally {
       observer.restore();
     }
