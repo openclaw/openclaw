@@ -685,8 +685,11 @@ export function createProcessSupervisor(): ProcessSupervisor & {
               : await adapterRelease();
           // A handed-off root has no result: retire deadlines, memory accounting
           // and output so this cleanup join can settle.
-          if (survivors && !resultSettled) {
-            settleResult(adapter);
+          if (survivors) {
+            if (!resultSettled) {
+              settleResult(adapter);
+            }
+            await Promise.allSettled([cleanup.promise]);
           }
           return survivors;
         };
