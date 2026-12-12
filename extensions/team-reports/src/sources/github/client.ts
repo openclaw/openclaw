@@ -98,6 +98,11 @@ export class GithubClient {
         if (error instanceof GithubSourceError) {
           throw error;
         }
+        if (error instanceof Error && error.name === "SsrFBlockedError") {
+          throw new GithubSourceError(
+            "Team Reports blocks connections to private or restricted GitHub addresses.",
+          );
+        }
         throw new GithubSourceError(
           error instanceof ApiResponseReadError
             ? error.kind === "timeout"

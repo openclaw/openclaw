@@ -496,6 +496,13 @@ it.each([403, 429])("waits for the rate reset on HTTP %s and records quota", asy
   expect(result.status.stats).toMatchObject({ apiCalls: 2, rateLimitRemaining: 4999 });
 });
 
+it("explains why a private GitHub server was blocked", async () => {
+  const { api, fetchImpl } = source();
+  const { status } = await api.loadRoster({ ...config, apiBaseUrl: "https://10.20.30.40/api/v3" });
+  expect(status.warnings).toEqual([expect.stringContaining("private or restricted")]);
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
 it("never includes transport failures or server payloads in logs and status", async () => {
   const logs = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const api = bindReportFetch(createGithubSource({ logger: logs }), async () => {
