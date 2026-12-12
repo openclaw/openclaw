@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { formatServiceLabel } from "./runtime-format.js";
 import { resolveStartupEntryPath } from "./schtasks-layout.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./schtasks-runtime.js";
 import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { readGatewayServiceLoadState } from "./service-load-state.js";
+import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
 const spawnSync = vi.hoisted(() => vi.fn());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -246,6 +248,22 @@ describe("scheduled task runtime derivation", () => {
       expect(spawnSync).toHaveBeenCalledOnce();
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it("reads a missing Scheduled Task once per status inspection", async () => {
+    const env = {
+      USERPROFILE: "C:\\Users\\test",
+      OPENCLAW_STATE_DIR: tempDirs.make("schtasks-status-"),
+    };
+    const platform = mockProcessPlatform("win32");
+    spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
+    try {
+      const state = await readGatewayServiceState(resolveGatewayService(), { env });
+      expect(spawnSync).toHaveBeenCalledOnce();
+      expect(state).toMatchObject({ installed: false, loadState: { status: "not-loaded" } });
+    } finally {
+      platform.mockRestore();
     }
   });
 

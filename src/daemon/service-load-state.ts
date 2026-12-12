@@ -5,13 +5,14 @@ import {
 import type {
   GatewayService,
   GatewayServiceEnvArgs,
+  GatewayServiceInspectionArgs,
   GatewayServiceLoadState,
   GatewayServiceLoadStateReader,
 } from "./service-types.js";
 
 export async function readGatewayServiceLoadState(
   service: GatewayServiceLoadStateReader,
-  args: GatewayServiceEnvArgs = {},
+  args: GatewayServiceInspectionArgs = {},
 ): Promise<GatewayServiceLoadState> {
   try {
     return { status: (await service.isLoaded(args)) ? "loaded" : "not-loaded" };
