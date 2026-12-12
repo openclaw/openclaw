@@ -321,3 +321,63 @@ it("compacts after the reply releases its admission while its title is still gen
     },
   );
 });
+
+it.each(["", "Approved caption"])(
+  "names the committed first session from a matched current upload with caption %j",
+  async (caption) => {
+    await withTitle(
+      { writeConfig: true },
+      async ({ scope, context, finish, generationStarted }) => {
+        const mediaRef = "media://inbound/approved";
+        const body = "Approved travel itinerary";
+        const message = {
+          role: "user" as const,
+          content: caption,
+          timestamp: 1,
+          __openclaw: { media: [{ url: mediaRef, contentType: "text/plain" }] },
+        };
+        scheduleChatDashboardSessionTitle({
+          ...scope,
+          admittedSessionId: "temporary-run-id",
+          entry: scope,
+          cfg: { agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } } },
+          context,
+          request: {
+            rawMessage: "Unapproved draft",
+            normalizedAttachments: ["Unmatched file", body].map((text) => ({
+              type: "file",
+              mimeType: "text/plain",
+              content: Buffer.from(text).toString("base64"),
+            })),
+          },
+          baseInput: {},
+          currentUploads: [
+            { mediaRef, sourceIndex: 1 },
+            { mediaRef: "media://unmatched", sourceIndex: 0 },
+          ],
+          approvedInput: Promise.resolve({ ...message, content: "Wrong input" }),
+          committedInput: Promise.resolve({
+            message,
+            anchor: {
+              ...scope,
+              generation: "gen",
+              entryId: "entry",
+              rawSeq: 1,
+              effectiveParentId: null,
+              activeMessagePosition: 0,
+            },
+          }),
+          inputFinished: new Promise(() => {}),
+        });
+        await generationStarted;
+        expect(generate).toHaveBeenCalledOnce();
+        expect(generate).toHaveBeenCalledWith(
+          expect.objectContaining({ userMessage: [caption, body].filter(Boolean).join("\n") }),
+        );
+        const pending = sessionTitleRequests.get(scope);
+        await finish();
+        await pending;
+      },
+    );
+  },
+);

@@ -1,10 +1,12 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import type {
   PersistedUserTurnMessage,
   UserTurnInput,
 } from "../../sessions/user-turn-input.types.js";
+import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import {
   buildDashboardSessionTitleSource,
@@ -32,6 +34,8 @@ type DashboardSessionTitleRequest = {
   awaitingFirstMessage?: boolean;
   baseInput?: Pick<UserTurnInput, "display" | "excludeFromContext" | "provenance">;
   approvedInput?: Promise<PersistedUserTurnMessage>;
+  committedInput?: Promise<UserTurnOriginalInputCommit>;
+  currentUploads?: readonly { mediaRef: string; sourceIndex: number }[];
   approvedOpeningText?: string;
   inputFinished?: Promise<unknown>;
 };
@@ -73,6 +77,8 @@ export function makeApprovedChatDashboardSessionTitleRequest(
     storePath: session.storePath,
     baseInput: params.userTurn.baseInput,
     approvedInput: params.titleInput,
+    committedInput: params.userTurn.titleInput,
+    currentUploads: params.attachments.offloadedRefs,
     inputFinished: Promise.allSettled([admission.sourceRef.input.settlement.promise, finalized]),
   };
 }
@@ -109,7 +115,14 @@ export function scheduleChatDashboardSessionTitle(
   params: DashboardSessionTitleRequest,
   retryAfter?: Promise<void>,
 ): void {
-  const { approvedInput, baseInput, inputFinished, ...titleParams } = params;
+  const {
+    approvedInput,
+    committedInput,
+    currentUploads,
+    baseInput,
+    inputFinished,
+    ...titleParams
+  } = params;
   if (approvedInput && baseInput && inputFinished) {
     if (
       baseInput.display === false ||
@@ -118,8 +131,22 @@ export function scheduleChatDashboardSessionTitle(
     ) {
       return;
     }
-    void Promise.race([approvedInput, inputFinished.then(() => undefined)])
-      .then((message) => {
+    // The admission ID can still be the run ID on a first send. Never race
+    // a byte-only approval against the authoritative commit when one is expected.
+    const source =
+      committedInput ?? approvedInput.then((message) => ({ message, anchor: undefined }));
+    void Promise.race([source, inputFinished.then(() => undefined)])
+      .then((commit) => {
+        if (!commit) {
+          return;
+        }
+        const { anchor, message } = commit;
+        if (
+          anchor &&
+          (anchor.sessionKey !== params.sessionKey || anchor.agentId !== params.agentId)
+        ) {
+          return;
+        }
         if (
           !message ||
           message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
@@ -134,15 +161,27 @@ export function scheduleChatDashboardSessionTitle(
             joinWith: "\n",
             normalizeText: (value) => value,
           }) ?? "";
+        const uploads = new Map(
+          currentUploads?.map(
+            ({ mediaRef, sourceIndex }) =>
+              [mediaRef, params.request.normalizedAttachments[sourceIndex]] as const,
+          ),
+        );
+        const normalizedAttachments =
+          readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
+            const attachment = url && uploads.get(url);
+            return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
+          }) ?? [];
         scheduleChatDashboardSessionTitle(
           {
             ...titleParams,
+            admittedSessionId: anchor?.sessionId ?? params.admittedSessionId,
+            storePath: anchor?.storePath ?? params.storePath,
             approvedOpeningText: approvedText,
             request: {
               ...params.request,
               rawMessage: approvedText,
-              // Restored media metadata does not approve attachment contents for naming.
-              normalizedAttachments: [],
+              normalizedAttachments,
             },
           },
           retryAfter,

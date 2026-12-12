@@ -1,5 +1,4 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import {
@@ -20,7 +19,6 @@ import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
 import type { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
 import type { createFreshTelegramSessionEntryLoader } from "./bot-message-dispatch-session.js";
 import type { DispatchTelegramMessageParams } from "./bot-message-dispatch.types.js";
-import { getTelegramTextParts, resolveTelegramPrimaryMedia } from "./bot/helpers.js";
 import { getTopicLabelMetadata, updateTopicName } from "./topic-name-cache.js";
 
 const topicLabelQueue = new KeyedAsyncQueue();
@@ -28,7 +26,7 @@ const topicLabelLogger = createSubsystemLogger("telegram/topic-label");
 
 type TopicLabelSchedulerParams = Pick<
   DispatchTelegramMessageParams,
-  "context" | "cfg" | "bot" | "telegramCfg" | "turnAdoptionLifecycle"
+  "cfg" | "bot" | "telegramCfg" | "turnAdoptionLifecycle"
 > & {
   dispatchContext: Awaited<ReturnType<typeof resolveDispatchTelegramContext>>;
   loadFreshSessionEntry: ReturnType<typeof createFreshTelegramSessionEntryLoader>;
@@ -40,10 +38,10 @@ type TopicLabelSchedulerParams = Pick<
   topicRevisionBeforeDispatch?: string;
 };
 
-/** Queue recorded topic input independently of slow reply delivery. */
+type ApprovedTopicInput = { sessionKey: string; sessionId: string; text: string };
+/** Queue only text approved and committed by the channel transcript recorder. */
 export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
   const {
-    context,
     cfg,
     bot,
     telegramCfg,
@@ -57,20 +55,18 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     topicSessionBeforeDispatch,
     topicRevisionBeforeDispatch,
   } = params;
-  const scheduleDmTopicLabel = async () => {
+  const scheduleDmTopicLabel = async (input: ApprovedTopicInput) => {
     const sessionKey = dispatchContext.ctxPayload.SessionKey;
     if (!isDmTopic || !sessionKey || !topicNameScope || isRoomEvent) {
       return;
     }
-    const { RawBody, BodyForAgent, Body, media, CommandSource } = dispatchContext.ctxPayload;
-    const userMessage = truncateUtf16Safe(
-      RawBody?.trim() ||
-        BodyForAgent?.trim() ||
-        formatMediaPlaceholderText(media ?? []) ||
-        Body ||
-        "",
-      500,
-    );
+    if (input.sessionKey !== sessionKey) {
+      return;
+    }
+    const { CommandSource } = dispatchContext.ctxPayload;
+    const userMessage = truncateUtf16Safe(input.text.trim(), 500);
+    const memberCount = dispatchContext.ctxPayload.MessageSids?.length ?? 1;
+    const lines = memberCount > 1 ? input.text.split("\n") : undefined;
     const autoTopicConfig = resolveAutoTopicLabelConfig(
       dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
         ? dispatchContext.groupConfig.autoTopicLabel
@@ -84,6 +80,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     const snapshot = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
     if (
       !snapshot.entry?.sessionId ||
+      snapshot.entry.sessionId !== input.sessionId ||
       (topicSessionBeforeDispatch &&
         (snapshot.entry.sessionId !== topicSessionBeforeDispatch ||
           snapshot.entry.lifecycleRevision !== topicRevisionBeforeDispatch))
@@ -102,20 +99,21 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       metadata?.isNameImplicit && !snapshot.entry.label?.trim() ? metadata.name : undefined;
     const isPlaceholder = (name: string | undefined) =>
       !name?.trim() || name === "New Thread" || name === "New Chat" || name === implicitName;
-    const currentName = [
-      snapshot.entry.label,
-      metadata?.name,
-      dispatchContext.ctxPayload.ThreadLabel,
-      snapshot.entry.topicName,
-      snapshot.entry.displayName,
-    ].find((name) => !isPlaceholder(name));
+    const currentName = snapshot.entry.label?.trim()
+      ? snapshot.entry.label
+      : [
+          metadata?.name,
+          dispatchContext.ctxPayload.ThreadLabel,
+          snapshot.entry.topicName,
+          snapshot.entry.displayName,
+        ].find((name) => !isPlaceholder(name));
     const sessionId = snapshot.entry.sessionId;
     const cacheState = metadata?.labelState;
     const cacheMatchesSession =
       cacheState?.sessionId === sessionId &&
       cacheState.lifecycleRevision === snapshot.entry.lifecycleRevision;
     const resetState =
-      !CommandSource && !cacheMatchesSession
+      !CommandSource && currentName && !cacheMatchesSession
         ? await readConversationLabelResetState(
             {
               agentId: dispatchContext.route.agentId,
@@ -134,13 +132,9 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       sessionId,
       lifecycleRevision: snapshot.entry.lifecycleRevision,
       userMessage,
-      userMessages: context.bufferedMessages?.map((message) => {
-        const primaryMedia = resolveTelegramPrimaryMedia(message);
-        return (
-          getTelegramTextParts(message).text ||
-          formatMediaPlaceholderText(primaryMedia ? [primaryMedia] : [])
-        );
-      }),
+      // Never use buffered originals. Recover boundaries only when the approved
+      // text has precisely one line per participant.
+      userMessages: lines?.length === memberCount ? lines : undefined,
       isControlCommand: Boolean(CommandSource),
       messageId:
         dispatchContext.ctxPayload.MessageSids?.at(-1) ??
@@ -252,7 +246,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         observed?.nameRevision !== before?.nameRevision ||
         current.entry?.sessionId !== sessionId ||
         current.entry.lifecycleRevision !== lifecycleRevision ||
-        !sameTitleField(previousSessionLabel, current.entry.label) ||
+        previousSessionLabel !== current.entry.label ||
         !sameTitleField(previousSessionDisplayName, current.entry.displayName) ||
         !sameTitleField(previousSessionTopicName, current.entry.topicName)
       ) {
@@ -270,7 +264,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         if (
           entry.sessionId !== sessionId ||
           entry.lifecycleRevision !== lifecycleRevision ||
-          !sameTitleField(previousSessionLabel, entry.label) ||
+          previousSessionLabel !== entry.label ||
           !sameTitleField(previousSessionDisplayName, entry.displayName) ||
           (!sameTitleField(previousSessionTopicName, entry.topicName) && entry.topicName !== label)
         ) {
@@ -318,6 +312,51 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         (plan.kind === "initial" && isPlaceholder(current.entry.displayName))
           ? label
           : current.entry.displayName;
+      // A reset can inherit a provisional title. Restore only the exact fields we
+      // wrote on the same physical session, guarded by the revision we observed.
+      const undoProvisionalTitle = async (observedRevision: string | undefined) => {
+        const restore = (
+          entry: Parameters<Parameters<typeof prepareSessionEntryPatch>[0]["prepare"]>[0],
+        ) => {
+          if (
+            entry.sessionId !== sessionId ||
+            entry.lifecycleRevision !== observedRevision ||
+            entry.topicName !== label ||
+            entry.displayName !== expectedDisplayName ||
+            (shouldClaim ? entry.label !== label : previousSessionLabel !== entry.label)
+          ) {
+            return null;
+          }
+          return {
+            label: previousSessionLabel,
+            displayName: previousSessionDisplayName,
+            topicName: previousSessionTopicName,
+          };
+        };
+        const restoreScope = {
+          agentId: dispatchContext.route.agentId,
+          storePath: snapshot.storePath,
+          sessionKey,
+          authority,
+          prepare: restore,
+        };
+        const restored =
+          shouldClaim && previousSessionLabel
+            ? await prepareSessionEntryLabelClaim({
+                ...restoreScope,
+                label: previousSessionLabel,
+              })
+            : await prepareSessionEntryPatch({
+                ...restoreScope,
+                preserveActivity: true,
+                requireWriteSuccess: true,
+              });
+        if (!restored) {
+          topicLabelLogger.warn(
+            "Telegram topic rename failed and the previous session title could not be restored; inspect the session title before retrying",
+          );
+        }
+      };
       const committed = await getSessionEntryByIdAsync({
         agentId: dispatchContext.route.agentId,
         storePath: snapshot.storePath,
@@ -337,9 +376,17 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         committed.entry.displayName !== expectedDisplayName ||
         (shouldClaim
           ? committed.entry.label !== label
-          : !sameTitleField(previousSessionLabel, committed.entry.label)) ||
+          : previousSessionLabel !== committed.entry.label) ||
         beforeEdit?.nameRevision !== before?.nameRevision
       ) {
+        if (
+          committed?.sessionKey === sessionKey &&
+          committed.entry.sessionId === sessionId &&
+          committed.entry.lifecycleRevision !== lifecycleRevision &&
+          beforeEdit?.nameRevision === before?.nameRevision
+        ) {
+          await undoProvisionalTitle(committed.entry.lifecycleRevision);
+        }
         logVerbose("auto-topic-label: session or topic changed before Telegram edit");
         return;
       }
@@ -348,50 +395,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         try {
           await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
         } catch (error) {
-          // Only undo our own unchanged write; a reset or a later manual edit wins.
-          const restore = (
-            entry: Parameters<Parameters<typeof prepareSessionEntryPatch>[0]["prepare"]>[0],
-          ) => {
-            if (
-              entry.sessionId !== sessionId ||
-              entry.lifecycleRevision !== lifecycleRevision ||
-              entry.topicName !== label ||
-              entry.displayName !== expectedDisplayName ||
-              (shouldClaim
-                ? entry.label !== label
-                : !sameTitleField(previousSessionLabel, entry.label))
-            ) {
-              return null;
-            }
-            return {
-              label: previousSessionLabel,
-              displayName: previousSessionDisplayName,
-              topicName: previousSessionTopicName,
-            };
-          };
-          const restoreScope = {
-            agentId: dispatchContext.route.agentId,
-            storePath: snapshot.storePath,
-            sessionKey,
-            authority,
-            prepare: restore,
-          };
-          const restored =
-            shouldClaim && previousSessionLabel
-              ? await prepareSessionEntryLabelClaim({
-                  ...restoreScope,
-                  label: previousSessionLabel,
-                })
-              : await prepareSessionEntryPatch({
-                  ...restoreScope,
-                  preserveActivity: true,
-                  requireWriteSuccess: true,
-                });
-          if (!restored) {
-            topicLabelLogger.warn(
-              "Telegram topic rename failed and the previous session title could not be restored; inspect the session title before retrying",
-            );
-          }
+          await undoProvisionalTitle(lifecycleRevision);
           throw error;
         }
       }
@@ -417,7 +421,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       logVerbose(`auto-topic-label: failed: ${String(err)}`);
     }
   };
-  const scheduleTopicLabelAfterRecord = () => {
+  const scheduleApprovedTopicLabel = (input: ApprovedTopicInput) => {
     if (!isDmTopic || !topicNameScope || isRoomEvent) {
       return;
     }
@@ -427,8 +431,8 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       dispatchContext.threadSpec.id,
     ]);
     void runInDetachedAsyncContext(() =>
-      topicLabelQueue.enqueue(labelQueueKey, scheduleDmTopicLabel),
+      topicLabelQueue.enqueue(labelQueueKey, () => scheduleDmTopicLabel(input)),
     ).catch((err: unknown) => logVerbose(`auto-topic-label: failed to schedule: ${String(err)}`));
   };
-  return scheduleTopicLabelAfterRecord;
+  return scheduleApprovedTopicLabel;
 }

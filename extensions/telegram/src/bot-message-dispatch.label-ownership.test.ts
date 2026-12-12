@@ -2,11 +2,12 @@ import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-con
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  approveTopicInput,
   createBot,
   createContext,
   describeTelegramDispatch,
   dispatchReplyWithBufferedBlockDispatcher,
-  dispatchWithContext,
+  dispatchAndDrainNaming,
   generateTopicLabel,
   mockDefaultSessionEntry,
 } from "./bot-message-dispatch.test-harness.js";
@@ -25,6 +26,139 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     await captureRuntimeConfigAsyncReader()();
   });
   afterEach(() => vi.restoreAllMocks());
+  it("does not schedule a title from metadata when the model turn is blocked", async () => {
+    const base = createContext();
+    mockDefaultSessionEntry({ sessionId: "new" });
+    approveTopicInput.mockReturnValueOnce(undefined);
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Blocked private text",
+          ThreadLabel: "New Thread",
+          MessageSid: "13",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    expect(approveTopicInput).toHaveBeenCalledWith("Blocked private text");
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+  });
+  it("preserves an explicit label that looks like a placeholder", async () => {
+    const base = createContext();
+    const target = {
+      agentId: "default",
+      storePath: base.turn.storePath,
+      sessionKey: base.ctxPayload.SessionKey!,
+    };
+    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    await sdk.prepareSessionEntryPatch({
+      ...target,
+      fallbackEntry: { sessionId: "manual-placeholder", updatedAt: 1 },
+      prepare: () => ({ label: "New Chat", topicName: "New Chat" }),
+      authority: { kind: "host", assertCurrent() {} },
+      requireWriteSuccess: true,
+    });
+    mockDefaultSessionEntry({
+      sessionId: "manual-placeholder",
+      label: "New Chat",
+      topicName: "New Chat",
+    });
+    const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+    await updateTopicName(123, 777, { name: "New Chat", isNameImplicit: true }, scope);
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Review invoice",
+          ThreadLabel: "New Chat",
+          MessageSid: "1",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+    expect((await sdk.getSessionEntryAsync(target))?.label).toBe("New Chat");
+  });
+
+  it("preserves a placeholder-looking manual label set during inference", async () => {
+    const base = createContext();
+    const target = {
+      agentId: "default",
+      storePath: base.turn.storePath,
+      sessionKey: base.ctxPayload.SessionKey!,
+    };
+    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    await sdk.prepareSessionEntryPatch({
+      ...target,
+      fallbackEntry: { sessionId: "manual-race", updatedAt: 1 },
+      prepare: () => ({ topicName: "New Chat" }),
+      authority: { kind: "host", assertCurrent() {} },
+      requireWriteSuccess: true,
+    });
+    mockDefaultSessionEntry({ sessionId: "manual-race", topicName: "New Chat" });
+    const runtime = await import("openclaw/plugin-sdk/reply-dispatch-runtime");
+    const resetReader = vi.spyOn(runtime, "readConversationLabelResetState");
+    const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+    await updateTopicName(123, 777, { name: "New Chat", isNameImplicit: true }, scope);
+    let release!: (name: string) => void;
+    const generated = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    generateTopicLabel.mockImplementationOnce(async () => await generated);
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const pending = dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Review invoice",
+          ThreadLabel: "New Chat",
+          MessageSid: "1",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    try {
+      await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
+      expect(resetReader).not.toHaveBeenCalled();
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        prepare: () => ({ label: "New Chat" }),
+        authority: { kind: "host", assertCurrent() {} },
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({
+        sessionId: "manual-race",
+        topicName: "New Chat",
+        label: "New Chat",
+      });
+      release("Invoice review");
+      await pending;
+      expect(edit).not.toHaveBeenCalled();
+      expect((await sdk.getSessionEntryAsync(target))?.label).toBe("New Chat");
+    } finally {
+      release("Invoice review");
+      await pending;
+    }
+  });
+
   it.each([true, false])(
     "claims the generated label only when available (occupied=%s)",
     async (occupied) => {
@@ -71,15 +205,16 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
         return { queuedFinal: true };
       });
       const log = vi.spyOn(runtimeEnv, "logVerbose");
+      approveTopicInput.mockReturnValueOnce("Plan a Lisbon trip");
       generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic");
-      await dispatchWithContext({
+      await dispatchAndDrainNaming({
         context: createContext({
           accountId: "default",
           ctxPayload: {
             ...base.ctxPayload,
-            RawBody: "Plan a Lisbon trip",
+            RawBody: "PRIVATE replaced by approval",
             ThreadLabel: "Email",
             MessageSid: "12",
           },
@@ -87,6 +222,9 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
         bot,
         streamMode: "off",
       });
+      await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
+      expect(generateTopicLabel.mock.calls[0]![0].userMessage).not.toContain("PRIVATE");
+      expect(generateTopicLabel.mock.calls[0]![0].userMessage).toContain("Plan a Lisbon trip");
       if (occupied) {
         await waitForNaming(() =>
           expect(
@@ -161,7 +299,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
       generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic");
-      await dispatchWithContext({
+      await dispatchAndDrainNaming({
         context: createContext({
           accountId: "default",
           ctxPayload: {
@@ -184,6 +322,9 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
       const current = await sdk.getSessionEntryAsync(target);
       if (change === "reset") {
         expect(current?.lifecycleRevision).toBe("after");
+        expect(current?.label).toBe("Email");
+        expect(current?.topicName).toBe("Email");
+        expect(current?.displayName).not.toBe("Lisbon trip");
       } else {
         expect(current?.label).toBe("Manual");
         expect(current?.topicName).toBe("Manual");
@@ -239,7 +380,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
       });
       throw new Error("edit unavailable");
     });
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -306,7 +447,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {

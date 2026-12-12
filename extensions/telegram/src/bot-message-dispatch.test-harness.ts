@@ -1,6 +1,7 @@
 // Telegram tests cover bot message dispatch plugin behavior.
 import type { Bot } from "grammy";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -11,6 +12,7 @@ import type { TelegramBotFixtureMocks } from "./bot-module-mocks.test-support.js
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { clearTelegramRuntimeForTest as clearTelegramRuntime } from "./runtime.test-support.js";
+import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 export type DispatchReplyWithBufferedBlockDispatcherArgs = Parameters<
   TelegramBotFixtureMocks["dispatchReplyWithBufferedBlockDispatcher"]
@@ -86,6 +88,7 @@ const appendAssistantMirrorMessageByIdentityHoisted = vi.hoisted(() =>
 );
 const getSessionEntryHoisted = vi.hoisted(() => vi.fn());
 const loadSessionStoreHoisted = vi.hoisted(() => vi.fn());
+const approveTopicInputHoisted = vi.hoisted(() => vi.fn<(raw: string) => string | undefined>());
 const readLatestAssistantTextByIdentityHoisted = vi.hoisted(() =>
   vi.fn<
     typeof import("openclaw/plugin-sdk/session-transcript-runtime").readLatestAssistantTextByIdentity
@@ -126,6 +129,7 @@ const wasSentByBot = wasSentByBotHoisted;
 export const appendAssistantMirrorMessageByIdentity = appendAssistantMirrorMessageByIdentityHoisted;
 const getSessionEntry = getSessionEntryHoisted;
 export const loadSessionStore = loadSessionStoreHoisted;
+export const approveTopicInput = approveTopicInputHoisted;
 export const readLatestAssistantTextByIdentity = readLatestAssistantTextByIdentityHoisted;
 const resolveStorePath = resolveStorePathHoisted;
 export const generateTopicLabel = generateTopicLabelHoisted;
@@ -212,6 +216,24 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
         admission: resolved.admission,
         botLoopProtection: resolved.botLoopProtection,
         runDispatch: async () => {
+          // This fixture replaces the agent and transcript recorder. Model the
+          // recorder callback only after dispatch, never while recording metadata.
+          if (resolved.replyOptions?.onApprovedChannelInput) {
+            const sessionKey = resolved.ctxPayload.SessionKey ?? resolved.route.sessionKey;
+            const stored = (loadSessionStoreHoisted() as Record<string, { sessionId?: string }>)[
+              sessionKey
+            ];
+            const text = approveTopicInputHoisted(
+              resolved.ctxPayload.RawBody ?? resolved.ctxPayload.Body ?? "",
+            );
+            if (stored?.sessionId && text) {
+              resolved.replyOptions.onApprovedChannelInput({
+                sessionKey,
+                sessionId: stored.sessionId,
+                text,
+              });
+            }
+          }
           const dispatchResult = await dispatchReplyWithBufferedBlockDispatcherHoisted({
             ctx: resolved.ctxPayload,
             cfg: resolved.cfg,
@@ -514,6 +536,7 @@ async function resetTelegramDispatchTestState() {
     messageId: "m1",
   });
   loadSessionStore.mockReset().mockReturnValue({});
+  approveTopicInput.mockReset().mockImplementation((raw) => raw);
   getSessionEntry.mockImplementation(
     ({ sessionKey }: { sessionKey: string }) =>
       (loadSessionStore() as Record<string, unknown>)[sessionKey],
@@ -731,4 +754,54 @@ export function describeTelegramDispatch(name: string, registerTests: () => void
     afterEach(cleanupTelegramDispatchTestState);
     registerTests();
   });
+}
+
+// Await only the topic queue for this dispatch, including follow-ups enqueued while it runs.
+export async function dispatchAndDrainNaming(
+  input: Parameters<typeof dispatchWithContext>[0],
+  options?: { requireEnqueued?: boolean },
+) {
+  const key = JSON.stringify([
+    resolveTelegramTopicNameCacheScope({
+      cfg: input.cfg ?? {},
+      accountId: input.context.accountId,
+      direct: true,
+    }),
+    input.context.chatId,
+    input.context.threadSpec?.id,
+  ]);
+  const enqueue = vi.spyOn(KeyedAsyncQueue.prototype, "enqueue");
+  let matched = 0;
+  const failures: unknown[] = [];
+  try {
+    try {
+      await dispatchWithContext(input);
+    } catch (error) {
+      failures.push(error);
+    }
+    for (const [idx, [queuedKey]] of enqueue.mock.calls.entries()) {
+      if (queuedKey === key) {
+        const task = enqueue.mock.results[idx];
+        if (task?.type === "return") {
+          matched += 1;
+          try {
+            await task.value;
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      }
+    }
+    if (failures.length === 1) {
+      throw failures[0];
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Telegram dispatch and topic naming failed");
+    }
+    if (options?.requireEnqueued && matched === 0) {
+      throw new Error("Expected the dispatch to enqueue its topic naming task");
+    }
+  } finally {
+    enqueue.mockRestore();
+  }
 }

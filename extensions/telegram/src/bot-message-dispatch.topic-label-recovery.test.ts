@@ -9,6 +9,7 @@ import {
   createBot,
   createContext,
   describeTelegramDispatch,
+  dispatchAndDrainNaming,
   dispatchWithContext,
   dispatchReplyWithBufferedBlockDispatcher,
   generateTopicLabel,
@@ -268,32 +269,41 @@ describeTelegramDispatch("DM topic label recovery", () => {
             MessageSid: String(++messageId),
           },
         });
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
-      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+      await dispatchAndDrainNaming(
+        { context: context(), bot, streamMode: "off" },
+        { requireEnqueued: true },
+      );
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(edit).toHaveBeenCalledTimes(failure === "Telegram error" ? 1 : 0);
       if (failure === "Telegram error") {
-        await vi.waitFor(() => expect(edit).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" });
       }
       expect((await getTopicLabelMetadata(123, 777, scope))?.isNameImplicit).toBe(true);
       mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
-      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
-      await vi.waitFor(
-        async () => expect(await getTopicName(123, 777, scope)).toBe("Invoice review"),
-        { timeout: 20_000 },
+      await dispatchAndDrainNaming(
+        { context: context(), bot, streamMode: "off" },
+        { requireEnqueued: true },
       );
+      expect(generate).toHaveBeenCalledTimes(2);
+      expect(edit).toHaveBeenCalledTimes(failure === "Telegram error" ? 2 : 1);
+      expect(edit).toHaveBeenLastCalledWith(123, 777, { name: "Invoice review" });
+      expect(await getTopicName(123, 777, scope)).toBe("Invoice review");
       expect((await getTopicLabelMetadata(123, 777, scope))?.isNameImplicit).toBeUndefined();
-      await dispatchWithContext({
-        context: createContext({
-          accountId: "default",
-          ctxPayload: {
-            ...createContext().ctxPayload,
-            RawBody: "Check the total",
-            ThreadLabel: "Invoice review",
-          },
-        }),
-        bot,
-        streamMode: "off",
-      });
+      await dispatchAndDrainNaming(
+        {
+          context: createContext({
+            accountId: "default",
+            ctxPayload: {
+              ...createContext().ctxPayload,
+              RawBody: "Check the total",
+              ThreadLabel: "Invoice review",
+            },
+          }),
+          bot,
+          streamMode: "off",
+        },
+        { requireEnqueued: true },
+      );
       expect(generate).toHaveBeenCalledTimes(2);
       expect(edit).toHaveBeenLastCalledWith(123, 777, { name: "Invoice review" });
       const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
@@ -312,21 +322,29 @@ describeTelegramDispatch("DM topic label recovery", () => {
         authority: { kind: "host", assertCurrent() {} },
         requireWriteSuccess: true,
       });
-      mockDefaultSessionEntry({ sessionId: "s2", systemSent: true });
-      await dispatchWithContext({
-        context: createContext({
-          accountId: "default",
-          ctxPayload: {
-            ...base.ctxPayload,
-            RawBody: "Continue invoice",
-            ThreadLabel: "Invoice review",
-            MessageSid: "4",
-          },
-        }),
-        bot,
-        streamMode: "off",
+      mockDefaultSessionEntry({
+        sessionId: "s2",
+        systemSent: true,
+        topicName: "Invoice review",
+        displayName: "Invoice review",
       });
-      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(3));
+      await dispatchAndDrainNaming(
+        {
+          context: createContext({
+            accountId: "default",
+            ctxPayload: {
+              ...base.ctxPayload,
+              RawBody: "Continue invoice",
+              ThreadLabel: "Invoice review",
+              MessageSid: "4",
+            },
+          }),
+          bot,
+          streamMode: "off",
+        },
+        { requireEnqueued: true },
+      );
+      expect(generate).toHaveBeenCalledTimes(3);
       expect(generate.mock.calls[2]?.[0].prompt).toContain("Invoice review");
     },
   );

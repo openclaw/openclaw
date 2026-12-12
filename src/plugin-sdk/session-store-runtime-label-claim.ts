@@ -14,44 +14,19 @@ export async function prepareSessionEntryLabelClaim(params: {
   authority: { kind: "host"; assertCurrent(): void };
   prepare: (entry: SessionEntry) => Partial<SessionEntry> | null;
 }): Promise<boolean> {
-  const { applySessionEntryCanonicalReplacements } =
-    await import("../config/sessions/session-accessor.sqlite-replacement-projection.js");
-  const { SessionLabelOwnerIndex } = await import("../config/sessions/session-entry-selection.js");
-  params.authority.assertCurrent();
-  return await applySessionEntryCanonicalReplacements({
+  const { claimSessionLabel } = await import("../config/sessions/session-entry-label-claim.js");
+  return await claimSessionLabel({
     agentId: params.agentId,
     storePath: params.storePath,
-    sessionKeys: [params.sessionKey],
-    includeLabelOwners: params.label,
-    labelClaim: { sessionKey: params.sessionKey, label: params.label },
-    requireWriteSuccess: true,
-    assertCommitAllowed: () => params.authority.assertCurrent(),
-    update: (entries) => {
-      params.authority.assertCurrent();
-      const current = entries.find(({ sessionKey }) => sessionKey === params.sessionKey)?.entry;
-      const owners = new SessionLabelOwnerIndex(
-        Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
-      );
-      if (!current || owners.isLabelInUse(params.label, [params.sessionKey])) {
-        return { result: false };
-      }
+    sessionKey: params.sessionKey,
+    label: params.label,
+    assertCurrent: () => params.authority.assertCurrent(),
+    prepare: (current) => {
       const patch = params.prepare(projectPluginSessionEntry(current));
       if (!patch || patch.label !== params.label) {
-        return { result: false };
+        return null;
       }
-      return {
-        result: true,
-        replacements: [
-          {
-            sessionKey: params.sessionKey,
-            previousSessionKeys: [],
-            entry: {
-              ...current,
-              ...preserveGenerationPrivateFields(current, projectPluginSessionEntryPatch(patch)),
-            },
-          },
-        ],
-      };
+      return preserveGenerationPrivateFields(current, projectPluginSessionEntryPatch(patch));
     },
   });
 }

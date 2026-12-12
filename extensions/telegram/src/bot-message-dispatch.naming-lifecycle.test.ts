@@ -1,11 +1,14 @@
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
+import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createBot,
   createContext,
   describeTelegramDispatch,
   dispatchReplyWithBufferedBlockDispatcher,
+  dispatchAndDrainNaming,
   dispatchWithContext,
   generateTopicLabel,
   mockDefaultSessionEntry,
@@ -103,7 +106,11 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
                 remainingMessages: 0,
               })
           : undefined;
-      await dispatchWithContext({ context: turn("/model test", 9, true), bot, streamMode: "off" });
+      await dispatchAndDrainNaming({
+        context: turn("/model test", 9, true),
+        bot,
+        streamMode: "off",
+      });
       expect(generateTopicLabel).not.toHaveBeenCalled();
       if (cacheKind === "cached") {
         expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
@@ -115,7 +122,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
         expect(resetReader).not.toHaveBeenCalled();
       }
       generateTopicLabel.mockResolvedValueOnce("Email");
-      await dispatchWithContext({
+      await dispatchAndDrainNaming({
         context: turn("Check the mail monitor", 10),
         bot,
         streamMode: "off",
@@ -173,7 +180,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     mockSuccessfulReply();
     const bot = createBot();
     for (let id = 2; id <= 6; id++) {
-      await dispatchWithContext({
+      await dispatchAndDrainNaming({
         context: createContext({
           accountId: "default",
           ctxPayload: {
@@ -192,7 +199,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       expect((await getTopicLabelMetadata(123, 777, scope))?.labelState?.remainingMessages).toBe(1),
     );
     generateTopicLabel.mockResolvedValueOnce("Manual title");
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -256,7 +263,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       });
       return true;
     });
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -276,7 +283,9 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       }),
     );
   });
-  it("names a new topic when placeholder displayName is set during inference", async () => {
+  it("names a new topic when placeholder displayName is set during inference", async ({
+    signal,
+  }) => {
     const base = createContext();
     const sessionKey = base.ctxPayload.SessionKey!;
     const storePath = base.turn.storePath;
@@ -296,51 +305,65 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       requireWriteSuccess: true,
     });
     mockDefaultSessionEntry({ sessionId: "placeholder-race", systemSent: false });
-    let release!: (name: string) => void;
-    const generated = new Promise<string>((resolve) => {
-      release = resolve;
+    const started = createDeferred();
+    const generated = createDeferred<string>();
+    generateTopicLabel.mockImplementationOnce(async () => {
+      started.resolve();
+      return await generated.promise;
     });
-    generateTopicLabel.mockImplementationOnce(async () => await generated);
     mockSuccessfulReply();
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    const pending = dispatchWithContext({
-      context: createContext({
-        accountId: "default",
-        ctxPayload: {
-          ...base.ctxPayload,
-          RawBody: "Review invoice",
-          ThreadLabel: "New Chat",
-          MessageSid: "1",
-        },
-      }),
-      bot,
-      streamMode: "off",
-    });
+    const pending = dispatchAndDrainNaming(
+      {
+        context: createContext({
+          accountId: "default",
+          ctxPayload: {
+            ...base.ctxPayload,
+            RawBody: "Review invoice",
+            ThreadLabel: "New Chat",
+            MessageSid: "1",
+          },
+        }),
+        bot,
+        streamMode: "off",
+      },
+      { requireEnqueued: true },
+    );
     try {
-      await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
+      await withinTest(
+        awaitGateBeforeSettlement(started.promise, pending, "naming ended before model entry"),
+        signal,
+      );
+      expect(generateTopicLabel).toHaveBeenCalledTimes(1);
+      expect(generateTopicLabel).toHaveBeenCalledWith(
+        expect.objectContaining({ userMessage: "Review invoice" }),
+      );
       await sdk.prepareSessionEntryPatch({
         ...target,
         prepare: () => ({ displayName: "New Chat" }),
         authority: { kind: "host", assertCurrent() {} },
         requireWriteSuccess: true,
       });
-      release("Invoice review");
-      await pending;
-      await waitForNaming(async () =>
-        expect((await getTopicLabelMetadata(123, 777, scope))?.name).toBe("Invoice review"),
-      );
+      mockDefaultSessionEntry({
+        sessionId: "placeholder-race",
+        topicName: "New Chat",
+        displayName: "New Chat",
+        systemSent: false,
+      });
+      generated.resolve("Invoice review");
+      await withinTest(pending, signal);
+      expect((await getTopicLabelMetadata(123, 777, scope))?.name).toBe("Invoice review");
+      expect(edit).toHaveBeenCalledTimes(1);
       expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" });
-      await waitForNaming(async () =>
-        expect(
-          await sdk.getSessionEntryAsync({ ...target, readConsistency: "latest" }),
-        ).toMatchObject({
-          topicName: "Invoice review",
-          displayName: "Invoice review",
-        }),
-      );
+      expect(
+        await sdk.getSessionEntryAsync({ ...target, readConsistency: "latest" }),
+      ).toMatchObject({
+        topicName: "Invoice review",
+        displayName: "Invoice review",
+      });
     } finally {
-      release("Invoice review");
+      generated.resolve("Invoice review");
       await pending;
     }
   });
@@ -363,7 +386,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     generateTopicLabel.mockResolvedValueOnce("Initial").mockResolvedValueOnce("Refined");
     mockSuccessfulReply();
     const bot = createBot();
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -448,7 +471,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       generateTopicLabel.mockResolvedValue("Invoice review");
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic");
-      const pending = dispatchWithContext({
+      const pending = dispatchAndDrainNaming({
         context: createContext({
           accountId: "default",
           ctxPayload: {
@@ -523,14 +546,14 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
         MessageSids: ["2", "3", "4"],
       },
     });
-    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await dispatchAndDrainNaming({ context, bot, streamMode: "off" });
     await waitForNaming(async () =>
       expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
         remainingMessages: 0,
         lastMessageId: "4",
       }),
     );
-    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await dispatchAndDrainNaming({ context, bot, streamMode: "off" });
     await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
   });
   it("does not overwrite an explicit same-name edit made while inference is running", async () => {
@@ -562,15 +585,13 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     mockSuccessfulReply();
     const skipLog = vi.spyOn(runtimeEnv, "logVerbose");
     let release!: (value: string) => void;
-    generateTopicLabel.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const generated = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    generateTopicLabel.mockImplementationOnce(async () => await generated);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    await dispatchWithContext({
+    const pending = dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -583,14 +604,20 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       bot,
       streamMode: "off",
     });
-    await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
-    await updateTopicName(123, 777, { name: "Email" }, scope);
-    release("Lisbon trip");
-    await waitForNaming(() =>
-      expect(skipLog).toHaveBeenCalledWith("auto-topic-label: stale naming result skipped"),
-    );
-    expect(edit).not.toHaveBeenCalled();
-    expect((await getTopicLabelMetadata(123, 777, scope))?.name).toBe("Email");
+    try {
+      await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
+      await updateTopicName(123, 777, { name: "Email" }, scope);
+      release("Lisbon trip");
+      await pending;
+      await waitForNaming(() =>
+        expect(skipLog).toHaveBeenCalledWith("auto-topic-label: stale naming result skipped"),
+      );
+      expect(edit).not.toHaveBeenCalled();
+      expect((await getTopicLabelMetadata(123, 777, scope))?.name).toBe("Email");
+    } finally {
+      release("Lisbon trip");
+      await pending;
+    }
   });
   it("compares the Telegram-renamed topic rather than a stale automatic display name", async () => {
     const base = createContext();
@@ -625,7 +652,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     generateTopicLabel.mockResolvedValueOnce("Email");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    await dispatchWithContext({
+    await dispatchAndDrainNaming({
       context: createContext({
         accountId: "default",
         ctxPayload: {
@@ -648,7 +675,9 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     );
     expect(edit).not.toHaveBeenCalled();
   });
-  it("counts distinct follow-ups received while the initial title is still generating", async () => {
+  it("counts distinct follow-ups received while the initial title is still generating", async ({
+    signal,
+  }) => {
     const base = createContext();
     const sessionKey = base.ctxPayload.SessionKey!;
     const storePath = base.turn.storePath;
@@ -667,13 +696,12 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     });
     mockDefaultSessionEntry({ sessionId: "first", systemSent: false });
     mockSuccessfulReply();
-    let finish!: (title: string) => void;
-    generateTopicLabel.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const started = createDeferred();
+    const generated = createDeferred<string>();
+    generateTopicLabel.mockImplementationOnce(async () => {
+      started.resolve();
+      return await generated.promise;
+    });
     const bot = createBot();
     const turn = (text: string, id: number) =>
       createContext({
@@ -685,20 +713,45 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
           MessageSid: String(id),
         },
       });
-    await dispatchWithContext({ context: turn("Review invoice", 1), bot, streamMode: "off" });
-    await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
-    await dispatchWithContext({ context: turn("Review the total", 2), bot, streamMode: "off" });
-    await dispatchWithContext({ context: turn("Review the deadline", 3), bot, streamMode: "off" });
-    expect(generateTopicLabel).toHaveBeenCalledOnce();
-    finish("Invoice review");
-    await waitForNaming(async () =>
+    const followups: Promise<unknown>[] = [];
+    const dispatchFollowup = (text: string, id: number) => {
+      const work = dispatchWithContext({ context: turn(text, id), bot, streamMode: "off" });
+      followups.push(work);
+      return withinTest(work, signal);
+    };
+    const pending = dispatchAndDrainNaming(
+      {
+        context: turn("Review invoice", 1),
+        bot,
+        streamMode: "off",
+      },
+      { requireEnqueued: true },
+    );
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(started.promise, pending, "naming ended before model entry"),
+        signal,
+      );
+      expect(generateTopicLabel).toHaveBeenCalledOnce();
+      expect(generateTopicLabel).toHaveBeenCalledWith(
+        expect.objectContaining({ userMessage: "Review invoice" }),
+      );
+      await dispatchFollowup("Review the total", 2);
+      await dispatchFollowup("Review the deadline", 3);
+      expect(generateTopicLabel).toHaveBeenCalledOnce();
+      generated.resolve("Invoice review");
+      await withinTest(pending, signal);
       expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
         sessionId: "first",
         remainingMessages: 4,
         lastMessageId: "3",
-      }),
-    );
-    expect(generateTopicLabel).toHaveBeenCalledOnce();
+      });
+      expect(generateTopicLabel).toHaveBeenCalledOnce();
+    } finally {
+      generated.resolve("Invoice review");
+      await Promise.allSettled(followups);
+      await pending;
+    }
   });
   it("does not apply queued messages from before a reset that keeps the session ID", async () => {
     const base = createContext();
@@ -729,12 +782,10 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     );
     mockSuccessfulReply();
     let finish!: (title: string) => void;
-    generateTopicLabel.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const generated = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+    generateTopicLabel.mockImplementationOnce(async () => await generated);
     generateTopicLabel.mockResolvedValue("Email");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
@@ -748,40 +799,54 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
           MessageSid: String(id),
         },
       });
-    await dispatchWithContext({
+    const pending = dispatchAndDrainNaming({
       context: turn("Review the old mail task", 1),
       bot,
       streamMode: "off",
     });
-    await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
-    await dispatchWithContext({ context: turn("Queued before reset", 2), bot, streamMode: "off" });
-    await sdk.prepareSessionEntryPatch({
-      agentId: "default",
-      storePath,
-      sessionKey,
-      prepare: () => ({ lifecycleRevision: "after" }),
-      authority: { kind: "host", assertCurrent() {} },
-      requireWriteSuccess: true,
-    });
-    mockDefaultSessionEntry({ sessionId: "same", lifecycleRevision: "after", topicName: "Email" });
-    await dispatchWithContext({
-      context: turn("Review the current mail task", 3),
-      bot,
-      streamMode: "off",
-    });
-    finish("Obsolete result");
-    await waitForNaming(async () =>
-      expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
+    try {
+      await waitForNaming(() => expect(generateTopicLabel).toHaveBeenCalledOnce());
+      await dispatchWithContext({
+        context: turn("Queued before reset", 2),
+        bot,
+        streamMode: "off",
+      });
+      await sdk.prepareSessionEntryPatch({
+        agentId: "default",
+        storePath,
+        sessionKey,
+        prepare: () => ({ lifecycleRevision: "after" }),
+        authority: { kind: "host", assertCurrent() {} },
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({
         sessionId: "same",
         lifecycleRevision: "after",
-        lastMessageId: "3",
-        remainingMessages: 6,
-      }),
-    );
-    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
-    expect(generateTopicLabel).toHaveBeenLastCalledWith(
-      expect.objectContaining({ userMessage: "Review the current mail task" }),
-    );
-    expect(edit).not.toHaveBeenCalled();
+        topicName: "Email",
+      });
+      await dispatchWithContext({
+        context: turn("Review the current mail task", 3),
+        bot,
+        streamMode: "off",
+      });
+      finish("Obsolete result");
+      await pending;
+      await waitForNaming(async () =>
+        expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
+          sessionId: "same",
+          lifecycleRevision: "after",
+          lastMessageId: "3",
+          remainingMessages: 6,
+        }),
+      );
+      expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+      expect(generateTopicLabel).toHaveBeenLastCalledWith(
+        expect.objectContaining({ userMessage: "Review the current mail task" }),
+      );
+      expect(edit).not.toHaveBeenCalled();
+    } finally {
+      finish("Obsolete result");
+      await pending;
+    }
   });
 });

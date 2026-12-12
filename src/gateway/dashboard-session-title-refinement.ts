@@ -4,9 +4,8 @@ import {
   readConversationLabelRefinementSource,
 } from "../auto-reply/reply/conversation-label-refinement.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import { claimSessionLabel } from "../config/sessions/session-entry-label-claim.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { SessionLabelOwnerIndex } from "../config/sessions/session-entry-selection.js";
 import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
@@ -95,37 +94,15 @@ export async function maybeReassessDashboardSessionTitle(params: {
       };
       const persist = async (name?: string) => {
         if (name && name !== currentName && before.label?.trim()) {
-          return await applySessionEntryCanonicalReplacements({
+          return await claimSessionLabel({
             agentId: scope.agentId,
             storePath: scope.storePath,
-            sessionKeys: [scope.sessionKey],
-            includeLabelOwners: name,
-            labelClaim: { sessionKey: scope.sessionKey, label: name },
-            assertCommitAllowed: () => {
+            sessionKey: scope.sessionKey,
+            label: name,
+            prepare: (entry) => makePatch(entry, name),
+            assertCurrent: () => {
               params.assertCurrent();
               params.commitGuard?.();
-            },
-            update: (entries) => {
-              const current = entries.find(
-                ({ sessionKey }) => sessionKey === scope.sessionKey,
-              )?.entry;
-              const owners = new SessionLabelOwnerIndex(
-                Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
-              );
-              const patch = current && makePatch(current, name);
-              if (!current || !patch || owners.isLabelInUse(name, [scope.sessionKey])) {
-                return { result: false };
-              }
-              return {
-                result: true,
-                replacements: [
-                  {
-                    sessionKey: scope.sessionKey,
-                    previousSessionKeys: [],
-                    entry: { ...current, ...patch },
-                  },
-                ],
-              };
             },
           });
         }

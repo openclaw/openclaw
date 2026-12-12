@@ -348,8 +348,7 @@ export const dispatchTelegramMessage = async (
   if (statusReactionController && !isRoomEvent) {
     void statusReactionController.setThinking();
   }
-  const scheduleTopicLabelAfterRecord = createDmTopicLabelScheduler({
-    context,
+  const scheduleApprovedTopicLabel = createDmTopicLabelScheduler({
     cfg,
     bot,
     telegramCfg,
@@ -364,7 +363,7 @@ export const dispatchTelegramMessage = async (
     topicRevisionBeforeDispatch,
   });
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn, scheduleTopicLabelAfterRecord);
+    turnDispatched = await runTelegramDispatchTurn(turn, scheduleApprovedTopicLabel);
   } catch (err) {
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,

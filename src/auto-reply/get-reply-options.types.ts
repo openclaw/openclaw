@@ -246,6 +246,8 @@ export type GetReplyOptions = {
   media?: MediaFact[];
   /** Return "reply-dispatch" synchronously to accept the offered completion ownership. */
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
+  /** An approved, visible channel input after transcript persistence. */
+  onApprovedChannelInput?: (input: { sessionKey: string; sessionId: string; text: string }) => void;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
