@@ -531,7 +531,7 @@ choose **Start again…**.
 | Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
 | Disabled          | Its automation is disabled.                                                                                                                 |
 | Stopped           | A Learn from Memory import was canceled. Choose **Start again…** to retry.                                                                  |
-| Failing           | The last run failed, the scheduler disabled it after repeated failures, a turn reported an error, or a one-time run ended without a result. |
+| Failing           | A run failed, the scheduler disabled the automation after repeated failures, or a one-time run was interrupted before reporting its result. |
 | Done              | A once scribe finished.                                                                                                                     |
 | Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
 
