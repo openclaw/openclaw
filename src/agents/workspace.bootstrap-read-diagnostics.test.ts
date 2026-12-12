@@ -36,6 +36,25 @@ async function workspace(files: Record<string, string | Buffer> = {}) {
   return dir;
 }
 
+it("checks exact user and memory names in one fresh listing per bootstrap", async () => {
+  const dir = await workspace({ "USER.md": "user", "memory.md": "legacy" });
+  const names = [DEFAULT_USER_FILENAME, DEFAULT_MEMORY_FILENAME] as const;
+  const listing = vi.spyOn(fs, "readdir");
+  try {
+    expect((await loadBootstrap(dir, names)).map((file) => file.name)).toEqual(["USER.md"]);
+    expect(listing.mock.calls.filter(([root]) => root === dir)).toHaveLength(1);
+    await fs.unlink(path.join(dir, "memory.md"));
+    await fs.writeFile(path.join(dir, "MEMORY.md"), "current");
+    expect((await loadBootstrap(dir, names)).map((file) => file.content)).toEqual([
+      "user",
+      "current",
+    ]);
+    expect(listing.mock.calls.filter(([root]) => root === dir)).toHaveLength(2);
+  } finally {
+    listing.mockRestore();
+  }
+});
+
 function mockBridge(overrides: Partial<Bridge> = {}): Bridge {
   return { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn(), ...overrides };
 }
