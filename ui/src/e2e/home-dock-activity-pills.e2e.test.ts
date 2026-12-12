@@ -69,13 +69,13 @@ function pullRequest(
 function progressGeometry(pill: Locator) {
   return pill.evaluate((element) => {
     const box = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
-    const pill = element.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
     const label = box(".activity-pill__label");
     const count = box(".activity-pill__count");
     return {
-      width: pill.width,
+      width: bounds.width,
       labelToCount: count.left - label.right,
-      countInset: pill.right - count.right,
+      countInset: bounds.right - count.right,
       labelOverflow: element.querySelector(".activity-pill__label")!.hasAttribute("data-overflow"),
     };
   });
