@@ -1,6 +1,6 @@
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { slackPlugin } from "../extensions/slack/api.js";
 import type { SlackDmReplyTestApi } from "../extensions/slack/test-api.js";
 import {
@@ -35,6 +35,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../src/gateway/message-action-turn-capability.js";
+import { acquireUsageLock } from "../src/infra/session-cost-usage-cache.fixtures.test-support.js";
 import { createPluginRuntimeStore } from "../src/plugin-sdk/runtime-store.js";
 import { withServer } from "../src/plugin-sdk/test-helpers/http-test-server.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
@@ -55,10 +56,11 @@ import {
   type OpenClawTestState,
 } from "../src/test-utils/openclaw-test-state.js";
 
-const { createSlackDmReplyFixture } = await loadBundledPluginFacade<SlackDmReplyTestApi>({
-  pluginId: "slack",
-  artifactBasename: "dm-reply.test-api.js",
-});
+const { createSlackDmReplyFixture, createSlackDmIngressFixture } =
+  await loadBundledPluginFacade<SlackDmReplyTestApi>({
+    pluginId: "slack",
+    artifactBasename: "dm-reply.test-api.js",
+  });
 
 async function deliverQueuedAnswer(drained: FollowupRun) {
   const turn = createTurn({ config: drained.run.config, queued: drained });
@@ -86,7 +88,7 @@ async function deliverQueuedAnswer(drained: FollowupRun) {
 async function withSlackWire(
   channel: string,
   cfg: OpenClawConfig,
-  run: (state: OpenClawTestState) => Promise<void>,
+  run: (state: OpenClawTestState, writes: ReadonlyArray<Record<string, string>>) => Promise<void>,
   user?: string,
 ) {
   const writes: Record<string, string>[] = [];
@@ -152,7 +154,7 @@ async function withSlackWire(
             "default",
           );
           try {
-            await run(state);
+            await run(state, writes);
           } finally {
             rollbackStagedPluginRegistry(previous);
             if (previousRuntime) {
@@ -166,6 +168,18 @@ async function withSlackWire(
   );
   expect(openedUsers).toEqual([]);
   return writes;
+}
+
+function createSlackRuntime(cfg: OpenClawConfig) {
+  const runtime = createPluginRuntime();
+  const host = createHostIngressFixture("slack", cfg);
+  runtime.channel.inbound.ingress = host.ingress;
+  runtime.channel.inbound.buildContext = host.buildContext;
+  Object.assign(
+    runtime.state,
+    createPluginStateRuntimeStores("slack", () => {}),
+  );
+  return runtime;
 }
 
 async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "first" | "batched") {
@@ -194,14 +208,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
     channel,
     cfg,
     async (state) => {
-      const runtime = createPluginRuntime();
-      const host = createHostIngressFixture("slack", cfg);
-      runtime.channel.inbound.ingress = host.ingress;
-      runtime.channel.inbound.buildContext = host.buildContext;
-      Object.assign(
-        runtime.state,
-        createPluginStateRuntimeStores("slack", () => {}),
-      );
+      const runtime = createSlackRuntime(cfg);
       const prepare = createSlackDmReplyFixture(cfg, runtime, chatType === "group" ? "mpim" : "im");
       const idle = await prepare({ channel, user, ts: idleTs, text: "First question" });
       const { ctx } = await prepare({ channel, user, ts: queuedTs, text: "Next question" });
@@ -351,4 +358,66 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
     },
     { method: "chat.update", channel, ts: messageId, text: "*Checks passed.*" },
   ]);
+});
+
+it("delivers a later Slack command while the cost publication and durable claim are pending", async () => {
+  const cfg: OpenClawConfig = {
+    commands: { text: true, allowFrom: { slack: ["U00000001"] } },
+    channels: {
+      slack: {
+        botToken: "xoxb-loopback",
+        dmPolicy: "allowlist",
+        allowFrom: ["U00000001"],
+        streaming: { mode: "off" },
+      },
+    },
+    messages: { ackReactionScope: "off" },
+  };
+  await withSlackWire(
+    "D00000001",
+    cfg,
+    async (state, writes) => {
+      const { send, queue, ingress } = createSlackDmIngressFixture(
+        cfg,
+        createSlackRuntime(cfg),
+        state.stateDir,
+      );
+      const replies = () =>
+        writes.filter((row) => row.method === "chat.postMessage").map((row) => row.text);
+      try {
+        await send("warm", "/usage cost", "1700000000.001000");
+        await ingress.waitForIdle();
+        expect(replies()).toEqual([expect.stringContaining("Last 30d")]);
+        await using lock = await acquireUsageLock("main");
+        const timestamp = new Date(Date.now() - 1000).toISOString();
+        await state.writeText(
+          "agents/main/sessions/archived.jsonl",
+          JSON.stringify({
+            type: "message",
+            timestamp,
+            message: {
+              role: "assistant",
+              provider: "test",
+              model: "test",
+              usage: { input: 1, totalTokens: 1, cost: { total: 1 } },
+            },
+          }) + "\n",
+        );
+        await send("cost", "/usage cost", "1700000000.002000");
+        await send("footer", "/usage full", "1700000000.003000");
+        await vi.waitFor(() => expect(replies().length).toBeGreaterThan(1), { timeout: 30_000 });
+        const first = replies()[1];
+        const pending = await queue.listClaims();
+        await lock.release();
+        await ingress.waitForIdle();
+        expect(first).toContain("Usage footer: full");
+        expect(pending.map((row) => row.id)).toContain("cost");
+        expect(replies().slice(2)).toEqual([expect.stringContaining("Last 30d $1.00")]);
+        expect(await queue.listClaims()).toEqual([]);
+      } finally {
+        await ingress.stop();
+      }
+    },
+    "U00000001",
+  );
 });

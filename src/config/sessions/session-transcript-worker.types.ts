@@ -690,6 +690,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (
       input: Parameters<SessionHistoryReader<"session-entry-read">>[0],
+      signal?: AbortSignal,
     ) => Promise<
       Result<SessionEntryReadWorkerResult["entry"], unknown> &
         Pick<SessionEntryReadWorkerResult, "source" | "facts">

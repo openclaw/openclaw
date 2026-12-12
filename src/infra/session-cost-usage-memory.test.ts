@@ -16,6 +16,10 @@ import { resolveMemorySessionTargetsInWorker } from "../config/sessions/session-
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  createUsageCostPublicationDeadline,
+  loadCostUsageSummaryFromCache,
+} from "./session-cost-usage-cache-runtime.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { loadSessionLogs, loadSessionUsageTimeSeries } from "./session-cost-usage-reporting.js";
@@ -197,6 +201,35 @@ function sessionReport(sessionFiles: string[], pricingFingerprint = "fixture") {
 }
 
 describe("actor memory usage", () => {
+  it("includes an appended charge in the first deadline-bound private aggregate", async () => {
+    const { binding, append } = await fixture();
+    await runWithSessionActorStorage(binding, async () => {
+      const agentId = "main";
+      await append(5);
+      await runUsageCostWorker(prepareUsageCostWorker({ agentId }), { kind: "refresh" });
+      await append(7);
+      const report = () =>
+        loadCostUsageSummaryFromCache({
+          agentId,
+          startMs: Date.UTC(2026, 9, 1),
+          endMs: Date.UTC(2026, 9, 2),
+          publicationDeadline: createUsageCostPublicationDeadline(),
+        });
+      await expect(report()).resolves.toMatchObject({
+        totals: { totalCost: 0.06 },
+        cacheStatus: { status: "fresh" },
+      });
+
+      await append(9);
+      const restore = failSessionActorMemoryPublication(sessionKey);
+      try {
+        await expect(report()).rejects.toMatchObject({ name: "SessionActorStorageCommittedError" });
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it.each(["valid", "missing", "corrupt", "oversized-header"] as const)(
     "defers an oversized current body or repairs %s cache data through the actor owner",
     async (mode) => {

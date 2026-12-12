@@ -157,7 +157,10 @@ export function hasSessionControllerQueuedTurn(
     identities,
     agentId,
     // An adopted completion can already be waiting as a task behind the active turn.
-    (input) => !defer?.(input) && (input.source !== undefined || input.task === undefined),
+    (input) =>
+      input.phase !== "replying" &&
+      !defer?.(input) &&
+      (input.source !== undefined || input.task === undefined),
   );
 }
 export function isCompetingSessionControllerWorkActive(

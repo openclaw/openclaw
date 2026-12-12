@@ -94,6 +94,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
@@ -155,6 +156,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private seq = 0;
   private readonly pendingLifecycleErrors = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly scheduler = new GatewayScheduler();
+  private readonly costWork = new AsyncWorkScope();
   private readonly emitBrokerEvent = (event: { event: string; payload: unknown }) => {
     if (!this.scheduler.signal.aborted) {
       this.emit(event.event, event.payload);
@@ -246,6 +248,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
     // Abort is a cancellation request, not settlement. Keep the runtime and
     // session projection alive until every owned run finishes its cleanup.
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
+    await this.costWork.drain();
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
     const projection = this.sessionProjection;
@@ -793,6 +796,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
     await this.ready;
+    this.scheduler.signal.throwIfAborted();
+    return this.costWork.track(() => this.readUsageCostCommand(opts));
+  }
+
+  private async readUsageCostCommand(
+    opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0],
+  ) {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),

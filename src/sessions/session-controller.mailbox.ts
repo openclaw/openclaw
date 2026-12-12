@@ -20,10 +20,12 @@ import {
   type SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
+import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
   retireSessionControllerInput,
+  settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -136,6 +138,22 @@ const isUnboundPreparingSource = (input: SessionControllerInput) =>
   !input.retirementRequested &&
   !input.withdrawalHolds &&
   !input.custody.enqueued;
+
+export function releaseSessionControllerSourceTurn(input: SessionControllerInput): void {
+  if (!isUnboundPreparingSource(input)) {
+    return;
+  }
+  input.phase = "replying";
+  if (input.mailbox.priority === input) {
+    input.mailbox.priority = undefined;
+  }
+  settleSessionControllerSourceInjectionOrder(input, false);
+  if (input.mailbox.owner.lifecycle) {
+    notify(input.mailbox.owner);
+  } else {
+    input.mailbox.wake();
+  }
+}
 
 export function claimSessionControllerInput(
   source: FollowupRun,

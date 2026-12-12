@@ -54,6 +54,7 @@ type InboundDebounceAdmissionLifecycleInput = {
 /** Lifecycle shape passed to a channel dispatch so it can signal session-lane admission. */
 type InboundDebounceAdmissionLifecycle = {
   abortSignal: AbortSignal;
+  releaseInputLane?: () => void;
   onAdopted: () => Promise<void>;
   onDeferred: () => boolean | void;
   onDeferredHeartbeat?: () => void;
@@ -81,6 +82,7 @@ function createInboundDebounceFlush(params: {
   const source = params.lifecycle;
   const lifecycle: InboundDebounceAdmissionLifecycle = {
     abortSignal: source?.abortSignal ?? new AbortController().signal,
+    releaseInputLane: resolveAdmission,
     onAdopted: async () => {
       await source?.onAdopted?.();
       markAdmitted();

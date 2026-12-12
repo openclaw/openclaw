@@ -2088,7 +2088,6 @@
 ["src/auto-reply/reply/commands-reset-hooks.test.ts","../../plugins/hook-runner-global.js","ebf8cfdafc39d1a03c94c982099c4f6ad4bb3dd8033299ca74820bb1f00ce0e4",1]
 ["src/auto-reply/reply/commands-reset-hooks.test.ts","./commands-acp/targets.js","3e1c1bac23bfc2e7afba1f4ea9735142b5aa62a06732045fb60a15c9db374c78",1]
 ["src/auto-reply/reply/commands-session-restart.test.ts","../../channels/plugins/index.js","3062cd2d01c261adfe7e0308a98913638ae14df7513c43419058c8283d119bbb",1]
-["src/auto-reply/reply/commands-session-usage.test.ts","../../infra/session-cost-usage.js","1c415fd8f3a3605afdb839b8f97ba75ddd042b06a35d00f7965c2210f15caedd",1]
 ["src/auto-reply/reply/commands-session.activation.test.ts","./commands-session-store.js","9196ffe56023649d44dec960c4349b09ece7002777f5ede53b6a19d0b943dc77",1]
 ["src/auto-reply/reply/commands-status-plugins.test.ts","../../status/status-plugin-health.runtime.js","393a6ce1e619f525b9a891c89fbdf2075cce0d8ec250f0d22fa1066f8576f3a6",1]
 ["src/auto-reply/reply/commands-status-plugins.test.ts","../../status/status-text.js","4b2a0386e4698ffa5ba03b6b2386d7e315600e8bf7e0bcaf430ea7a706b62c6d",1]

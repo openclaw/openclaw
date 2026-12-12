@@ -28,6 +28,7 @@ import { localPlacement } from "../../gateway/worker-environments/placement-suit
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  releaseSessionControllerSourceTurn,
   sessionControllerMailboxes,
   submitSessionControllerTask,
   submitSessionControllerInput,
@@ -461,7 +462,7 @@ describe("Goal queue custody", () => {
   );
   // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
   // the Goal, so deferring to it would stall the Goal until the next message.
-  it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
+  it("continues past upkeep and a pending cost reply but defers to queued input", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
       target: captureSessionTarget({
@@ -474,6 +475,7 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
+    releaseSessionControllerSourceTurn(f.reserveInput());
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);

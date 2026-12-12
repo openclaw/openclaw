@@ -17,7 +17,12 @@ export function claimSessionControllerTask(
   start: (claim: SessionControllerMailboxClaim) => void,
   kind: NonNullable<SessionControllerInput["taskTurnKind"]> = "direct",
 ): Promise<SessionControllerMailboxClaim> {
-  if (input.phase === "consumed" || input.retirementRequested || input.abortSignal.aborted) {
+  if (
+    input.phase === "replying" ||
+    input.phase === "consumed" ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
     return Promise.reject(toErrorObject(input.abortSignal.reason, "Source no longer available"));
   }
   if (input.injection) {
@@ -81,6 +86,7 @@ export function tryClaimSessionControllerTask(
     return input.claim;
   }
   if (
+    input.phase === "replying" ||
     input.phase === "consumed" ||
     input.retirementRequested ||
     input.abortSignal.aborted ||

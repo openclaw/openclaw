@@ -343,6 +343,31 @@ const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
 });
 
+it("stops a cancelled cost lookup before capturing its session", async () => {
+  await withRefreshFixture(
+    async ({ agentId, storePath }) => {
+      const controller = new AbortController();
+      const onSourceCaptured = vi.fn();
+      const reading = loadSessionCostSummary({
+        config,
+        agentId,
+        sessionTarget: {
+          agentId,
+          sessionId: "first",
+          sessionKey: `agent:${agentId}:main`,
+          storePath: path.join(storePath, "sessions.json"),
+        },
+        reportSignal: controller.signal,
+        onSourceCaptured,
+      });
+      controller.abort(new Error("report cancelled"));
+      await expect(reading).rejects.toBe(controller.signal.reason);
+      expect(onSourceCaptured).not.toHaveBeenCalled();
+    },
+    { fakeTimers: false },
+  );
+});
+
 it("returns marked stale session costs when another direct refresh stays busy", async () => {
   await withRefreshFixture(
     async ({ agentId, files: [sessionFile], refresh, scope }) => {

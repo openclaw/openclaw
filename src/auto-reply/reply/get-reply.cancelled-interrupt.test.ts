@@ -5,11 +5,17 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import {
+  prepareReplySourceInput,
+  releaseReplyInputLane,
+  retireUnadoptedReplySource,
+} from "./reply-source-binding.js";
 
 const preparation = vi.hoisted(() => ({
   hold: undefined as (() => Promise<void>) | undefined,
@@ -36,7 +42,7 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   })),
 }));
 
-it("preserves a queued successor when interrupt input is canceled during runtime preparation", async () => {
+async function setupReply(mode: "interrupt" | "followup") {
   const state = await createOpenClawTestState({
     label: "cancelled-interrupt",
     env: { OPENCLAW_TEST_FAST: "0" },
@@ -57,11 +63,80 @@ it("preserves a queued successor when interrupt input is canceled during runtime
       },
     },
     plugins: { enabled: false },
-    messages: { queue: { mode: "interrupt" } },
+    messages: { queue: { mode } },
   });
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
+  return { cfg, state };
+}
 
+function sdkMessage(body = "/usage cost") {
+  return finalizeInboundContext({
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    SessionKey: "agent:main:dashboard:usage",
+    Body: body,
+    CommandAuthorized: true,
+  });
+}
+
+it("settles the session read without releasing input after the aggregate fails", async () => {
+  const { cfg } = await setupReply("followup");
+  const cache = await import("../../infra/session-cost-usage-cache-runtime.js");
+  const session = await import("../../infra/session-cost-usage-reporting.js");
+  const failure = new Error("aggregate unavailable");
+  const events: string[] = [];
+  const read = session.loadSessionCostSummary;
+  using sessionRead = vi.spyOn(session, "loadSessionCostSummary");
+  using aggregateRead = vi.spyOn(cache, "loadCostUsageSummaryFromCache");
+  sessionRead.mockImplementationOnce((params) =>
+    read(params).finally(() => events.push("settled")),
+  );
+  aggregateRead.mockRejectedValueOnce(failure);
+  const turnAdoptionLifecycle = {
+    onAdopted: () => {},
+    releaseInputLane: () => events.push("release"),
+  };
+  await expect(getSdkReply(sdkMessage(), { turnAdoptionLifecycle }, cfg)).rejects.toBe(failure);
+  expect(events).toEqual(["settled"]);
+});
+
+it("cancels a direct SDK cost report after input release", async () => {
+  const { cfg } = await setupReply("followup");
+  const controller = new AbortController();
+  const reason = new Error("cost lookup canceled");
+  const reply = getSdkReply(
+    sdkMessage(),
+    {
+      abortSignal: controller.signal,
+      turnAdoptionLifecycle: {
+        onAdopted: () => {},
+        releaseInputLane: () => controller.abort(reason),
+      },
+    },
+    cfg,
+  );
+  await expect(reply).rejects.toBe(reason);
+});
+
+it("returns the direct SDK reply while a cost report is pending", async () => {
+  const { cfg } = await setupReply("followup");
+  const cost = await prepareReplySourceInput(sdkMessage(), cfg, undefined);
+  try {
+    releaseReplyInputLane(cost.options);
+    expect(cost.input?.phase).toBe("replying");
+    const reply = await getSdkReply(sdkMessage("What is next?"), undefined, cfg);
+    expect(Array.isArray(reply) ? reply[0] : reply).toMatchObject({
+      text: "Synthetic provider result",
+    });
+  } finally {
+    retireUnadoptedReplySource(cost.input);
+  }
+});
+
+it("preserves a queued successor when interrupt input is canceled during runtime preparation", async () => {
+  const { cfg } = await setupReply("interrupt");
   const sessionKey = "agent:main:dashboard:cancelled-interrupt";
   const queuedCancellation = new AbortController();
   const admission = {

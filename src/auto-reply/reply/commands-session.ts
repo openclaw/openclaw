@@ -31,6 +31,7 @@ import {
 import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/restart.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { normalizeCommandBody } from "../commands-registry.js";
+import { isUsageCostArgument } from "../commands-registry.shared.js";
 import { parseActivationCommand } from "../group-activation.js";
 import {
   isSessionDefaultDirectiveValue,
@@ -211,16 +212,20 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
   },
   async (params, rawArgs) => {
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
-    if (normalizeLowercaseStringOrEmpty(rawArgs).startsWith("cost")) {
+    if (isUsageCostArgument(rawArgs)) {
+      const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
       return sessionCommandReply(
-        await formatSessionUsageCostSummary({
-          cfg: params.cfg,
-          sessionKey: params.sessionKey,
-          agentId: params.agentId,
-          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
-          storePath: params.storePath,
-        }),
+        await formatSessionUsageCostSummary(
+          {
+            cfg: params.cfg,
+            sessionKey: params.sessionKey,
+            agentId: params.agentId,
+            sessionEntry,
+            storePath: params.storePath,
+          },
+          params.opts,
+        ),
       );
     }
 

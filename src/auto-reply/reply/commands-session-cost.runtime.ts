@@ -3,10 +3,19 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import {
+  createUsageCostPublicationDeadline,
+  defaultCostUsageWindow,
+} from "../../infra/session-cost-usage-cache-runtime.js";
+import {
+  loadCostUsageSummaryFromCache,
+  loadSessionCostSummary,
+} from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { releaseReplyInputLane } from "./reply-source-binding.js";
 
 type SessionCostTarget = {
   cfg: OpenClawConfig;
@@ -29,9 +38,19 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
 }
 
 /** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
-export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
+export async function loadCurrentSessionCostSummary(
+  params: SessionCostTarget,
+  reportWindow?: {
+    publicationDeadline: number;
+    endMs: number;
+    onSourceCaptured?: () => void;
+    reportSignal?: AbortSignal;
+  },
+) {
   const agentId = resolveSessionCostAgentId(params);
   return await loadSessionCostSummary({
+    ...reportWindow,
+    includeUntimestamped: true,
     sessionId: params.sessionEntry?.sessionId,
     ...(params.sessionEntry?.sessionId && params.sessionKey
       ? {
@@ -54,10 +73,36 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
   });
 }
 
-export async function formatSessionUsageCostSummary(params: SessionCostTarget): Promise<string> {
+export async function formatSessionUsageCostSummary(
+  params: SessionCostTarget,
+  options?: InternalGetReplyOptions,
+): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
-  const sessionSummary = await loadCurrentSessionCostSummary(params);
-  const summary = await loadCostUsageSummary({ config: params.cfg, agentId });
+  const controller = new AbortController();
+  const reportSignal = options?.abortSignal
+    ? AbortSignal.any([options.abortSignal, controller.signal])
+    : controller.signal;
+  reportSignal.throwIfAborted();
+  const report = { publicationDeadline: createUsageCostPublicationDeadline(), reportSignal };
+  const window = defaultCostUsageWindow(Date.now());
+  const { endMs } = window;
+  const reads = [
+    loadCurrentSessionCostSummary(params, {
+      ...report,
+      endMs,
+      onSourceCaptured: () => {
+        reportSignal.throwIfAborted();
+        releaseReplyInputLane(options);
+      },
+    }),
+    loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, ...report }),
+  ] as const;
+  const [sessionSummary, summary] = await Promise.all(reads).catch(async (error: unknown) => {
+    controller.abort(error);
+    await Promise.allSettled(reads);
+    throw error;
+  });
+  reportSignal.throwIfAborted();
 
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens
@@ -74,7 +119,7 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
       ? `Session ${sessionCost ?? "n/a"}${sessionSuffix}${sessionTokens ? ` · ${sessionTokens} tokens` : ""}`
       : "Session n/a";
 
-  const todayKey = new Date().toLocaleDateString("en-CA");
+  const todayKey = new Date(endMs).toLocaleDateString("en-CA");
   const todayEntry = summary.daily.find((entry) => entry.date === todayKey);
   const todayCost = formatUsd(todayEntry?.totalCost);
   const todaySuffix = (todayEntry?.missingCostEntries ?? 0) > 0 ? " (partial)" : "";

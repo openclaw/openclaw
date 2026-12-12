@@ -537,7 +537,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(
-            (entry) => entry !== sourceInput && entry.phase !== "consumed",
+            (entry) =>
+              entry !== sourceInput && entry.phase !== "consumed" && entry.phase !== "replying",
           ) || sourceInput.mailbox.droppedCount > 0
         : hasPendingFollowupQueueWork([queueKey], target);
   const activeRunAcceptsCurrentThread =

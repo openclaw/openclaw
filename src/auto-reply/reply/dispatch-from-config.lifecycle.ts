@@ -374,6 +374,7 @@ export function createDispatchReplyOperationCoordinator(
         const predecessors = input.mailbox.entries.filter(
           (entry) =>
             entry.sequence < input.sequence &&
+            entry.phase !== "replying" &&
             entry.phase !== "consumed" &&
             !entry.retirementRequested,
         );

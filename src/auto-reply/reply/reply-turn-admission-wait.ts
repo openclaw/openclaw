@@ -1,8 +1,9 @@
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import type {
-  SessionControllerEntry,
-  SessionControllerInput,
+import {
+  holdsSessionControllerTurnOrder,
+  type SessionControllerEntry,
+  type SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
 import { createSessionControllerPhaseLogger } from "../../sessions/session-controller.diagnostics.js";
 import { lifecycle } from "../../sessions/session-controller.lifecycle-state.js";
@@ -55,9 +56,7 @@ export function createReplyTurnAdmissionWaiter(
       // Fencing may admit a successor while the old producer retains cleanup custody.
       const changed = lifecycle(controller).changed.promise;
       const inputs =
-        observedInputs ??
-        controller.mailbox?.entries.filter((input) => !input.claim?.operation?.admissionRetired) ??
-        [];
+        observedInputs ?? controller.mailbox?.entries.filter(holdsSessionControllerTurnOrder) ?? [];
       const resumed = Promise.race([
         changed,
         Promise.allSettled(inputs.map((input) => input.settlement.promise)),

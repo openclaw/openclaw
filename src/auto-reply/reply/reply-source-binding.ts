@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
+  releaseSessionControllerSourceTurn,
   reserveSessionControllerSource,
   retargetSessionControllerSource,
   retireSessionControllerInput,
@@ -68,6 +69,14 @@ export function readReplySourceInput(
   const lifecycle: (TurnAdoptionLifecycle & ReplySourceBinding) | undefined =
     carrier.turnAdoptionLifecycle;
   return direct[replySource] ?? lifecycle?.[replySource];
+}
+
+export function releaseReplyInputLane(options: InternalGetReplyOptions | undefined): void {
+  const input = readReplySourceInput(options);
+  if (input) {
+    releaseSessionControllerSourceTurn(input);
+  }
+  options?.turnAdoptionLifecycle?.releaseInputLane?.();
 }
 
 /** Capture only an actual physical source scope, before asynchronous preparation. */

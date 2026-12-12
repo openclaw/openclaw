@@ -18,6 +18,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  releaseSessionControllerSourceTurn,
   retireSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
@@ -355,6 +356,19 @@ describe("controller mailbox scheduling", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
+  it("admits a waiting turn while an interrupt-priority source finishes its reply", async () => {
+    const replying = interruptSource();
+    const next = reserveSource();
+    const claim = claimSessionControllerTask(next, () => {});
+    try {
+      releaseSessionControllerSourceTurn(replying);
+      expect(next.claim).toBeDefined();
+    } finally {
+      retireSessionControllerInput(replying);
+      releaseSessionControllerClaim(await claim);
+    }
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];
@@ -402,6 +416,22 @@ describe("controller mailbox scheduling", () => {
     expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
+  });
+  it("collects followups across a pending cost reply that yielded its turn", async () => {
+    const active = activeOperation("collect-cost-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 0 };
+    const prompts: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      prompts.push(run.prompt);
+    };
+    const after = source("after cost");
+    enqueueFollowupRun(key, source("before cost"), settings, "none", dispatch);
+    releaseSessionControllerSourceTurn(reserveSource({ policy: settings }));
+    enqueueFollowupRun(key, after, settings, "none", dispatch);
+    active.complete();
+    await after.controllerInput!.settlement.promise;
+    await after.controllerInput!.claim?.settlement.promise;
+    expect(prompts).toEqual([expect.stringMatching(/before cost.*after cost/s)]);
   });
   it("runs an explicit source task between collect-mode followups instead of collecting its payload", async () => {
     const active = activeOperation("collect-task-predecessor");

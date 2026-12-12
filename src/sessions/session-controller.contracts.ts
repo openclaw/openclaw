@@ -575,7 +575,7 @@ export type SessionControllerInput = {
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
   }>;
-  phase: "preparing" | "waiting" | "injecting" | "claimed" | "consumed";
+  phase: "preparing" | "waiting" | "injecting" | "claimed" | "replying" | "consumed";
   readonly injectionOrder: {
     readonly resolved: boolean;
     settled: Promise<boolean>;
@@ -621,6 +621,13 @@ export type SessionControllerInput = {
   retirementPending?: boolean;
   payload: "unbound" | "ready" | "summary";
 };
+
+export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
+  return (
+    (input.phase !== "replying" || input.retirementRequested === true) &&
+    !input.claim?.operation?.admissionRetired
+  );
+}
 
 export type SessionControllerMailboxClaim = {
   readonly mailbox: SessionControllerMailbox;
