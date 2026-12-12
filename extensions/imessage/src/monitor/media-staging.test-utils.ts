@@ -7,7 +7,7 @@ import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import * as webMedia from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stageIMessageAttachments } from "./media-staging.js";
+import { createIMessageAttachmentMediaFact, stageIMessageAttachments } from "./media-staging.js";
 
 let tempDir: string;
 const openLocalFileSafely = securityRuntime.openLocalFileSafely;
@@ -224,5 +224,28 @@ describe("stageIMessageAttachments", () => {
       attachments: [{ contentType: "image/heic", kind: "image" }],
       unavailableCount: 1,
     });
+  });
+});
+
+describe("createIMessageAttachmentMediaFact", () => {
+  it.each([
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "unknown" },
+      { contentType: "audio/x-caf", kind: "audio" },
+    ],
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "" },
+      { contentType: "audio/x-caf", kind: "audio" },
+    ],
+    [
+      { original_path: "/tmp/diagram.svg", mime_type: "unknown" },
+      { contentType: undefined, kind: "unknown" },
+    ],
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "text/plain" },
+      { contentType: "text/plain", kind: "document" },
+    ],
+  ])("normalizes iMessage attachment metadata %j", (attachment, expected) => {
+    expect(createIMessageAttachmentMediaFact(attachment)).toEqual(expected);
   });
 });

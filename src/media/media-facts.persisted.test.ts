@@ -6,6 +6,7 @@ import {
   normalizeMediaFacts,
   PERSISTED_LEGACY_MEDIA_KEYS,
   readPersistedMediaFacts,
+  resolveMediaFactKind,
 } from "./media-facts.js";
 
 const canonicalFact = { path: "/media/canonical.png", contentType: "image/png" };
@@ -386,5 +387,37 @@ describe("canonical image media facts", () => {
 
     expect(media?.map(isImageMediaFact)).toEqual([false, true, true]);
     expect(media?.[1]?.kind).toBeUndefined();
+  });
+});
+
+describe("resolveMediaFactKind", () => {
+  it.each([
+    {
+      name: "imsg unknown MIME on CAF voice note",
+      fact: { path: "/tmp/voice-note.caf", contentType: "unknown", kind: "unknown" as const },
+      expected: "audio",
+    },
+    {
+      name: "parameterized uppercase unknown MIME on CAF voice note",
+      fact: { path: "/tmp/voice-note.caf", contentType: "UNKNOWN; charset=utf-8" },
+      expected: "audio",
+    },
+    {
+      name: "empty MIME on CAF voice note",
+      fact: { path: "/tmp/voice-note.caf", contentType: "", kind: "unknown" as const },
+      expected: "audio",
+    },
+    {
+      name: "unknown MIME on SVG filename",
+      fact: { path: "/tmp/diagram.svg", contentType: "unknown", kind: "unknown" as const },
+      expected: undefined,
+    },
+    {
+      name: "source-less unknown MIME",
+      fact: { contentType: "unknown" },
+      expected: undefined,
+    },
+  ])("resolves $name via filename fallback rules", ({ fact, expected }) => {
+    expect(resolveMediaFactKind(fact)).toBe(expected);
   });
 });
