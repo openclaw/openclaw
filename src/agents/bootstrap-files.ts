@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatType } from "../channels/chat-type.js";
@@ -14,6 +15,7 @@ import { settleCurrentReadPreparations } from "../shared/current-read-authority.
 import { resolveUserPath } from "../utils.js";
 import {
   resolveAgentConfig,
+  resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
   resolveSessionAgentId,
@@ -244,16 +246,70 @@ type BootstrapFileResolutionParams = {
 // Diagnostics project declared files without executing registered hook handlers.
 type BootstrapHookApplication = "none" | "registered" | { projected: WorkspaceBootstrapFile[] };
 
+/**
+ * Warns when bootstrap-named files sit in the agent's agentDir: bootstrap injection only
+ * reads from the workspace directory, so those files are silently ignored — including
+ * security rules an owner may believe are enforced. See issue #29387.
+ */
+async function warnIgnoredAgentDirBootstrapFiles(
+  params: BootstrapFileResolutionParams,
+): Promise<void> {
+  const { config, workspaceDir, warn } = params;
+  if (!config || !warn) {
+    return;
+  }
+  try {
+    const agentId = params.agentId ?? resolveDefaultAgentId(config);
+    const agentDir = resolveAgentDir(config, agentId);
+    const resolvedAgentDir = resolveUserPath(agentDir);
+    const resolvedWorkspaceDir = resolveUserPath(workspaceDir);
+    if (path.resolve(resolvedAgentDir) === path.resolve(resolvedWorkspaceDir)) {
+      return;
+    }
+    try {
+      // Directory aliases (symlinks, links) point at the same workspace the
+      // bootstrap loader actually reads, so those files are not ignored.
+      if ((await fs.realpath(resolvedAgentDir)) === (await fs.realpath(resolvedWorkspaceDir))) {
+        return;
+      }
+    } catch {
+      // realpath can fail for absent directories; fall through to the check below.
+    }
+    const ignored: string[] = [];
+    for (const name of WORKSPACE_BOOTSTRAP_FILENAMES) {
+      try {
+        if ((await fs.stat(path.join(agentDir, name))).isFile()) {
+          ignored.push(name);
+        }
+      } catch {
+        // Absent or unreadable: only report files we can positively see.
+      }
+    }
+    if (ignored.length === 0) {
+      return;
+    }
+    warn(
+      `bootstrap files found in agentDir (${agentDir}) are not loaded into the system prompt: ${ignored.join(", ")}. ` +
+        `Bootstrap files are only read from the workspace directory (${workspaceDir}); ` +
+        "move them to the workspace (or set this agent's workspace) to apply them.",
+    );
+  } catch {
+    // A diagnostic must never break bootstrap resolution.
+  }
+}
+
 /** Prepare the same bounded workspace facts without invoking run-owned bootstrap hooks. */
 export async function resolveBootstrapFilesForPreparation(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
+  await warnIgnoredAgentDirBootstrapFiles(params);
   return resolveBootstrapFiles({ ...params, readOnlyState: true }, "none");
 }
 
 export async function resolveBootstrapFilesForRun(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
+  await warnIgnoredAgentDirBootstrapFiles(params);
   const bootstrapFiles = await resolveBootstrapFiles(params, "registered");
   const executionWorkspaceDir =
     params.executionWorkspaceDir && resolveUserPath(params.executionWorkspaceDir);
