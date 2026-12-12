@@ -37,6 +37,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import {
   assertServingReleaseSettled,
   captureServingRelease,
@@ -115,13 +116,15 @@ export async function previewUpdateCommand(params: {
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const currentVersion =
-      preflight.gitServingVersion ?? run?.before?.version ?? target.currentVersion;
+      preflight.gitServingVersion !== undefined
+        ? preflight.gitServingVersion
+        : (run?.before?.version ?? target.currentVersion);
     const gitTarget = preflight.gitTarget;
     const gitDowngrade =
       target.updateInstallKind === "git" && gitTarget?.version
         ? getImplicitGitDowngrade({
             channel: target.channel,
-            explicit: Boolean(opts.sha),
+            explicit: Boolean(opts.sha || preflight.releaseTag),
             currentVersion,
             target: { version: gitTarget.version, sha: gitTarget.sha },
           })
@@ -135,7 +138,10 @@ export async function previewUpdateCommand(params: {
     }
     // Implicit dev may replay local commits or choose another candidate after build validation.
     const targetVersion =
-      target.updateInstallKind === "git" && target.channel === "dev" && !opts.sha
+      target.updateInstallKind === "git" &&
+      target.channel === "dev" &&
+      !opts.sha &&
+      !preflight.releaseTag
         ? null
         : (gitTarget?.version ?? target.targetVersion);
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
@@ -183,9 +189,11 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        gitDowngrade
-          ? "Keep the serving Git release; select an explicit commit to downgrade"
-          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+        preflight.releaseTag
+          ? `Select Git release ${preflight.releaseTag}`
+          : gitDowngrade
+            ? "Keep the serving Git release; select an explicit commit to downgrade"
+            : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
       actions.push(
@@ -220,8 +228,8 @@ export async function previewUpdateCommand(params: {
     }
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git") {
-      notes.push("--tag applies to npm installs only; git updates ignore it.");
+    if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
+      notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
       notes.push("Beta channel resolves to latest for this run (fallback).");
@@ -271,7 +279,9 @@ export async function previewUpdateCommand(params: {
       currentVersion,
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: Boolean(gitDowngrade) || target.downgradeRisk,
+      downgradeRisk: preflight.releaseTag
+        ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
+        : Boolean(gitDowngrade) || target.downgradeRisk,
       actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
@@ -287,7 +297,9 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preview.currentVersion) {
+      if (preflight.releaseTag && !preview.currentVersion) {
+        defaultRuntime.log("  Current version: unknown");
+      } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
       }
       if (preview.targetVersion) {
@@ -295,7 +307,13 @@ export async function previewUpdateCommand(params: {
       } else if (preview.targetVersionReason) {
         defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
       }
-      if (preview.downgradeRisk) {
+      if (preview.downgradeRisk === null) {
+        defaultRuntime.log(
+          theme.warn(
+            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
+          ),
+        );
+      } else if (preview.downgradeRisk) {
         defaultRuntime.log(
           theme.warn(
             gitDowngrade
@@ -360,14 +378,19 @@ export async function preflightUpdateCommandSchemas(params: {
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
-  opts: Pick<UpdateCommandOptions, "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "sha">;
+  opts: Pick<
+    UpdateCommandOptions,
+    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha"
+  >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
   | {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
-      gitServingVersion?: string;
+      releaseTag?: string;
+      releaseVersion?: string;
+      gitServingVersion?: string | null;
       gitTarget?: { version?: string; sha: string };
       service?: PreManagedServiceStop;
     }
@@ -387,19 +410,29 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
-  let gitServingVersion: string | undefined;
-  if (opts.dryRun && updateInstallKind === "git") {
+  const releaseTag =
+    opts.dryRun && updateInstallKind === "git" && !switchToGit
+      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
+      : undefined;
+  let releaseVersion: string | undefined;
+  let gitServingVersion: string | null | undefined;
+  if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
     const prefix = resolvePrefix();
     const trial = await readTrial(prefix);
     assertServingReleaseSettled(trial);
-    const serving = await captureServingRelease({
-      runningRoot: params.runningRoot ?? root,
-      runningVersion: VERSION,
-      prefix,
-      trial: trial?.phase === "pending" ? null : trial,
-      env: process.env,
-    });
-    gitServingVersion = serving.version;
+    if (releaseTag) {
+      const serving = await readGitPinInstallation(root, opts.run?.env);
+      gitServingVersion = serving ? serving.version : VERSION;
+    } else {
+      const serving = await captureServingRelease({
+        runningRoot: params.runningRoot ?? root,
+        runningVersion: VERSION,
+        prefix,
+        trial: trial?.phase === "pending" ? null : trial,
+        env: process.env,
+      });
+      gitServingVersion = serving.version;
+    }
   }
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -464,6 +497,7 @@ export async function preflightUpdateCommandSchemas(params: {
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
               channel,
+              releaseTag,
               devTarget: opts.sha ? { mode: "detached", ref: opts.sha } : devTarget,
             })
           : undefined;
@@ -471,6 +505,9 @@ export async function preflightUpdateCommandSchemas(params: {
         // A no-op keeps the installed runtime, even if registry metadata describes an older build.
         schemaVersions: params.packageAlreadyCurrent ? undefined : packageTargetSchemaVersions,
       };
+      if (releaseTag) {
+        releaseVersion = gitMetadata?.version;
+      }
       if (gitMetadata?.sha) {
         gitTarget = { version: gitMetadata.version, sha: gitMetadata.sha };
       }
@@ -610,6 +647,8 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightNotes,
     preflightFailures,
     service,
+    releaseTag,
+    releaseVersion,
     gitTarget,
     gitServingVersion,
   };
@@ -702,7 +741,7 @@ export async function assertPendingMigrationsAdmitted(params: {
     .join(", ");
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `This update must migrate ${stores}, which needs exclusive access to the state, but a Gateway (PID ${owner.pid}) still owns it and this update does not stop that Gateway. Stop it through its service manager, or press Ctrl+C in its terminal, then rerun ${formatCliCommand("openclaw update", params.env)}. No package replacement was attempted.`,
+    `A Gateway (PID ${owner.pid}) owns the state and this update does not stop it. Stop it via its service manager or Ctrl+C, then rerun ${formatCliCommand("openclaw update", params.env)}. Database: ${stores}`,
   );
 }
 
@@ -735,6 +774,6 @@ export async function assertNodeServiceReleasesUpdateState(params: {
   const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `This update's Doctor needs exclusive access to ${resolveOpenClawStateSqlitePath(params.env)}, but the node host service${pid} keeps it open and updates do not stop node services. Run ${formatCliCommand("openclaw node stop", params.env)}, rerun ${formatCliCommand("openclaw update", params.env)}, then run ${formatCliCommand("openclaw node start", params.env)}. Nothing was stopped or replaced.`,
+    `Node host${pid} keeps the state open and does not stop for updates. Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}. Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
   );
 }

@@ -12,6 +12,7 @@ import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolvePrefix, switchLink } from "../../update/store.js";
+import { resolveTarget } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
@@ -70,6 +71,40 @@ async function inspectFailure(root: string): Promise<{ code: string; message: st
     message: createUpdatePreflightFailure(code, result.metadataUnreadable).message,
   };
 }
+
+it("previews and selects the published Git tag, even when main has advanced", async () => {
+  const { checkout, source } = createGitFixture(tempDirs.make("update-git-pin-"));
+  const tag = "v2026.9.1";
+  const sha = git(source, "rev-parse", "HEAD");
+  git(source, "tag", "-a", tag, "-m", "release");
+  commitFile(
+    source,
+    "package.json",
+    JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
+  );
+  git(source, "push", "origin", "main", `refs/tags/${tag}`);
+  git(checkout, "fetch", "--no-tags", "origin");
+  const linked = path.join(path.dirname(checkout), "invoking");
+  const localTag = git(checkout, "rev-parse", "origin/main");
+  git(checkout, "tag", tag, localTag);
+  git(checkout, "remote", "add", "alternate", checkout);
+  git(checkout, "config", "extensions.worktreeConfig", "true");
+  git(checkout, "worktree", "add", "--detach", linked);
+  git(linked, "config", "--worktree", "branch.main.remote", "alternate");
+  const target = { kind: "git", checkout: linked, tag, channel: "dev" } as const;
+  await expect(
+    inspectGitDryRunTargetSchemaVersions({
+      root: linked,
+      channel: "dev",
+      releaseTag: tag,
+      timeoutMs: 5000,
+    }),
+  ).resolves.toMatchObject({ nodeEngine: null });
+  await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
+  expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+  git(source, "push", "origin", `:refs/tags/${tag}`);
+  await expect(resolveTarget(target)).rejects.toThrow(tag);
+});
 
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));
@@ -225,7 +260,7 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
   { channel: "beta", target: "implicit", tracked: true, selected: true },
-  { channel: "stable", target: "ignored-tag", tracked: true, selected: true },
+  { channel: "stable", target: "release-tag", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: false, selected: true },
   { channel: "stable", target: "tag-sha", tracked: false, selected: true },
@@ -299,7 +334,7 @@ it.each([
       ...(intent === "sha" || intent === "tag-sha"
         ? { sha: intent === "tag-sha" ? tagSha : releasedSha }
         : {}),
-      ...(intent === "ignored-tag" ? { tag: "v2026.9.3" } : {}),
+      ...(intent === "release-tag" ? { tag: "v2026.9.1" } : {}),
     };
     const target: Parameters<typeof previewUpdateCommand>[0]["target"] = {
       root: checkout,
@@ -356,12 +391,12 @@ it.each([
       runId: historicalRun.runId,
       updateStepTimeoutMs: 5_000,
     });
-    const refused = channel !== "dev" && !opts.sha;
+    const refused = channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         currentVersion: selected ? "2026.9.3" : VERSION,
         targetVersion: channel === "dev" ? null : "2026.9.1",
-        downgradeRisk: refused,
+        downgradeRisk: refused || Boolean(opts.tag),
         run: historicalRun,
         ...(refused
           ? {

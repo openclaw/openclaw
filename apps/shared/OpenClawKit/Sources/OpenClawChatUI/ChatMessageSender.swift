@@ -24,7 +24,8 @@ extension OpenClawChatMessage {
             ?? ChatPayloadDecoding.trimmedNonEmptyString(source?.senderUsername)
             ?? senderID ?? identityID
         else { return nil }
-        let key = identityID.map { "profile:\($0)" } ?? senderID.map { "sender:\($0)" } ?? "label:\(name)"
+        let profileID = type == "profile" ? identityID : nil
+        let key = profileID.map { "profile:\($0)" } ?? senderID.map { "sender:\($0)" } ?? "label:\(name)"
         return ChatMessageSender(key: key, name: name)
     }
 }

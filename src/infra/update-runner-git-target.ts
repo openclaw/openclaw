@@ -360,20 +360,75 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-/** Retained main tracking chooses the release authority before conventional remote names. */
-export function selectGitReleaseRemote(remotes: readonly string[], trackedRemote?: string) {
-  return trackedRemote && remotes.includes(trackedRemote)
-    ? trackedRemote
-    : remotes.includes("origin")
-      ? "origin"
-      : remotes.length === 1
-        ? remotes[0]
-        : undefined;
+export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+  const direct = new Map<string, string>();
+  const peeled = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/u)) {
+    if (!line) {
+      continue;
+    }
+    // Git uses tabs between fields; Unicode spaces can belong to a tag name.
+    const [sha = "", ref = "", extra] = line.split("\t");
+    if (extra !== undefined || !isFullGitObjectId(sha)) {
+      return null;
+    }
+    const match = /^refs\/tags\/(v.*?)(\^\{\})?$/su.exec(ref);
+    if (!match) {
+      return null;
+    }
+    (match[2] ? peeled : direct).set(match[1]!, sha);
+  }
+  return new Map([...direct, ...peeled]);
+}
+
+export async function readGitReleaseSource(
+  step: ReturnType<typeof createGitStepFactory>,
+  tag?: string,
+) {
+  const listed = await runStep(step("git-remote", "remote"));
+  if (isFailedUpdateStep(listed)) {
+    return null;
+  }
+  const tracked = await runGitConfigReadStep(
+    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+  );
+  if (isFailedUpdateStep(tracked)) {
+    return null;
+  }
+  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
+  const preferred = tracked.stdoutTail?.trim();
+  const remote =
+    preferred && remotes.includes(preferred)
+      ? preferred
+      : remotes.includes("origin")
+        ? "origin"
+        : remotes.length === 1
+          ? remotes[0]
+          : undefined;
+  if (!tag || !remote) {
+    return { remotes, remote };
+  }
+  const ref = `refs/tags/${tag}`;
+  const advertised = await runStep(
+    step(
+      "git-resolve-target",
+      "ls-remote",
+      "--exit-code",
+      "--tags",
+      "--",
+      remote,
+      ref,
+      `${ref}^{}`,
+    ),
+  );
+  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
+  return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
   root: string;
   channel: UpdateChannel;
+  releaseTag?: string;
   devTarget?: DevUpdateTarget;
   name: string;
   step: (name: string, argv: string[], cwd: string) => RunStepOptions;
@@ -383,6 +438,7 @@ export async function fetchGitUpdateTarget(params: {
   ok: boolean;
   refreshedRemotes: string[];
   releaseRemote?: string;
+  releaseRevision?: string;
   reason?: "tracked-upstream-invalid";
   devSource?: GitFetchTarget & { revision?: string };
 }> {
@@ -430,18 +486,11 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
   }
-  const remote = await runStep(step("git-remote", "remote"));
-  if (remote.exitCode !== 0) {
+  const source = await readGitReleaseSource(step, params.releaseTag);
+  if (!source) {
     return result(false);
   }
-  const remotes = normalizeStringEntries((remote.stdoutTail ?? "").split("\n"));
-  const tracked = await runGitConfigReadStep(
-    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
-  );
-  if (isFailedUpdateStep(tracked)) {
-    return result(false);
-  }
-  const trackedRemote = (tracked.stdoutTail ?? "").trim();
+  const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
     devTarget?.mode === "tracked" ||
@@ -454,9 +503,6 @@ export async function fetchGitUpdateTarget(params: {
         .toSorted((left, right) => right.length - left.length)
         .find((candidate) => remoteRef.startsWith(`${candidate}/`))
     : undefined;
-  // Detached release checkouts retain tracking config; a fork's origin can be tag-less.
-  // Otherwise prefer origin, then the sole remote; multiple remotes need explicit tracking.
-  const tagRemote = selectGitReleaseRemote(remotes, trackedRemote);
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -570,13 +616,17 @@ export async function fetchGitUpdateTarget(params: {
       "--no-tags",
       "--no-prune",
       "--no-prune-tags",
+      ...(params.releaseTag
+        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
+        : []),
       tagRemote,
-      "+refs/tags/*:refs/tags/*",
+      params.releaseTag ? `refs/tags/${params.releaseTag}` : "+refs/tags/*:refs/tags/*",
     ),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
+    releaseRevision: source.revision,
   };
 }
 
@@ -606,27 +656,6 @@ export function getImplicitGitDowngrade(params: {
   );
 }
 
-function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
-  const direct = new Map<string, string>();
-  const peeled = new Map<string, string>();
-  for (const line of stdout.split(/\r?\n/u)) {
-    if (!line) {
-      continue;
-    }
-    // Git uses tabs between fields; Unicode spaces can belong to a tag name.
-    const [sha = "", ref = "", extra] = line.split("\t");
-    if (extra !== undefined || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      return null;
-    }
-    const match = /^refs\/tags\/(v.*?)(\^\{\})?$/su.exec(ref);
-    if (!match) {
-      return null;
-    }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
-  }
-  return new Map([...direct, ...peeled]);
-}
-
 /** Resolve pins and advertised tags to one commit identity before reading their manifests. */
 export async function readGitTargetCommit(params: {
   root: string;
@@ -640,7 +669,9 @@ export async function readGitTargetCommit(params: {
       { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true, input: `${params.sha}^{}\n` },
     )
     .catch(ignoreNonCleanupCommandError);
-  const object = /^([0-9a-f]{40,64}) (commit|tree|blob|tag)\r?\n?$/u.exec(result?.stdout ?? "");
+  const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
+    result?.stdout ?? "",
+  );
   if (
     !result ||
     result.code !== 0 ||
@@ -792,7 +823,10 @@ export function selectChannelTag(
     (tag) => tag === tag.trim() && isExactSemverVersion(normalizeLegacyDotBetaVersion(tag)),
   );
   const orderedTags = normalizeStringEntries(releases).toSorted((left, right) => {
-    const comparison = compareSemverStrings(left.replace(/^v/u, ""), right.replace(/^v/u, ""));
+    const comparison = compareSemverStrings(
+      normalizeLegacyDotBetaVersion(left).replace(/^v/iu, ""),
+      normalizeLegacyDotBetaVersion(right).replace(/^v/iu, ""),
+    );
     return comparison == null ? right.localeCompare(left) : -comparison;
   });
   return (

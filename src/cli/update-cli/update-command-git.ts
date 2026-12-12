@@ -26,13 +26,14 @@ import {
   UPDATE_RUNNER_TIMEOUT_MS,
 } from "../../infra/update-run-timeouts.js";
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
+import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
 import {
   readBranchName,
+  readGitReleaseSource,
   readGitRemoteChannelTarget,
   readGitTargetCommit,
-  selectGitReleaseRemote,
 } from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
@@ -120,29 +121,32 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
     .map((line) => line.trim().split(/\s+/u))
     .filter((parts) => parts.length === 2 && parts[1] === ref)
     .map((parts) => parts[0] ?? "")
-    .filter((sha) => /^[0-9a-f]{40,64}$/iu.test(sha));
+    .filter(isFullGitObjectId);
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 async function resolveCurrentRemoteTagRevision(
-  params: GitInspectionParams & { channel: Exclude<UpdateChannel, "dev" | "extended-stable"> },
+  params: GitInspectionParams & {
+    channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
+    releaseTag?: string;
+  },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
-  const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
-  if (remoteList?.code !== 0) {
-    return { metadataUnreadable: "could not inspect configured Git remotes" };
+  const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
+    name,
+    argv,
+    cwd,
+    runCommand: params.runCommand,
+    timeoutMs: params.timeoutMs,
+    stepIndex: 0,
+    totalSteps: 0,
+  }));
+  const source = await readGitReleaseSource(step, params.releaseTag);
+  if (params.releaseTag) {
+    return source?.revision
+      ? { revision: source.revision }
+      : { metadataUnreadable: "could not resolve the selected Git release tag" };
   }
-  const remotes = remoteList.stdout
-    .split("\n")
-    .map((value) => value.trim())
-    .filter(Boolean);
-  const tracked = await runReadOnlyGitCommand({
-    ...params,
-    args: ["config", "--get", `branch.${DEV_BRANCH}.remote`],
-  });
-  if (!tracked || (tracked.code !== 0 && tracked.code !== 1)) {
-    return { metadataUnreadable: "could not inspect configured Git release remote" };
-  }
-  const remote = selectGitReleaseRemote(remotes, tracked.stdout.trim());
+  const remote = source?.remote;
   if (!remote) {
     return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
@@ -157,6 +161,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   timeoutMs: number;
   channel: UpdateChannel;
   devTarget?: DevUpdateTarget;
+  releaseTag?: string;
 }): Promise<{
   version?: string;
   sha?: string;
@@ -172,6 +177,10 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
     });
   try {
+    const root = params.releaseTag
+      ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
+      : params.root;
+    const tagChannel = params.releaseTag ? "stable" : params.channel;
     let revision: string | null = null;
     if (params.channel === "extended-stable") {
       return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
@@ -184,22 +193,23 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
         };
       }
       revision = selected;
-    } else if (params.channel !== "dev") {
+    } else if (tagChannel !== "dev") {
       const resolved = await resolveCurrentRemoteTagRevision({
         runCommand,
-        root: params.root,
+        root,
         timeoutMs: params.timeoutMs,
-        channel: params.channel,
+        channel: tagChannel,
+        releaseTag: params.releaseTag,
       });
       if (resolved.metadataUnreadable) {
         return { metadataUnreadable: resolved.metadataUnreadable };
       }
       revision = resolved.revision ?? null;
     } else {
-      const branch = await readBranchName(runCommand, params.root, params.timeoutMs);
+      const branch = await readBranchName(runCommand, root, params.timeoutMs);
       const resolved = await resolveCurrentRemoteBranchRevision({
         runCommand,
-        root: params.root,
+        root,
         timeoutMs: params.timeoutMs,
         useDevDefault: branch !== DEV_BRANCH,
       });
@@ -212,13 +222,13 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     if (!revision) {
       return { metadataUnreadable: "could not resolve the selected Git target" };
     }
-    // Release selection already verified its commit; explicit and dev targets share that owner.
-    if (params.devTarget || params.channel === "dev") {
-      revision = await readGitTargetCommit({ ...params, sha: revision, runCommand });
+    // Implicit release selection already verified its commit; pins use the same owner.
+    if (params.releaseTag || params.devTarget || params.channel === "dev") {
+      revision = await readGitTargetCommit({ ...params, root, sha: revision, runCommand });
     }
     const target = await readGitTargetSchemaVersions({
       runCommand,
-      root: params.root,
+      root,
       revision,
       timeoutMs: params.timeoutMs,
     });
