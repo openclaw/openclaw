@@ -116,23 +116,24 @@ describe("sessions.files RPC handlers", () => {
     });
   }
 
-  it.each(["list", "get", "assets", "set", "reveal"] as const)(
-    "rejects device-folder %s without touching either host's files",
+  function mockDeviceFolderSession() {
+    const deviceRoot = outsideDirs.make("session-files-device-");
+    writeWorkspace("notes.txt", "GATEWAY");
+    fs.writeFileSync(path.join(deviceRoot, "notes.txt"), "DEVICE");
+    mockSession({
+      sessionId: "device-session",
+      deviceFolder: { deviceId: "paired-device", path: deviceRoot },
+      spawnedCwd: workspaceRoot,
+      spawnedWorkspaceDir: workspaceRoot,
+    });
+    return deviceRoot;
+  }
+
+  it.each(["set", "reveal"] as const)(
+    "refuses device-folder %s without touching either host's files",
     async (operation) => {
-      const deviceRoot = outsideDirs.make("session-files-device-");
-      writeWorkspace("notes.txt", "GATEWAY");
-      fs.writeFileSync(path.join(deviceRoot, "notes.txt"), "DEVICE");
-      mockSession({
-        sessionId: "device-session",
-        deviceFolder: { deviceId: "paired-device", path: deviceRoot },
-        spawnedCwd: workspaceRoot,
-        spawnedWorkspaceDir: workspaceRoot,
-      });
-      // Each method validates a different request shape before the shared device gate.
+      const deviceRoot = mockDeviceFolderSession();
       const request = {
-        list: { path: "notes.txt" },
-        get: { path: "notes.txt" },
-        assets: { path: "notes.txt", refs: [] },
         set: { path: "notes.txt", content: "WRONG HOST", expectedHash: hashContent("GATEWAY") },
         reveal: {},
       }[operation];
@@ -140,6 +141,21 @@ describe("sessions.files RPC handlers", () => {
       expect(error.details).toMatchObject({ type: "device_folder_files_unavailable" });
       expect(readWorkspace("notes.txt")).toBe("GATEWAY");
       expect(fs.readFileSync(path.join(deviceRoot, "notes.txt"), "utf8")).toBe("DEVICE");
+    },
+  );
+
+  it.each(["list", "get", "assets"] as const)(
+    "reads device-folder %s only on the device, never the Gateway copy",
+    async (operation) => {
+      mockDeviceFolderSession();
+      const request = {
+        list: { path: "notes.txt" },
+        get: { path: "notes.txt" },
+        assets: { path: "notes.txt", refs: [] },
+      }[operation];
+      // No device runs this session here, so the read fails instead of falling back.
+      await expect(files.request(operation, request)).rejects.toThrow("offline");
+      expect(readWorkspace("notes.txt")).toBe("GATEWAY");
     },
   );
 

@@ -12,7 +12,7 @@ import {
   downloadRepositoryArtifact,
   streamRepositoryArtifact,
 } from "./session-repository-artifacts.js";
-import type { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
+import type { SessionWorkspaceAccess } from "./session-repository-workspace-access.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import type { LoadedSessionFiles } from "./workspace-files.js";
 
@@ -21,7 +21,7 @@ export async function respondSessionFileDownload(params: {
   options: GatewayRequestHandlerOptions;
   path: string;
   loaded: LoadedSessionFiles;
-  repository: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
+  repository: SessionWorkspaceAccess;
   hostRead: ReturnType<typeof createSessionFileReadAuthority>;
   assertSessionCurrent: () => void;
   release: () => void;

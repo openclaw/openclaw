@@ -12,7 +12,6 @@ import {
   sessionFileWorkspaceMatches,
 } from "./session-file-read-authority.js";
 import { prepareSessionFileReadPath } from "./session-file-read.js";
-import { rejectDeviceFolderFiles } from "./session-files-errors.js";
 import {
   loadSessionFiles,
   requireSessionFilesAgentId,
@@ -77,9 +76,6 @@ export async function handleSessionFilesStat(
       context.getRuntimeConfig(),
       async (source, assertSourceCurrent, readEntry) => {
         const deferred = new Map<string, number[]>();
-        if (rejectDeviceFolderFiles(source.entry, respond)) {
-          return null;
-        }
         const hostRead = createSessionFileReadAuthority(options, {
           ...source,
           agentId,
