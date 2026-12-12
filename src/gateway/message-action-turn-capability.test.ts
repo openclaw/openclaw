@@ -5,6 +5,8 @@ import {
   mintMessageActionTurnCapability as mintCapability,
   resolveMessageActionTurnAuthorization as resolveAuthorization,
   resolveMessageActionTurnCapability as resolveCapability,
+  resolveSessionOpeningReceipt,
+  runSessionOpeningCreationOnce,
   revokeMessageActionTurnCapability as revokeCapability,
 } from "./message-action-turn-capability.js";
 
@@ -107,6 +109,152 @@ describe("message action turn capability", () => {
     ]) {
       expect(resolveCapability({ ...lookup, ...mismatch, nowMs: 2000 })).toBeUndefined();
     }
+  });
+
+  it("binds a session opener to one confirmed root and its first reply", () => {
+    const lookup = issue({});
+    const record = resolveAuthorization(lookup)?.recordSessionOpeningDelivery;
+    expect(record).toBeTypeOf("function");
+
+    record?.({
+      kind: "root",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
+      title: "2026-12-08, Atomic opener #1, continue",
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
+      firstReplyConfirmed: false,
+    });
+
+    record?.({
+      kind: "reply",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      threadId: "other-root",
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
+      firstReplyConfirmed: false,
+    });
+
+    record?.({
+      kind: "reply",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      threadId: "171.222",
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toEqual({
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
+      title: "2026-12-08, Atomic opener #1, continue",
+      firstReplyConfirmed: true,
+    });
+    record?.({
+      kind: "root",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "replacement-root-session",
+      title: "2026-12-08, Atomic opener #1, continue",
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
+      parentSessionId: "replacement-root-session",
+      firstReplyConfirmed: false,
+    });
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "unknown" })).toBeUndefined();
+  });
+
+  it("keeps equal provider message IDs isolated by destination and rejects ambiguity", async () => {
+    const lookup = issue({});
+    const record = resolveAuthorization(lookup)?.recordSessionOpeningDelivery;
+    for (const conversationSessionKey of [
+      "agent:main:telegram:channel:-1001",
+      "agent:main:telegram:channel:-1002",
+    ]) {
+      record?.({
+        kind: "root",
+        channel: "telegram",
+        accountId: "default",
+        conversationSessionKey,
+        messageId: "77",
+        parentSessionKey: `${conversationSessionKey}:thread:77`,
+        parentSessionId: `${conversationSessionKey}-root-session`,
+        title: `Root in ${conversationSessionKey}`,
+      });
+    }
+    record?.({
+      kind: "reply",
+      channel: "telegram",
+      accountId: "default",
+      conversationSessionKey: "agent:main:telegram:channel:-1002",
+      threadId: "77",
+    });
+
+    expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "77" })).toBeUndefined();
+    await expect(
+      runSessionOpeningCreationOnce({ ...lookup, messageId: "77" }, async () => "created"),
+    ).rejects.toThrow("unavailable or ambiguous");
+  });
+
+  it("deduplicates a session opener without requiring a principal or device", async () => {
+    const lookup = issue({});
+    resolveAuthorization(lookup)?.recordSessionOpeningDelivery?.({
+      kind: "root",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
+      title: "Atomic opener",
+    });
+    const create = vi.fn(async () => ({ sessionKey: "agent:main:dashboard:created" }));
+
+    const first = await runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create);
+    const retry = await runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create);
+
+    expect(first).toEqual({ sessionKey: "agent:main:dashboard:created" });
+    expect(retry).toEqual(first);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a definite pre-creation failure for a corrected retry", async () => {
+    const lookup = issue({});
+    resolveAuthorization(lookup)?.recordSessionOpeningDelivery?.({
+      kind: "root",
+      channel: "slack",
+      accountId: "default",
+      conversationSessionKey: "agent:main:slack:channel:c1",
+      messageId: "171.222",
+      parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
+      title: "Atomic opener",
+    });
+    const create = vi
+      .fn<() => Promise<{ details: { status: string } }>>()
+      .mockResolvedValueOnce({ details: { status: "error" } })
+      .mockResolvedValueOnce({ details: { status: "created" } });
+    const retain = (result: { details: { status: string } }) =>
+      result.details.status !== "error" && result.details.status !== "forbidden";
+
+    await expect(
+      runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create, retain),
+    ).resolves.toEqual({ details: { status: "error" } });
+    await expect(
+      runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create, retain),
+    ).resolves.toEqual({ details: { status: "created" } });
+    expect(create).toHaveBeenCalledTimes(2);
   });
 
   it("preserves reply-to-first state across capability resolutions", () => {

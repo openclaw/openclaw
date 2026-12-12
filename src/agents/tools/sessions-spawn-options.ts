@@ -18,6 +18,8 @@ export type SessionsSpawnToolOptions = {
   senderIsOwner?: boolean;
   telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterTurnRunId?: string;
+  /** Exact host-minted message turn used only to bind sessions_create to delivered roots. */
+  messageActionTurnCapability?: string;
   /** Separate key used only for completion routing (registerSubagentRun requesterSessionKey). */
   completionOwnerKey?: string;
   agentChannel?: string;
@@ -41,6 +43,8 @@ export type SessionsSpawnToolOptions = {
   expectedParentSessionId?: string;
   /** Host-owned sessions_create mode: a visible session without supervision or completion. */
   independent?: boolean;
+  /** Provider-confirmed channel root associated with an independent opener. */
+  independentParentSessionKey?: string;
   signal?: AbortSignal;
   /** Retained host invocation, checked before preparation and creation. */
   assertActive?: () => void;

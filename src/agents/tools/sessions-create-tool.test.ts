@@ -3,6 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { withPersonalToolTurn } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  mintMessageActionTurnCapability,
+  resolveMessageActionTurnAuthorization,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
+import { validateSessionCreateSpawnRequest } from "../../gateway/server-methods/session-create-spawn.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW, type SandboxToolPolicy } from "../sandbox/types.js";
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
@@ -79,6 +87,147 @@ describe("sessions_create", () => {
     });
     expect(creation).not.toHaveProperty("completionOwnerSessionKey");
     expect(registerRun).not.toHaveBeenCalled();
+  });
+
+  it("parents a channel opener to its confirmed root with a stable retry identity", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const runId = "opener-run";
+      const messageId = "171.222";
+      const title = "2026-12-08, Atomic opener #1, continue";
+      const parentSessionKey = `${channelKey}:thread:${messageId}`;
+      const parentSessionId = "atomic-root-session";
+      const scopedConfig = { ...config, session: { store: state.path("sessions.json") } };
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parentSessionKey, storePath: scopedConfig.session.store },
+        { sessionId: parentSessionId, updatedAt: 1 },
+      );
+      const token = mintMessageActionTurnCapability({
+        agentId: "main",
+        runId,
+        sessionKey: channelKey,
+      });
+      const toolOptions = {
+        config: scopedConfig,
+        messageActionTurnCapability: token,
+        requesterTurnRunId: runId,
+        senderIsOwner: false,
+      };
+      try {
+        const record = resolveMessageActionTurnAuthorization({
+          token,
+          agentId: "main",
+          runId,
+          sessionKey: channelKey,
+        })?.recordSessionOpeningDelivery;
+        record?.({
+          kind: "root",
+          channel: "slack",
+          accountId: "default",
+          conversationSessionKey: channelKey,
+          messageId,
+          parentSessionKey,
+          parentSessionId,
+          title,
+        });
+        await expect(
+          createFromChannel(
+            { label: title, parentMessageId: messageId, message: "continue work" },
+            toolOptions,
+          ),
+        ).rejects.toThrow("Send the first reply");
+        record?.({
+          kind: "reply",
+          channel: "slack",
+          accountId: "default",
+          conversationSessionKey: channelKey,
+          threadId: messageId,
+        });
+
+        await createFromChannel(
+          { label: title, parentMessageId: messageId, message: "continue work" },
+          toolOptions,
+        );
+        await createFromChannel(
+          { label: title, parentMessageId: messageId, message: "continue work" },
+          toolOptions,
+        );
+
+        const creates = hoisted.inProcessCreationMock.mock.calls.map((call) => call[1]);
+        expect(creates).toHaveLength(1);
+        for (const params of creates) {
+          expect(params).toMatchObject({
+            label: title,
+            task: "continue work",
+            parentSessionKey,
+          });
+          expect(params).not.toHaveProperty("idempotencyKey");
+          expect(params).not.toHaveProperty("parentMessageId");
+        }
+        const creation = hoisted.inProcessCreationMock.mock.calls[0]?.[2];
+        expect(creation).toMatchObject({
+          via: "spawn",
+          createdIndependently: true,
+          requesterSessionKey: channelKey,
+          sessionOpeningParentSessionKey: parentSessionKey,
+          inheritedToolPolicy: { version: 1 },
+        });
+        expect(
+          validateSessionCreateSpawnRequest(creation, {
+            parentSessionKey,
+          }),
+        ).toBeUndefined();
+      } finally {
+        revokeMessageActionTurnCapability(token);
+      }
+    });
+  });
+
+  it("rejects opener title drift before session creation", async () => {
+    const runId = "title-run";
+    const messageId = "172.333";
+    const token = mintMessageActionTurnCapability({
+      agentId: "main",
+      runId,
+      sessionKey: channelKey,
+    });
+    try {
+      const record = resolveMessageActionTurnAuthorization({
+        token,
+        agentId: "main",
+        runId,
+        sessionKey: channelKey,
+      })?.recordSessionOpeningDelivery;
+      record?.({
+        kind: "root",
+        channel: "slack",
+        accountId: "default",
+        conversationSessionKey: channelKey,
+        messageId,
+        parentSessionKey: `${channelKey}:thread:${messageId}`,
+        parentSessionId: "title-root-session",
+        title: "exact title",
+      });
+      record?.({
+        kind: "reply",
+        channel: "slack",
+        accountId: "default",
+        conversationSessionKey: channelKey,
+        threadId: messageId,
+      });
+      await expect(
+        createFromChannel(
+          { label: "changed title", parentMessageId: messageId },
+          {
+            messageActionTurnCapability: token,
+            requesterTurnRunId: runId,
+            senderIsOwner: false,
+          },
+        ),
+      ).rejects.toThrow("must exactly equal");
+      expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
+    } finally {
+      revokeMessageActionTurnCapability(token);
+    }
   });
 
   it("keeps simultaneous Bob and Alice calls separate after collaborative steering", async () => {

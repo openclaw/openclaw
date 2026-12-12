@@ -19,7 +19,11 @@ import {
   expectRecordFields,
   createEnabledMessageActionConfig,
 } from "./message-action-runner.test-helpers.js";
-import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import {
+  bindOutboundSessionEntry,
+  ensureOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+} from "./outbound-session.js";
 
 const cli = { clientName: "cli", mode: "cli" } as const;
 
@@ -46,6 +50,27 @@ function registerGatewayChat(handleAction = vi.fn(async () => jsonResult({ ok: t
   });
   setTestPlugin(plugin, "gatewaychat");
   return plugin;
+}
+function registerLocalGatewayChat() {
+  const plugin = createGatewayActionPlugin({
+    pluginId: "gatewaychat",
+    label: "Gateway Chat",
+    blurb: "Gateway Chat local send test plugin.",
+    actions: ["send"],
+    messaging: { targetResolver: { looksLikeId: () => true } },
+    handleAction: vi.fn(async () => jsonResult({ ok: true })),
+  });
+  setTestPlugin(
+    {
+      ...plugin,
+      actions: { ...plugin.actions, resolveExecutionMode: () => "local" },
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => ({ channel: "gatewaychat", messageId: "local-send" }),
+      },
+    },
+    "gatewaychat",
+  );
 }
 function gatewayMessageParams() {
   const call = readMockCallArg(mocks.callGatewayLeastPrivilege, "gateway least privilege call");
@@ -143,6 +168,123 @@ describe("runMessageAction plugin dispatch", () => {
         }),
       );
     });
+    it("records only provider-confirmed opener roots and replies", async () => {
+      const recordSessionOpeningDelivery = vi.fn();
+      const sourceRoute = {
+        sessionKey: "agent:main:gatewaychat:channel:room-1",
+        baseSessionKey: "agent:main:gatewaychat:channel:room-1",
+        peer: { kind: "channel" as const, id: "room-1" },
+        chatType: "channel" as const,
+        from: "gatewaychat:room-1",
+        to: "room-1",
+      };
+      const rootRoute = {
+        ...sourceRoute,
+        sessionKey: `${sourceRoute.sessionKey}:thread:root-1`,
+        threadId: "root-1",
+      };
+      vi.mocked(resolveOutboundSessionRoute)
+        .mockResolvedValueOnce(sourceRoute)
+        .mockResolvedValueOnce(rootRoute)
+        .mockResolvedValueOnce(rootRoute)
+        .mockResolvedValueOnce(rootRoute);
+      registerLocalGatewayChat();
+      mocks.executeSendAction
+        .mockResolvedValueOnce({
+          handledBy: "core",
+          payload: { ok: true },
+          deliveredText: "Approved: Exact title",
+          sendResult: {
+            channel: "gatewaychat",
+            to: "room-1",
+            via: "direct",
+            mediaUrl: null,
+            result: { messageId: "root-1" },
+            deliveryStatus: "sent",
+          },
+        })
+        .mockResolvedValueOnce({
+          handledBy: "core",
+          payload: { ok: true },
+          sendResult: {
+            channel: "gatewaychat",
+            to: "room-1",
+            via: "direct",
+            mediaUrl: null,
+            result: { messageId: "reply-1" },
+            deliveryStatus: "sent",
+          },
+        })
+        .mockResolvedValueOnce({
+          handledBy: "core",
+          payload: { ok: false, error: "second part failed", sentBeforeError: true },
+          sendResult: {
+            channel: "gatewaychat",
+            to: "room-1",
+            via: "direct",
+            mediaUrl: null,
+            result: { messageId: "partial-reply" },
+            deliveryStatus: "partial_failed",
+            error: "second part failed",
+            sentBeforeError: true,
+          },
+        });
+      const authorization = { recordSessionOpeningDelivery };
+
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "Exact title", topLevel: true },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "First reply", threadId: "root-1" },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "Incomplete retry", threadId: "root-1" },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
+
+      expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(1, {
+        kind: "root",
+        channel: "gatewaychat",
+        accountId: "default",
+        conversationSessionKey: sourceRoute.baseSessionKey,
+        messageId: "root-1",
+        parentSessionKey: rootRoute.sessionKey,
+        parentSessionId: "outbound-root-session",
+        title: "Approved: Exact title",
+      });
+      expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(2, {
+        kind: "reply",
+        channel: "gatewaychat",
+        accountId: "default",
+        conversationSessionKey: rootRoute.baseSessionKey,
+        threadId: "root-1",
+      });
+      expect(recordSessionOpeningDelivery).toHaveBeenCalledTimes(2);
+      expect(bindOutboundSessionEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ route: rootRoute }),
+      );
+    });
+
     it.each([
       ["suppressed", { status: "suppressed", reason: "cancelled_by_message_sending_hook" }],
       ["failed with an attempt ID", { ok: false, error: "send failed", messageId: "attempt-id" }],

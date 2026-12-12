@@ -78,7 +78,39 @@ export type MessageActionAuthorization = {
   deliveryAttempt?: MessageActionDeliveryAttempt;
   /** @internal Redeemed only by the host; never serialized or passed to plugins. */
   assertDashboardReadCurrent?: () => void;
+  /** @internal Records only provider-confirmed messages sent by this exact turn. */
+  recordSessionOpeningDelivery?: (delivery: SessionOpeningDelivery) => void;
 };
+
+type SessionOpeningDelivery =
+  | {
+      kind: "root";
+      channel: string;
+      accountId: string;
+      conversationSessionKey: string;
+      messageId: string;
+      parentSessionKey: string;
+      parentSessionId: string;
+      title: string;
+    }
+  | {
+      kind: "reply";
+      channel: string;
+      accountId: string;
+      conversationSessionKey: string;
+      threadId: string;
+    };
+
+export type SessionOpeningReceipt = Readonly<{
+  channel: string;
+  accountId: string;
+  conversationSessionKey: string;
+  messageId: string;
+  parentSessionKey: string;
+  parentSessionId: string;
+  title: string;
+  firstReplyConfirmed: boolean;
+}>;
 
 type MessageActionRequesterIdentity = {
   requesterAccountId?: string;
@@ -128,7 +160,33 @@ type MessageActionTurnCapability = AgentRuntimeMessageActionContext & {
   sessionKey: string;
   currentPromptReaction?: CurrentPromptReaction;
   promptReactionBinding?: PromptReactionBinding;
+  sessionOpeningReceipts?: Map<string, SessionOpeningReceipt>;
+  sessionOpeningCreations?: Map<string, Promise<unknown>>;
 } & MessageActionAuthorization;
+
+function sessionOpeningDestinationKey(params: {
+  channel: string;
+  accountId: string;
+  conversationSessionKey: string;
+  messageId: string;
+}): string {
+  return JSON.stringify([
+    params.channel.trim(),
+    params.accountId.trim(),
+    params.conversationSessionKey.trim(),
+    params.messageId.trim(),
+  ]);
+}
+
+function resolveUniqueSessionOpeningReceipt(
+  capability: MessageActionTurnCapability,
+  messageId: string,
+): SessionOpeningReceipt | undefined {
+  const matches = Array.from(capability.sessionOpeningReceipts?.values() ?? []).filter(
+    (receipt) => receipt.messageId === messageId,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 const capabilitiesByToken = new Map<string, MessageActionTurnCapability>();
 const invocationConfig = new AsyncLocalStorage<{
@@ -312,6 +370,70 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
       assertDashboardReadCurrent();
     };
   }
+  capability.recordSessionOpeningDelivery = (delivery) => {
+    assertActive();
+    if (delivery.kind === "root") {
+      const channel = delivery.channel.trim();
+      const accountId = delivery.accountId.trim();
+      const conversationSessionKey = delivery.conversationSessionKey.trim();
+      const messageId = delivery.messageId.trim();
+      const parentSessionKey = delivery.parentSessionKey.trim();
+      const parentSessionId = delivery.parentSessionId.trim();
+      const title = delivery.title.trim();
+      if (
+        !channel ||
+        !conversationSessionKey ||
+        !messageId ||
+        !parentSessionKey ||
+        !parentSessionId ||
+        !title
+      ) {
+        return;
+      }
+      const receipts = (capability.sessionOpeningReceipts ??= new Map());
+      const key = sessionOpeningDestinationKey({
+        channel,
+        accountId,
+        conversationSessionKey,
+        messageId,
+      });
+      const previous = receipts.get(key);
+      receipts.set(key, {
+        channel,
+        accountId,
+        conversationSessionKey,
+        messageId,
+        parentSessionKey,
+        parentSessionId,
+        title,
+        firstReplyConfirmed:
+          previous?.parentSessionKey === parentSessionKey &&
+          previous.parentSessionId === parentSessionId &&
+          previous.firstReplyConfirmed === true,
+      });
+      return;
+    }
+    const channel = delivery.channel.trim();
+    const accountId = delivery.accountId.trim();
+    const conversationSessionKey = delivery.conversationSessionKey.trim();
+    const threadId = delivery.threadId.trim();
+    if (!channel || !conversationSessionKey || !threadId) {
+      return;
+    }
+    const key = sessionOpeningDestinationKey({
+      channel,
+      accountId,
+      conversationSessionKey,
+      messageId: threadId,
+    });
+    const receipt = capability.sessionOpeningReceipts?.get(key);
+    if (receipt && !receipt.firstReplyConfirmed) {
+      capability.sessionOpeningReceipts?.set(key, {
+        ...receipt,
+        firstReplyConfirmed: true,
+      });
+    }
+  };
   const promptSource = params.promptReactionSource;
   if (
     promptSource &&
@@ -440,8 +562,67 @@ export function resolveMessageActionTurnAuthorization(
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,
         assertDashboardReadCurrent: capability.assertDashboardReadCurrent,
+        recordSessionOpeningDelivery: capability.recordSessionOpeningDelivery,
       }
     : undefined;
+}
+
+/** Resolves a provider-confirmed root and first reply from this exact admitted turn. */
+export function resolveSessionOpeningReceipt(
+  params: MessageActionTurnCapabilityLookup & { messageId: string },
+): SessionOpeningReceipt | undefined {
+  const capability = resolveStoredMessageActionTurnCapability(params);
+  const messageId = params.messageId.trim();
+  if (!capability || !messageId) {
+    return undefined;
+  }
+  const receipt = resolveUniqueSessionOpeningReceipt(capability, messageId);
+  return receipt ? { ...receipt } : undefined;
+}
+
+/**
+ * Runs one persistent-session creation for a provider-confirmed root in this exact turn.
+ * The process-local capability is also the retry owner for unlinked channel callers,
+ * so deduplication does not require manufacturing a human or device identity.
+ */
+export async function runSessionOpeningCreationOnce<T>(
+  params: MessageActionTurnCapabilityLookup & { messageId: string },
+  create: () => Promise<T>,
+  retain: (result: T) => boolean = () => true,
+): Promise<T> {
+  const capability = resolveStoredMessageActionTurnCapability(params);
+  const messageId = params.messageId.trim();
+  if (!capability || !messageId) {
+    throw new Error("The session-opening turn capability is unavailable.");
+  }
+  const receipt = resolveUniqueSessionOpeningReceipt(capability, messageId);
+  if (!receipt) {
+    throw new Error("The session-opening root receipt is unavailable or ambiguous.");
+  }
+  const creationKey = JSON.stringify([
+    sessionOpeningDestinationKey(receipt),
+    receipt.parentSessionKey,
+    receipt.parentSessionId,
+  ]);
+  const creations = (capability.sessionOpeningCreations ??= new Map());
+  const existing = creations.get(creationKey);
+  if (existing) {
+    return (await existing) as T;
+  }
+  const pending = Promise.resolve().then(create);
+  creations.set(creationKey, pending);
+  try {
+    const result = await pending;
+    if (!retain(result) && creations.get(creationKey) === pending) {
+      creations.delete(creationKey);
+    }
+    return result;
+  } catch (error) {
+    if (creations.get(creationKey) === pending) {
+      creations.delete(creationKey);
+    }
+    throw error;
+  }
 }
 
 /** Publish only after the runtime has committed and consumed this exact user input. */

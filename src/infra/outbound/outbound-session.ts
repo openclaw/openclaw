@@ -428,9 +428,10 @@ export async function ensureOutboundSessionEntry(
 export async function bindOutboundSessionEntry(
   params: OutboundSessionEntryParams,
   prepared?: PreparedOutboundSessionBinding,
-): Promise<void> {
+): Promise<SessionEntry> {
   const entry = await persistOutboundSessionEntry(params, prepared);
   if (!entry) {
     throw new Error(`Failed to bind outbound session ${params.route.sessionKey}`);
   }
+  return entry;
 }

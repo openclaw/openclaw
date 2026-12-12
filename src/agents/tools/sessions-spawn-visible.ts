@@ -430,7 +430,14 @@ export async function maybeSpawnVisibleSession(
             requesterSenderIsOwner: params.options?.senderIsOwner === true,
             gitContributorProfileId: params.options?.gitContributorProfileId,
             ...(independent
-              ? { createdIndependently: true }
+              ? {
+                  createdIndependently: true,
+                  ...(params.options?.independentParentSessionKey
+                    ? {
+                        sessionOpeningParentSessionKey: params.options.independentParentSessionKey,
+                      }
+                    : {}),
+                }
               : { completionOwnerSessionKey: ownership.completionRequesterSessionKey }),
             ...(params.options?.sessionPermissionPolicy
               ? { inheritedPermissionMode: params.options.sessionPermissionPolicy.mode }
@@ -470,6 +477,10 @@ export async function maybeSpawnVisibleSession(
         });
     try {
       const titleSource = placement && buildDashboardSessionTitleSource({ message: params.task });
+      const creationParentSessionKey =
+        independent && params.options?.independentParentSessionKey?.trim()
+          ? params.options.independentParentSessionKey.trim()
+          : requesterKey;
       const createParams = {
         agentId: targetAgentId,
         ...(params.label ? { label: params.label } : {}),
@@ -483,7 +494,7 @@ export async function maybeSpawnVisibleSession(
           runTimeoutSeconds === 0
             ? 0
             : resolveAgentTimeoutMs({ cfg, overrideSeconds: runTimeoutSeconds }),
-        parentSessionKey: requesterKey,
+        parentSessionKey: creationParentSessionKey,
         // Declared spawn lineage: without it the child persists as a depth-0 root
         // and could spawn past maxSpawnDepth.
         spawnDepth: callerDepth + 1,

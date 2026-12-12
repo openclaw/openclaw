@@ -19,6 +19,8 @@ export type AgentRuntimeSessionSpawnContext = {
   completionOwnerSessionKey?: string;
   /** Host-owned sessions_create intent, independent of spawn admission lineage. */
   createdIndependently?: true;
+  /** Host-confirmed channel root associated with an independent opener. */
+  sessionOpeningParentSessionKey?: string;
   resolvedModel?: ProviderModelRef;
   inheritedPermissionMode?: SessionPermissionMode;
   inheritedToolPolicy: {
