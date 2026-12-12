@@ -79,6 +79,7 @@ export async function forwardToReleaseLauncher(rootUrl) {
     } catch {}
     if (pending && (await import("./cli-root-options.mjs")).isUpdateCommandArgv(process.argv)) {
       try {
+        const selected = path.join(path.dirname(launcher), "openclaw");
         const common = (checkout) =>
           realpathSync(
             execFileSync(
@@ -87,7 +88,8 @@ export async function forwardToReleaseLauncher(rootUrl) {
               { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 },
             ).trim(),
           );
-        if (common(root) === common(path.join(path.dirname(launcher), "openclaw"))) return false;
+        if (existsSync(path.join(selected, ".git")) && common(root) === common(selected))
+          return false;
       } catch {}
     }
   }

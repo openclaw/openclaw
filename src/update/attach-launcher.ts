@@ -74,7 +74,12 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
       selected &&
       path.isAbsolute(selected) &&
       selected !== launcher &&
-      (await fs.stat(selected).catch(() => null))?.isFile()
+      (
+        await fs.stat(selected).catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) throw error;
+          return null;
+        })
+      )?.isFile()
     )
       return;
   }
