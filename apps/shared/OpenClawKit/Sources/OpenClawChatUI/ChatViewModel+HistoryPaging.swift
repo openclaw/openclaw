@@ -166,7 +166,7 @@ extension OpenClawChatViewModel {
             if !finishing { self.olderHistoryWillPrepend?() }
             self.replaceMessages(updated)
         }
-        return true
+        return finishing || !canonical.isEmpty
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {

@@ -448,6 +448,34 @@ struct ChatViewModelOlderHistoryTests {
         #expect(Self.texts(model) == ["two"])
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `removing a provisional page continues to the next visible row`(overlap: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let cached = await OpenClawChatViewModel.decodeMessages([historyRow("expired", seq: 2)])
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "first", depth: 0)
+        let latest = historyRow("latest", seq: 3)
+        let (log, reader) = self.fixture(
+            newest: [historyPage([latest], olderCursor: "first")],
+            older: [
+                "first": historyPage(overlap ? [latest] : [], olderCursor: "second"),
+                "second": historyPage([historyRow("earlier", seq: 1)], olderCursor: "more"),
+            ],
+            cache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = try #require(reader.messages.first?.id)
+
+        #expect(await reader.loadOlderHistory())
+        #expect(await log.cursors == ["first", "second"])
+        #expect(Self.texts(reader) == ["earlier", "latest"])
+        #expect(reader.messages.last?.id == held)
+        #expect(reader.historyOlderCursor == "more")
+    }
+
     @Test @MainActor
     func `failed older page offers a retry that reuses the cursor`() async {
         let (log, model) = self.fixture(
