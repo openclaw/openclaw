@@ -25,6 +25,7 @@ import { configureSqliteReadOnlyPragmas } from "../infra/sqlite-wal.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
 import { readOpenClawAgentDatabaseRegistryRows } from "../state/openclaw-agent-db-registry.read.js";
+import { createBackupProgressOutput } from "./backup-progress-output.js";
 import { resolveBackupRecoveryConfig } from "./backup-recovery-config.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import { resolveBackupArchivePath } from "./backup-shared.js";
@@ -712,9 +713,7 @@ export async function backupVerifyCommand(
   runtime: RuntimeEnv,
   opts: { archive: string; json?: boolean },
 ): Promise<BackupVerifyResult> {
-  const onProgress = createBackupProgressLogger((message) =>
-    opts.json ? runtime.error(message) : runtime.log(message),
-  );
+  const onProgress = createBackupProgressLogger(createBackupProgressOutput(runtime, opts.json));
   let result: BackupVerifyResult;
   try {
     result = await verifyBackupArchive(opts.archive, [], onProgress);

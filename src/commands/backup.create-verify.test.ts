@@ -129,6 +129,7 @@ describe("backupCreateCommand verification", () => {
   });
 
   it("keeps progress on stderr for JSON backups without exposing source paths", async () => {
+    const writeStderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     createBackupArchiveMock.mockImplementation(async (options) => {
       options.onProgress({ stage: "sqlite-source-integrity", phase: "start", bytes: 4096 });
       return makeBackupResult({ verified: true });
@@ -136,9 +137,10 @@ describe("backupCreateCommand verification", () => {
     const runtime = createTestRuntime();
     await backupCreateCommand(runtime, { json: true });
 
-    expect(runtime.error).toHaveBeenCalledWith(
-      "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096",
+    expect(writeStderr).toHaveBeenCalledWith(
+      "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096\n",
     );
+    expect(runtime.error).not.toHaveBeenCalled();
     expect(runtime.log).not.toHaveBeenCalled();
     expect(writeRuntimeJsonMock).toHaveBeenCalledOnce();
   });

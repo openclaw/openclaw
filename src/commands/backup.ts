@@ -9,6 +9,7 @@ import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js"
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createBackupProgressOutput } from "./backup-progress-output.js";
 import type { OffsiteBackupResult } from "./backup-remote.js";
 import { recordBackupOutcomeBestEffort } from "./backup-shared.js";
 
@@ -41,9 +42,7 @@ export async function backupCreateCommand(
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopArchive?.());
   let failure: unknown;
   let namespace = opts.namespace;
-  const progressLogger = createBackupProgressLogger((message) =>
-    opts.json ? runtime.error(message) : runtime.log(message),
-  );
+  const progressLogger = createBackupProgressLogger(createBackupProgressOutput(runtime, opts.json));
   const onProgress = opts.onProgress ?? progressLogger;
   try {
     if (opts.to !== undefined) {
