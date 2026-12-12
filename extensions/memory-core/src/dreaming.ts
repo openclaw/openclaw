@@ -120,7 +120,7 @@ async function runShortTermDreamingPromotion(params: {
   let failedWorkspaces = 0;
   let degradedNarratives = 0;
   let pendingNarratives = 0;
-  const skippedFileErrors = new Set<string>();
+  let skippedMemoryFiles = false;
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
@@ -322,9 +322,7 @@ async function runShortTermDreamingPromotion(params: {
     }
     if (workspaceErrors.size > 0) {
       workspaceFailed = true;
-      for (const error of workspaceErrors) {
-        skippedFileErrors.add(error);
-      }
+      skippedMemoryFiles = true;
       await appendFailedDreamingEvent({
         workspaceDir,
         phase: "deep",
@@ -390,11 +388,7 @@ async function runShortTermDreamingPromotion(params: {
   // A summary that reads identically whether the sweep worked or failed everywhere is how
   // a broken pipeline stays unnoticed; escalate when no workspace produced anything.
   const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}, narrativesPending=${pendingNarratives}).`;
-  if (
-    failedWorkspaces === workspaces.length ||
-    skippedFileErrors.size > 0 ||
-    degradedNarratives > 0
-  ) {
+  if (failedWorkspaces === workspaces.length || skippedMemoryFiles || degradedNarratives > 0) {
     params.logger.warn(summary);
   } else {
     params.logger.info(summary);
@@ -402,16 +396,16 @@ async function runShortTermDreamingPromotion(params: {
 
   return {
     handled: true,
-    ...(skippedFileErrors.size > 0
+    ...(skippedMemoryFiles
       ? {
           reply: {
             isError: true,
-            text: `Dreaming skipped unreadable memory files:\n${[...skippedFileErrors].join("\n")}`,
+            text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
           },
         }
       : {}),
     reason:
-      skippedFileErrors.size > 0 || degradedNarratives > 0
+      skippedMemoryFiles || degradedNarratives > 0
         ? "memory-core: short-term dreaming degraded"
         : "memory-core: short-term dreaming processed",
   };

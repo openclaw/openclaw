@@ -5,6 +5,7 @@ import { RequestScopedSubagentRuntimeError } from "openclaw/plugin-sdk/error-run
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "openclaw/plugin-sdk/memory-core-host-status";
+import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
@@ -82,6 +83,7 @@ async function createSweep(
     remLookbackDays?: number;
     promotionLimit?: number;
     storageMode?: "inline" | "separate";
+    otherWorkspaceDir?: string;
   } = {},
 ) {
   const workspaceDir = await createTempWorkspace("sweep-narrative-");
@@ -111,7 +113,10 @@ async function createSweep(
           ? {}
           : { timeoutSeconds: options.timeoutSeconds ?? 180 }),
       },
-      entries: { main: { workspace: workspaceDir } },
+      entries: {
+        main: { workspace: workspaceDir },
+        ...(options.otherWorkspaceDir ? { other: { workspace: options.otherWorkspaceDir } } : {}),
+      },
     },
     plugins: {
       entries: {
@@ -355,23 +360,6 @@ describe("dreaming sweep diary publication", () => {
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
   });
 
-  it("promotes readable notes and warns without rewriting a non-UTF-8 daily note", async () => {
-    const sweep = await createSweep({ promote: true });
-    const file = path.join(sweep.workspaceDir, "memory", "2026-04-04.md");
-    const original = Buffer.from("- Book the café for Thursday.\n", "latin1");
-    await fs.writeFile(file, original);
-
-    await sweep.run();
-
-    expect(await fs.readFile(file)).toEqual(original);
-    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
-      FRAGMENT,
-    );
-    const warnings = logText(sweep.logger.warn);
-    expect(warnings).toContain(path.basename(file));
-    expect(warnings).toMatch(/UTF-8/i);
-  });
-
   it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
     const sweep = await createSweep({
       promote: true,
@@ -419,10 +407,7 @@ describe("dreaming sweep diary publication", () => {
     expect(outcome).toMatchObject({
       handled: true,
       reason: "memory-core: short-term dreaming degraded",
-      reply: { isError: true, text: expect.stringContaining(recalledPath) },
-    });
-    expect(outcome).toMatchObject({
-      reply: { text: expect.stringContaining("convert a copy to UTF-8") },
+      reply: { isError: true, text: expect.stringContaining("workspace's DREAMS.md") },
     });
     for (const file of [today, recalledFile]) {
       expect(await fs.readFile(file)).toEqual(malformed);
@@ -435,6 +420,8 @@ describe("dreaming sweep diary publication", () => {
     const deepReport = await sweep.readDreams();
     expect(deepReport).toContain("Promoted 1 candidate(s)");
     expect(deepReport).toContain("source rehydration");
+    expect(deepReport).toContain(recalledFile);
+    expect(deepReport).toContain("convert a copy to UTF-8");
     for (const phase of ["light", "rem"]) {
       expect(await sweep.readReport(phase)).toContain("Skipped memory files");
     }
@@ -451,6 +438,51 @@ describe("dreaming sweep diary publication", () => {
       (await dreamingTestState.readDailyIngestionState(sweep.workspaceDir)).files[recalledPath]
         ?.lastDreamingDayIngested,
     ).toBe(DAY);
+  });
+
+  it("keeps another workspace's unreadable-file details out of the hook reply", async () => {
+    const otherWorkspaceDir = await createTempWorkspace("private-client-");
+    const file = path.join(otherWorkspaceDir, "memory", "2026-04-04.md");
+    const malformed = Buffer.from("- Book the café for Thursday.\n", "latin1");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, malformed);
+    await fs.writeFile(path.join(otherWorkspaceDir, "memory", `${DAY}.md`), `- ${FRAGMENT}\n`);
+    const sweep = await createSweep({ promote: true, otherWorkspaceDir });
+
+    expect(await sweep.run("cron")).toEqual({
+      handled: true,
+      reason: "memory-core: short-term dreaming degraded",
+      reply: {
+        isError: true,
+        text: "Dreaming skipped unreadable memory files. See each affected workspace's DREAMS.md or memory/dreaming/ reports for details and repair guidance.",
+      },
+    });
+    expect(await fs.readFile(file)).toEqual(malformed);
+    const warnings = logText(sweep.logger.warn);
+    expect(warnings).toContain(path.basename(file));
+    expect(warnings).toMatch(/UTF-8/i);
+    for (const workspaceDir of [sweep.workspaceDir, otherWorkspaceDir]) {
+      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(FRAGMENT);
+    }
+    for (const phase of ["light", "rem", "deep"]) {
+      const report = await fs.readFile(
+        path.join(otherWorkspaceDir, "memory", "dreaming", phase, `${DAY}.md`),
+        "utf8",
+      );
+      expect(report).toContain(file);
+      expect(report).toContain("convert a copy to UTF-8");
+      expect(await sweep.readReport(phase)).not.toContain(file);
+    }
+    expect(await readMemoryHostEvents({ workspaceDir: otherWorkspaceDir })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "memory.dream.completed",
+          phase: "deep",
+          outcome: "failed",
+          error: expect.stringContaining(file),
+        }),
+      ]),
+    );
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {
