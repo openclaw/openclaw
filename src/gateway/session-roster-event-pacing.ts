@@ -109,10 +109,12 @@ export function createSessionRosterEventPacing() {
     supersede(key: string | symbol) {
       windows.delete(key);
     },
-    async close() {
+    close() {
       closing = true;
       flushDue();
-      await Promise.all(active);
+      if (active.size > 0) {
+        return Promise.all(active).then(() => undefined);
+      }
     },
   };
 }

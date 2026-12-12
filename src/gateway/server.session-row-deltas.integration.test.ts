@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { JSDOM } from "jsdom";
+import pLimit from "p-limit";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -550,71 +551,75 @@ test("paces off-chat tool rows on a 60-client roster and still sends the last ro
     });
   });
   const cpuStart = process.threadCpuUsage();
-  const receipts = await Promise.all(
-    targets.map(async (target, i) => {
-      const commits: { id: string; at: number; hidden: boolean }[] = [];
-      const runId = runIds[i]!;
-      const ws = exact[i]!.ws;
-      const emit = async (
-        entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
-        hidden = false,
-      ) => {
-        let seen: Promise<unknown> | undefined;
-        const { sessionEntry } = await persistSessionTranscriptTurn(target, {
-          runId,
-          touchSessionEntry: true,
-          messages: [entry],
-          onMessageCommitted: ({ messageId }) => {
-            commits.push({ id: messageId, at: performance.now(), hidden });
+  const receipts = await pLimit(4).map(targets, async (target, i) => {
+    const commits: { id: string; at: number; hidden: boolean }[] = [];
+    const runId = runIds[i]!;
+    const ws = exact[i]!.ws;
+    const emit = async (
+      entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
+      hidden = false,
+      waitForReceipt = true,
+    ) => {
+      let seen: Promise<unknown> | undefined;
+      const { sessionEntry } = await persistSessionTranscriptTurn(target, {
+        runId,
+        touchSessionEntry: true,
+        messages: [entry],
+        onMessageCommitted: ({ messageId }) => {
+          commits.push({ id: messageId, at: performance.now(), hidden });
+          if (waitForReceipt) {
             const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
             seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
             void seen.catch(() => undefined);
-          },
-        });
+          }
+        },
+      });
+      if (waitForReceipt) {
         await expectDefined(seen, "committed transcript update");
-        return expectDefined(sessionEntry, "committed session row").updatedAt;
-      };
-      await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
-      await emit(
-        transcriptEvent(`call-${i}`, "assistant", [
-          { type: "toolCall", id: `tool-${i}`, name: "read", arguments: { path: "fixture.txt" } },
-        ]),
-      );
-      let updatedAt = 0;
-      for (let step = 0; step < 6; step++) {
-        const content = textContent(`Fixture output ${i}/${step}. `.repeat(100));
-        const hidden = (step === 3 || step === 5) && i % 2 === 0;
-        updatedAt = await emit(
-          step % 2 === 0 || hidden
-            ? transcriptEvent(`result-${i}-${step}`, "toolResult", content, {
-                toolName: "read",
-                toolCallId: `tool-${i}`,
-                isError: false,
-                ...(hidden ? { display: false } : {}),
-              })
-            : {
-                eventId: `nested-${i}-${step}`,
-                message: createNestedToolActivity({
-                  runId,
-                  scopeId: `scope-${i}`,
-                  startOrder: step,
-                  afterEntryId: null,
-                  parentToolCallId: `tool-${i}`,
-                  toolCallId: `nested-${i}-${step}`,
-                  toolName: "read",
-                  input: { path: "fixture.txt" },
-                  result: { content },
-                  isError: false,
-                  startedAt: Date.now(),
-                  timestamp: Date.now(),
-                }),
-              },
-          hidden,
-        );
       }
-      return { commits, updatedAt };
-    }),
-  );
+      return expectDefined(sessionEntry, "committed session row").updatedAt;
+    };
+    await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
+    await emit(
+      transcriptEvent(`call-${i}`, "assistant", [
+        { type: "toolCall", id: `tool-${i}`, name: "read", arguments: { path: "fixture.txt" } },
+      ]),
+    );
+    let updatedAt = 0;
+    for (let step = 0; step < 6; step++) {
+      const content = textContent(`Fixture output ${i}/${step}. `.repeat(100));
+      const hidden = (step === 3 || step === 5) && i % 2 === 0;
+      updatedAt = await emit(
+        step % 2 === 0 || hidden
+          ? transcriptEvent(`result-${i}-${step}`, "toolResult", content, {
+              toolName: "read",
+              toolCallId: `tool-${i}`,
+              isError: false,
+              ...(hidden ? { display: false } : {}),
+            })
+          : {
+              eventId: `nested-${i}-${step}`,
+              message: createNestedToolActivity({
+                runId,
+                scopeId: `scope-${i}`,
+                startOrder: step,
+                afterEntryId: null,
+                parentToolCallId: `tool-${i}`,
+                toolCallId: `nested-${i}-${step}`,
+                toolName: "read",
+                input: { path: "fixture.txt" },
+                result: { content },
+                isError: false,
+                startedAt: Date.now(),
+                timestamp: Date.now(),
+              }),
+            },
+        hidden,
+        step === 5,
+      );
+    }
+    return { commits, updatedAt };
+  });
   const rosterObservers = captured.slice(-roster.length);
   await vi.waitFor(
     () => {

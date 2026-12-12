@@ -141,9 +141,9 @@ export async function drainSessionEventPublications(projection: SessionRowProjec
   await publicationOwners.get(projection)?.drain();
 }
 
-export async function closeSessionRosterPublications(projection: SessionRowProjection | undefined) {
+export function closeSessionRosterPublications(projection: SessionRowProjection | undefined) {
   if (projection) {
-    await sessionEventPublicationRows(projection).roster.close();
+    return sessionEventPublicationRows(projection).roster.close();
   }
 }
 
