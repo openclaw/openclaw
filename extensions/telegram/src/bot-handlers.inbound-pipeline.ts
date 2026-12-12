@@ -5,6 +5,7 @@ import {
   isBtwRequestText,
 } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
@@ -66,7 +67,7 @@ export function createTelegramInboundPipeline({
   message: TelegramMessagePipeline;
   authorization: TelegramHandlerAuthorization;
 }): TelegramInboundPipeline {
-  const { accountId, bot, opts, runtime, shouldSkipUpdate, mediaMaxBytes } = handlerParams;
+  const { accountId, bot, opts, runtime, shouldSkipUpdate } = handlerParams;
   const {
     resolveMediaRuntime,
     recordMessageResolvedMedia,
@@ -294,10 +295,11 @@ export function createTelegramInboundPipeline({
       ): Promise<TelegramInboundMediaHydration> => {
         let media: Awaited<ReturnType<typeof resolveMedia>> = null;
         let unavailable: TelegramMediaRef["unavailable"];
+        const mediaLimit = mediaRuntime.limit;
         try {
           media = await resolveMedia({
             ctx: syntheticContext,
-            maxBytes: mediaMaxBytes,
+            maxBytes: mediaLimit.maxBytes,
             ...mediaRuntime,
           });
           if (mediaRuntime.abortSignal?.aborted) {
@@ -324,19 +326,21 @@ export function createTelegramInboundPipeline({
             return { kind: "retry", error: mediaErr };
           }
           if (isMediaSizeLimitError(mediaErr)) {
-            const limitBytes =
-              mediaErr instanceof TelegramBotApiFileTooLargeError
-                ? Math.min(mediaErr.limitMb * 1024 * 1024, mediaMaxBytes)
-                : mediaMaxBytes;
-            const limit = formatByteSize(limitBytes, {
+            const botApiRefused = mediaErr instanceof TelegramBotApiFileTooLargeError;
+            const limit = formatByteSize(mediaLimit.maxBytes, {
               style: "legacy-binary",
               maxUnit: "mega",
               separator: "",
               fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
             });
-            unavailable = { reason: "oversize", limit };
+            unavailable = { reason: "oversize", limit: botApiRefused ? "20MB" : limit };
             if (!isChannelPost && mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(mediaInput, `⚠️ File too large. Maximum size is ${limit}.`);
+              await sendMediaWarning(
+                mediaInput,
+                botApiRefused
+                  ? `⚠️ ${mediaErr.message}. Send a smaller file or share it another way.`
+                  : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
+              );
             }
             mediaLog.warn(
               `${isChannelPost ? "channel post media exceeds size limit" : "media exceeds size limit"}: ${String(mediaErr)}`,

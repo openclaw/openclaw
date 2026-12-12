@@ -1,11 +1,13 @@
 import type { APIEmbed, APIMessageTopLevelComponent } from "discord-api-types/v10";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { resolveChunkMode, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-dispatch-runtime";
@@ -76,7 +78,8 @@ export function resolveDiscordInteractionReplyOptions(
     }),
     maxLinesPerMessage: resolveDiscordMaxLinesPerMessage(params),
     chunkMode: resolveChunkMode(params.cfg, "discord", params.accountId),
-    mediaMaxBytes: (params.discordConfig?.mediaMaxMb ?? 100) * 1024 * 1024,
+    cfg: params.cfg,
+    accountId: params.accountId,
     mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg),
   };
 }
@@ -149,7 +152,8 @@ export async function deliverDiscordInteractionReply(params: {
   payload: ReplyPayload;
   mediaLocalRoots?: readonly string[];
   mediaAccess?: OutboundMediaAccess;
-  mediaMaxBytes?: number;
+  cfg: OpenClawConfig;
+  accountId?: string;
   componentRoute?: { accountId: string; agentId: string; sessionKey: string };
   textLimit: number;
   maxLinesPerMessage?: number;
@@ -157,7 +161,7 @@ export async function deliverDiscordInteractionReply(params: {
   chunkMode: "length" | "newline";
   onDelivered?: (text: string) => Promise<void>;
 }): Promise<boolean> {
-  const { interaction, textLimit, maxLinesPerMessage, chunkMode } = params;
+  const { interaction, textLimit, maxLinesPerMessage, chunkMode, cfg, accountId } = params;
   const nativeParts = resolveDiscordInteractionMessageParts(params.payload);
   // Keep attachments and authored native parts on their existing delivery path.
   const preserveNativeParts =
@@ -262,12 +266,15 @@ export async function deliverDiscordInteractionReply(params: {
     reply.mediaUrls.map(async (url, index) => {
       try {
         const attachmentSizeLimit = interaction.rawData.attachment_size_limit;
+        const { maxBytes } = resolveChannelMediaLimit({
+          cfg,
+          accountId,
+          channel: "discord",
+          direction: "outbound",
+        });
         // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
         const loaded = await loadWebMedia(url, {
-          maxBytes:
-            attachmentSizeLimit === undefined
-              ? params.mediaMaxBytes
-              : Math.min(params.mediaMaxBytes ?? attachmentSizeLimit, attachmentSizeLimit),
+          maxBytes: Math.min(maxBytes, attachmentSizeLimit ?? Infinity),
           localRoots: params.mediaLocalRoots,
           ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
         });

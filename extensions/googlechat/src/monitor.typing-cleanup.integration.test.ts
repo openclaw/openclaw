@@ -227,7 +227,6 @@ async function runWebhookTurn(
       path: "/googlechat",
       audienceType: "app-url",
       audience: "https://example.com/googlechat",
-      mediaMaxMb: 10,
       ingress: {
         receive: async (raw) => {
           if (!mocks.processEvent) {

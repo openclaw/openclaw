@@ -94,7 +94,6 @@ async function fixture(overrides: Partial<Params> & { msg?: Message } = {}) {
     connectionId: "conn",
     context: { Body: "hi", CommandAuthorized: false },
     deliverReply,
-    maxMediaBytes: 1,
     conversationId: inbound.conversation.id,
     replyLogger: replyLogger as never,
     replyPipeline: {},

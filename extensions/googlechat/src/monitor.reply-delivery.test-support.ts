@@ -82,7 +82,6 @@ export function createGoogleChatReplyDeliveryHarness() {
           },
           {
             ...target,
-            mediaMaxMb: 10,
             path: "/googlechat",
             ingress: { receive: vi.fn<WebhookTarget["ingress"]["receive"]>() },
           },

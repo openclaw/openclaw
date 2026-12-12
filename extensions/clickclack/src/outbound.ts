@@ -1,4 +1,3 @@
-import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createMessageReceiptFromOutboundResults,
@@ -7,6 +6,7 @@ import {
   type MessageReceipt,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   loadOutboundMediaFromUrl,
@@ -23,8 +23,6 @@ import {
 import { resolveChannelId, resolveWorkspaceId } from "./resolve.js";
 import { parseClickClackTarget } from "./target.js";
 import type { ClickClackMessage, ClickClackMessageProvenance, CoreConfig } from "./types.js";
-
-const CLICKCLACK_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
 async function createTargetMessage(params: {
   client: ClickClackClient;
@@ -224,14 +222,12 @@ export async function sendClickClackMedia(
 ): Promise<string> {
   const nonces = mediaDeliveryNonces(params);
   const { account, client } = await createOutboundContext(params);
-  const maxBytes = Math.min(
-    resolveChannelMediaMaxBytes({
-      cfg: params.cfg,
-      accountId: account.accountId,
-      resolveChannelLimitMb: () => account.config.mediaMaxMb,
-    }) ?? CLICKCLACK_MAX_UPLOAD_BYTES,
-    CLICKCLACK_MAX_UPLOAD_BYTES,
-  );
+  const { maxBytes } = resolveChannelMediaLimit({
+    cfg: params.cfg,
+    channel: "clickclack",
+    accountId: account.accountId,
+    direction: "outbound",
+  });
   const mediaLoadOptions = {
     maxBytes,
     mediaAccess: params.mediaAccess,

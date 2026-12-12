@@ -22,7 +22,7 @@ let downloadLineMedia: typeof import("./download.js").downloadLineMedia;
 let isRetryable: typeof import("./download.js").isRetryableLineInboundMediaError;
 
 async function downloadError(id: string) {
-  const err = await downloadLineMedia(id, "token").catch((e: unknown) => e);
+  const err = await downloadLineMedia(id, "token", maxBytes).catch((e: unknown) => e);
   if (!(err instanceof MediaFetchError)) {
     throw new Error("expected a MediaFetchError");
   }
@@ -165,7 +165,9 @@ describe("downloadLineMedia", () => {
     expect(isRetryable(err)).toBe(true);
 
     fetchMock.mockResolvedValueOnce(new Response("healthy retry"));
-    await expect(downloadLineMedia("mid-body-stall", "token")).resolves.toEqual(savedMedia);
+    await expect(downloadLineMedia("mid-body-stall", "token", maxBytes)).resolves.toEqual(
+      savedMedia,
+    );
   });
 
   it("classifies media failures for durable retry", () => {

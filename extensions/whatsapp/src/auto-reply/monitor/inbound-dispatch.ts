@@ -402,7 +402,6 @@ export function createWhatsAppReplyPlan(params: {
   connectionId: string;
   context: FinalizedMsgContext;
   deliverReply: typeof deliverWebReply;
-  maxMediaBytes: number;
   conversationId: string;
   onModelSelected?: ChannelReplyOnModelSelected;
   replyLogger: ReturnType<typeof getChildLogger>;
@@ -478,7 +477,7 @@ export function createWhatsAppReplyPlan(params: {
         transport: params.transport,
         mediaLocalRoots,
         mediaAccess,
-        maxMediaBytes: params.maxMediaBytes,
+        cfg: params.cfg,
         textLimit,
         chunkMode,
         replyLogger: params.replyLogger,

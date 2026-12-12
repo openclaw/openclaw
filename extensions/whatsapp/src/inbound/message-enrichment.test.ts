@@ -29,6 +29,8 @@ function enrich(mimetype: string, fileName = "upload.bin") {
       message: { documentMessage: { mimetype, fileName, caption: "what is this?" } },
     } as WAMessage,
     sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+    cfg: { channels: { whatsapp: {} } },
+    accountId: "default",
   });
 }
 

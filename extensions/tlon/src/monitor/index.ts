@@ -12,6 +12,7 @@ import {
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { GetReplyOptions, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
@@ -294,7 +295,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const { attachments, unavailableCount: unavailableMediaCount } = await downloadMessageImages(
       messageContent,
-      account.mediaMaxBytes,
+      resolveChannelMediaLimit({ cfg, channel: "tlon", accountId: account.accountId }).maxBytes,
       turnAdoptionLifecycle?.abortSignal,
     );
     if (attachments.length > 0) {

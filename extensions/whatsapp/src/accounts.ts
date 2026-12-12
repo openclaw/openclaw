@@ -37,15 +37,12 @@ export type ResolvedWhatsAppAccount = {
   historyLimit?: number;
   textChunkLimit?: number;
   streaming?: WhatsAppAccountConfig["streaming"];
-  mediaMaxMb?: number;
   ackReaction?: WhatsAppAccountConfig["ackReaction"];
   reactionLevel?: WhatsAppAccountConfig["reactionLevel"];
   groups?: WhatsAppAccountConfig["groups"];
   direct?: WhatsAppAccountConfig["direct"];
   replyToMode?: ReplyToMode;
 };
-
-export const DEFAULT_WHATSAPP_MEDIA_MAX_MB = 50;
 
 export function listWhatsAppAuthDirs(cfg: OpenClawConfig): string[] {
   const oauthDir = resolveOAuthDir();
@@ -118,23 +115,12 @@ export function resolveWhatsAppAccount(params: {
     historyLimit: merged.historyLimit,
     textChunkLimit: merged.textChunkLimit,
     streaming: merged.streaming,
-    mediaMaxMb: merged.mediaMaxMb,
     ackReaction: merged.ackReaction,
     reactionLevel: merged.reactionLevel,
     groups: merged.groups,
     direct: merged.direct,
     replyToMode: merged.replyToMode,
   };
-}
-
-export function resolveWhatsAppMediaMaxBytes(
-  account: Pick<ResolvedWhatsAppAccount, "mediaMaxMb">,
-): number {
-  const mediaMaxMb =
-    account.mediaMaxMb !== undefined && account.mediaMaxMb > 0
-      ? account.mediaMaxMb
-      : DEFAULT_WHATSAPP_MEDIA_MAX_MB;
-  return Math.floor(mediaMaxMb * 1024 * 1024);
 }
 
 export function listEnabledWhatsAppAccounts(cfg: OpenClawConfig): ResolvedWhatsAppAccount[] {

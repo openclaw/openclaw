@@ -206,7 +206,9 @@ export function queueLifecycleUpdate(
 export async function startPollingLifecycleMonitor(
   cacheKey: string,
   setup: Partial<LifecycleMonitorSetupParams> = {},
-  options: Pick<Parameters<typeof monitorZaloProvider>[0], "token" | "fetcher" | "statusSink"> = {
+  options: Pick<Parameters<typeof monitorZaloProvider>[0], "token" | "fetcher" | "statusSink"> & {
+    config?: OpenClawConfig;
+  } = {
     token: "zalo-token",
   },
 ) {

@@ -1,4 +1,3 @@
-import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
 import {
@@ -82,10 +81,6 @@ async function createSignalOutboundSender(params: {
   const send =
     resolveOutboundSendDep<SignalSendFn>(params.deps, "signal") ??
     (await loadSignalSendRuntime()).sendMessageSignal;
-  const maxBytes = resolveChannelMediaMaxBytes({
-    cfg: params.cfg,
-    resolveChannelLimitMb: () => resolveSignalAccount(params).config.mediaMaxMb,
-  });
   return async (
     to: string,
     text: string,
@@ -123,7 +118,6 @@ async function createSignalOutboundSender(params: {
     return await send(to, text, {
       cfg: params.cfg,
       ...options,
-      maxBytes,
       accountId: params.accountId ?? undefined,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       ...replyOptions,
@@ -380,7 +374,6 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount, SignalProbe> =
             runtime: ctx.runtime,
             channelRuntime: ctx.channelRuntime as PluginRuntime["channel"],
             abortSignal: ctx.abortSignal,
-            mediaMaxMb: account.config.mediaMaxMb,
             statusSink,
           });
         },

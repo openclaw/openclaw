@@ -8,7 +8,18 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { discordSetupPlugin } from "../channel.setup.js";
 import { discordComponentRegistryState } from "../components-registry-state.js";
 import { resolveDiscordComponentEntryWithPersistence } from "../components-registry.js";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
@@ -45,9 +56,13 @@ const componentRoute = {
 };
 
 function deliver(
-  params: Omit<Parameters<typeof deliverDiscordInteractionReply>[0], "textLimit" | "chunkMode">,
+  params: Omit<
+    Parameters<typeof deliverDiscordInteractionReply>[0],
+    "cfg" | "textLimit" | "chunkMode"
+  >,
 ) {
   return deliverDiscordInteractionReply({
+    cfg: {},
     textLimit: 2000,
     chunkMode: "length",
     ...params,
@@ -111,6 +126,51 @@ it.each([
     expect(chunks.join("")).toBe(text);
   },
 );
+
+it("uses the declared upload cap and live overrides with retained interaction options", async () => {
+  const snapshot = getRuntimeConfigSnapshot();
+  clearRuntimeConfigSnapshot();
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordSetupPlugin }]),
+  );
+  onTestFinished(() => {
+    resetPluginRuntimeStateForTest();
+    clearRuntimeConfigSnapshot();
+    if (snapshot) {
+      setRuntimeConfigSnapshot(snapshot);
+    }
+  });
+  loadWebMediaMock.mockResolvedValue({
+    buffer: Buffer.from("report"),
+    fileName: "report.pdf",
+    contentType: "application/pdf",
+  });
+  setRuntimeConfigSnapshot({});
+  const options = resolveDiscordInteractionReplyOptions({
+    cfg: getRuntimeConfigSnapshot({ capture: true })!,
+    discordConfig: {},
+    accountId: "work",
+  });
+  const send = () =>
+    deliverDiscordInteractionReply({
+      ...options,
+      interaction: createInteraction() as never,
+      payload: { mediaUrl: "https://example.com/report.pdf" },
+    });
+  await send();
+  expect(loadWebMediaMock).toHaveBeenLastCalledWith(
+    "https://example.com/report.pdf",
+    expect.objectContaining({ maxBytes: 100 * 1024 * 1024 }),
+  );
+  setRuntimeConfigSnapshot({
+    channels: { discord: { mediaMaxMb: 32, accounts: { work: { mediaMaxMb: 16 } } } },
+  });
+  await send();
+  expect(loadWebMediaMock).toHaveBeenLastCalledWith(
+    "https://example.com/report.pdf",
+    expect.objectContaining({ maxBytes: 16 * 1024 * 1024 }),
+  );
+});
 
 it.each([
   [false, false],

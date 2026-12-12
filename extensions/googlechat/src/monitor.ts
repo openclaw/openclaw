@@ -11,13 +11,16 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { channelBlockedPatch, channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import {
+  resolveChannelMediaLimit,
+  formatChannelMediaLimitExceeded,
+} from "openclaw/plugin-sdk/media-store";
 import { parseDateStringTimestampMs as resolveGoogleChatTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
-import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import {
   deleteGoogleChatMessage,
   downloadGoogleChatMedia,
@@ -46,7 +49,7 @@ import type {
 import { warnAppPrincipalMisconfiguration } from "./monitor-webhook.js";
 import { getGoogleChatRuntime } from "./runtime.js";
 import { isGoogleChatGroupSpace } from "./targets.js";
-import type { GoogleChatAttachment, GoogleChatEvent } from "./types.js";
+import type { GoogleChatEvent } from "./types.js";
 
 setGoogleChatWebhookEventProcessor(processGoogleChatEvent);
 
@@ -90,7 +93,7 @@ async function processGoogleChatEvent(
   if (eventType !== "MESSAGE") {
     return;
   }
-  const { account, runtime, core, statusSink, mediaMaxMb } = target;
+  const { account, runtime, core, statusSink } = target;
   const space = event.space;
   const message = event.message;
   if (!space || !message) {
@@ -195,21 +198,39 @@ async function processGoogleChatEvent(
     runtime.error?.(`[${account.accountId}] ${notice}${hint}`);
   };
   for (const [index, attachment] of attachments.entries()) {
+    const resourceName = attachment.attachmentDataRef?.resourceName;
+    if (!resourceName) {
+      const reason = attachment.driveDataRef
+        ? "Google Drive files are not downloadable"
+        : "unsupported attachment source";
+      reportAttachmentUnavailable(
+        `[Google Chat attachment unavailable: ${reason}; upload the file directly]`,
+      );
+      continue;
+    }
+    const limit = resolveChannelMediaLimit({
+      cfg: config,
+      channel: "googlechat",
+      accountId: account.accountId,
+    });
     try {
-      const attachmentData = await downloadAttachment(attachment, account, mediaMaxMb, core);
-      if (attachmentData) {
-        mediaInputs[index] = {
-          path: attachmentData.path,
-          url: attachmentData.path,
-          contentType: attachmentData.contentType ?? attachment.contentType,
-        };
-      } else {
-        const reason = attachment.driveDataRef
-          ? "Google Drive files are not downloadable"
-          : "unsupported attachment source";
-        const notice = `[Google Chat attachment unavailable: ${reason}; upload the file directly]`;
-        reportAttachmentUnavailable(notice);
-      }
+      const downloaded = await downloadGoogleChatMedia({
+        account,
+        resourceName,
+        maxBytes: limit.maxBytes,
+      });
+      const saved = await core.channel.media.saveMediaBuffer(
+        downloaded.buffer,
+        downloaded.contentType ?? attachment.contentType,
+        "inbound",
+        limit.maxBytes,
+        attachment.contentName,
+      );
+      mediaInputs[index] = {
+        path: saved.path,
+        url: saved.path,
+        contentType: saved.contentType ?? attachment.contentType,
+      };
     } catch (error) {
       const missing = error instanceof GoogleChatApiError && error.status === 404;
       if (!missing && (!(error instanceof MediaFetchError) || error.code !== "max_bytes")) {
@@ -219,11 +240,8 @@ async function processGoogleChatEvent(
       // them would block every later durable message in the same conversation.
       const notice = missing
         ? "[Google Chat attachment unavailable: file not found; upload the file directly]"
-        : `[Google Chat attachment too large; maximum ${mediaMaxMb} MB]`;
-      reportAttachmentUnavailable(
-        notice,
-        missing ? "" : " Increase channels.googlechat.mediaMaxMb to process larger attachments.",
-      );
+        : `[Google Chat attachment too large; ${formatChannelMediaLimitExceeded(limit)}]`;
+      reportAttachmentUnavailable(notice);
     }
   }
   const media = mediaInputs.length === 0 ? [] : await toInboundMediaFactsWithMetadata(mediaInputs);
@@ -567,28 +585,6 @@ async function processGoogleChatEvent(
   }
 }
 
-async function downloadAttachment(
-  attachment: GoogleChatAttachment,
-  account: ResolvedGoogleChatAccount,
-  mediaMaxMb: number,
-  core: GoogleChatCoreRuntime,
-): Promise<{ path: string; contentType?: string } | null> {
-  const resourceName = attachment.attachmentDataRef?.resourceName;
-  if (!resourceName) {
-    return null;
-  }
-  const maxBytes = mediaMaxMb * 1024 * 1024;
-  const downloaded = await downloadGoogleChatMedia({ account, resourceName, maxBytes });
-  const saved = await core.channel.media.saveMediaBuffer(
-    downloaded.buffer,
-    downloaded.contentType ?? attachment.contentType,
-    "inbound",
-    maxBytes,
-    attachment.contentName,
-  );
-  return { path: saved.path, contentType: saved.contentType };
-}
-
 export async function startGoogleChatMonitor(
   options: GoogleChatMonitorOptions,
 ): Promise<() => Promise<void>> {
@@ -614,7 +610,6 @@ export async function startGoogleChatMonitor(
     );
     return async () => {};
   }
-  const mediaMaxMb = options.account.config.mediaMaxMb ?? 20;
 
   warnAppPrincipalMisconfiguration({
     accountId: options.account.accountId,
@@ -641,7 +636,6 @@ export async function startGoogleChatMonitor(
     audienceType,
     audience,
     statusSink: options.statusSink,
-    mediaMaxMb,
     ingress,
   };
   ingress.start();

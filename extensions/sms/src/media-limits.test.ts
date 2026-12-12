@@ -3,6 +3,11 @@ import path from "node:path";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveSmsAccount } from "./accounts.js";
@@ -28,7 +33,8 @@ function accountFor(sms: SmsChannelConfig, agentLimit?: number, accountId?: stri
     agents: agentLimit === undefined ? undefined : { defaults: { mediaMaxMb: agentLimit } },
     channels: { sms: { ...baseAccount, ...sms } },
   };
-  return resolveSmsAccount(cfg, accountId);
+  setRuntimeConfigSnapshot(cfg, {});
+  return resolveSmsAccount(getRuntimeConfigSnapshot({ capture: true })!, accountId);
 }
 
 describe("SMS configured media limits", () => {
@@ -47,12 +53,14 @@ describe("SMS configured media limits", () => {
   beforeEach(async () => {
     state = await createOpenClawTestState({ label: "sms-media-limit" });
     const runtime = createPluginRuntimeMock();
+    runtime.config.current = () => getRuntimeConfigSnapshot({ capture: true })!;
     runtime.state.openKeyedStore = (options) =>
       createPluginStateKeyedStoreForTests("sms", { ...options, env: state.env });
     setSmsRuntime(runtime);
   });
 
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     await state.cleanup();
   });
 
@@ -129,5 +137,13 @@ describe("SMS configured media limits", () => {
     expect(result.body).toBe("three attachments\n\n[1 Twilio MMS attachment unavailable]");
     expect(bodies).toEqual([]);
     await result.cleanup();
+  });
+
+  it("uses the next runtime cap without resolving the account again", async () => {
+    const account = accountFor({});
+    const initial = await prepare(account);
+    await initial.cleanupHostedMedia();
+    setRuntimeConfigSnapshot({ channels: { sms: { ...baseAccount, mediaMaxMb: 1 / MB } } }, {});
+    await expect(prepare(account)).rejects.toThrow(/Media exceeds/);
   });
 });

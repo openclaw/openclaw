@@ -29,7 +29,7 @@ import { logVerbose } from "../../globals.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
@@ -175,7 +175,8 @@ export function createReplyMediaSourcePreparer(
     (params.sessionKey
       ? resolveSessionAgentId({ sessionKey: params.sessionKey, config: params.cfg })
       : undefined);
-  const maxBytes = resolveOutboundMediaMaxBytes({
+  const { maxBytes } = resolveChannelMediaLimit({
+    direction: "outbound",
     cfg: params.cfg,
     channel: params.messageProvider,
     accountId: params.accountId,

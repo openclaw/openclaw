@@ -244,6 +244,9 @@ export async function resolveMedia(params: {
   if (!metadata.fileRef?.file_id) {
     return null;
   }
+  if (metadata.fileRef.file_size !== undefined && metadata.fileRef.file_size > params.maxBytes) {
+    throw new MediaFetchError("max_bytes", "Telegram file exceeds the media byte limit");
+  }
   const signal = params.abortSignal
     ? AbortSignal.any([params.abortSignal, params.budget])
     : params.budget;

@@ -6,10 +6,12 @@ import {
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
+import {
   isWhatsAppGroupJid,
   resolveAuthorizedWhatsAppOutboundTarget,
-  resolveWhatsAppAccount,
-  resolveWhatsAppMediaMaxBytes,
   resolveReactionMessageId,
   handleWhatsAppAction,
   normalizeWhatsAppTarget,
@@ -90,22 +92,21 @@ async function handleWhatsAppUploadFileAction(params: WhatsAppMessageActionParam
     accountId: params.accountId ?? undefined,
     actionLabel: "upload-file",
   });
-  const account = resolveWhatsAppAccount({
-    cfg: params.cfg,
-    accountId: resolved.accountId,
-  });
   let mediaPayload: { buffer: Buffer; contentType?: string; fileName?: string } | undefined;
   if (encodedPayload) {
-    const maxBytes = resolveWhatsAppMediaMaxBytes(account);
+    const limit = resolveChannelMediaLimit({
+      cfg: params.cfg,
+      channel: WHATSAPP_CHANNEL,
+      accountId: resolved.accountId,
+      direction: "outbound",
+    });
     const dataUrl = /^data:([^;]+);base64,(.*)$/is.exec(encodedPayload.trim());
     const payload = dataUrl?.[2] ?? encodedPayload;
     // Enforce the budget before canonicalization and decode so hostile input cannot force an
     // oversized Buffer allocation before rejection.
     const estimatedBytes = estimateBase64DecodedBytes(payload);
-    if (estimatedBytes > maxBytes) {
-      throw new Error(
-        `WhatsApp upload-file buffer exceeds configured media limit (${estimatedBytes} bytes > ${maxBytes} bytes).`,
-      );
+    if (estimatedBytes > limit.maxBytes) {
+      throw new Error(`WhatsApp upload-file buffer is ${formatChannelMediaLimitExceeded(limit)}.`);
     }
     const mediaContentType = contentType ?? dataUrl?.[1];
     const canonicalPayload = canonicalizeBase64(payload);

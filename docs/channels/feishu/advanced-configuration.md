@@ -50,7 +50,7 @@ Everything under the original Advanced configuration heading: multiple accounts,
 
 - `textChunkLimit` - outbound text chunk size (default: `4000` chars)
 - `streaming.chunkMode` - `"length"` (default) splits at the limit; `"newline"` prefers newline boundaries
-- `mediaMaxMb` - media upload/download limit (default: `30` MB)
+- `mediaMaxMb` - media upload/download limit (default: `30` MB). Account settings override the channel root, then `agents.defaults.mediaMaxMb`. Changes apply to the next transfer without restarting. Feishu additionally limits uploaded images to 10 MB.
 
 Ordinary Markdown cards and rich-text posts are also split to fit Feishu's 30 KB
 serialized message limit. Headers, notes, mentions, JSON escaping, and UTF-8 text

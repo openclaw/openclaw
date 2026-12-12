@@ -34,6 +34,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveTextChunkLimit, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
@@ -254,7 +255,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const dmPolicy = imessageCfg.dmPolicy ?? "pairing";
   const catchupCfg = resolveCatchupConfig(imessageCfg.catchup);
   const includeAttachments = imessageCfg.includeAttachments ?? false;
-  const mediaMaxBytes = (imessageCfg.mediaMaxMb ?? 16) * 1024 * 1024;
   const cliPath = imessageCfg.cliPath ?? "imsg";
   const dbPath = imessageCfg.dbPath;
   const probeTimeoutMs = imessageCfg.probeTimeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS;
@@ -687,7 +687,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           await sendMessageIMessage(sender, text, {
             config: cfg,
             client: getActiveClient(),
-            maxBytes: mediaMaxBytes,
             accountId: accountInfo.accountId,
             ...(chatId ? { chatId } : {}),
           });
@@ -786,7 +785,11 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           unavailableCount: rawMediaAttachments.filter((attachment) => !attachment.path).length,
         }
       : await stageIMessageAttachments(mediaCandidates, {
-          maxBytes: mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg,
+            channel: "imessage",
+            accountId: accountInfo.accountId,
+          }).maxBytes,
           allowedRoots: effectiveAttachmentRoots,
         });
     const mediaAttachments = staged.attachments;
@@ -924,7 +927,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           target,
           accountId: accountInfo.accountId,
           runtime,
-          maxBytes: mediaMaxBytes,
           textLimit,
           sentMessageCache,
         });

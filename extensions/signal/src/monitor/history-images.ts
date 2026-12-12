@@ -9,6 +9,7 @@ import {
   shouldIncludeSupplementalContext,
 } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import type { SignalAccountConfig } from "../account-types.js";
 import { isSignalSenderAllowed, type SignalSender } from "../identity.js";
@@ -139,7 +140,11 @@ async function fetchSignalHistoryImages(
           account: deps.account,
           groupId,
           attachment,
-          maxBytes: deps.mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg: deps.cfg,
+            channel: "signal",
+            accountId: deps.accountId,
+          }).maxBytes,
         });
         const contentType = fetched?.contentType ?? attachment.contentType;
         return fetched && contentType && kindFromMime(contentType) === "image"

@@ -55,7 +55,7 @@ export const WhatsAppConfigSchema = z
     ...rootPolicyShape,
     accounts: z.record(z.string(), WhatsAppAccountSchema.optional()).optional(),
     defaultAccount: z.string().optional(),
-    mediaMaxMb: z.number().int().positive().optional().default(50),
+    mediaMaxMb: z.number().int().positive().optional(),
     actions: z
       .strictObject({
         reactions: z.boolean().optional(),

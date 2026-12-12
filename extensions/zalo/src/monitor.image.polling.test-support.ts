@@ -1,4 +1,9 @@
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createImageLifecycleCore,
@@ -10,10 +15,12 @@ import {
   startPollingLifecycleMonitor,
 } from "./test-support/lifecycle-test-support.js";
 import {
+  getUpdatesMock,
   getZaloRuntimeMock,
   resetLifecycleTestState,
   sendMessageMock,
   startWebhookLifecycleMonitor,
+  waitForLifecycleIngress,
 } from "./test-support/monitor-mocks-test-support.js";
 
 const startImageMonitor = (
@@ -47,6 +54,7 @@ describe("Zalo polling image handling", () => {
   } = imageCore;
 
   beforeEach(async () => {
+    clearRuntimeConfigSnapshot();
     await resetLifecycleTestState();
     getZaloRuntimeMock.mockReturnValue(core);
   });
@@ -164,6 +172,57 @@ describe("Zalo polling image handling", () => {
       });
     },
   );
+
+  it("applies a changed cap to the next image on the same monitor", async () => {
+    const { config } = createLifecycleMonitorSetup({ accountId: "default", dmPolicy: "open" });
+    setRuntimeConfigSnapshot(config, config);
+    const firstAccepted = Promise.withResolvers<void>();
+    const secondAccepted = Promise.withResolvers<void>();
+    const nextUpdate = Promise.withResolvers<void>();
+    getUpdatesMock
+      .mockResolvedValueOnce({
+        ok: true,
+        result: createImageUpdate({ messageId: "before-cap-change" }),
+      })
+      .mockImplementationOnce(async () => {
+        firstAccepted.resolve();
+        await nextUpdate.promise;
+        return { ok: true, result: createImageUpdate({ messageId: "after-cap-change" }) };
+      })
+      .mockImplementation(() => {
+        secondAccepted.resolve();
+        return new Promise(() => {});
+      });
+    const monitor = await startPollingLifecycleMonitor(
+      "zalo-image-polling",
+      {},
+      {
+        token: "zalo-token",
+        config: getRuntimeConfigSnapshot({ capture: true })!,
+      },
+    );
+    try {
+      await firstAccepted.promise;
+      await waitForLifecycleIngress();
+      expect(saveRemoteMediaMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 5 * 1024 * 1024 }),
+      );
+      const nextConfig = {
+        ...config,
+        channels: { ...config.channels, zalo: { ...config.channels?.zalo, mediaMaxMb: 2 } },
+      };
+      setRuntimeConfigSnapshot(nextConfig, nextConfig);
+      nextUpdate.resolve();
+      await secondAccepted.promise;
+      await waitForLifecycleIngress();
+      expect(saveRemoteMediaMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
+      );
+    } finally {
+      await monitor.stop();
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it.each([
     { mediaMaxMb: 0, expectedMaxBytes: 5 * 1024 * 1024 },

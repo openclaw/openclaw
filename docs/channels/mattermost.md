@@ -322,10 +322,10 @@ Text sent with an attachment follows `textChunkLimit` and `streaming.chunkMode`:
 Set `channels.mattermost.mediaMaxMb` to limit each inbound download and outbound
 attachment in MiB. `accounts.<id>.mediaMaxMb` overrides the channel root, then
 `agents.defaults.mediaMaxMb` supplies the fallback. Without any configured cap,
-inbound downloads retain their 8 MiB default and outbound media retains the
-shared loader defaults. Outbound images may be optimized. With a configured cap,
-download or upload failures fail the send instead of posting the unchecked original
-URL. Without a configured cap, the existing URL fallback remains available.
+the limit is 100 MiB, matching Mattermost's default maximum file size.
+Changes apply to the next transfer without restarting the channel.
+Outbound images may be optimized. Download or upload failures fail the send
+instead of posting the unchecked original URL.
 
 <Warning>
 Bare opaque IDs (like `64ifufp...`) are **ambiguous** in Mattermost (user ID vs channel ID).

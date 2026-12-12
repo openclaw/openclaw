@@ -472,7 +472,14 @@ export async function resolveSlackAttachmentContent(params: {
                 ...(saved.fileName ? { fileName: saved.fileName } : {}),
                 placeholder: `[Forwarded image: ${label}]`,
               });
-            } catch {
+            } catch (error) {
+              if (
+                params.overLimitReason &&
+                error instanceof MediaFetchError &&
+                error.code === "max_bytes"
+              ) {
+                textBlocks.push(`[Forwarded image unavailable (${params.overLimitReason})]`);
+              }
               unavailableMediaCount += 1;
               slackMediaLog.warn("slack: forwarded image unavailable");
             }

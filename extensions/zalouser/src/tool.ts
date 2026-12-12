@@ -1,8 +1,8 @@
-import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { stringEnum } from "openclaw/plugin-sdk/channel-actions";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
 import { Type, type Static } from "typebox";
@@ -10,7 +10,6 @@ import { resolveZalouserAccountSync } from "./accounts.js";
 import { sendImageZalouser, sendMessageZalouser } from "./send.js";
 import { parseZalouserOutboundTarget } from "./session-route.js";
 import { normalizeZalouserCredentialProfile } from "./session-state.js";
-import type { ZalouserConfig } from "./types.js";
 import {
   checkZaloAuthenticated,
   getZaloUserInfo,
@@ -44,6 +43,7 @@ type ZalouserToolContext = Pick<
 function resolveToolMediaMaxBytes(profile: string | undefined, context?: ZalouserToolContext) {
   const cfg = context?.getRuntimeConfig?.() ?? context?.runtimeConfig ?? context?.config ?? {};
   const route = context?.deliveryContext;
+  let accountId: string | undefined;
   if (route?.channel === "zalouser" && route.accountId) {
     const account = resolveZalouserAccountSync({ cfg, accountId: route.accountId });
     // Profiles are credentials, not account IDs; only the actual route can select an account cap.
@@ -51,14 +51,16 @@ function resolveToolMediaMaxBytes(profile: string | undefined, context?: Zalouse
       normalizeZalouserCredentialProfile(account.profile) ===
       normalizeZalouserCredentialProfile(profile)
     ) {
-      return account.mediaMaxBytes;
+      accountId = account.accountId;
     }
   }
-  return resolveChannelMediaMaxBytes({
+  const limit = resolveChannelMediaLimit({
     cfg,
-    // SAFETY: The plugin schema validates this open-world channel config section.
-    resolveChannelLimitMb: () => (cfg.channels?.zalouser as ZalouserConfig | undefined)?.mediaMaxMb,
+    channel: "zalouser",
+    accountId,
+    direction: "outbound",
   });
+  return limit.source === "default" ? undefined : limit.maxBytes;
 }
 
 function resolveAmbientZalouserTarget(context?: ZalouserToolContext): {

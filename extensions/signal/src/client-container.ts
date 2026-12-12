@@ -5,6 +5,7 @@ import {
   extractOriginalFilename,
   parseMediaContentLength,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
@@ -16,6 +17,7 @@ import {
   readResponseTextPrefix,
   readResponseWithLimit,
 } from "openclaw/plugin-sdk/response-limit-runtime";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { startWebSocketKeepalive, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { SignalRpcOptions } from "./client-types.js";
@@ -33,10 +35,6 @@ const SIGNAL_REST_SUCCESS_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const WS_MAX_PAYLOAD = 1024 * 1024;
 const WS_HANDSHAKE_MS = 30_000;
 const WS_SHUTDOWN_DRAIN_TIMEOUT_MS = 1_500;
-// Outbound file paths are converted to base64 before posting to the container. Cap
-// reads to the same default the native signal send path uses (8 MiB) so a path to a
-// huge or symlinked file cannot OOM the gateway before encoding.
-const DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const CONTAINER_TEXT_STYLE_MARKERS: Record<string, string> = {
   BOLD: "**",
   ITALIC: "*",
@@ -641,7 +639,11 @@ export async function containerRpcRequest<T = unknown>(
         // Container API only accepts base64-encoded attachments, not file paths.
         const maxAttachmentBytes = Math.floor(
           asNonNegativeFiniteNumber(opts.maxAttachmentBytes) ??
-            DEFAULT_SIGNAL_CONTAINER_MAX_ATTACHMENT_BYTES,
+            resolveChannelMediaLimit({
+              cfg: getRuntimeConfigSnapshot() ?? {},
+              channel: "signal",
+              direction: "outbound",
+            }).maxBytes,
         );
         payload.base64_attachments = await filesToBase64DataUris(attachments, maxAttachmentBytes);
       }

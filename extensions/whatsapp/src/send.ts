@@ -9,6 +9,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizePollInput, type PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -17,7 +21,6 @@ import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import {
   resolveDefaultWhatsAppAccountId,
   resolveWhatsAppAccount,
-  resolveWhatsAppMediaMaxBytes,
   type ResolvedWhatsAppAccount,
 } from "./accounts.js";
 import { getWhatsAppConnectionController } from "./connection-controller-runtime-context.js";
@@ -144,31 +147,30 @@ export async function sendMessageWhatsApp(
       return { messageId: "", toJid: jid };
     }
     const cfg = requireRuntimeConfig(options.cfg, "WhatsApp send");
-    const { listener: active, accountId: resolvedAccountId } =
-      await requireOutboundActiveWebListener({
-        cfg,
-        accountId: options.accountId,
-      });
+    const { listener: active, accountId } = await requireOutboundActiveWebListener({
+      cfg,
+      accountId: options.accountId,
+    });
     const account = resolveWhatsAppAccount({
       cfg,
-      accountId: resolvedAccountId,
+      accountId,
     });
     const tableMode = resolveMarkdownTableMode({
       cfg,
       channel: "whatsapp",
-      accountId: resolvedAccountId,
+      accountId,
     });
     const requestedLimit = options.formatting?.textLimit ?? Infinity;
     const textLimit = Math.min(
       requestedLimit > 0 ? requestedLimit : Infinity,
-      resolveTextChunkLimit(cfg, "whatsapp", resolvedAccountId, { fallbackLimit: 4_000 }),
+      resolveTextChunkLimit(cfg, "whatsapp", accountId, { fallbackLimit: 4_000 }),
       4_096,
     );
     const textChunks = markdownToWhatsAppChunks(
       text,
       textLimit,
       tableMode,
-      options.formatting?.chunkMode ?? resolveChunkMode(cfg, "whatsapp", resolvedAccountId),
+      options.formatting?.chunkMode ?? resolveChunkMode(cfg, "whatsapp", accountId),
     );
     text = textChunks.shift() ?? text;
     if (!text && !hasMedia) {
@@ -186,29 +188,38 @@ export async function sendMessageWhatsApp(
       let visibleTextAfterVoice: string | undefined;
       let forceDocumentDelivery = false;
       let media: PreparedWhatsAppOutboundMedia | undefined;
-      if (mediaPayload) {
-        media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
-      } else if (primaryMediaUrl) {
-        // Injected readers must carry an explicit local-root boundary. The shared loader enforces
-        // that contract; never restore the former implicit `localRoots: "any"` widening here.
-        const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
-          maxBytes: resolveWhatsAppMediaMaxBytes(account),
-          optimizeImages: options.forceDocument ? false : undefined,
-          mediaAccess: options.mediaAccess,
-          mediaLocalRoots: options.mediaLocalRoots,
-          mediaReadFile: options.mediaReadFile,
+      if (mediaPayload || primaryMediaUrl) {
+        const limit = resolveChannelMediaLimit({
+          cfg,
+          channel: "whatsapp",
+          accountId,
+          direction: "outbound",
         });
-        // An explicit upload MIME supersedes the loader's inferred kind; preserving a stale
-        // document guess would incorrectly send native images and videos as documents.
-        const mediaWithRequestedType = options.contentType
-          ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
-          : loadedMedia;
-        media = await prepareWhatsAppOutboundMedia(
-          options.fileName
-            ? { ...mediaWithRequestedType, fileName: options.fileName }
-            : mediaWithRequestedType,
-          primaryMediaUrl,
-        );
+        if (mediaPayload) {
+          if (mediaPayload.buffer.byteLength > limit.maxBytes) {
+            throw new Error(`WhatsApp attachment is ${formatChannelMediaLimitExceeded(limit)}.`);
+          }
+          media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
+        } else if (primaryMediaUrl) {
+          // Injected readers require an explicit local-root boundary, never localRoots: "any".
+          const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
+            maxBytes: limit.maxBytes,
+            optimizeImages: options.forceDocument ? false : undefined,
+            mediaAccess: options.mediaAccess,
+            mediaLocalRoots: options.mediaLocalRoots,
+            mediaReadFile: options.mediaReadFile,
+          });
+          // An explicit upload MIME supersedes the loader's inferred kind.
+          const mediaWithRequestedType = options.contentType
+            ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
+            : loadedMedia;
+          media = await prepareWhatsAppOutboundMedia(
+            options.fileName
+              ? { ...mediaWithRequestedType, fileName: options.fileName }
+              : mediaWithRequestedType,
+            primaryMediaUrl,
+          );
+        }
       }
       if (media) {
         mediaBuffer = media.buffer;
@@ -242,18 +253,17 @@ export async function sendMessageWhatsApp(
         }
       }
       const hasExplicitAccountId = Boolean(options.accountId?.trim());
-      const accountId = hasExplicitAccountId ? resolvedAccountId : undefined;
       const trailingTextChunks = [visibleTextAfterVoice, ...textChunks].filter(
         (chunk): chunk is string => Boolean(chunk),
       );
       const reportProgress = trailingTextChunks.length > 0 ? options.onDeliveryResult : undefined;
       const sendOptions: ActiveWebSendOptions | undefined =
-        options.gifPlayback || forceDocumentDelivery || accountId || documentFileName
+        options.gifPlayback || forceDocumentDelivery || hasExplicitAccountId || documentFileName
           ? {
               ...(options.gifPlayback ? { gifPlayback: true } : {}),
               ...(forceDocumentDelivery ? { asDocument: true } : {}),
               ...(documentFileName ? { fileName: documentFileName } : {}),
-              accountId,
+              accountId: hasExplicitAccountId ? accountId : undefined,
             }
           : undefined;
       const quotedMessageKey = account.replyToMode === "off" ? undefined : options.quotedMessageKey;

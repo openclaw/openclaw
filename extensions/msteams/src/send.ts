@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { loadOutboundMediaFromUrl, type OpenClawConfig } from "../runtime-api.js";
 import { resolveMSTeamsAccountConfig } from "./accounts.js";
@@ -25,7 +26,7 @@ import {
   resolveMSTeamsSharePointSiteId,
   uploadAndShareSharePoint,
 } from "./graph-upload.js";
-import { extractFilename, extractMessageId, MSTEAMS_MAX_MEDIA_BYTES } from "./media-helpers.js";
+import { extractFilename, extractMessageId } from "./media-helpers.js";
 import {
   buildMSTeamsAdaptiveCardActivity,
   buildMSTeamsMessageActivity,
@@ -197,7 +198,12 @@ export async function sendMessageMSTeams(
   const { conversationId, conversationType, tokenProvider, sharePointSiteId } = ctx;
 
   if (mediaUrl) {
-    const mediaMaxBytes = ctx.mediaMaxBytes ?? MSTEAMS_MAX_MEDIA_BYTES;
+    const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
+      cfg,
+      channel: "msteams",
+      accountId: ctx.accountId,
+      direction: "outbound",
+    });
     const media = await loadOutboundMediaFromUrl(mediaUrl, {
       maxBytes: mediaMaxBytes,
       mediaAccess,
@@ -314,18 +320,9 @@ async function sendTextWithMedia(
   ctx: MSTeamsProactiveContext,
   text: string,
   mediaUrl: string | undefined,
-  options: MSTeamsSendOptions,
+  options: MSTeamsSendOptions & Pick<SendMSTeamsMessageParams, "cfg">,
 ): Promise<SendMSTeamsMessageResult> {
-  const {
-    app,
-    conversationId,
-    ref,
-    log,
-    tokenProvider,
-    sharePointSiteId,
-    mediaMaxBytes,
-    replyStyle,
-  } = ctx;
+  const { app, conversationId, ref, log, tokenProvider, sharePointSiteId, replyStyle } = ctx;
   const messages =
     text && mediaUrl ? [{ text }, { mediaUrl }] : [{ text: text || undefined, mediaUrl }];
 
@@ -354,7 +351,7 @@ async function sendTextWithMedia(
       },
       tokenProvider,
       sharePointSiteId,
-      mediaMaxBytes,
+      cfg: options.cfg,
       serviceUrlBoundary: ctx.sdkCloudOptions,
     });
   } catch (err) {

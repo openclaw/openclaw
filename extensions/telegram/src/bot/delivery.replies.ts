@@ -13,6 +13,7 @@ import {
   MediaFetchError,
   probeVideoDimensions,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
@@ -22,6 +23,8 @@ import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { resolveTelegramAccountConfig } from "../accounts.js";
+import { resolveTelegramMediaPlatformMaxMb } from "../api-root.js";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "../button-types.js";
 import {
   canonicalizeTelegramPresentationPayload,
@@ -261,7 +264,16 @@ function createReplyDeliverer(
         buildOutboundMediaLoadOptions({
           mediaLocalRoots: config.mediaLocalRoots,
           mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
-          maxBytes: config.mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg: config.cfg ?? {},
+            channel: "telegram",
+            accountId: config.accountId,
+            direction: "outbound",
+            platformMaxMb: resolveTelegramMediaPlatformMaxMb(
+              resolveTelegramAccountConfig(config.cfg ?? {}, config.accountId ?? "default"),
+              "outbound",
+            ),
+          }).maxBytes,
         }),
       );
       const mediaPlan = prepareTelegramOutboundMedia({
@@ -482,7 +494,6 @@ type DeliverRepliesParams = {
   runtime: RuntimeEnv;
   bot: Bot;
   mediaLocalRoots?: readonly string[];
-  mediaMaxBytes?: number;
   replyToMode: ReplyToMode;
   textLimit: number;
   thread?: TelegramThreadSpec | null;

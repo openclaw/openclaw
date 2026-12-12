@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { formatNormalizedAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import {
   adaptScopedAccountAccessor,
@@ -81,13 +84,17 @@ export const googlechatSetupPlugin: ChannelPlugin<ResolvedGoogleChatAccount> = {
     // Inbound attachment download remains supported even though service-account
     // authentication cannot use Google Chat's user-auth-only upload endpoint.
     media: true,
+    mediaMaxMb: { inbound: 20, outbound: 20 },
     nativeCommands: false,
     blockStreaming: true,
   },
   streaming: {
     blockStreamingCoalesceDefaults: { minChars: 1500, idleMs: 1000 },
   },
-  reload: { configPrefixes: ["channels.googlechat"] },
+  reload: {
+    configPrefixes: ["channels.googlechat"],
+    noopPrefixes: channelMediaLimitReloadPrefixes("googlechat"),
+  },
   config: {
     ...googleChatConfigAdapter,
     inspectAccount: adaptScopedAccountAccessor(inspectGoogleChatAccount),

@@ -37,10 +37,10 @@ import { deriveLegacySessionChatType } from "./session-contract.js";
 import { parseDiscordTarget } from "./target-parsing.js";
 
 const DISCORD_CHANNEL = "discord" as const;
-const livePolicyConfigPrefixes = Object.keys(selectDiscordLivePolicyConfig({})).flatMap((key) => [
-  `channels.discord.${key}`,
-  `channels.discord.accounts.*.${key}`,
-]);
+const livePolicyConfigPrefixes = [
+  ...Object.keys(selectDiscordLivePolicyConfig({})),
+  "mediaMaxMb",
+].flatMap((key) => [`channels.discord.${key}`, `channels.discord.accounts.*.${key}`]);
 type DiscordConfigAccessorAccount = {
   allowFrom: string[] | undefined;
   defaultTo: string | undefined;
@@ -141,6 +141,8 @@ export function createDiscordPluginBase(params: {
       reactions: true,
       threads: true,
       media: true,
+      // CDN downloads stream to disk; uploads buffer in memory, retaining the 100 MB safety cap.
+      mediaMaxMb: { inbound: 1024, outbound: 100 },
       tts: {
         voice: {
           synthesisTarget: "voice-note",
@@ -160,7 +162,12 @@ export function createDiscordPluginBase(params: {
     },
     reload: {
       configPrefixes: ["channels.discord"],
-      noopPrefixes: [...livePolicyConfigPrefixes, "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        ...livePolicyConfigPrefixes,
+        "messages.inbound",
+        "messages.ackReactionScope",
+        "agents.defaults.mediaMaxMb",
+      ],
     },
     configSchema: DiscordChannelConfigSchema,
     config: {

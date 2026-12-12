@@ -69,7 +69,6 @@ export function createMessageHandlerDeps(
   deps.accountId = accountId;
   deps.appId = "test-app";
   deps.tokenProvider.getAccessToken = vi.fn(async () => "token");
-  deps.mediaMaxBytes = 1024 * 1024;
 
   return { conversationStore, deps, ...effects };
 }

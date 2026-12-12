@@ -20,11 +20,10 @@ export async function deliverIMessageReply(params: {
   target: string;
   accountId?: string;
   runtime: RuntimeEnv;
-  maxBytes: number;
   textLimit: number;
   sentMessageCache?: Pick<SentMessageCache, "remember">;
 }) {
-  const { payload, target, runtime, maxBytes, textLimit, accountId, sentMessageCache } = params;
+  const { payload, target, runtime, textLimit, accountId, sentMessageCache } = params;
   const scope = `${accountId ?? ""}:${target}`;
   const { cfg } = params;
   const tableMode = resolveMarkdownTableMode({
@@ -47,7 +46,6 @@ export async function deliverIMessageReply(params: {
       ...(mediaUrl
         ? { mediaUrl, mediaAccess, ...(payload.audioAsVoice ? { audioAsVoice: true } : {}) }
         : {}),
-      maxBytes,
       accountId,
       replyToId: payload.replyToId,
     });

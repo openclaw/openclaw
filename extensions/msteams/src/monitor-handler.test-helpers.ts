@@ -184,7 +184,6 @@ export function createMSTeamsMessageHandlerDeps(params?: {
     app: {} as MSTeamsApp,
     tokenProvider: { getAccessToken: async () => "token" },
     textLimit: 4000,
-    mediaMaxBytes: 8 * 1024 * 1024,
     conversationStore: {
       upsert: async () => {},
       get: async () => null,

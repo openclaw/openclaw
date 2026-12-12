@@ -42,7 +42,7 @@ describe("deliverIMessageReply", () => {
   const runtime = { log: vi.fn(), error: vi.fn() } as unknown as RuntimeEnv;
   const remember = vi.fn();
   const destination = { target: "chat_id:20", accountId: "acct-2" };
-  const defaults = { cfg, runtime, textLimit: 4000, maxBytes: 2048, ...destination };
+  const defaults = { cfg, runtime, textLimit: 4000, ...destination };
   const deliver = (
     payload: Parameters<typeof deliverIMessageReply>[0]["payload"],
     options: Partial<Parameters<typeof deliverIMessageReply>[0]> = {},
@@ -62,10 +62,7 @@ describe("deliverIMessageReply", () => {
       echoMedia: media,
       receipt: createTestIMessageReceipt("imsg-media-1", "media"),
     });
-    await deliver(
-      { mediaUrl, audioAsVoice: true },
-      { maxBytes: 8192, sentMessageCache: { remember } },
-    );
+    await deliver({ mediaUrl, audioAsVoice: true }, { sentMessageCache: { remember } });
 
     expect(sendMessageIMessageMock).toHaveBeenCalledWith(
       "chat_id:20",
@@ -133,14 +130,11 @@ describe("deliverIMessageReply", () => {
         }),
       );
 
-    const observed: unknown = await deliver(
-      {
-        text: "visible caption",
-        mediaUrls: ["https://example.com/first.jpg", "https://example.com/second.jpg"],
-        replyToId: "unsupported-thread",
-      },
-      { maxBytes: 4096 },
-    ).catch((error: unknown) => error);
+    const observed: unknown = await deliver({
+      text: "visible caption",
+      mediaUrls: ["https://example.com/first.jpg", "https://example.com/second.jpg"],
+      replyToId: "unsupported-thread",
+    }).catch((error: unknown) => error);
 
     if (!isChannelPartialDeliveryError(observed)) {
       throw new Error("expected canonical partial delivery error");

@@ -14,6 +14,7 @@ import {
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { expandAllowFromWithAccessGroups } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -40,7 +41,6 @@ import {
   logNextcloudTalkMediaNonOutcome,
   resolveNextcloudTalkAttachmentReference,
   resolveNextcloudTalkAuthenticatedMediaSource,
-  resolveNextcloudTalkMediaMaxBytes,
   saveNextcloudTalkInboundMedia,
 } from "./inbound-media.js";
 import {
@@ -405,11 +405,10 @@ export async function handleNextcloudTalkInbound(params: {
       authorizedMediaUnavailable = true;
       logMediaNonOutcome("media_hidden_download");
     } else if (message.attachment) {
-      const mediaMaxBytes = resolveNextcloudTalkMediaMaxBytes({
-        // SAFETY: runtime ingress receives full OpenClawConfig; local CoreConfig is narrower.
+      const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
         cfg: config as OpenClawConfig,
+        channel: "nextcloud-talk",
         accountId: account.accountId,
-        mediaMaxMb: account.config.mediaMaxMb,
       });
       if (message.attachment.declaredSizeBytes > mediaMaxBytes) {
         authorizedMediaUnavailable = true;

@@ -6,7 +6,6 @@ export function createMonitorContext(info: () => void = () => {}) {
   return {
     verbose: false,
     connectionId: "conn-1",
-    maxMediaBytes: 1024 * 1024,
     groupHistories: new Map<string, GroupHistoryEntry[]>(),
     groupMemberNames: new Map<string, Map<string, string>>(),
     backgroundTasks: new Set<Promise<unknown>>(),

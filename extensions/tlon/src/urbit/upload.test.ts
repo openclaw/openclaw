@@ -34,7 +34,7 @@ it.each([1024, MAX_IMAGE_BYTES * 2])("caps downloads at %s bytes", async (cap) =
   await expect(upload(url, cap)).resolves.toBe(uploadedUrl);
   expect(mockReadRemoteMediaBuffer.mock.lastCall?.[0]).toMatchObject({
     url,
-    maxBytes: Math.min(cap ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
+    maxBytes: cap,
     timeoutMs: 180_000,
     responseHeaderTimeoutMs: 120_000,
     readIdleTimeoutMs: 30_000,

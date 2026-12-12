@@ -155,7 +155,6 @@ function makeHandler(overrides: Partial<Parameters<typeof createWebOnMessageHand
     } as never,
     verbose: false,
     connectionId: "conn-1",
-    maxMediaBytes: 1024 * 1024,
     groupHistoryLimit: 20,
     groupHistories: new Map(),
     groupMemberNames: new Map(),

@@ -613,7 +613,7 @@ it("logs outbound delivery metadata without reply content", async ({ signal }) =
   await deliverWebReply({
     replyResult: { text },
     transport: createWhatsAppReplyTransportContext(msg),
-    maxMediaBytes: 5 * 1024 * 1024,
+    cfg: {},
     textLimit: 64_000,
     replyLogger: getChildLogger({ module: "web-auto-reply", runId: "file-log-test" }),
     connectionId: "conn-file-log",

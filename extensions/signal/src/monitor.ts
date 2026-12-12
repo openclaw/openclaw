@@ -84,7 +84,6 @@ export type MonitorSignalOpts = {
   sendReadReceipts?: boolean;
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
-  mediaMaxMb?: number;
   reconnectPolicy?: Partial<BackoffPolicy>;
   waitForTransportReady?: typeof waitForTransportReady;
   statusSink?: SignalStatusSink;
@@ -137,7 +136,6 @@ export async function deliverReplies(
     accountUuid,
     accountId,
     runtime,
-    maxBytes,
     textLimit,
     chunkMode,
   } = params;
@@ -175,7 +173,6 @@ export async function deliverReplies(
         cfg: params.cfg,
         baseUrl,
         account,
-        maxBytes,
         accountId,
         ...(mediaUrl
           ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg) }
@@ -265,7 +262,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   });
   const reactionMode = accountInfo.config.reactionNotifications ?? "own";
   const reactionAllowlist = normalizeStringEntries(accountInfo.config.reactionAllowlist);
-  const mediaMaxBytes = (opts.mediaMaxMb ?? accountInfo.config.mediaMaxMb ?? 8) * 1024 * 1024;
   const transportKind = accountInfo.transport.kind;
   const managedTransport =
     accountInfo.transport.kind === "managed-native" ? accountInfo.transport : undefined;
@@ -425,7 +421,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       groupPolicy,
       reactionMode,
       reactionAllowlist,
-      mediaMaxBytes,
       ignoreAttachments,
       sendReadReceipts,
       readReceiptsViaDaemon,

@@ -6,7 +6,7 @@ import { repairUnownedChannelAccountBindings } from "../../commands/doctor/share
 import { createDoctorPluginMetadataSnapshotScope } from "../../commands/doctor/shared/plugin-metadata-snapshot-scope.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
@@ -96,8 +96,11 @@ it("outbound media limits select the canonical collision winner for a spaced ali
     "work-phone": { token: "winner-token", mediaMaxMb: 3 },
   });
   const scope = createDoctorPluginMetadataSnapshotScope({});
-  const bytes = scope.run({ config: cfg }, () =>
-    resolveOutboundMediaMaxBytes({ cfg, channel, accountId: "Work Phone" }),
+  const bytes = scope.run(
+    { config: cfg },
+    () =>
+      resolveChannelMediaLimit({ cfg, channel, accountId: "Work Phone", direction: "outbound" })
+        .maxBytes,
   );
   expect(bytes).toBe(3 * 1024 * 1024);
 });

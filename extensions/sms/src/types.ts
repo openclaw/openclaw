@@ -27,7 +27,6 @@ export interface ResolvedSmsAccount {
   dmPolicy: "pairing" | "open" | "allowlist" | "disabled";
   allowFrom: string[];
   textChunkLimit: number;
-  mediaMaxBytes?: number;
 }
 
 export interface SmsInboundMessage {

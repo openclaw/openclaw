@@ -1,4 +1,7 @@
-import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeWebhookAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
 import {
@@ -212,6 +215,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         reactions: true,
         threads: false,
         media: true,
+        mediaMaxMb: { inbound: 20, outbound: 20 },
         tts: {
           voice: {
             synthesisTarget: "audio-file",
@@ -222,7 +226,10 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         nativeCommands: false,
         blockStreaming: true,
       },
-      reload: { configPrefixes: ["channels.nextcloud-talk"] },
+      reload: {
+        configPrefixes: ["channels.nextcloud-talk"],
+        noopPrefixes: channelMediaLimitReloadPrefixes("nextcloud-talk"),
+      },
       configSchema: NextcloudTalkChannelConfigSchema,
       config: {
         ...createScopedChannelConfigAdapter<

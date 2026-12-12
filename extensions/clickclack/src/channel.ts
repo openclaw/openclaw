@@ -1,3 +1,4 @@
+import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
@@ -87,9 +88,13 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
       chatTypes: ["direct", "group"],
       threads: true,
       media: true,
+      mediaMaxMb: { inbound: 64, outbound: 64 },
       blockStreaming: true,
     },
-    reload: { configPrefixes: ["channels.clickclack"] },
+    reload: {
+      configPrefixes: ["channels.clickclack"],
+      noopPrefixes: channelMediaLimitReloadPrefixes("clickclack"),
+    },
     configSchema: clickClackConfigSchema,
     config: clickClackConfigAdapter,
     setupContract: clickClackSetupContract,

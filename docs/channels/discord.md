@@ -124,7 +124,7 @@ Primary reference: [Configuration reference - Discord](/gateway/config-channels#
 - reply/history: `replyToMode`, `historyLimit`, `dmHistoryLimit`, `dms.*.historyLimit`
 - delivery: `textChunkLimit` (default `2000`), `maxLinesPerMessage` (default `17`)
 - streaming: `streaming.mode`, `streaming.chunkMode`, `streaming.preview.*`, `streaming.progress.*`, `streaming.block.*` (legacy flat `streamMode`, `draftChunk`, `blockStreaming`, `blockStreamingCoalesce`, `chunkMode` keys are migrated into `streaming.*` by `openclaw doctor --fix`)
-- media: `mediaMaxMb` (caps outbound Discord uploads, default `100`)
+- media: `mediaMaxMb` (live account → channel → `agents.defaults` override; defaults: `1024` MB inbound, `100` MB outbound). Downloads stream to disk and accept [Nitro uploads up to 1 GB](https://support.discord.com/hc/en-us/articles/25444343291031-File-Attachments-FAQ). Uploads buffer in memory, so OpenClaw keeps its 100 MB safety cap. Discord applies the destination's upload limit, including each interaction's [`attachment_size_limit`](https://docs.discord.com/developers/reference#uploading-files).
 - actions: `actions.*`
 - presence: `activity`, `status`, `activityType`, `activityUrl`, `autoPresence.*`
 - features: `threadBindings`, top-level `bindings[]` (`type: "acp"`), `pluralkit`, `execApprovals`, `intents`, `agentComponents.enabled`, `agentComponents.ttlMs`, `activities`, `responsePrefix`

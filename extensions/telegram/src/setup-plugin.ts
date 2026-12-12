@@ -1,3 +1,4 @@
+import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { getChatChannelMeta } from "openclaw/plugin-sdk/channel-plugin-common";
 import { inspectTelegramAccount } from "./account-inspect.js";
@@ -26,6 +27,7 @@ export function createTelegramSetupPluginBase(params: {
       reactionSlots: "single",
       threads: true,
       media: true,
+      mediaMaxMb: { inbound: 20, outbound: 50 },
       tts: {
         voice: {
           synthesisTarget: "voice-note",
@@ -41,6 +43,7 @@ export function createTelegramSetupPluginBase(params: {
       noopPrefixes: [
         "messages.inbound",
         "messages.ackReactionScope",
+        ...channelMediaLimitReloadPrefixes("telegram"),
         // These settings are captured at ingress/turn admission. Transport and
         // native command registration keep the channel-wide restart fallback.
         ...[

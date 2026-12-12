@@ -79,7 +79,6 @@ type WhatsAppMessageDeliveryOptions = {
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
-  mediaMaxMb?: number;
   /** Send read receipts for incoming messages (default true). */
   sendReadReceipts?: boolean;
   /** Debounce window (ms) for batching rapid consecutive messages from the same sender (0 to disable). */
@@ -302,7 +301,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
-      mediaMaxMb: options.mediaMaxMb,
+      cfg: options.loadConfig?.() ?? options.cfg,
+      accountId: options.accountId,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);

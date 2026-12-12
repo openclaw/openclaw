@@ -9,7 +9,7 @@ import {
   transcodeAudioBufferToOpus,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
-import type { SavedMedia } from "openclaw/plugin-sdk/media-store";
+import { resolveChannelMediaLimit, type SavedMedia } from "openclaw/plugin-sdk/media-store";
 import type { ReplyPayloadTtsSupplement } from "openclaw/plugin-sdk/reply-payload";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -28,7 +28,6 @@ import { sendReplyOrFallbackDirect } from "./send.js";
 import type { FeishuSendResult } from "./types.js";
 
 const FEISHU_MEDIA_HTTP_TIMEOUT_MS = 120_000;
-const FEISHU_MAX_FILE_UPLOAD_BYTES = 30 * 1024 * 1024;
 const FEISHU_MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 const FEISHU_VOICE_FILE_NAME = "voice.ogg";
 
@@ -556,10 +555,12 @@ export async function sendMediaFeishu(
     }
     return resolved;
   });
-  const mediaMaxBytes = Math.min(
-    (account.config?.mediaMaxMb ?? 30) * 1024 * 1024,
-    FEISHU_MAX_FILE_UPLOAD_BYTES,
-  );
+  const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
+    cfg,
+    channel: "feishu",
+    accountId: account.accountId,
+    direction: "outbound",
+  });
 
   const loaded = await runBeforeFeishuMessageDispatch(async () => {
     if (mediaBuffer) {

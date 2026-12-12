@@ -123,7 +123,6 @@ export function createTelegramInboundMedia({
     | "bot"
     | "opts"
     | "runtime"
-    | "mediaMaxBytes"
     | "logger"
     | "resolveGroupActivation"
     | "resolveGroupRequireMention"
@@ -136,7 +135,6 @@ export function createTelegramInboundMedia({
     bot,
     opts,
     runtime,
-    mediaMaxBytes,
     logger,
     resolveGroupActivation,
     resolveGroupRequireMention,
@@ -412,7 +410,11 @@ export function createTelegramInboundMedia({
         albumMediaKinds.add(nativeKind);
         let media;
         try {
-          media = await resolveMedia({ ctx, maxBytes: mediaMaxBytes, ...mediaRuntime });
+          media = await resolveMedia({
+            ctx,
+            maxBytes: mediaRuntime.limit.maxBytes,
+            ...mediaRuntime,
+          });
         } catch (error) {
           // Only the album's owner leaving replays it. A failed attachment must not
           // hide the rest of the album or hold the chat behind it.

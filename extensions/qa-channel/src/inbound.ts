@@ -11,7 +11,11 @@ import { resolveNativeCommandSessionTargets } from "openclaw/plugin-sdk/command-
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
-import { saveMediaBuffer, saveMediaSource } from "openclaw/plugin-sdk/media-store";
+import {
+  resolveChannelMediaLimit,
+  saveMediaBuffer,
+  saveMediaSource,
+} from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   sanitizeQaBusToolCallArguments,
@@ -351,7 +355,11 @@ export async function handleQaInbound(params: {
   }
   const { media, unavailableCount } = await resolveQaInboundMediaFacts(
     inbound.attachments,
-    params.account.mediaMaxBytes,
+    resolveChannelMediaLimit({
+      cfg: params.config,
+      channel: "qa-channel",
+      accountId: params.account.accountId,
+    }).maxBytes,
   );
   const bodyForAgent = unavailableCount
     ? formatInboundMediaUnavailableText({

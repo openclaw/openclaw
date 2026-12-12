@@ -24,7 +24,6 @@ vi.mock("../runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime-api.js")>()),
   createChannelMessageReplyPipeline: createChannelMessageReplyPipelineMock,
   logTypingFailure: vi.fn(),
-  resolveChannelMediaMaxBytes: vi.fn(() => 8 * 1024 * 1024),
 }));
 
 vi.mock("./runtime.js", () => ({

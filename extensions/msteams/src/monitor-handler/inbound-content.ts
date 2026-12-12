@@ -1,4 +1,5 @@
 import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   downloadMSTeamsBotFrameworkAttachments,
   isBotFrameworkPersonalChatId,
@@ -26,7 +27,8 @@ export async function prepareMSTeamsInboundContent(params: {
   conversationMessageId?: string;
   teamAadGroupId?: string;
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
-  mediaMaxBytes: number;
+  cfg: MSTeamsMessageHandlerDeps["cfg"];
+  accountId?: string;
   tokenProvider: MSTeamsMessageHandlerDeps["tokenProvider"];
   mediaAllowHosts?: string[];
   mediaAuthAllowHosts?: string[];
@@ -55,9 +57,14 @@ export async function prepareMSTeamsInboundContent(params: {
       deadline,
       label: "MS Teams inbound media",
       work: async () => {
+        const { maxBytes } = resolveChannelMediaLimit({
+          cfg: params.cfg,
+          channel: "msteams",
+          accountId: params.accountId,
+        });
         let mediaList = await downloadMSTeamsAttachments({
           attachments: params.entry.attachments,
-          maxBytes: params.mediaMaxBytes,
+          maxBytes,
           tokenProvider: params.tokenProvider,
           allowHosts: params.mediaAllowHosts,
           authAllowHosts: params.mediaAuthAllowHosts,
@@ -87,7 +94,7 @@ export async function prepareMSTeamsInboundContent(params: {
                 serviceUrl: activity.serviceUrl,
                 attachmentIds,
                 tokenProvider: params.tokenProvider,
-                maxBytes: params.mediaMaxBytes,
+                maxBytes,
                 allowHosts: params.mediaAllowHosts,
                 authAllowHosts: params.mediaAuthAllowHosts,
                 deadline,
@@ -128,7 +135,7 @@ export async function prepareMSTeamsInboundContent(params: {
               const graphMedia = await downloadMSTeamsGraphMedia({
                 messageUrl,
                 tokenProvider: params.tokenProvider,
-                maxBytes: params.mediaMaxBytes,
+                maxBytes,
                 allowHosts: params.mediaAllowHosts,
                 authAllowHosts: params.mediaAuthAllowHosts,
                 deadline,

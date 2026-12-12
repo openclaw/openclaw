@@ -13,7 +13,6 @@ import {
   DEFAULT_WEBHOOK_MAX_BODY_BYTES,
   isDangerousNameMatchingEnabled,
   mergeAllowlist,
-  resolveChannelMediaMaxBytes,
   summarizeMapping,
   type MSTeamsConfig,
   type OpenClawConfig,
@@ -216,11 +215,6 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     log.warn?.(pathIssue);
   }
   const textLimit = core.channel.text.resolveTextChunkLimit(cfg, "msteams");
-  const mediaMaxBytes =
-    resolveChannelMediaMaxBytes({
-      cfg,
-      resolveChannelLimitMb: ({ cfg: channelCfg }) => channelCfg.channels?.msteams?.mediaMaxMb,
-    }) ?? 8 * 1024 * 1024;
   const conversationStore = createMSTeamsConversationStoreState({ accountId });
   const pollStore = createMSTeamsPollStoreState({ accountId });
 
@@ -314,7 +308,6 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     app,
     tokenProvider,
     textLimit,
-    mediaMaxBytes,
     conversationStore,
     pollStore,
     log,

@@ -1,4 +1,7 @@
-import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeWebhookAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/core";
 import { hasLineCredentials } from "./account-helpers.js";
 import { lineConfigAdapter } from "./config-adapter.js";
@@ -26,10 +29,14 @@ export const lineChannelPluginCommon = {
     reactions: false,
     threads: false,
     media: true,
+    mediaMaxMb: { inbound: 10, outbound: 10 },
     nativeCommands: false,
     blockStreaming: true,
   },
-  reload: { configPrefixes: ["channels.line"] },
+  reload: {
+    configPrefixes: ["channels.line"],
+    noopPrefixes: channelMediaLimitReloadPrefixes("line"),
+  },
   configSchema: LineChannelConfigSchema,
   config: {
     ...lineConfigAdapter,

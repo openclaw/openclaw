@@ -77,7 +77,6 @@ async function runEvent(event: webhook.Event, config: LineAccountConfig = {}) {
     cfg,
     account: resolveLineAccount({ cfg, accountId: "work" }),
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-    mediaMaxBytes: 1,
     processMessage: vi.fn(),
   };
   await handleLineWebhookEvents([event], context);

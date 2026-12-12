@@ -20,6 +20,7 @@ import {
   resolveOutboundAttachmentFromUrl,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { sleep as delay } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString as stringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -310,7 +311,14 @@ async function sendMessageIMessageForAccount(
     Math.max(0, timeoutMs) + PENDING_PERSISTED_ECHO_GRACE_MS,
   );
   const region = opts.region?.trim() || account.config.region?.trim() || "US";
-  const maxBytes = opts.maxBytes ?? (account.config.mediaMaxMb ?? 16) * 1024 * 1024;
+  const maxBytes =
+    opts.maxBytes ??
+    resolveChannelMediaLimit({
+      cfg,
+      channel: "imessage",
+      accountId: account.accountId,
+      direction: "outbound",
+    }).maxBytes;
   let message = opts.approvalPrompt
     ? addApprovalReactionHintToText({
         text,

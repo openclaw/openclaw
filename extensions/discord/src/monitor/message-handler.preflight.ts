@@ -12,6 +12,7 @@ import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -81,6 +82,7 @@ async function resolveDiscordHistoryMediaForPendingRecord(params: {
   preflight: DiscordMessagePreflightParams;
   message: DiscordMessagePreflightContext["message"];
 }) {
+  const { cfg, accountId } = params.preflight;
   const imageAttachments = (params.message.attachments ?? [])
     .filter(isDiscordImageAttachmentCandidate)
     .slice(0, DISCORD_HISTORY_MEDIA_MAX_ATTACHMENTS);
@@ -91,9 +93,10 @@ async function resolveDiscordHistoryMediaForPendingRecord(params: {
   if (imageAttachments.length === 0 && stickers.length === 0) {
     return [];
   }
+  const { maxBytes } = resolveChannelMediaLimit({ cfg, accountId, channel: "discord" });
   const mediaList = await resolveMediaList(
     { attachments: imageAttachments, stickers },
-    Math.min(params.preflight.mediaMaxBytes, DISCORD_HISTORY_MEDIA_MAX_BYTES),
+    Math.min(maxBytes, DISCORD_HISTORY_MEDIA_MAX_BYTES),
     {
       fetchImpl: params.preflight.discordRestFetch,
       ssrfPolicy: params.preflight.cfg.browser?.ssrfPolicy,
@@ -110,6 +113,7 @@ async function resolveDiscordHistoryMediaForPendingRecord(params: {
 export async function preflightDiscordMessage(
   params: DiscordMessagePreflightParams,
 ): Promise<DiscordMessagePreflightContext | null> {
+  const { cfg, accountId } = params;
   if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
@@ -554,17 +558,16 @@ export async function preflightDiscordMessage(
 
   // Discord CDN attachment URLs expire; download now (receipt time) instead
   // of after the run queue, which may delay processing past the URL TTL.
-  const mediaResolveOptions = {
-    fetchImpl: params.discordRestFetch,
-    ssrfPolicy: params.cfg.browser?.ssrfPolicy,
-    readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-    totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
-    abortSignal: params.abortSignal,
-  };
   const preparedMedia = await resolveDiscordMessageBatchMedia(
     messages,
-    params.mediaMaxBytes,
-    mediaResolveOptions,
+    resolveChannelMediaLimit({ cfg, accountId, channel: "discord" }).maxBytes,
+    {
+      fetchImpl: params.discordRestFetch,
+      ssrfPolicy: cfg.browser?.ssrfPolicy,
+      readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
+      totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+      abortSignal: params.abortSignal,
+    },
   );
   if (params.abortSignal?.aborted) {
     return null;
@@ -583,7 +586,6 @@ export async function preflightDiscordMessage(
     isPolicyCurrent: params.isPolicyCurrent,
     guildHistories: params.guildHistories,
     historyLimit: params.historyLimit,
-    mediaMaxBytes: params.mediaMaxBytes,
     textLimit: params.textLimit,
     replyToMode: params.replyToMode,
     ackReactionScope: params.ackReactionScope,

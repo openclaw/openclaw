@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
@@ -737,6 +740,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
         polls: false,
         threads: true,
         media: true,
+        mediaMaxMb: { inbound: 30, outbound: 30 },
         tts: {
           voice: {
             synthesisTarget: "voice-note",
@@ -764,7 +768,10 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       mentions: {
         stripPatterns: () => ['<at user_id="[^"]*">[^<]*</at>'],
       },
-      reload: { configPrefixes: ["channels.feishu"], noopPrefixes: ["messages.inbound"] },
+      reload: {
+        configPrefixes: ["channels.feishu"],
+        noopPrefixes: ["messages.inbound", ...channelMediaLimitReloadPrefixes("feishu")],
+      },
       doctor: feishuDoctor,
       configSchema: FeishuChannelConfigSchema,
       config: {

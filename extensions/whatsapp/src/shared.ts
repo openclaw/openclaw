@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
 import {
   adaptScopedAccountAccessor,
@@ -152,6 +155,9 @@ export function createWhatsAppPluginBase() {
       reactions: true,
       reactionSlots: "single",
       media: true,
+      // Documents: https://faq.whatsapp.com/453914586839706. Inbound streams to disk;
+      // outbound still buffers, so retain its 50 MB memory budget.
+      mediaMaxMb: { inbound: 2000, outbound: 50 },
       tts: {
         voice: {
           synthesisTarget: "voice-note",
@@ -172,6 +178,7 @@ export function createWhatsAppPluginBase() {
         "channels.whatsapp.selfChatMode",
       ],
       noopPrefixes: [
+        ...channelMediaLimitReloadPrefixes("whatsapp"),
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
         "messages.inbound",

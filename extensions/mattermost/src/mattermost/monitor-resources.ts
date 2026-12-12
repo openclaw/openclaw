@@ -10,6 +10,7 @@ import type {
   SavedRemoteMedia,
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -23,6 +24,7 @@ import {
   type MattermostClient,
 } from "./client.js";
 import { buildButtonProps, type MattermostInteractionResponse } from "./interactions.js";
+import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostMediaInfo = Pick<ChannelInboundMediaInput, "contentType" | "fileName" | "path"> & {
   kind: MediaKind;
@@ -88,19 +90,11 @@ export function createMattermostMonitorResources(params: {
   callbackUrl: string;
   client: MattermostClient;
   logger: { debug?: (...args: unknown[]) => void };
-  mediaMaxBytes: number;
+  cfg: OpenClawConfig;
   saveRemoteMedia: SaveRemoteMedia;
   mediaKindFromMime: (contentType?: string) => MediaKind | null | undefined;
 }) {
-  const {
-    accountId,
-    callbackUrl,
-    client,
-    logger,
-    mediaMaxBytes,
-    saveRemoteMedia,
-    mediaKindFromMime,
-  } = params;
+  const { accountId, callbackUrl, client, logger, saveRemoteMedia, mediaKindFromMime } = params;
   function createCachedLookup<T>(
     label: string,
     ttlMs: number,
@@ -156,7 +150,8 @@ export function createMattermostMonitorResources(params: {
             },
           },
           filePathHint: fileId,
-          maxBytes: mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({ cfg: params.cfg, channel: "mattermost", accountId })
+            .maxBytes,
           ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
           // Without these, a Mattermost host that never returns headers can stall
           // inbound preprocessing indefinitely (idle timeout never starts).

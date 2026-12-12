@@ -1,4 +1,5 @@
-import { MAX_IMAGE_BYTES, saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import { saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
 
 const MAX_IMAGES_PER_MESSAGE = 8;
@@ -21,7 +22,7 @@ export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInbo
 
 export async function downloadMessageImages(
   content: unknown,
-  maxBytes?: number,
+  maxBytes = resolveChannelMediaLimit({ cfg: {}, channel: "tlon" }).maxBytes,
   abortSignal?: AbortSignal,
 ) {
   const images: string[] = [];
@@ -52,7 +53,7 @@ export async function downloadMessageImages(
 
       const saved = await saveRemoteMedia({
         url,
-        maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
+        maxBytes,
         ...TLON_MEDIA_FETCH_TIMEOUTS,
         ssrfPolicy: undefined,
         // Cancel in-flight downloads when the ingress claim is abandoned.

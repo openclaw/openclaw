@@ -29,7 +29,6 @@ export function resolveWebMonitorConfigSnapshot(params: {
         // account-resolved object here keeps downstream root-level resolver
         // reads (chunk mode, block enable/coalesce) on this account's config.
         streaming: account.streaming,
-        mediaMaxMb: account.mediaMaxMb,
         groups: account.groups,
       },
     },

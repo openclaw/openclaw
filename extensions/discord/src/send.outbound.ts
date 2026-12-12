@@ -3,6 +3,7 @@ import { ChannelType } from "discord-api-types/v10";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import type { PollInput } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { resolveChunkMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -65,7 +66,6 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
     assertPlatformSendAuthorized?: () => void;
   };
 
-const DEFAULT_DISCORD_MEDIA_MAX_MB = 100;
 /** Discord's ChannelFlags.RequireTag is bit 4 on forum/media parent channels. */
 const DISCORD_FORUM_REQUIRE_TAG_FLAG = 1 << 4;
 
@@ -96,16 +96,13 @@ export async function sendMessageDiscord(
   return await withDiscordRequestAuthority(opts.assertPlatformSendAuthorized, async () => {
     const cfg = requireRuntimeConfig(opts.cfg, "Discord send");
     const { token, rest, request, account: accountInfo } = createDiscordClient({ ...opts, cfg });
+    const { accountId } = accountInfo;
     const chunkMode = opts.chunkMode ?? resolveChunkMode(cfg, "discord", accountInfo.accountId);
     const maxLinesPerMessage = opts.maxLinesPerMessage ?? accountInfo.config.maxLinesPerMessage;
     const suppressEmbeds = resolveDiscordSuppressEmbeds({
       configured: accountInfo.config.suppressEmbeds,
       override: opts.suppressEmbeds,
     });
-    const mediaMaxBytes =
-      typeof accountInfo.config.mediaMaxMb === "number"
-        ? accountInfo.config.mediaMaxMb * 1024 * 1024
-        : DEFAULT_DISCORD_MEDIA_MAX_MB * 1024 * 1024;
     const { renderedText, textWithMentions, textLimit } = prepareDiscordOutboundText(text ?? "", {
       cfg,
       account: accountInfo,
@@ -153,7 +150,12 @@ export async function sendMessageDiscord(
       mediaAccess: opts.mediaAccess,
       mediaLocalRoots: opts.mediaLocalRoots,
       mediaReadFile: opts.mediaReadFile,
-      maxBytes: mediaMaxBytes,
+      maxBytes: resolveChannelMediaLimit({
+        cfg,
+        channel: "discord",
+        accountId,
+        direction: "outbound",
+      }).maxBytes,
     };
 
     async function sendWithError<T>(targetChannelId: string, send: () => Promise<T>): Promise<T> {

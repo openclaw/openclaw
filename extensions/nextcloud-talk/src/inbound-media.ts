@@ -1,4 +1,3 @@
-import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import {
   readProviderJsonResponse,
@@ -8,14 +7,13 @@ import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime"
 import { ssrfPolicyFromPrivateNetworkOptIn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter as containsControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { fetchWithSsrFGuard, type OpenClawConfig, type PluginRuntime } from "../runtime-api.js";
+import { fetchWithSsrFGuard, type PluginRuntime } from "../runtime-api.js";
 import { resolveNextcloudTalkApiCredentials } from "./api-credentials.js";
 import { releaseNextcloudTalkGuardedResponse } from "./guarded-response.js";
 import { normalizeNextcloudTalkAllowEntry, resolveNextcloudTalkAllowlistMatch } from "./policy.js";
 import type { NextcloudTalkAccountConfig, NextcloudTalkInboundAttachment } from "./types.js";
 import { parseWebDavFileId } from "./webdav.js";
 
-const DEFAULT_NEXTCLOUD_TALK_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
 const NEXTCLOUD_TALK_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
 const NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
 const NEXTCLOUD_TALK_WEBDAV_FILE_ID_REQUEST =
@@ -74,20 +72,6 @@ export function isNextcloudTalkMediaSenderAllowed(params: {
     allowFrom: params.mediaAllowFrom,
     senderId: params.senderId,
   }).allowed;
-}
-
-export function resolveNextcloudTalkMediaMaxBytes(params: {
-  cfg: OpenClawConfig;
-  accountId: string;
-  mediaMaxMb: number | undefined;
-}): number {
-  return (
-    resolveChannelMediaMaxBytes({
-      cfg: params.cfg,
-      accountId: params.accountId,
-      resolveChannelLimitMb: () => params.mediaMaxMb,
-    }) ?? DEFAULT_NEXTCLOUD_TALK_MEDIA_MAX_BYTES
-  );
 }
 
 export function resolveNextcloudTalkAttachmentReference(params: {

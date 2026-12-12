@@ -82,7 +82,6 @@ describe("resolveWhatsAppAuthDir", () => {
                 defaultTo: "+15550003333",
                 reactionLevel: "extensive",
                 historyLimit: 42,
-                mediaMaxMb: 12,
               },
               work: {
                 authDir: "/tmp/work",
@@ -101,7 +100,6 @@ describe("resolveWhatsAppAuthDir", () => {
     expect(resolved.defaultTo).toBe("+15550003333");
     expect(resolved.reactionLevel).toBe("extensive");
     expect(resolved.historyLimit).toBe(42);
-    expect(resolved.mediaMaxMb).toBe(12);
   });
 
   it("prefers account overrides and accounts.default over root defaults", () => {

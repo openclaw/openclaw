@@ -92,7 +92,6 @@ export function createWebOnMessageHandler(params: {
   loadConfig?: () => OpenClawConfig;
   verbose: boolean;
   connectionId: string;
-  maxMediaBytes: number;
   groupHistoryLimit: number;
   groupHistories: Map<string, GroupHistoryEntry[]>;
   groupMemberNames: Map<string, Map<string, string>>;

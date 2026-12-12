@@ -2,7 +2,6 @@ import { basenameFromMediaSource } from "@openclaw/fs-safe/advanced";
 import { canonicalizeBase64, estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { extensionForMime } from "@openclaw/media-core/mime";
-import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -16,7 +15,7 @@ import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { root } from "../../infra/fs-safe.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
-import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
 import {
   buildOutboundMediaLoadOptions,
   resolveOutboundMediaAccess,
@@ -254,11 +253,8 @@ function resolveAttachmentMaxBytes(params: {
   channel: ChannelId;
   accountId?: string | null;
 }): number | undefined {
-  // Priority: account-specific > channel-level > global default.
-  const limitMb = asPositiveFiniteNumber(
-    resolveChannelAccountMediaMaxMb(params) ?? params.cfg.agents?.defaults?.mediaMaxMb,
-  );
-  return limitMb === undefined ? undefined : limitMb * 1024 * 1024;
+  const limit = resolveChannelMediaLimit({ ...params, direction: "outbound" });
+  return limit.source === "default" ? undefined : limit.maxBytes;
 }
 
 function inferAttachmentFilename(params: { mediaHint?: string; contentType?: string }): string {

@@ -14,6 +14,7 @@ import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pair
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   deliverTextOrMediaReply,
@@ -74,7 +75,6 @@ type ZaloMonitorOptions = {
 };
 
 const ZALO_TEXT_LIMIT = 2000;
-const DEFAULT_MEDIA_MAX_MB = 5;
 const WEBHOOK_CLEANUP_TIMEOUT_MS = 5_000;
 const ZALO_TYPING_TIMEOUT_MS = 5_000;
 const UNIX_MILLISECONDS_THRESHOLD = 1_000_000_000_000;
@@ -86,7 +86,6 @@ type ZaloProcessingContext = {
   config: OpenClawConfig;
   runtime: ZaloRuntimeEnv;
   core: ZaloCoreRuntime;
-  mediaMaxMb: number;
   canHostMedia: boolean;
   webhookUrl?: string;
   webhookPath?: string;
@@ -192,7 +191,7 @@ async function processUpdate(params: ZaloUpdateProcessingParams): Promise<void> 
 async function handleImageMessage(
   params: ZaloProcessingContext & { message: ZaloMessage },
 ): Promise<void> {
-  const { message, mediaMaxMb, account, core, runtime } = params;
+  const { message, account, core, runtime } = params;
   const { photo_url, caption } = message;
   const authorization = await authorizeZaloMessage({
     ...params,
@@ -208,7 +207,11 @@ async function handleImageMessage(
 
   if (photo_url) {
     try {
-      const maxBytes = mediaMaxMb * 1024 * 1024;
+      const { maxBytes } = resolveChannelMediaLimit({
+        cfg: params.config,
+        channel: "zalo",
+        accountId: account.accountId,
+      });
       // Without header/idle deadlines, a stalled photo_url host can block inbound
       // image preprocessing indefinitely (idle timeout never starts).
       const saved = await core.channel.media.saveRemoteMedia({
@@ -535,7 +538,12 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
       deliver: async (payload) => {
         const { webhookUrl, webhookPath, canHostMedia } = params;
         const proxyUrl = account.config.proxy;
-        const mediaMaxBytes = params.mediaMaxMb * 1024 * 1024;
+        const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
+          cfg: params.config,
+          channel: "zalo",
+          accountId: params.account.accountId,
+          direction: "outbound",
+        });
         const accountId = account.accountId;
         const reply = resolveSendableOutboundReplyParts(payload);
         const chunkMode = core.channel.text.resolveChunkMode(config, "zalo", accountId);
@@ -634,14 +642,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
   } = options;
 
   const core = getZaloRuntime();
-  // A non-positive cap cannot bound a transfer, so treat it as unset: `??` alone
-  // keeps 0/negatives and turns every inbound download and hosted outbound send
-  // into a 0-byte limit the media core rejects.
-  const configuredMediaMaxMb = account.config.mediaMaxMb;
-  const effectiveMediaMaxMb =
-    configuredMediaMaxMb !== undefined && configuredMediaMaxMb > 0
-      ? configuredMediaMaxMb
-      : DEFAULT_MEDIA_MAX_MB;
   const fetcher = fetcherOverride ?? resolveZaloProxyFetch(account.config.proxy);
   const mode = useWebhook ? "webhook" : "polling";
   const effectiveWebhookUrl = normalizeOptionalString(webhookUrl ?? account.config.webhookUrl);
@@ -684,9 +684,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
   }
   abortSignal.addEventListener("abort", stopOnAbort, { once: true });
 
-  runtime.log?.(
-    `[${account.accountId}] Zalo provider init mode=${mode} mediaMaxMb=${String(effectiveMediaMaxMb)}`,
-  );
+  runtime.log?.(`[${account.accountId}] Zalo provider init mode=${mode}`);
 
   const processingContext: ZaloProcessingContext = {
     token,
@@ -694,7 +692,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     config,
     runtime,
     core,
-    mediaMaxMb: effectiveMediaMaxMb,
     canHostMedia,
     webhookUrl: effectiveWebhookUrl,
     webhookPath: effectiveWebhookPath,

@@ -1,4 +1,3 @@
-import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -9,6 +8,7 @@ import {
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { resolveTextChunksWithFallback } from "openclaw/plugin-sdk/reply-payload";
 import {
@@ -187,10 +187,11 @@ export async function sendMessageMattermost(
   }
 
   const accountId = account.accountId;
-  const mediaMaxBytes = resolveChannelMediaMaxBytes({
+  const mediaLimit = resolveChannelMediaLimit({
     cfg,
-    accountId: account.accountId,
-    resolveChannelLimitMb: () => account.config.mediaMaxMb,
+    channel: "mattermost",
+    accountId,
+    direction: "outbound",
   });
   client.assertRequestCurrent?.();
 
@@ -215,7 +216,7 @@ export async function sendMessageMattermost(
   if (mediaUrl) {
     try {
       const media = await loadOutboundMediaFromUrl(mediaUrl, {
-        maxBytes: mediaMaxBytes,
+        maxBytes: mediaLimit.maxBytes,
         mediaAccess: opts.mediaAccess,
         mediaLocalRoots: opts.mediaLocalRoots,
         mediaReadFile: opts.mediaReadFile,
@@ -232,7 +233,7 @@ export async function sendMessageMattermost(
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
       // An unchecked URL fallback would bypass an explicit operator media cap.
-      if (opts.requireMediaUpload || mediaMaxBytes !== undefined) {
+      if (opts.requireMediaUpload || mediaLimit.source !== "platform") {
         throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
           cause: err,
         });

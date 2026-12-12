@@ -45,6 +45,7 @@ import {
   triggerInternalHook,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
@@ -369,7 +370,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           accountUuid: deps.accountUuid,
           accountId: deps.accountId,
           runtime: deps.runtime,
-          maxBytes: deps.mediaMaxBytes,
           textLimit: deps.textLimit,
           replyContext: nativeReplyContext,
           chatType: entry.isGroup ? "group" : "direct",
@@ -391,7 +391,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             ...options,
             baseUrl: deps.baseUrl,
             account: deps.account,
-            maxBytes: deps.mediaMaxBytes,
             accountId: deps.accountId,
           });
           replyPlan.markSent();
@@ -865,7 +864,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             cfg,
             baseUrl: deps.baseUrl,
             account: deps.account,
-            maxBytes: deps.mediaMaxBytes,
             accountId: deps.accountId,
           });
         },
@@ -965,7 +963,12 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           imageSource:
             deps.ignoreAttachments || envelope.editMessage
               ? undefined
-              : rememberSignalHistoryImages(sender, dataMessage, deps.mediaMaxBytes),
+              : rememberSignalHistoryImages(
+                  sender,
+                  dataMessage,
+                  resolveChannelMediaLimit({ cfg, channel: "signal", accountId: deps.accountId })
+                    .maxBytes,
+                ),
         },
       });
       await registerSignalReplyContext({
@@ -1035,7 +1038,11 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             attachment,
             sender: senderRecipient,
             groupId,
-            maxBytes: deps.mediaMaxBytes,
+            maxBytes: resolveChannelMediaLimit({
+              cfg,
+              channel: "signal",
+              accountId: deps.accountId,
+            }).maxBytes,
           });
           if (fetched) {
             const contentType =

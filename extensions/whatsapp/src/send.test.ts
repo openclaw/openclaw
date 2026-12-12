@@ -346,12 +346,14 @@ describe("web outbound", () => {
         mediaReadFile,
       }),
     );
-    expect(loadWebMediaMock).toHaveBeenCalledWith("https://example.com/blob", {
-      maxBytes: 50 * 1024 * 1024,
-      localRoots: ["/tmp/approved"],
-      readFile: mediaReadFile,
-      hostReadCapability: true,
-    });
+    expect(loadWebMediaMock).toHaveBeenCalledWith(
+      "https://example.com/blob",
+      expect.objectContaining({
+        localRoots: ["/tmp/approved"],
+        readFile: mediaReadFile,
+        hostReadCapability: true,
+      }),
+    );
     expect(sendMessage).toHaveBeenLastCalledWith("+1555", "attachment", buffer, "image/png", {
       asDocument: true,
       fileName: "Receipt.png",
@@ -431,6 +433,14 @@ describe("web outbound", () => {
       readFile: undefined,
       hostReadCapability: false,
     });
+
+    await expect(
+      sendText("pic", {
+        accountId: "work",
+        cfg: { channels: { whatsapp: { accounts: { work: { mediaMaxMb: 1 / (1024 * 1024) } } } } },
+        mediaPayload: { buffer: Buffer.from("oversized"), contentType: "image/jpeg" },
+      }),
+    ).rejects.toThrow("channels.whatsapp.accounts.work.mediaMaxMb");
   });
 
   it("rejects polls without an accepted provider message key", async () => {

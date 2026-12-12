@@ -241,10 +241,10 @@ export type ChannelCapabilities = {
   threads?: boolean;
   media?: boolean;
   /**
-   * Largest file, in MB, the platform lets a bot download. Applies when neither the
-   * channel/account nor `agents.defaults` sets `mediaMaxMb`.
+   * Largest file, in MB, the platform lets a bot download (`inbound`) or upload (`outbound`).
+   * Applies when neither the channel/account nor `agents.defaults` sets `mediaMaxMb`.
    */
-  mediaMaxMb?: { inbound?: number };
+  mediaMaxMb?: { inbound?: number; outbound?: number };
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };

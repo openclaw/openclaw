@@ -1,6 +1,10 @@
 import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  resolveChannelMediaLimit,
+  formatChannelMediaLimitExceeded,
+} from "openclaw/plugin-sdk/media-store";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
@@ -65,7 +69,6 @@ export async function resolveMatrixIngressContent(config: {
     logger,
     logVerboseMessage,
     historyLimit,
-    mediaMaxBytes,
     dmSessionScope,
     getMemberDisplayName,
   } = handler;
@@ -133,22 +136,25 @@ export async function resolveMatrixIngressContent(config: {
     placeholder: string;
   } | null = null;
   let mediaDownloadFailed = false;
-  let mediaSizeLimitExceeded = false;
+  let mediaSizeLimitReason: string | undefined;
   let preflightAudioTranscript: string | undefined;
   const downloadMedia = async (mxcUrl: string) => {
+    const limit = resolveChannelMediaLimit({ cfg, channel: "matrix", accountId });
     try {
       return await downloadMatrixMedia({
         client,
         mxcUrl,
         contentType: mediaContent.contentType,
         sizeBytes: mediaContent.sizeBytes,
-        maxBytes: mediaMaxBytes,
+        maxBytes: limit.maxBytes,
         file: mediaContent.file,
         originalFilename: mediaContent.originalFilename,
       });
     } catch (err) {
       mediaDownloadFailed = true;
-      mediaSizeLimitExceeded = isMatrixMediaSizeLimitError(err);
+      mediaSizeLimitReason = isMatrixMediaSizeLimitError(err)
+        ? formatChannelMediaLimitExceeded(limit)
+        : undefined;
       const errorText = formatErrorMessage(err);
       logVerboseMessage(
         `matrix: media download failed room=${roomId} id=${event.event_id ?? "unknown"} type=${content.msgtype} error=${errorText}`,
@@ -402,9 +408,12 @@ export async function resolveMatrixIngressContent(config: {
         body: rawBody,
         filename,
         msgtype: content.msgtype,
-        tooLarge: mediaSizeLimitExceeded,
+        tooLarge: Boolean(mediaSizeLimitReason),
         unavailable: true,
       }) ?? "";
+    if (mediaSizeLimitReason) {
+      bodyText += `\n\n${mediaSizeLimitReason}`;
+    }
   }
   if (
     preflightMedia &&

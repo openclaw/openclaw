@@ -81,7 +81,6 @@ type MatrixHandlerTestHarnessOptions = {
   blockStreamingEnabled?: boolean;
   dmEnabled?: boolean;
   dmPolicy?: "pairing" | "allowlist" | "open" | "disabled";
-  mediaMaxBytes?: number;
   needsRoomAliasesForConfig?: boolean;
   isDirectMessage?: boolean;
   historyLimit?: number;
@@ -386,7 +385,6 @@ export function createMatrixHandlerTestHarness(
     blockStreamingEnabled: options.blockStreamingEnabled ?? false,
     dmEnabled: options.dmEnabled ?? true,
     dmPolicy,
-    mediaMaxBytes: options.mediaMaxBytes ?? 10_000_000,
     directTracker: {
       isDirectMessage: async () => options.isDirectMessage ?? true,
     },

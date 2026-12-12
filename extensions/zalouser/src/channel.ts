@@ -27,6 +27,7 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { buildPassiveProbedChannelStatusSummary } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   isNumericTargetId,
   sendPayloadWithChunkedTextAndMedia,
@@ -115,6 +116,12 @@ async function sendZalouserFromContext({
   const { sendMessageZalouser } = await loadZalouserChannelRuntime();
   const account = resolveZalouserAccountSync({ cfg, accountId });
   const target = parseZalouserOutboundTarget(to);
+  const limit = resolveChannelMediaLimit({
+    cfg,
+    channel: "zalouser",
+    accountId: account.accountId,
+    direction: "outbound",
+  });
   const result = await sendMessageZalouser(target.threadId, text, {
     profile: account.profile,
     signal,
@@ -125,7 +132,7 @@ async function sendZalouserFromContext({
     mediaAccess,
     mediaLocalRoots,
     mediaReadFile,
-    mediaMaxBytes: account.mediaMaxBytes,
+    mediaMaxBytes: limit.source === "default" ? undefined : limit.maxBytes,
     textMode: "markdown",
     textChunkMode: getZalouserRuntime().channel.text.resolveChunkMode(
       cfg,

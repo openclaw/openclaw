@@ -1,10 +1,10 @@
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import {
   buildOutboundMediaLoadOptions,
-  MAX_IMAGE_BYTES,
   readRemoteMediaBuffer,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
 import { type ClientConfig, uploadFile } from "../tlon-api.js";
 
@@ -39,7 +39,9 @@ export async function uploadImageFromUrl(
 
     const fetched = await readRemoteMediaBuffer({
       url: imageUrl,
-      maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
+      maxBytes:
+        maxBytes ??
+        resolveChannelMediaLimit({ cfg: {}, channel: "tlon", direction: "outbound" }).maxBytes,
       ...TLON_MEDIA_FETCH_TIMEOUTS,
       ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess }).ssrfPolicy,
       beforeRequest,

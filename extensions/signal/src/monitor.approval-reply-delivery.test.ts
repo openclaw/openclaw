@@ -36,7 +36,6 @@ async function deliverReplyPayload(payload: ReplyPayload) {
     accountUuid,
     accountId: "default",
     runtime: { log: vi.fn() } as never,
-    maxBytes: 8 * 1024 * 1024,
     textLimit: 4000,
     chunkMode: "length",
   });

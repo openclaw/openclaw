@@ -274,7 +274,7 @@ as untrusted.
   animation runs only in one-to-one chats — LINE's loading API accepts a user id
   and rejects group and room ids — so a group reply arrives without one. Heartbeat
   turns also show the loading animation while the reply is generated.
-- Media downloads are capped by `channels.line.mediaMaxMb` (default 10).
+- Media downloads use account `mediaMaxMb`, then `channels.line.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then 10 MB. Changes apply without restarting.
 - Inbound media is saved under `~/.openclaw/media/inbound/` before it is passed
   to the agent, matching the shared media store used by other channel plugins.
 - LINE webhooks carry ids but no names, so the sender's display name and the
@@ -557,7 +557,7 @@ CLI local-media sends run through the configured Gateway so it publishes and ser
 the same attachment. The Gateway must be running. Text and existing public HTTPS
 media URLs can still be sent directly without it.
 Local video previews can also be supplied in `channelData.line.previewImageUrl`.
-`channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
+Local attachments use the same live `mediaMaxMb` precedence and 10 MB fallback. The LINE
 plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when
 full, a new send fails rather than invalidating an earlier attachment's URL.
 Without a public HTTPS origin, local sends fail with configuration guidance.
