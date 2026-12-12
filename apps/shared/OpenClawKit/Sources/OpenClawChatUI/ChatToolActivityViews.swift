@@ -793,20 +793,31 @@ struct ChatToolActivityRowContent: View {
         ]
     }
 
-    private var displayedDiffStat: ChatToolDiffStat? {
-        self.item.isPending ? self.item.liveDiffStat ?? self.resolvedDiff?.stat : self.resolvedDiff?.stat
-    }
+    private let displayedDiffStat: ChatToolDiffStat?
 
     init(item: ChatToolActivityItem, attempts: [ChatToolActivityItem]) {
         self.item = item
         self.attempts = attempts
         let displayCall = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         self.displayCall = displayCall
-        self.resolvedDiff = ChatToolDiff.resolveDiff(
+        let liveStat = item.isPending ? item.liveDiffStat : nil
+        #if os(iOS)
+        self.resolvedDiff = nil
+        self.displayedDiffStat = liveStat ?? ChatToolDiff.resolveDiff(
+            name: displayCall.name,
+            arguments: displayCall.args,
+            details: item.details,
+            isError: item.isError,
+            includeEditLines: false)?.stat
+        #else
+        let resolved = ChatToolDiff.resolveDiff(
             name: displayCall.name,
             arguments: displayCall.args,
             details: item.details,
             isError: item.isError)
+        self.resolvedDiff = resolved
+        self.displayedDiffStat = liveStat ?? resolved?.stat
+        #endif
     }
 
     var body: some View {
