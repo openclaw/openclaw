@@ -39,6 +39,7 @@ import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
   recordAgentHarnessPreflightOwner,
+  resolveAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
 import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
@@ -725,6 +726,25 @@ describe("runWithModelFallback", () => {
       );
     },
   );
+
+  it("surfaces the selected harness owner when the turn tool policy is rejected", async () => {
+    const cfg = makeCfg();
+    const harness = registerFallbackHarness("native-fixture");
+    const failure = await runWithModelFallback({
+      cfg,
+      fallbacksOverride: [],
+      resolveAgentHarnessRuntimeOverride: () => harness.id,
+      run: async (provider, modelId) => {
+        const policies = await prepareAgentHarnessNativeToolPolicies(
+          { config: cfg, provider, modelId, toolsAllow: ["message"] },
+          harness,
+        );
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
+      },
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentHarnessToolPolicyError);
+    expect(resolveAgentHarnessPreflightOwner(failure)).toBe(harness.id);
+  });
 
   it.each(["available", "cached auth failure", "billing cooldown"] as const)(
     "handles a model-specific tool refusal when the backup has status %s",
