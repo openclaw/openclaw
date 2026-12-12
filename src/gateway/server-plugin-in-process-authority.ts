@@ -405,17 +405,19 @@ export function resolveInProcessGatewayDispatch(
     caller?.operationalRunInstance !== undefined &&
     options.agentToolCaller?.agentId === caller.agentId &&
     options.agentToolCaller.sessionKey === caller.sessionKey;
+  const creation = options?.sessionCreation;
+  const requester = options?.agentToolCaller;
   const independentCreation =
     transfersCreatedInput &&
-    options.agentToolCaller.assertCurrent &&
-    (options.sessionCreation.via === "operator" || options.sessionCreation.createdIndependently);
-  let agentToolCaller = options?.agentToolCaller;
+    requester?.assertCurrent !== undefined &&
+    (creation?.via === "operator" || creation?.createdIndependently === true);
+  let agentToolCaller = requester;
   if (independentCreation) {
     let committed = false;
     agentToolCaller = {
-      ...options.agentToolCaller,
+      ...requester,
       assertCurrent: composeSessionSourceAssertion(
-        [assertCallerCurrent, options.agentToolCaller.assertCurrent],
+        [assertCallerCurrent, requester.assertCurrent],
         (check) => {
           if (!committed) {
             check();

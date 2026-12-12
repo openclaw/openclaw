@@ -71,6 +71,7 @@ it.each([true, false])(
   async (asUser) => {
     const marker = `PROVENANCE_SOURCE_stop_${asUser}`;
     const sessionKey = `agent:research:dashboard:stop-${asUser}`;
+    const agentId = asUser ? "main" : "research";
     const brief = `${marker}_BRIEF`;
     const reply = `${marker}_REPLY`;
     registerProofModelScript(marker, ({ prompt, tools, output }) => {
@@ -79,9 +80,11 @@ it.each([true, false])(
       }
       return prompt.includes(brief)
         ? { text: reply }
-        : { tool: { name: "sessions_create", args: { asUser, agentId: "main", message: brief } } };
+        : { tool: { name: "sessions_create", args: { asUser, agentId, message: brief } } };
     });
     await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+    const tools = await import("../agents/tools/in-process-gateway.js");
+    using request = vi.spyOn(tools, "callInProcessGatewayToolWithCreation");
     const writer = await import("./session-create-service.js");
     const create = writer.createGatewaySession;
     let stopped: unknown;
@@ -100,13 +103,15 @@ it.each([true, false])(
       idempotencyKey: randomUUID(),
     });
     await waitForProofRun(runId);
-    const result = creation.mock.results[0];
+    expect(creation).toHaveBeenCalledOnce();
+    const result = request.mock.results[0];
     assert(result?.type === "return");
     const saved = await result.value;
     expect(stopped).toMatchObject({ aborted: true });
-    assert(saved.ok);
-    expect(saved.entry.createdVia).toBe(asUser ? "operator" : "spawn");
-    expect(saved.postCommit).toEqual({ status: "completed" });
+    assert(isRecord(saved) && typeof saved.key === "string");
+    expect(saved.entry).toMatchObject({ createdVia: asUser ? "operator" : "spawn" });
+    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(true);
+    expect(await waitForProofRun(saved.runId)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
       sessionKey: saved.key,

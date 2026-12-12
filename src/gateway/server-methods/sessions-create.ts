@@ -14,6 +14,7 @@ import { resolveSessionPublicShare } from "../../config/sessions/session-public-
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
@@ -672,7 +673,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
         }
-        await dispatchSessionCreateInitialTurn(options, {
+        const opening: Parameters<typeof dispatchSessionCreateInitialTurn>[1] = {
           opening: prepareSessionCreateOpening({
             client,
             context,
@@ -695,7 +696,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             }
             runMeta = meta;
           },
-        });
+        };
+        const dispatchOpening = () => dispatchSessionCreateInitialTurn(options, opening);
+        if (session.isNew && toolRequester?.onSessionCommitted) {
+          await runOutsideAsyncWorkScope(dispatchOpening);
+        } else {
+          await dispatchOpening();
+        }
       },
     };
     const created = await createGatewaySession(createParams).catch((error: unknown) => {
