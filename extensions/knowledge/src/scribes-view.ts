@@ -1,4 +1,6 @@
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import { SCRIBE_ASSESSMENT_LIMITS } from "./limits.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
@@ -357,12 +359,16 @@ async function setUpDraft(
   try {
     const agentId = ui.viewedAgent();
     const skills = await Promise.all(
-      drafted.skills.map(async ({ name, file }) => ({
-        name,
-        content: (
-          await host.request<{ content: string }>("skills.files.get", { agentId, path: file })
-        ).content,
-      })),
+      drafted.skills.map(async ({ name, file }) => {
+        const { content } = await host.request<{ content: string }>("skills.files.get", {
+          agentId,
+          path: file,
+        });
+        return {
+          name,
+          content: truncateUtf16Safe(content, SCRIBE_ASSESSMENT_LIMITS.skillContentChars),
+        };
+      }),
     );
     const answer = await ui.base.invoke("scribe_assess", {
       source: drafted.source,

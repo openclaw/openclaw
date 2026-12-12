@@ -549,6 +549,11 @@ and the prompt its runs get before anything is saved or run.
   gets a drafted scribe when at least one of its tools is marked read-only, and
   none otherwise. Knowledge reads this from the tools the agent's main session
   has, which list a server's tools only after that session has connected to it.
+- For a large source, **Set up…** considers the first eight eligible skills and
+  64 read-only tools in discovery order. It uses up to 65,536 characters per
+  skill file and 4,000 per tool description. Skill names must fit 64 characters
+  and tool IDs must fit 128. The setup dialog lists the tools that the draft
+  will request. Extra tools stay outside its grant.
 - Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
   extra suggestion.
 - Each source gets its own automation, also when two names differ only in

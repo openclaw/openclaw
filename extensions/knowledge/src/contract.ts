@@ -38,6 +38,7 @@ import {
   CardSummary,
   Summary,
 } from "./inspection-contract.js";
+import { SCRIBE_ASSESSMENT_LIMITS as limits } from "./limits.js";
 import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
   MemoryImportProgressInput,
@@ -660,20 +661,26 @@ export const contract = defineFeatureContract({
         "Decide from an installed source's skills and read-only tools whether a scribe could learn from it, and draft its run recipe when it can. Starts no work and saves nothing.",
       input: Type.Object(
         {
-          source: text(80),
+          source: text(limits.sourceChars),
           skills: Type.Array(
             Type.Object(
-              { name: text(64), content: Type.String({ maxLength: 65_536 }) },
+              {
+                name: text(limits.skillNameChars),
+                content: Type.String({ maxLength: limits.skillContentChars }),
+              },
               { additionalProperties: false },
             ),
-            { maxItems: 8 },
+            { maxItems: limits.skills },
           ),
           tools: Type.Array(
             Type.Object(
-              { id: text(128), description: Type.String({ maxLength: 4000 }) },
+              {
+                id: text(limits.toolIdChars),
+                description: Type.String({ maxLength: limits.descriptionChars }),
+              },
               { additionalProperties: false },
             ),
-            { maxItems: 64 },
+            { maxItems: limits.tools },
           ),
         },
         { additionalProperties: false },

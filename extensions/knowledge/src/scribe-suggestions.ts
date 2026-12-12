@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import { SCRIBE_ASSESSMENT_LIMITS as limits } from "./limits.js";
 import { listWords, SCRIBE_NAME, SCRIBES, type ScribeDefinition } from "./scribes-catalog.js";
 
 const DRAFTED_SCHEDULE = "0 7 * * *";
@@ -51,7 +52,10 @@ const draftId = (kind: "p" | "s", id: string) => {
   return SCRIBE_NAME.test(name) ? `${DRAFTED_PREFIX}${name}` : undefined;
 };
 const label = (value: unknown) =>
-  typeof value === "string" && value.trim() && value.length <= 80 && !value.includes("\n")
+  typeof value === "string" &&
+  value.trim() &&
+  value.length <= limits.sourceChars &&
+  !value.includes("\n")
     ? value.trim()
     : undefined;
 
@@ -60,6 +64,8 @@ type Tool = { id: string; description: string };
 type Source = { id: string; name: string; skills: Skill[]; tools: Tool[] };
 
 function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
+  const selectedSkills = skills.slice(0, limits.skills);
+  const selectedTools = tools.slice(0, limits.tools);
   return {
     id,
     title: `Learn from ${name}`,
@@ -67,7 +73,7 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
-    drafted: { source: name, skills, tools },
+    drafted: { source: name, skills: selectedSkills, tools: selectedTools },
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
@@ -75,7 +81,7 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
-      tools: [...DRAFTED_TOOLS, ...tools.map((tool) => tool.id)],
+      tools: [...DRAFTED_TOOLS, ...selectedTools.map((tool) => tool.id)],
     },
   };
 }
@@ -128,6 +134,7 @@ export async function suggestScribes(
       isRecord(skill) &&
       typeof skill.name === "string" &&
       skill.name.trim().length > 0 &&
+      skill.name.length <= limits.skillNameChars &&
       skill.eligible === true &&
       skill.disabled !== true &&
       skill.blockedByAllowlist !== true &&
@@ -154,11 +161,16 @@ export async function suggestScribes(
       tool.mcpReadOnly === true &&
       tool.deniedBySession !== true &&
       typeof tool.id === "string" &&
+      tool.id.length > 0 &&
+      tool.id.length <= limits.toolIdChars &&
       (tool.pluginId === pluginId || servers.includes(tool.mcpServer))
         ? [
             {
               id: tool.id,
-              description: typeof tool.description === "string" ? tool.description : "",
+              description:
+                typeof tool.description === "string"
+                  ? truncateUtf16Safe(tool.description, limits.descriptionChars)
+                  : "",
             },
           ]
         : [],

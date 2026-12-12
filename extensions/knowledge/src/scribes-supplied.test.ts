@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
+import { Check } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
+import { contract } from "./contract.js";
 import { parseScribeRecipe } from "./scribe-contributions.js";
 import { DRAFTED_TOOLS } from "./scribe-suggestions.js";
 import {
@@ -450,6 +452,38 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
       (payload as { toolsAllow: string[] }).toolsAllow.filter((tool) => tool.includes("__")),
     ),
   ).toEqual([[], [], ["crm__search"]]);
+});
+
+it("fits a large source into the assessment contract and grants only the reviewed tools", async () => {
+  const names = Array.from({ length: 9 }, (_, index) => `notes-${index}`);
+  const { page, render, calls, preflight } = fixture({
+    plugins: [{ id: "notes", name: "Notes", enabled: true, origin: "global" }],
+    components: { notes: { skills: names, mcpServers: ["notes"] } },
+    skills: names.map((name) => ({ name, filePath: `/${name}/SKILL.md`, ...usable })),
+    effective: Array.from({ length: 65 }, (_, index) => ({
+      id: `notes__read_${index}`,
+      source: "mcp",
+      mcpServer: "notes",
+      mcpReadOnly: true,
+      description: "x".repeat(4001),
+    })),
+    assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
+  });
+  buttonNamed(rows(await render(), "Learn from Notes")[0]!, "Set up…").click();
+  await flush();
+  const input = preflight.mock.calls[0]![1];
+  expect(Check(contract.operations.scribe_assess.input, input)).toBe(true);
+  expect(calls.filter(([method]) => method === "skills.files.get")).toHaveLength(8);
+  buttonNamed(page.querySelector("dialog")!, "Start").click();
+  await flush();
+  const payload = calls.find(([method]) => method === "cron.add")![1]!.payload;
+  expect(payload).toMatchObject({
+    toolsAllowExact: true,
+    toolsAllow: [
+      ...DRAFTED_TOOLS,
+      ...Array.from({ length: 64 }, (_, index) => `notes__read_${index}`),
+    ],
+  });
 });
 
 const fieldNotesJob = {
