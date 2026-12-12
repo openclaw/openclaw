@@ -17,7 +17,7 @@ const transcript = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Exercise catalog import ordering without opening the SQLite transcript owner.
-vi.mock("../plugin-sdk/session-transcript-runtime.js", () => ({
+vi.mock("../plugin-sdk/session-transcript-lock-runtime.js", () => ({
   withSessionTranscriptWrite: async (
     _params: unknown,
     run: (context: {

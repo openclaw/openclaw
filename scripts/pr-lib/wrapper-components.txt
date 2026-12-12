@@ -2118,6 +2118,7 @@ src/sessions/session-key-utils.ts
 src/sessions/session-row-changes.ts
 src/sessions/session-state-events.ambient-read.ts
 src/sessions/session-state-events.prune.ts
+src/sessions/session-state-notice-text.ts
 src/sessions/session-title-source.ts
 src/sessions/session-upstream-links-publication.ts
 src/sessions/session-upstream-links.kernel.ts
@@ -2307,6 +2308,7 @@ src/state/openclaw-agent-storage-migration.ts
 src/state/openclaw-agent-storage-schema.ts
 src/state/openclaw-agent-text-search-migration.ts
 src/state/openclaw-agent-tool-usage-schema.ts
+src/state/openclaw-agent-trajectory-archive-schema.ts
 src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
@@ -2491,6 +2493,8 @@ src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
+src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-payload.ts
 src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
@@ -2711,6 +2715,7 @@ packages/ai/src/api-registry.ts
 packages/ai/src/env-api-keys.ts
 packages/ai/src/host.ts
 packages/ai/src/internal/default-runtime.ts
+packages/ai/src/internal/openai-responses-payload-policy.ts
 packages/ai/src/internal/retry-after.ts
 packages/ai/src/internal/runtime.ts
 packages/ai/src/internal/shared.ts
@@ -2737,6 +2742,8 @@ packages/ai/src/transports/model-transport-debug.ts
 packages/ai/src/transports/model-transport-url.ts
 packages/ai/src/transports/openai-reasoning-compat.ts
 packages/ai/src/transports/openai-responses-contracts.ts
+packages/ai/src/transports/openai-responses-endpoint.ts
+packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
 packages/ai/src/transports/transport-stream-shared.ts

@@ -1859,11 +1859,18 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
           );
           const viewport = thread?.getBoundingClientRect();
           const bounds = final?.getBoundingClientRect();
+          const finalRow = final?.closest(".chat-virtual-row")?.getBoundingClientRect();
           const atEnd = Boolean(
             thread &&
             final?.checkVisibility({ checkOpacity: true, visibilityProperty: true }) &&
             viewport &&
             bounds &&
+            finalRow &&
+            Math.abs(
+              viewport.bottom -
+                finalRow.bottom -
+                Number.parseFloat(getComputedStyle(thread).paddingBottom),
+            ) <= 8 &&
             bounds.bottom > viewport.top &&
             bounds.top < viewport.bottom &&
             bounds.right > viewport.left &&
@@ -1876,6 +1883,7 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
             thread?.clientHeight,
             bounds?.top,
             bounds?.bottom,
+            finalRow?.bottom,
           ]);
           position.stable = atEnd && geometry === position.geometry ? position.stable + 1 : 0;
           position.geometry = geometry;
@@ -1901,6 +1909,8 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
           endDistance: thread ? thread.scrollHeight - thread.clientHeight - thread.scrollTop : null,
           viewport: thread?.getBoundingClientRect().toJSON(),
           final: bounds?.toJSON(),
+          finalRowBottom: final?.closest(".chat-virtual-row")?.getBoundingClientRect().bottom,
+          bottomPadding: thread && getComputedStyle(thread).paddingBottom,
           finalRowKey: final
             ?.closest("[data-virtual-row-key]")
             ?.getAttribute("data-virtual-row-key"),

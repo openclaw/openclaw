@@ -2,14 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveExecutablePath } from "../../infra/executable-path.js";
-import {
-  resolveWindowsExecutablePath,
-  resolveWindowsSpawnProgramCandidate,
-} from "../../plugin-sdk/windows-spawn.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecute,
+  CliBackendInputImage,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -41,6 +37,7 @@ import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iter
 import { bindCliTurnStatus } from "./execute-plugin-status.js";
 import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
@@ -297,6 +294,7 @@ export async function executePluginOwnedProcess(params: {
   executionArgs: readonly string[];
   env: Record<string, string>;
   prompt: string;
+  images?: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   useResume: boolean;
   forceNewSession?: boolean;
@@ -316,7 +314,9 @@ export async function executePluginOwnedProcess(params: {
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
-    onInputSubmitted?: () => void;
+    onInputSubmitted?: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => void;
   };
   liveSession?: {
     requiredGeneration?: string;
@@ -325,26 +325,12 @@ export async function executePluginOwnedProcess(params: {
 }): Promise<RunExit> {
   const run = params.context.params;
   const cwd = params.context.cwd ?? params.context.workspaceDir;
-  const executable =
-    process.platform === "win32"
-      ? resolveWindowsExecutablePath(params.executionCommand, params.env, cwd)
-      : params.executionCommand;
-  let command = resolveExecutablePath(executable, { cwd, env: params.env });
-  if (!command) {
-    throw new Error(`CLI backend executable could not be resolved: ${params.executionCommand}`);
-  }
-  let executionArgs = params.executionArgs;
-  if (process.platform === "win32") {
-    const program = resolveWindowsSpawnProgramCandidate({ command, env: params.env });
-    // npm launchers need the child PATH's Node, not a packaged OpenClaw executable.
-    command =
-      program.resolution === "node-entrypoint"
-        ? resolveWindowsExecutablePath("node", params.env, cwd)
-        : program.command;
-    if (program.leadingArgv.length > 0) {
-      executionArgs = [...program.leadingArgv, ...executionArgs];
-    }
-  }
+  const { command, leadingArgv } = resolveCliExecutionInvocation({
+    command: params.executionCommand,
+    cwd,
+    env: params.env,
+  });
+  const executionArgs = [...leadingArgv, ...params.executionArgs];
 
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -412,7 +398,7 @@ export async function executePluginOwnedProcess(params: {
               recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             );
           }
-          params.mcpCapture?.onInputSubmitted?.();
+          params.mcpCapture?.onInputSubmitted?.(recorder);
         },
       }),
     },
@@ -491,6 +477,7 @@ export async function executePluginOwnedProcess(params: {
       cwd,
       env: params.env,
       prompt: params.prompt,
+      images: params.images,
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
       // The recorded fork task owns its chat row, including when the native image receipt
       // is too large for history import to recover the task text.
