@@ -6,7 +6,10 @@ import {
   persistSessionTranscriptTurn as persistTurn,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { readRecentUserAssistantTextForSession as readText } from "../../config/sessions/transcript.js";
+import {
+  appendAssistantMessageToSessionTranscript,
+  readRecentUserAssistantTextForSession as readText,
+} from "../../config/sessions/transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { mergeSessionTranscriptContext } from "./session-transcript-context.runtime.js";
@@ -25,10 +28,10 @@ async function createSession(sessionId: string) {
   return { scope, sessionEntry };
 }
 
-const deliveredReaction = {
+const deliveredMessage = {
   role: "toolResult",
   toolName: "message",
-  toolCallId: "reaction",
+  toolCallId: "acknowledge",
   timestamp: 3000,
   content: [{ type: "text", text: '{"ok":true}' }],
   details: {
@@ -41,12 +44,17 @@ const deliveredReaction = {
   },
 };
 
-it.each([true, false])(
-  "matches a reaction across an intervening request (identified: %s)",
-  async (identified) => {
+it.each([
+  { identified: true, mirrored: false },
+  { identified: false, mirrored: false },
+  { identified: true, mirrored: true },
+  { identified: false, mirrored: true },
+])(
+  "keeps the intervening request pending when only the original run was answered (%j)",
+  async ({ identified, mirrored }) => {
     const { scope } = await createSession("interleaved");
     const history = [
-      { messageId: "original", sender: "User", body: "React to my message." },
+      { messageId: "original", sender: "User", body: "Acknowledge my message." },
       { messageId: "steer", sender: "User", body: "Use a thumbs up." },
       { messageId: "other", sender: "User", body: "What time is it?" },
     ];
@@ -64,10 +72,23 @@ it.each([true, false])(
         },
       })),
     });
+    if (mirrored) {
+      const result = await appendAssistantMessageToSessionTranscript({
+        ...scope,
+        text: "👍",
+        deliveryMirror: {
+          kind: "message-tool-source-reply",
+          final: true,
+          sourceTurnId: "original-turn",
+          toolCallId: deliveredMessage.toolCallId,
+        },
+      });
+      expect(result.ok).toBe(true);
+    }
     await persistTurn(scope, {
       updateMode: "none",
       runId: "run-original",
-      messages: [{ message: deliveredReaction }],
+      messages: [{ message: deliveredMessage }],
     });
     for (const historyKind of ["pending", "recent"] as const) {
       const ctx: FinalizedMsgContext = {
@@ -80,7 +101,7 @@ it.each([true, false])(
       await mergeSessionTranscriptContext({ ...scope, ctx });
       const prompt = buildInboundUserContext(ctx).text;
       expect(prompt).toContain("What time is it?");
-      expect(prompt).not.toContain("React to my message.");
+      expect(prompt).not.toContain("Acknowledge my message.");
       expect(prompt).not.toContain("Use a thumbs up.");
     }
   },
@@ -98,7 +119,7 @@ it("does not attribute a reaction across a user outside the timestamp window", a
         __openclaw: { transport: { messageId: "pending" } },
       },
       { role: "user", content: "React to this.", timestamp: 4100 },
-      deliveredReaction,
+      deliveredMessage,
     ].map((message) => ({ message })),
   });
   const ctx: FinalizedMsgContext = {
@@ -144,7 +165,7 @@ it.each([
             content: [
               {
                 type: "toolCall",
-                id: "reaction",
+                id: deliveredMessage.toolCallId,
                 name: "message",
                 arguments: { action: "react", emoji: "👍", final: true, messageId: "old-request" },
               },
@@ -153,13 +174,13 @@ it.each([
         },
         {
           message: {
-            ...deliveredReaction,
+            ...deliveredMessage,
             toolName: label === "non-messaging" ? "exec" : "message",
             isError: label === "presentation-error",
             content:
               label === "presentation-error"
                 ? [{ type: "text", text: "Presentation failed after delivery" }]
-                : deliveredReaction.content,
+                : deliveredMessage.content,
             details: {
               messageDelivery: {
                 status,

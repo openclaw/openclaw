@@ -1,8 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 
 export class TranscriptAnswerMatcher {
   readonly #completedRuns = new Set<string>();
+  readonly #deliveredToolCalls = new Set<string>();
   #textReply = false;
   #unidentifiedReply = false;
 
@@ -14,11 +16,19 @@ export class TranscriptAnswerMatcher {
       delivery.partialDelivery === false &&
       delivery.sourceReplyDelivered === true
     ) {
-      this.#recordCompletion(readSessionTranscriptRunId(message));
+      const runId = readSessionTranscriptRunId(message);
+      const toolCallId = normalizeOptionalString(message.toolCallId);
+      if (runId && toolCallId) {
+        this.#deliveredToolCalls.add(toolCallId);
+      }
+      this.#recordCompletion(runId);
     }
   }
 
-  recordTextReply(runId: string | undefined) {
+  recordTextReply(runId: string | undefined, mirrorToolCallId?: string) {
+    if (mirrorToolCallId && this.#deliveredToolCalls.delete(mirrorToolCallId)) {
+      return;
+    }
     this.#textReply = true;
     this.#recordCompletion(runId);
   }
