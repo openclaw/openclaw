@@ -1,6 +1,6 @@
 # openclaw-iroh-node
 
-Node.js binding (napi-rs v3) for the part of [iroh](https://github.com/n0-computer/iroh) 1.4.2 that the
+Node.js binding (napi-rs v3) for the part of [iroh](https://github.com/n0-computer/iroh) 1.7.0 that the
 OpenClaw ID tunnel needs: bind an endpoint, dial or accept connections, open bidirectional streams, and
 close with numeric codes. Stream bytes cross the boundary as `Buffer`/`Uint8Array`, never as
 `Array<number>` (the cause of the ~8 MB/s cap in `@number0/iroh`).
@@ -33,13 +33,20 @@ Rust API changes; never edit them by hand.
 
 ## Relay selection
 
+Every endpoint requires relay protocol v3. Deploy iroh-relay 1.6.0 or newer
+with its public `relay_urls` configured before upgrading clients. This applies
+to peer-provided relay URLs as well as configured home relays.
+If a relay cannot connect, `openclaw id status` and the Gateway log show recovery
+guidance. A relay older than 1.6.0 cannot report a specific protocol mismatch,
+so its message also asks you to check connectivity.
+
 `bind({ secretKey, relayUrl })` still configures one relay. To configure several,
 pass a nonempty `relayUrls` array; it takes precedence over `relayUrl`. Omitting
 both disables relays. Rebuild the native binding when switching to a branch that
 adds `relayUrls`; an older binary does not understand the new option.
 
 The Minimal preset does not add public relays or discovery services. In iroh
-1.4.2, a custom relay map selects one home relay, not one permanent connection
+1.7.0, a custom relay map selects one home relay, not one permanent connection
 per configured URL. `homeRelayStatus()` and `watchHomeRelay()` report its URL,
 connection state, and admission errors. Other relay connections can exist for
 peer traffic, but are not guaranteed homes.
@@ -60,15 +67,17 @@ npm test
 
 - `test/binding.test.cjs` needs no network services: API shape, direct echo, peer identity, close
   codes and reset codes.
+- `test/relay-protocol.test.cjs` verifies that a relay offering only older
+  authentication protocols is refused.
 - `test/multi-relay.test.cjs` starts two local dev relays, stops the selected home,
   waits for iroh to select the survivor, then proves relay-only dialing through it.
   It skips when `IROH_RELAY_BIN` (default `~/.cargo/bin/iroh-relay`) is absent.
   This checks the real periodic failover boundary and can take tens of seconds.
-- `test/compat.test.cjs` starts its own dev `iroh-relay` 1.4.2 on a free loopback port and checks
+- `test/compat.test.cjs` starts its own dev `iroh-relay` 1.7.0 on a free loopback port and checks
   this binding against `@number0/iroh` (both directions, relay and direct paths, close codes) and
   against the tailcat spike's Rust `tunnel-testserver` (`openclaw/tunnel/0`). Each group skips when
   its dependency is missing: `IROH_RELAY_BIN` (default `~/.cargo/bin/iroh-relay`, install with
-  `cargo install iroh-relay@1.4.2 --locked --features server`), `IROH_NUMBER0_DIR` (a directory
+  `cargo install iroh-relay@1.7.0 --locked --features server`), `IROH_NUMBER0_DIR` (a directory
   whose `node_modules` holds `@number0/iroh@1.2.0`) and `TUNNEL_TESTSERVER_BIN`.
 - `test/throughput.test.cjs` (opt-in, `IROH_NODE_BENCH=1`, release build) downloads 256 MiB on one
   stream and 8 x 64 MiB in parallel from a peer process and fails below `IROH_NODE_MIN_MBPS`

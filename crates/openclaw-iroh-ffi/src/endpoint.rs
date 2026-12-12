@@ -40,6 +40,7 @@ pub async fn bind(
         None => RelayMode::Disabled,
     };
     let mut builder = iroh::Endpoint::builder(presets::Minimal)
+        .min_relay_protocol_version(iroh::RelayProtocolVersion::V3)
         .secret_key(key)
         .alpns(alpns)
         .relay_mode(relay)

@@ -37,14 +37,21 @@ process.on("message", (message) => {
       keyCreated: true,
     });
     process.send(
-      mode === "denied"
-        ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
-        : {
+      mode === "relay-error"
+        ? {
             type: "state",
-            relayOnline: true,
-            connections: 2,
-            ...(mode === "home-change" ? { relayUrl: "https://relay2.example.test/" } : {}),
-          },
+            relayOnline: false,
+            connections: 0,
+            relayError: "The relay connection failed. Check its public relay_urls.",
+          }
+        : mode === "denied"
+          ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
+          : {
+              type: "state",
+              relayOnline: true,
+              connections: 2,
+              ...(mode === "home-change" ? { relayUrl: "https://relay2.example.test/" } : {}),
+            },
     );
     return;
   }
