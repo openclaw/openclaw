@@ -633,8 +633,14 @@ struct GatewayNetworkPathRecoveryTests {
             token: "synthetic-shared-token",
             session: WebSocketSessionBox(session: session),
             connectOptions: GatewayConnectOptions(
-                role: "operator", scopes: ["operator.read"], caps: [], commands: [], permissions: [:],
-                clientId: "openclaw-ios-test", clientMode: "ui", clientDisplayName: "iOS Test"),
+                role: "operator",
+                scopes: ["operator.read"],
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "openclaw-ios-test",
+                clientMode: "ui",
+                clientDisplayName: "iOS Test"),
             networkPathUpdates: nil)
         do {
             await channel.seedKeepaliveRecoveryAtFullCooldown()
@@ -649,9 +655,10 @@ struct GatewayNetworkPathRecoveryTests {
             }
             let caller = Task { try await channel.connect() }
             await channel.clearConnectFailureBackoff()
-            try await AsyncTimeout.withTimeout(seconds: 5, onTimeout: { URLError(.timedOut) }) {
-                try await caller.value
-            }
+            try await AsyncTimeout.withTimeout(
+                seconds: 5,
+                onTimeout: { URLError(.timedOut) },
+                operation: { try await caller.value })
 
             let replacementAuth = try #require(session.task(2)?.latestConnectAuth())
             #expect(replacementAuth["token"] as? String == "synthetic-shared-token")
@@ -691,13 +698,17 @@ struct GatewayNetworkPathRecoveryTests {
             // Like ECONNRESET, keep the original retry slot: the six-second challenge plus 30 seconds.
             var lost = backoff
             lost.record(
-                error: loss, pendingDeviceTokenRetry: false, supportedProtocols: 3...4,
+                error: loss,
+                pendingDeviceTokenRetry: false,
+                supportedProtocols: 3...4,
                 now: start.advanced(by: .seconds(20)))
             #expect(lost.deadline == start.advanced(by: .seconds(36)))
             // A pending device-token retry keeps its own short delay and borrows nothing.
             var pending = backoff
             pending.record(
-                error: loss, pendingDeviceTokenRetry: true, supportedProtocols: 3...4,
+                error: loss,
+                pendingDeviceTokenRetry: true,
+                supportedProtocols: 3...4,
                 now: start.advanced(by: .seconds(20)))
             #expect(pending.deadline == start.advanced(by: .milliseconds(20250)))
         }
