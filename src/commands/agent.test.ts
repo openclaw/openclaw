@@ -147,40 +147,11 @@ vi.mock("../agents/harness/hook-helpers.js", () => ({
   runAgentHarnessBeforeMessageWriteHook: ({ message }: { message: unknown }) => message,
 }));
 
-// mock-isolation: Command cases own model metadata; runtime catalog hydration is tested separately.
-vi.mock("../agents/thinking-runtime.js", () => {
-  // Runtime selection is covered in thinking-runtime.test.ts.
-  type Catalog = Array<{ id: string; provider: string; reasoning?: boolean }>;
-  const hasEntry = (catalog: Catalog | undefined, provider: string, model: string) =>
-    catalog?.some(
-      (entry) =>
-        entry.provider.toLowerCase() === provider.toLowerCase() &&
-        entry.id === model &&
-        entry.reasoning !== undefined,
-    ) ?? false;
-  const effectiveAgentRuntime = vi.fn((_params?: unknown) => "openclaw");
-  return {
-    hasResolvedThinkingCatalogEntry: (params: {
-      catalog?: Catalog;
-      provider: string;
-      model: string;
-    }) => hasEntry(params.catalog, params.provider, params.model),
-    needsThinkHydration: (
-      catalog: Catalog | undefined,
-      provider: string,
-      model: string,
-      runtime: string,
-    ) => runtime !== "openclaw" || !hasEntry(catalog, provider, model),
-    normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
-      catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
-    resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: effectiveAgentRuntime,
-    resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
-      params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
-        ? params.agentRuntime
-        : effectiveAgentRuntime(params),
-  };
-});
+// mock-isolation: Thinking cases pin the runtime independently of installed harnesses.
+vi.mock("../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/thinking-runtime.js")>()),
+  resolveEffectiveAgentRuntime: vi.fn(),
+}));
 
 vi.mock("../cli/command-secret-targets.js", () => ({
   // These fixtures contain no SecretRefs.
