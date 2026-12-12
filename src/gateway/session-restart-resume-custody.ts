@@ -2,6 +2,11 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
+  childStatusTarget,
+  restoreSavedChildStatuses,
+} from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import {
+  getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -237,7 +242,19 @@ async function recoverRequesterCompletionCustody(params: {
       { env: params.env },
     );
     const requester = target;
-    for (const child of pending) {
+    await restoreSavedChildStatuses(
+      childStatusTarget({ agentId, sessionKey, storePath, env: params.env }, entry),
+      pending,
+      () => {
+        assertCurrent();
+        requester.assertCurrent();
+      },
+    );
+    for (const observed of pending) {
+      const child = getCurrentSubagentRunOwner(subagentRuns, observed);
+      if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
+        continue;
+      }
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
         // Only the spawning requester's saved source can authorize the woken turn.
