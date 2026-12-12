@@ -90,12 +90,14 @@ private func waitForPhase(
 @MainActor
 @Suite("OpenClawChatSpeechController")
 struct ChatSpeechControllerTests {
-    @Test func `construction and stop do not request either playback backend`() {
+    @Test func `construction, stop and refused starts do not request either playback backend`() {
         let harness = SpeechHarness { _ in OpenClawChatSpeechClip(data: Data([1])) }
         #expect(harness.creations.clips == 0)
         #expect(harness.creations.local == 0)
         harness.controller.stop()
-        harness.controller.toggle(messageID: UUID(), text: " ")
+        harness.controller.toggle(messageID: UUID(), text: " ", playbackAllowed: { true })
+        harness.controller.toggle(messageID: UUID(), text: "Hello", playbackAllowed: { false })
+        #expect(harness.controller.phase == .idle)
         #expect(harness.creations.clips == 0)
         #expect(harness.creations.local == 0)
         #expect(harness.clipPlayer.stopCount == 0)
@@ -110,7 +112,7 @@ struct ChatSpeechControllerTests {
         let harness = SpeechHarness { _ in clip }
         let messageID = UUID()
 
-        harness.controller.toggle(messageID: messageID, text: "Hello there.")
+        harness.controller.toggle(messageID: messageID, text: "Hello there.", playbackAllowed: { true })
         #expect(harness.controller.phase == .preparing(messageID))
         #expect(await waitForPhase(harness.controller, .speaking(messageID)))
         #expect(harness.clipPlayer.playedClips == [clip])
@@ -127,7 +129,7 @@ struct ChatSpeechControllerTests {
         let harness = SpeechHarness { _ in throw SynthesisFailed() }
         let messageID = UUID()
 
-        harness.controller.toggle(messageID: messageID, text: "Read me aloud")
+        harness.controller.toggle(messageID: messageID, text: "Read me aloud", playbackAllowed: { true })
         #expect(await waitForPhase(harness.controller, .idle))
         #expect(harness.localSpeaker.spokenTexts == ["Read me aloud"])
         #expect(harness.creations.clips == 0)
@@ -140,7 +142,7 @@ struct ChatSpeechControllerTests {
         let harness = SpeechHarness { _ in clip }
         let messageID = UUID()
 
-        harness.controller.toggle(messageID: messageID, text: "Broken clip")
+        harness.controller.toggle(messageID: messageID, text: "Broken clip", playbackAllowed: { true })
         #expect(await waitForPhase(harness.controller, .speaking(messageID)))
 
         // Unplayable clip resolves false without a user stop.
@@ -151,16 +153,36 @@ struct ChatSpeechControllerTests {
         #expect(harness.creations.local == 1)
     }
 
+    @Test func `capture starting during synthesis cancels playback`() async {
+        let synthesis = AsyncStream<Void>.makeStream()
+        let harness = SpeechHarness { _ in
+            for await _ in synthesis.stream {}
+            return OpenClawChatSpeechClip(data: Data([3]), mimeType: nil)
+        }
+        @MainActor final class Capture { var isActive = false }
+        let capture = Capture()
+        let messageID = UUID()
+
+        harness.controller.toggle(messageID: messageID, text: "Hello", playbackAllowed: { !capture.isActive })
+        #expect(harness.controller.phase == .preparing(messageID))
+        capture.isActive = true
+        synthesis.continuation.finish()
+
+        #expect(await waitForPhase(harness.controller, .idle))
+        #expect(harness.clipPlayer.playedClips.isEmpty)
+        #expect(harness.localSpeaker.spokenTexts.isEmpty)
+    }
+
     @Test func `toggle while active stops without fallback`() async {
         let clip = OpenClawChatSpeechClip(data: Data([5]), mimeType: nil)
         let harness = SpeechHarness { _ in clip }
         let messageID = UUID()
 
-        harness.controller.toggle(messageID: messageID, text: "Long reply")
+        harness.controller.toggle(messageID: messageID, text: "Long reply", playbackAllowed: { true })
         #expect(await waitForPhase(harness.controller, .speaking(messageID)))
 
         let stopCountBeforeToggle = harness.clipPlayer.stopCount
-        harness.controller.toggle(messageID: messageID, text: "Long reply")
+        harness.controller.toggle(messageID: messageID, text: "Long reply", playbackAllowed: { true })
         #expect(harness.controller.phase == .idle)
         #expect(harness.clipPlayer.stopCount > stopCountBeforeToggle)
         // Cancelling playback must not fall through to the on-device voice.
@@ -177,10 +199,10 @@ struct ChatSpeechControllerTests {
         let first = UUID()
         let second = UUID()
 
-        harness.controller.toggle(messageID: first, text: "First message")
+        harness.controller.toggle(messageID: first, text: "First message", playbackAllowed: { true })
         #expect(await waitForPhase(harness.controller, .speaking(first)))
 
-        harness.controller.toggle(messageID: second, text: "Second message")
+        harness.controller.toggle(messageID: second, text: "Second message", playbackAllowed: { true })
         #expect(await waitForPhase(harness.controller, .speaking(second)))
         #expect(harness.controller.isActive(second))
         #expect(!harness.controller.isActive(first))
@@ -196,7 +218,7 @@ struct ChatSpeechControllerTests {
             OpenClawChatSpeechClip(data: Data([1]), mimeType: nil)
         }
 
-        harness.controller.toggle(messageID: UUID(), text: "   \n  ")
+        harness.controller.toggle(messageID: UUID(), text: "   \n  ", playbackAllowed: { true })
         #expect(harness.controller.phase == .idle)
         for _ in 0..<50 {
             await Task.yield()

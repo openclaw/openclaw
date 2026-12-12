@@ -620,6 +620,11 @@ extension OpenClawChatView {
         .onChange(of: self.viewModel.currentSessionTarget) { _, _ in
             self.resetTranscriptSession()
         }
+        .onChange(of: self.mediaPlaybackAllowed()) { _, allowed in
+            if !allowed {
+                self.speech?.stop()
+            }
+        }
         .onChange(of: self.scenePhase) { _, newValue in
             if newValue == .background {
                 self.speech?.stop()
@@ -1274,12 +1279,16 @@ extension OpenClawChatView {
     private func listenMessageButton(for message: OpenClawChatMessage) -> some View {
         if let speech = self.speech, self.isListenable(message) {
             Button {
-                speech.toggle(messageID: message.id, text: ChatMessageVisibleText.visibleText(in: message))
+                speech.toggle(
+                    messageID: message.id,
+                    text: ChatMessageVisibleText.visibleText(in: message),
+                    playbackAllowed: self.mediaPlaybackAllowed)
             } label: {
                 Label(
                     speech.isActive(message.id) ? "Stop Listening" : "Listen",
                     systemImage: speech.isActive(message.id) ? "stop.circle" : "speaker.wave.2")
             }
+            .disabled(!speech.isActive(message.id) && !self.mediaPlaybackAllowed())
             .help(speech.isActive(message.id) ? "Stop listening" : "Listen")
         }
     }
