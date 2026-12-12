@@ -570,6 +570,20 @@ describe("parseMessageWithAttachments validation errors", () => {
     expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
   });
 
+  it("claims and then deletes an uploaded video when a later attachment is invalid", async () => {
+    const video = savedMedia("clip.mp4", "video/mp4", 30);
+    const claimVideo = vi.fn(async () => video);
+    await expect(
+      parseMessageWithAttachments(
+        "see",
+        [{ type: "video", videoUploadId: "upload-1" }, pngAttachment({ content: "" })],
+        { claimVideo },
+      ),
+    ).rejects.toThrow();
+    expect(claimVideo).toHaveBeenCalledWith("upload-1");
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(video.id, "inbound");
+  });
+
   it("saves nothing when a later attachment in the batch is invalid", async () => {
     const offloadSized = pngAttachment({
       content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(

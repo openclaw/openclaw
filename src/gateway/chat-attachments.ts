@@ -381,10 +381,10 @@ export async function parseMessageWithAttachments(
         if (!claimVideo) {
           throw new Error("This entry point cannot accept a video upload.");
         }
-        const videoUploadId = att.videoUploadId;
+        // Claiming releases the upload reservation; failure cleanup then deletes the claimed file.
+        const saved = await claimVideo(att.videoUploadId);
+        savedMediaIds.push(saved.id);
         commits.push(async () => {
-          const saved = await claimVideo(videoUploadId);
-          savedMediaIds.push(saved.id);
           const mediaRef = `media://inbound/${saved.id}`;
           offloadedRefs.push({
             id: saved.id,
