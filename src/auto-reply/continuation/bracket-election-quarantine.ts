@@ -141,8 +141,13 @@ export async function listHeldBracketElections(
 export type BracketElectionReconcileOutcome =
   | "reconciled"
   | "already-reconciled"
+  | "not-held"
   | "denied"
   | "not-found";
+
+function isReconciledBracketElection(record: DelegateCustodyRecord): boolean {
+  return record.status === "cancelled" && record.phase === BRACKET_ELECTION_RECONCILED_PHASE;
+}
 
 export async function reconcileBracketElection(params: {
   recordId: string;
@@ -159,8 +164,11 @@ export async function reconcileBracketElection(params: {
     if (key === undefined || state.spawnRequesterSessionKey !== key) {
       return "denied";
     }
-    if (!isHeldContinuationQuarantine(record)) {
+    if (isReconciledBracketElection(record)) {
       return "already-reconciled";
+    }
+    if (!isHeldContinuationQuarantine(record)) {
+      return "not-held";
     }
     const text = [
       RECONCILED_TAG,
@@ -200,7 +208,8 @@ export async function reconcileBracketElection(params: {
       return "not-found";
     }
     if (result.outcome === "not_held") {
-      return "already-reconciled";
+      const latest = await getDelegateRecord(recordId);
+      return latest && isReconciledBracketElection(latest) ? "already-reconciled" : "not-held";
     }
   }
   throw new Error(`bracket election ${recordId} kept changing during its reconcile`);

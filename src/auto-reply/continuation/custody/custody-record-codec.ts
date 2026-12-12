@@ -38,8 +38,17 @@ const NOTICES: ReadonlySet<string> = new Set<ContinuationTerminalNotice>([
 ]);
 export const CONTINUATION_SPAWN_FAILURE_PHASES: ReadonlySet<string> =
   new Set<ContinuationSpawnFailurePhase>(["initialize", "dispatch", "register"]);
+// Held bracket-election quarantines store `ended_at = Number.MAX_SAFE_INTEGER` with
+// `terminal_notice_pending = NULL`: every build's generic notice settle returns `not_owed`
+// (no pending notice) and every build's retention prune (`ended_at < endedBefore`) skips it.
+export const CONTINUATION_QUARANTINE_HOLD_ENDED_AT = Number.MAX_SAFE_INTEGER;
+
 export function isHeldContinuationQuarantine(record: ContinuationRecord): boolean {
-  return record.kind !== "work" && record.terminalNoticePending === "retry-exhausted";
+  return (
+    record.kind !== "work" &&
+    record.status === "failed" &&
+    record.endedAt === CONTINUATION_QUARANTINE_HOLD_ENDED_AT
+  );
 }
 
 export function isTerminalContinuationStatus(status: ContinuationRecordStatus): boolean {

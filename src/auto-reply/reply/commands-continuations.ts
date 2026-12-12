@@ -76,9 +76,13 @@ async function reconcileNamedElections(
   for (const recordId of new Set(recordIds)) {
     try {
       const outcome = await reconcileBracketElection({ recordId, requester });
-      lines.push(
-        `• ${recordId} → ${outcome === "reconciled" ? "reconciled: cancelled without dispatch" : outcome}`,
-      );
+      const label =
+        outcome === "reconciled"
+          ? "reconciled: cancelled without dispatch"
+          : outcome === "not-held"
+            ? "hold missing (not reconciled)"
+            : outcome;
+      lines.push(`• ${recordId} → ${label}`);
     } catch (error) {
       lines.push(
         `• ${recordId} → ⚠️ did not complete: ${error instanceof Error ? error.message : String(error)}. Retry.`,
