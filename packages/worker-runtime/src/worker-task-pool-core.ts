@@ -689,7 +689,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (slot.retiring) {
       return;
     }
-    if (nativeFailure && slot.ready === false) {
+    if (
+      nativeFailure &&
+      slot.ready === false &&
+      !(slot.worker && this.host.stoppedByCoTenant?.(slot.worker))
+    ) {
       this.bootstrap.fail(error);
     }
     if (slot.worker) {

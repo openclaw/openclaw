@@ -116,6 +116,7 @@ export function createWorkerTaskHost(
     isSharedWorker: isHostedWorkerEndpoint,
     sharedReader: (worker) =>
       isHostedWorkerEndpoint(worker) && worker.kind === "state-read" ? worker : undefined,
+    stoppedByCoTenant: (worker) => isHostedWorkerEndpoint(worker) && worker.stoppedByCoTenant,
     createWorker(url, options) {
       const workerOptions = { execArgv: resolveRuntimeWorkerThreadExecArgv(url), ...options };
       if (workerOptions.env === undefined) {

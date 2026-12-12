@@ -129,6 +129,8 @@ it("replaces the whole host when one endpoint needs physical termination", async
   expect(sibling.code).not.toBe(0);
   expect(sibling.error?.message).toMatch(/^Shared worker host failed: sqlite-store endpoint/);
   expect(shared.endpoint.terminalFailure).toBe(sibling.error);
+  expect(shared.endpoint.stoppedByCoTenant).toBe(true);
+  expect(agent.endpoint.stoppedByCoTenant).toBe(false);
 
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
   const replacement = carrier("sqlite-store:agent");
@@ -293,6 +295,51 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+
+it("starts a new host for a reader that was still starting when a sibling replaced the host", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-starting-reader-");
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, "state.sqlite");
+  const seed = new DatabaseSync(file);
+  seed.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+  );
+  seed.close();
+  const sibling = carrier("sqlite-store:agent");
+  await sibling.started;
+  const pool = createOwnedWorkerTaskPool(
+    { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+    {
+      retainedTransport: true,
+      nativeSource: captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+      databaseAccess: "read-only",
+    },
+  );
+  const read = () =>
+    pool.run(
+      {
+        databasePath: file,
+        location: file,
+        context: { environment: { OPENCLAW_STATE_DIR: root } },
+        command: { type: "nodeHost.config" },
+        checkFreshAdmission: false,
+      },
+      {},
+    );
+  try {
+    const interrupted = read();
+    // The reader's endpoint is attached, but it cannot report ready before this synchronous stop.
+    sibling.endpoint.retiring("cancelled");
+    await sibling.endpoint.terminate();
+    await expect(interrupted).rejects.toThrow(
+      /Shared worker host failed: sqlite-store endpoint required physical termination .*stage=startup\]$/,
+    );
+    await expect(read()).resolves.toMatchObject({ ok: true });
+  } finally {
+    await pool.close();
+  }
+});
 
 it("fails endpoints and frees the slot when the host constructor is refused", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
