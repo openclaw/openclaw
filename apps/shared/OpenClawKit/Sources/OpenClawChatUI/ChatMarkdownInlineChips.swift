@@ -648,7 +648,8 @@ enum ChatMarkdownInlineChips {
         fileLabels: [String: String]?,
         font: Font,
         environment: EnvironmentValues,
-        inlineFonts: inout ChatMarkdownInlineFonts?) -> SwiftUI.Text
+        inlineFonts: inout ChatMarkdownInlineFonts?,
+        favicon: (URL) -> CGImage?) -> SwiftUI.Text
     {
         let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
         // After file references resolve: a resolved path reads as code too.
@@ -693,7 +694,11 @@ enum ChatMarkdownInlineChips {
                     var linkedFont = self.isCode(intent) ? font.monospaced() : font
                     if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
                     if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
-                    prefix = ChatInlineGlyph.text(for: asset, font: linkedFont, environment: environment)
+                    prefix = ChatInlineGlyph.text(
+                        for: asset,
+                        font: linkedFont,
+                        environment: environment,
+                        favicon: asset == "link" ? favicon(link) : nil)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
                 #else
