@@ -190,6 +190,26 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     },
   );
 
+  it("keeps Fast off for a scheduled turn on a session whose CLI declined it", async () => {
+    Object.assign(cronSession.sessionEntry, {
+      fastMode: true,
+      fastModeDeclined: {
+        provider: "test-cli",
+        model: "test-model",
+        runtime: "test-cli",
+        reason: "extra_usage_disabled",
+      },
+    });
+    harness.runCliAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "summary done" }],
+      meta: { agentMeta: { provider: "test-cli", model: "test-model" } },
+    });
+
+    await runCronIsolatedAgentTurn(makeCliOwnershipParams());
+
+    expect(harness.runCliAgentMock.mock.calls[0]?.[0].fastMode).toBe(false);
+  });
+
   it("preserves handle cancellation as a terminal abort when the CLI rejects", async () => {
     harness.runCliAgentMock.mockImplementationOnce(async (params) => {
       expect(params.abortSignal.aborted).toBe(false);
