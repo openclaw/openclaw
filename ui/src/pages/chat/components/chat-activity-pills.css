@@ -75,8 +75,6 @@
   position: relative;
   min-width: 0;
   overflow: hidden;
-  font: inherit;
-  color: inherit;
   text-align: left;
 }
 .chat-activity-pills .activity-pill__count {
@@ -102,26 +100,27 @@
   height: 16px;
 }
 .chat-activity-pills [data-tone="ok"] > .activity-pill__leading,
-.chat-activity-pills [data-family="goal"][data-tone="ok"] > .activity-pill__label {
+.chat-activity-pills [data-family="goal"][data-tone="ok"] > .activity-pill__label,
+.chat-activity-pills .activity-pill__badge[data-tone="ok"],
+.chat-activity-pills .activity-pill__additions {
   color: var(--ok);
 }
-.chat-activity-pills [data-tone="warn"] > .activity-pill__leading {
+.chat-activity-pills [data-tone="warn"] > .activity-pill__leading,
+.chat-activity-pills .activity-pill__badge[data-tone="warn"] {
   color: var(--warn);
 }
-.chat-activity-pills [data-tone="danger"] > .activity-pill__leading {
+.chat-activity-pills [data-tone="danger"] > .activity-pill__leading,
+.chat-activity-pills [data-family="publication"][data-tone="danger"] > .activity-pill__label,
+.chat-activity-pills .activity-pill__badge[data-tone="danger"],
+.chat-activity-pills .activity-pill__deletions {
   color: var(--danger);
 }
 .chat-activity-pills [data-tone="purple"] > .activity-pill__leading {
   color: var(--pr-merged);
 }
-.chat-activity-pills [data-tone="muted"] > .activity-pill__label {
-  color: var(--muted);
-}
+.chat-activity-pills [data-tone="muted"] > .activity-pill__label,
 .chat-activity-pills [data-family="publication"] > .activity-pill__leading {
   color: var(--muted);
-}
-.chat-activity-pills [data-family="publication"][data-tone="danger"] > .activity-pill__label {
-  color: var(--danger);
 }
 .chat-activity-pills .activity-pill__badge {
   position: absolute;
@@ -142,15 +141,6 @@
   height: 10px;
   stroke-width: 3;
 }
-.chat-activity-pills .activity-pill__badge[data-tone="ok"] {
-  color: var(--ok);
-}
-.chat-activity-pills .activity-pill__badge[data-tone="warn"] {
-  color: var(--warn);
-}
-.chat-activity-pills .activity-pill__badge[data-tone="danger"] {
-  color: var(--danger);
-}
 .chat-activity-pills .activity-pill__spinner {
   display: inline-block;
   width: 14px;
@@ -169,8 +159,13 @@
 .chat-activity-pills [data-family="progress"] {
   gap: 7px;
 }
-.chat-activity-pills [data-family="progress"][data-counted="true"] {
-  width: min(224px, calc(100cqw - 4px));
+/* Only the task pill is counted. Mobile fixes its width; the Home dock fits the title. */
+.chat-activity-pills [data-counted="true"] {
+  width: 224px;
+  max-width: min(224px, calc(100cqw - 4px));
+}
+.chat-activity-pills[data-navigates] [data-counted="true"] {
+  width: auto;
 }
 .chat-activity-pills [data-family="progress"] .activity-pill__label {
   flex: 1;
@@ -200,12 +195,6 @@
 }
 .chat-activity-pills .activity-pill__diff:empty {
   display: none;
-}
-.chat-activity-pills .activity-pill__additions {
-  color: var(--ok);
-}
-.chat-activity-pills .activity-pill__deletions {
-  color: var(--danger);
 }
 .chat-activity-pills .activity-pill__avatars {
   display: flex;
@@ -328,16 +317,12 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-activity-pills .activity-pill__avatar {
+  .chat-activity-pills .activity-pill__avatar,
+  .chat-activity-pills .activity-pill__spinner {
     animation: none;
-    transform: none;
   }
   .chat-activity-pills .activity-pill__flow {
     display: none;
-    animation: none;
-  }
-  .chat-activity-pills .activity-pill__spinner {
-    animation: none;
   }
 }
 :root[data-theme-mode="light"] .chat-activity-pills .activity-pill {

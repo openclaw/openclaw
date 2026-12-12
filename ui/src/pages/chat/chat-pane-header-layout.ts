@@ -3,7 +3,10 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
+import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
 import { chatGoalPresentation } from "./chat-goals.ts";
 import {
@@ -16,6 +19,7 @@ import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
 import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { resolveChatAgentId } from "./chat-state-route.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
@@ -43,6 +47,16 @@ import {
 } from "./sidebar-layout.ts";
 
 registerChatSessionEnglish();
+
+/** One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle. */
+function publicationPillEligible(chatProps: ChatProps): boolean {
+  return Boolean(
+    chatProps.githubPublication &&
+    ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
+      retainedPublication(chatProps.githubPublication)) &&
+    !publicationPullRequest(chatProps.githubPublication, chatProps.pullRequests ?? []),
+  );
+}
 
 export type PaneDetailsActions = Pick<
   ChatDetailsProps,
@@ -137,12 +151,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         openDetailsPage({ kind: "pull-request", id: chatPullRequestId(request) }, request.title),
       publication: chatProps.githubPublication
         ? {
-            // One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle.
-            eligible: Boolean(
-              ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
-                retainedPublication(chatProps.githubPublication)) &&
-              !publicationPullRequest(chatProps.githubPublication, chatProps.pullRequests ?? []),
-            ),
+            eligible: publicationPillEligible(chatProps),
             onOpen: (source) =>
               openDetailsPage(
                 { kind: "publication" },
@@ -152,6 +161,56 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined,
     };
+  }
+
+  /**
+   * The Home dock has no Details of its own. A pull request opens on GitHub; the other
+   * pills open this conversation's full page, whose Details shows the same activity.
+   */
+  protected homeDockChatActivities(
+    state: ChatPageHost,
+    selectedSession: GatewaySessionRow | undefined,
+    chatProps: ChatProps,
+  ): ChatProps["mobileActivities"] {
+    const goalPresentation = chatGoalPresentation(state, selectedSession?.goal ?? undefined);
+    const openFullPage = () => this.openDockConversationPage(state);
+    return {
+      navigates: true,
+      goal: goalPresentation
+        ? { executionConfirmed: goalPresentation.executionConfirmed, onOpen: openFullPage }
+        : undefined,
+      onOpenSubagents: openFullPage,
+      onOpenProgress: openFullPage,
+      onOpenPullRequest: (request) => void openExternalUrlSafe(request.url),
+      publication: chatProps.githubPublication
+        ? { eligible: publicationPillEligible(chatProps), onOpen: openFullPage }
+        : undefined,
+    };
+  }
+
+  private openDockConversationPage(pageState: ChatPageHost): void {
+    const sessionKey = pageState.sessionKey;
+    const agentId = resolveChatAgentId(pageState);
+    const client = pageState.client;
+    const target = sessionNavigationTarget({
+      context: this.context,
+      face: "chat",
+      sessionKey,
+      agentId,
+      focusComposer: true,
+    });
+    runSessionNavigationIntent(this.element, {
+      agentId,
+      face: "chat",
+      sessionKey,
+      commit: () => {
+        if (this.state !== pageState || this.context.gateway.snapshot.client !== client) {
+          return false;
+        }
+        this.context.navigate("chat", target.options);
+        return true;
+      },
+    });
   }
 
   protected configureHeaderPanelPresentation(input: {
