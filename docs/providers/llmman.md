@@ -905,6 +905,15 @@ container, or service account.
     llmman checks CUDA, ROCm, Vulkan (Linux/Windows) or Metal (macOS) and downloads a matching `llama-server` release if none is on `PATH`. Override with `LLMMAN_LLM_LIBRARY`: `cpu`, `cuda`, `cuda13`, `rocm`, `vulkan`, or `metal`. Other knobs: `LLMMAN_FLASH_ATTENTION` (`on`/`off`/`auto`), `LLMMAN_KV_CACHE_TYPE` (`f16`, `q8_0`, `q4_0`), `LLMMAN_SCHED_SPREAD` for multi-GPU layer splitting, `LLMMAN_IGPU_ENABLE` to count integrated GPUs. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from the `ghcr.io/ggml-org/llama.cpp` images instead of a local binary. `LLMMAN_DEBUG=1` prints the check result.
   </Accordion>
 
+  <Accordion title="CPU threads in containers">
+    llmman starts each `llama-server` with `--threads` set to the CPUs its cgroup quota or affinity mask allows (half of them above 8), so a CPU-limited container is not oversubscribed. The startup log prints it: `llama-server gets --threads 2` under a 2-CPU quota. `LLAMA_ARG_THREADS` in the daemon's environment replaces that value; keep it at or below the quota.
+
+    A request's thread count wins over both. On the native Ollama route, a configured `params.num_thread` goes with every request and llmman applies it as given, so leave it unset there or keep it within the quota. llmman 0.1.777 and later logs a warning when it exceeds the quota.
+
+    Thread counts and the warning apply only when a model loads. A running model keeps its threads, so after changing `num_thread` run `llmman stop <model>` and send the request again.
+
+  </Accordion>
+
   <Accordion title="Memory embeddings">
     llmman serves `/v1/embeddings` for GGUF embedding models, so [memory search](/concepts/memory) can use it through the generic `openai-compatible` embedding provider:
 
