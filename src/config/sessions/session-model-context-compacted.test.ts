@@ -55,6 +55,7 @@ async function readWorker(
   );
   trackSqliteDatabaseAdmissionWorker(worker);
   const exited = once(worker, "exit");
+  exited.catch(() => {});
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
@@ -85,6 +86,24 @@ const cases = [
   "stale",
   "prefix-model",
   "fence",
+  "fenced-reset",
+  "fenced-branch",
+  "fenced-sibling",
+  "reset-placed",
+  "reset-malformed-prefix",
+  "reset-malformed-window",
+  "reset-unknown-keep",
+  "reset-opaque-active",
+  "reset-opaque-message",
+  "reset-opaque-timestamp",
+  "reset-identity-gap",
+  "reset-side-thinking",
+  "fenced-forward-side",
+  "fenced-prefix-forward",
+  "fenced-reset-leaf-forward",
+  "fenced-reset-side-replay",
+  "fenced-reset-opaque-parent",
+  "compaction-order",
   "anchor",
   "no-boundary",
 ] as const;
@@ -97,6 +116,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       storePath: state.statePath("transcript.sqlite"),
     };
     let rewritePrefix = false;
+    let branched = false;
     const seed = () =>
       importSqliteSessionRowsBatch([
         {
@@ -162,7 +182,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
+              if (
+                turn === 1 &&
+                (kind === "pending" ||
+                  kind === "placed" ||
+                  kind === "reset-placed" ||
+                  rewritePrefix)
+              ) {
                 message("pending", {
                   role: "assistant",
                   provider: "openclaw",
@@ -206,6 +232,43 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   message: { role: "user", content: "Abandoned branch", timestamp: 1 },
                 });
               }
+              if (turn === 30 && kind === "reset-side-thinking") {
+                append({
+                  type: "thinking_level_change",
+                  id: "side-thinking",
+                  parentId: "later-thinking",
+                  appendMode: "side",
+                  timestamp,
+                  thinkingLevel: "low",
+                });
+                add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
+                parentId = "side-thinking";
+              }
+              if (
+                turn === 77 &&
+                (kind === "fenced-prefix-forward" || kind === "fenced-reset-leaf-forward")
+              ) {
+                append({
+                  type: "message",
+                  id: "side-p",
+                  parentId: kind === "fenced-reset-leaf-forward" ? "leaf-p" : "forward-p",
+                  appendMode: "side",
+                  timestamp,
+                  message: { role: "assistant", content: "Side note", timestamp: 77 },
+                });
+                message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
+                parentId = "side-p";
+              }
+              if (
+                turn === (kind === "reset-malformed-prefix" ? 40 : 78) &&
+                kind.startsWith("reset-malformed")
+              ) {
+                add("malformed", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: null, resultEntryIds: [] },
+                });
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -223,27 +286,225 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
             }
-            if (kind !== "no-boundary") {
+            if (kind === "fenced-forward-side") {
+              append({
+                type: "message",
+                id: "side-s",
+                parentId: "forward-f",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Side note", timestamp: 98 },
+              });
+              message("ordinary", { role: "user", content: "Ordinary", timestamp: 98 });
+              parentId = "side-s";
+            }
+            if (kind === "compaction-order") {
+              append({
+                type: "compaction",
+                id: "c1",
+                parentId: "c2",
+                appendMode: "side",
+                timestamp,
+                summary: "Side summary",
+                firstKeptEntryId: "user-70",
+                tokensBefore: 10000,
+              });
+              add("c2", {
+                type: "compaction",
+                summary: "Later summary",
+                firstKeptEntryId: "user-78",
+                tokensBefore: 10000,
+              });
+              parentId = "c1";
+              message("after-c1", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+            } else if (kind.startsWith("reset-opaque-")) {
+              message("kept", { role: "user", content: "Kept", timestamp: 98 });
+              append(
+                kind === "reset-opaque-timestamp"
+                  ? {
+                      type: "message",
+                      id: "opaque-o",
+                      parentId: "kept",
+                      timestamp: 98,
+                      message: { role: "user", content: "Opaque", timestamp: 98 },
+                    }
+                  : kind === "reset-opaque-message"
+                    ? {
+                        type: "message",
+                        id: "opaque-o",
+                        parentId: "kept",
+                        timestamp,
+                        message: { role: "mystery", content: "Opaque", timestamp: 98 },
+                      }
+                    : { type: "opaque-synthetic", id: "opaque-o", parentId: "kept", timestamp },
+              );
+              append({
+                type: "message",
+                id: "side-s",
+                parentId: "opaque-o",
+                appendMode: "side",
+                timestamp,
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: "Side reply",
+                  timestamp: 98,
+                },
+              });
+              message("sibling", { role: "user", content: "Sibling", timestamp: 98 });
+              parentId = "side-s";
+              add("boundary", { type: "reset", reason: "new", firstKeptEntryId: "opaque-o" });
+            } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                type:
+                  kind.startsWith("reset") || kind.startsWith("fenced-") ? "reset" : "compaction",
+                firstKeptEntryId:
+                  kind === "prefix-model"
+                    ? "boundary"
+                    : kind === "reset-unknown-keep"
+                      ? "missing"
+                      : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
               });
             }
-            if (kind === "placed") {
+            if (kind === "placed" || kind === "reset-placed") {
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
                 data: { afterEntryId: parentId, resultEntryIds: ["pending"] },
               });
             }
-            message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (kind === "fenced-sibling") {
+              const before = parentId;
+              message("leaf", { role: "assistant", content: "Newest reply", timestamp: 99 });
+              parentId = before;
+            }
+            if (kind === "fenced-forward-side") {
+              message("before-latest", { role: "assistant", content: "Reply", timestamp: 99 });
+            }
+            if (kind === "fenced-reset-side-replay" || kind === "fenced-reset-opaque-parent") {
+              message("m-reply", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Ordinary reply",
+                timestamp: 99,
+              });
+              const side = (id: string, parent: string, value: Record<string, unknown>) =>
+                append({
+                  type: "message",
+                  id,
+                  parentId: parent,
+                  appendMode: "side",
+                  timestamp,
+                  message: value,
+                });
+              if (kind === "fenced-reset-opaque-parent") {
+                append({ type: "opaque-synthetic", id: "side-s", parentId: "m-reply", timestamp });
+              } else {
+                side("side-s", "m-reply", {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: "Side reply",
+                  timestamp: 99,
+                });
+              }
+              side("latest", "side-s", { role: "user", content: "Continue", timestamp: 100 });
+              side("side-q", "m-reply", { role: "user", content: "Other side", timestamp: 100 });
+              append({
+                type: "message",
+                id: "after-latest",
+                parentId: "latest",
+                timestamp,
+                message: { role: "assistant", content: "Working", timestamp: 101 },
+              });
+            } else {
+              message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            }
+            if (kind === "fenced-forward-side") {
+              append({
+                type: "message",
+                id: "forward-f",
+                parentId: "assistant-78",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fenced-prefix-forward") {
+              append({
+                type: "message",
+                id: "forward-p",
+                parentId: "result-77",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fenced-reset-leaf-forward") {
+              append({
+                type: "leaf",
+                id: "leaf-p",
+                parentId: "result-77",
+                targetId: "latest",
+                appendParentId: "missing-append",
+                timestamp,
+              });
+            }
+            if (
+              kind === "fence" ||
+              kind === "fenced-reset" ||
+              kind === "fenced-reset-leaf-forward"
+            ) {
+              message("reply", { role: "assistant", content: "Working", timestamp: 101 });
+            }
+            if (branched) {
+              append({
+                type: "message",
+                id: "branched",
+                parentId: "boundary",
+                timestamp,
+                message: { role: "user", content: "Branched", timestamp: 102 },
+              });
+            }
           },
         },
       ]);
     await seed();
+    if (kind === "reset-identity-gap") {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "DELETE FROM transcript_event_identities WHERE session_id=? AND event_id='assistant-10'",
+          ).run(kind);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+    }
+    if (kind.startsWith("reset-opaque-")) {
+      const active = runOpenClawAgentWriteTransaction(
+        ({ db }) =>
+          db
+            .prepare(
+              `SELECT a.active_position AS position FROM transcript_event_identities i
+               JOIN session_transcript_active_events a ON a.session_id = i.session_id AND a.event_seq = i.seq
+               WHERE i.session_id = ? AND i.event_id = 'opaque-o'`,
+            )
+            .get(kind) as { position: number } | undefined,
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(active?.position).toBeTypeOf("number");
+    }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
@@ -256,15 +517,30 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
       );
     }
+    const fenced = kind.startsWith("fence");
     const anchor =
-      kind === "fence" || kind === "anchor"
+      fenced || kind === "anchor"
         ? await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "latest" })
         : undefined;
-    if (kind === "fence" || kind === "anchor") {
+    if (fenced || kind === "anchor") {
       assert(anchor);
     }
+    if (kind === "fenced-branch") {
+      branched = true;
+      await seed();
+      const latest = runOpenClawAgentWriteTransaction(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT seq FROM transcript_event_identities WHERE session_id=? AND event_id=?",
+            )
+            .get(kind, "latest") as { seq: number } | undefined,
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(latest?.seq).toBe(anchor!.rawSeq);
+    }
     const admission =
-      kind === "fence" && anchor
+      fenced && anchor
         ? { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" }
         : undefined;
     const requests: CompactedContextWorkerInput["requests"] = [false, true].map((omit) => ({
@@ -283,6 +559,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           readSessionTranscriptModelContext(scope, request.through, request.limits),
         ),
       );
+    if (kind.startsWith("reset-malformed")) {
+      const invalid = /marker: resultEntryIds is not a non-empty list of ids \(entry malformed\)/;
+      expect(() => read(requests[0]!)).toThrow(invalid);
+      const worker = readWorker({ scope, requests: [requests[0]!] });
+      if (kind === "reset-malformed-window") {
+        await expect(worker).rejects.toThrow(invalid);
+        return;
+      }
+      const [result] = await worker;
+      expect(result!.navigationRows).toBeLessThan(20);
+      const { events } = JSON.parse(result!.json) as { events: Array<{ id: string }> };
+      expect(events.slice(1).map((event) => event.id)).toEqual(
+        ["thinking", "user-78", "assistant-78", "result-78", "user-79", "assistant-79"].concat([
+          "result-79",
+          "boundary",
+          "latest",
+        ]),
+      );
+      return;
+    }
     const expected = requests.map(read);
     const actual = await readWorker({ scope, requests }, async (index) => {
       if (kind === "prefix-rewrite" && index === 0) {
@@ -292,6 +588,24 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (
+      [
+        "fence",
+        "fenced-branch",
+        "fenced-forward-side",
+        "fenced-prefix-forward",
+        "fenced-reset-leaf-forward",
+        "fenced-reset-side-replay",
+        "fenced-reset-opaque-parent",
+        "compaction-order",
+        "reset-identity-gap",
+        "reset-opaque-active",
+        "reset-opaque-message",
+        "reset-opaque-timestamp",
+      ].includes(kind)
+    ) {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
     }
@@ -309,9 +623,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "restart",
         "missing-facts",
         "excluded-prefix",
+        "reset",
+        "fenced-reset",
+        "reset-side-thinking",
       ].includes(kind)
     ) {
-      // The cold read follows the window after the compaction, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
@@ -377,4 +693,83 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
       outputs.push(events.map((event) => event.id).join(","));
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
+  }));
+
+it("reads a reset window without yielded rows growing with older history", () =>
+  withOpenClawTestState({ label: "reset-window-flat" }, async (state) => {
+    const work: number[][] = [];
+    for (const oldTurns of [80, 800]) {
+      const scope = {
+        agentId: "main",
+        sessionId: `reset-${oldTurns}`,
+        sessionKey: `agent:main:reset-${oldTurns}`,
+        storePath: state.statePath("reset.sqlite"),
+      };
+      await importSqliteSessionRowsBatch([
+        {
+          ...scope,
+          entry: { sessionId: scope.sessionId, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: scope.sessionId });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+            const turn = (id: string, index: number) => {
+              add(`user-${id}`, {
+                type: "message",
+                message: { role: "user", content: `Question ${index}`, timestamp: index },
+              });
+              add(`assistant-${id}`, {
+                type: "message",
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: [{ type: "text", text: `Answer ${index}` }],
+                  timestamp: index,
+                },
+              });
+            };
+            for (let index = 0; index < oldTurns; index++) {
+              turn(`old-${index}`, index);
+            }
+            add("reset", {
+              type: "reset",
+              reason: "daily",
+              firstKeptEntryId: `user-old-${oldTurns - 1}`,
+            });
+            for (let index = 0; index < 3; index++) {
+              turn(`new-${index}`, oldTurns + index);
+            }
+            add("latest", {
+              type: "message",
+              message: { role: "user", content: "Continue", timestamp: oldTurns + 3 },
+            });
+          },
+        },
+      ]);
+      const anchor = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "latest" });
+      assert(anchor);
+      const limits = { maxBytes: 100_000, maxEvents: 100 };
+      const requests: CompactedContextWorkerInput["requests"] = [
+        { limits },
+        { limits, admission: { ...anchor, role: "user", logicalTurnId: "synthetic-turn" } },
+      ];
+      const actual = await readWorker({ scope, requests });
+      expect(actual.map((result) => result.json)).toEqual(
+        requests.map((request) =>
+          JSON.stringify(
+            runWithSessionTranscriptReadFence(request.admission, () =>
+              readSessionTranscriptModelContext(scope, undefined, request.limits),
+            ),
+          ),
+        ),
+      );
+      work.push(actual.map((result) => result.rows));
+    }
+    expect(work[1]).toEqual(work[0]);
   }));
