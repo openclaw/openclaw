@@ -22,6 +22,7 @@ export async function resolveEditorMediaAttachments(
   inline: readonly EditorAttachment[],
   recipient: {
     client: ConnectParams["client"] | undefined;
+    isBrowser: boolean;
     acceptsWarnings: boolean;
     envelopeBytes: number;
   },
@@ -32,7 +33,8 @@ export async function resolveEditorMediaAttachments(
     client?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
     client?.id === GATEWAY_CLIENT_IDS.WATCHOS_APP;
   const maxFrameBytes = appleClient ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
-  const maxMediaBytes = appleClient ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
+  const maxMediaBytes =
+    appleClient && !recipient.isBrowser ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
   const maxDocumentBytes =
     acceptsWarnings && isControlUiClient(client)
       ? maxFrameBytes

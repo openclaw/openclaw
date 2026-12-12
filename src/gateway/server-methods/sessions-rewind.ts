@@ -649,6 +649,7 @@ async function mutatePreparedSessionAtMessage({
           );
           const editor = await resolveEditorMediaAttachments(refs, attachments, {
             client: client?.connect.client,
+            isBrowser: Boolean(client?.browserOrigin),
             acceptsWarnings: includeAttachmentWarnings,
             envelopeBytes,
           });
