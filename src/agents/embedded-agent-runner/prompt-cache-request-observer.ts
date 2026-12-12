@@ -33,6 +33,7 @@ export type PromptCacheRequestObservation = {
   cacheRead?: number;
   cacheWrite?: number;
   previousCacheRead?: number;
+  previousCacheWrite?: number;
   requestGapMs?: number;
   providerPrefix?: string;
   systemPromptSeries?: SystemPromptSeriesStatus;
@@ -102,17 +103,21 @@ export function createPromptCacheRequestObserver(
       const providerPrefix = cacheBreak?.providerPrefix;
       const dropCause = !cacheBreak
         ? undefined
-        : cacheBreak.changes?.length
-          ? "tracked-input-change"
-          : !providerPrefix || providerPrefix === "unavailable"
-            ? "unattributed:provider-prompt-unavailable"
-            : providerPrefix === "prefix-match"
-              ? "provider-cache-reuse-lost:unchanged-prefix"
-              : providerPrefix.startsWith("continuation:")
-                ? "unattributed:continuation-wire-input"
-                : providerPrefix.startsWith("unverified-after:")
-                  ? "unattributed:bounded-prefix"
-                  : `provider-input-change:${providerPrefix}`;
+        : cacheBreak.changes?.some(({ code }) => code === "compaction")
+          ? "compaction"
+          : cacheBreak.changes?.length
+            ? "tracked-input-change"
+            : !providerPrefix || providerPrefix === "unavailable"
+              ? request.prefixUnchanged
+                ? "provider-cache-reuse-lost:unchanged-context-prefix"
+                : "unattributed:provider-prompt-unavailable"
+              : providerPrefix === "prefix-match"
+                ? "provider-cache-reuse-lost:unchanged-prefix"
+                : providerPrefix.startsWith("continuation:")
+                  ? "unattributed:continuation-wire-input"
+                  : providerPrefix.startsWith("unverified-after:")
+                    ? "unattributed:bounded-prefix"
+                    : `provider-input-change:${providerPrefix}`;
       const hasCacheTelemetry = usage?.cacheTelemetry?.state !== "unavailable";
       contextUsage =
         usage?.contextUsage?.state === "available"
@@ -129,6 +134,7 @@ export function createPromptCacheRequestObserver(
         messageCount: request.messageCount,
         broke: Boolean(cacheBreak),
         previousCacheRead: request.previousCacheRead ?? undefined,
+        previousCacheWrite: request.previousCacheWrite || undefined,
         requestGapMs: request.requestGapMs,
         providerPrefix,
         systemPromptSeries: request.systemPromptSeries,

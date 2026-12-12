@@ -65,6 +65,8 @@ type PromptCacheTracker = {
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
+  /** Prefix the last measured request stored; the next request can reuse it with its read. */
+  lastCacheWrite: number;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
@@ -396,6 +398,7 @@ export function beginPromptCacheObservation(
     historyBytes,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
+    lastCacheWrite: previous?.lastCacheWrite ?? 0,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
@@ -444,6 +447,7 @@ export function beginPromptCacheObservation(
     prefixUnchanged: previous !== undefined && divergence < 0,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
+    previousCacheWrite: previous?.lastCacheWrite,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
   };
 }
@@ -574,19 +578,23 @@ export function completePromptCacheObservation(
   }
   tracker.unmeasuredChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
+  const previousCacheWrite = tracker.lastCacheWrite;
   const previousSnapshot = tracker.lastCacheReadSnapshot;
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
+  tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
 
-  if (previousCacheRead == null || previousCacheRead <= 0) {
+  // A cold write is reusable by the next request even though its own read was zero.
+  const previousReusable = (previousCacheRead ?? 0) + previousCacheWrite;
+  if (previousCacheRead == null || previousReusable <= 0) {
     return null;
   }
 
-  const tokenDrop = previousCacheRead - cacheRead;
+  const tokenDrop = previousReusable - cacheRead;
   const hasMeaningfulDrop =
-    cacheRead < previousCacheRead * MAX_STABLE_CACHE_READ_RATIO &&
+    cacheRead < previousReusable * MAX_STABLE_CACHE_READ_RATIO &&
     tokenDrop >= MIN_CACHE_BREAK_TOKEN_DROP;
   const completeMiss =
     cacheRead === 0 &&

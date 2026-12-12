@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
+import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "./prompt-cache-request-observer.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 
@@ -111,7 +112,7 @@ describe("prompt cache request observer", () => {
       broke: true,
       previousCacheRead: 9_000,
       cacheRead: 2_000,
-      dropCause: "unattributed:provider-prompt-unavailable",
+      dropCause: "provider-cache-reuse-lost:unchanged-context-prefix",
     });
   });
 
@@ -223,6 +224,48 @@ describe("prompt cache request observer", () => {
       });
     },
   );
+
+  it("flags zero reuse of a prefix the previous request wrote, then accepts recovery and appends", async () => {
+    const observer = createObserver(scopedKey("cold-write"));
+    const payload = {
+      instructions: "original system",
+      input: [{ role: "user", content: "first" }],
+    };
+    const observed: Array<ReturnType<Observer["getObservation"]>> = [];
+    for (const [cacheRead, cacheWrite] of [
+      [0, 6_000],
+      [0, 6_200],
+      [6_200, 300],
+      [6_500, 300],
+    ]) {
+      await requestContext(observer);
+      observer.onModelUsage({ input: 50, cacheRead, cacheWrite }, fingerprint(payload));
+      observed.push(observer.getObservation());
+    }
+    expect(observed.map((observation) => observation?.broke)).toEqual([false, true, false, false]);
+    expect(observed[1]).toMatchObject({
+      previousCacheRead: 0,
+      previousCacheWrite: 6_000,
+      cacheRead: 0,
+      providerPrefix: "prefix-match",
+      dropCause: "provider-cache-reuse-lost:unchanged-prefix",
+    });
+  });
+
+  it("attributes a drop after a declared compaction to compaction", async () => {
+    const sessionId = scopedKey("compaction");
+    const observer = createObserver(sessionId);
+    await requestContext(observer);
+    observer.onModelUsage({ input: 50, cacheRead: 9_000, cacheWrite: 300 });
+    declarePromptHistoryRewrite({ sessionId, reason: "compaction" });
+    await requestContext(observer);
+    observer.onModelUsage({ input: 50, cacheRead: 0, cacheWrite: 2_000 });
+    expect(observer.getObservation()).toMatchObject({
+      broke: true,
+      dropCause: "compaction",
+      changes: [{ code: "compaction" }],
+    });
+  });
 
   it("observes a miss and subsequent hits with per-turn request indices", async () => {
     const turns = [[10_000], [0, 10_000, 10_000]];
