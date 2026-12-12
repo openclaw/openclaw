@@ -10,19 +10,20 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { SecurityAuditSuppression } from "../config/types.openclaw.js";
 import {
   canMaterializeGatewayAuthSecretRefsWithoutExec,
   materializeGatewayAuthSecretRefs,
 } from "../gateway/auth-config-utils.js";
-import { isInterpreterLikeAllowlistPattern } from "../infra/command-analysis/inline-eval.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
-import { type ExecApprovalsFile, loadExecApprovals } from "../infra/exec-approvals.js";
+import { loadExecApprovals } from "../infra/exec-approvals.js";
 import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
@@ -37,6 +38,10 @@ import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-wor
 import { collectAgentRosterFindings } from "./audit-agent-roster.js";
 import { collectDeepCodeSafetyFindings } from "./audit-deep-code-safety.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
+import {
+  collectAutoAllowSkillsHits,
+  collectInterpreterAllowlistHits,
+} from "./audit-exec-approvals.js";
 import { createPermissionAuditor } from "./audit-fs.js";
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
 import {
@@ -444,26 +449,45 @@ function collectExecRuntimeFindings(
   const defaultHostIsExplicitSandbox = globalExecHost === "sandbox";
   const approvals = loadExecApprovals();
 
-  if (defaultHostIsExplicitSandbox && defaultSandboxMode === "off") {
+  const isMainSessionSandboxed = (agentId: string) =>
+    resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      agentId,
+      sessionKey: resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      }),
+      preparedSessionEntry: null,
+    }).sandboxed;
+  const unsandboxedMainAgents = listAgentIds(cfg).filter(
+    (agentId) =>
+      (resolveAgentConfig(cfg, agentId)?.tools?.exec?.host ?? globalExecHost) === "sandbox" &&
+      !isMainSessionSandboxed(agentId),
+  );
+
+  if (defaultHostIsExplicitSandbox && unsandboxedMainAgents.length > 0) {
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_defaults",
       severity: "warn",
-      title: "Exec host is sandbox but sandbox mode is off",
+      title:
+        defaultSandboxMode === "off"
+          ? "Exec host is sandbox but sandbox mode is off"
+          : "Exec host is sandbox but main sessions are not sandboxed",
       detail:
-        "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
-        "In this mode, exec fails closed because no sandbox runtime is available.",
+        defaultSandboxMode === "off"
+          ? "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
+            "In this mode, exec fails closed because no sandbox runtime is available."
+          : `tools.exec.host is explicitly set to sandbox, but main sessions for ${unsandboxedMainAgents.slice(0, 5).join(", ")} ` +
+            "still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or set tools.exec.host to "gateway" with approvals.',
+        'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, and `agents.entries.*.sandbox.mode="all"` for overrides) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
   const agents = listAgentEntries(cfg).filter((entry) => typeof entry.id === "string");
   const riskyAgents = agents
-    .filter(
-      (entry) =>
-        entry.tools?.exec?.host === "sandbox" &&
-        resolveSandboxConfigForAgent(cfg, entry.id).mode === "off",
-    )
+    .filter((entry) => entry.tools?.exec?.host === "sandbox" && !isMainSessionSandboxed(entry.id))
     .map((entry) => entry.id)
     .slice(0, 5);
 
@@ -471,12 +495,12 @@ function collectExecRuntimeFindings(
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_agents",
       severity: "warn",
-      title: "Agent exec host uses sandbox while sandbox mode is off",
+      title: "Agent exec host uses sandbox but main sessions are not sandboxed",
       detail:
         `agents.entries.*.tools.exec.host is set to sandbox for: ${riskyAgents.join(", ")}. ` +
-        "With sandbox mode off, exec fails closed for those agents.",
+        "Their main sessions still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode`) or set their tools.exec.host to "gateway".',
+        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode="all"`) or set their tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
@@ -488,8 +512,7 @@ function collectExecRuntimeFindings(
     const resolved = resolveExecDefaults({
       cfg,
       agentId,
-      // Non-main mode leaves each agent's main session on the host.
-      sandboxAvailable: resolveSandboxConfigForAgent(cfg, agentId).mode === "all",
+      sandboxAvailable: isMainSessionSandboxed(agentId),
       execApprovals: approvals,
     });
     // Explicit full trust or switched-off approvals is an operator choice worth a
@@ -911,38 +934,6 @@ async function collectAgentSkillMcpBoundaryFindings(params: {
       'For agents that need per-agent MCP isolation, set their exec policy to security="deny" or a tight allowlist, run them in sandbox/container/OS-user isolation where the global MCP registry is not readable, split sensitive MCP servers into a separate gateway/trust boundary, or require per-agent MCP credentials at the server layer.',
   });
   return findings;
-}
-
-function collectAutoAllowSkillsHits(approvals: ExecApprovalsFile): string[] {
-  const hits: string[] = [];
-  if (approvals.defaults?.autoAllowSkills === true) {
-    hits.push("defaults.autoAllowSkills");
-  }
-  for (const [agentId, agent] of Object.entries(approvals.agents ?? {})) {
-    if (agent?.autoAllowSkills === true) {
-      hits.push(`agents.${agentId}.autoAllowSkills`);
-    }
-  }
-  return hits;
-}
-
-function collectInterpreterAllowlistHits(params: {
-  approvals: ExecApprovalsFile;
-  strictInlineEvalForAgentId: (agentId: string | undefined) => boolean;
-}): string[] {
-  const hits: string[] = [];
-  for (const [agentId, agent] of Object.entries(params.approvals.agents ?? {})) {
-    if (!agent || params.strictInlineEvalForAgentId(agentId)) {
-      continue;
-    }
-    for (const entry of agent.allowlist ?? []) {
-      if (!isInterpreterLikeAllowlistPattern(entry.pattern)) {
-        continue;
-      }
-      hits.push(`agents.${agentId}.allowlist: ${entry.pattern}`);
-    }
-  }
-  return hits;
 }
 
 async function createAuditExecutionContext(
