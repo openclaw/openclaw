@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { openRootFileSync, readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import {
+  openRootFileSync,
+  readFileDescriptorBoundedSync,
+  readFileWindowFullySync,
+} from "@openclaw/fs-safe/advanced";
 import { Compile } from "typebox/compile";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
@@ -35,7 +39,14 @@ import { documentLinkReader } from "./page-citations.js";
 import { sampleVaultRoot } from "./plugin-files.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { eligible } from "./retrieval.js";
-import { digest, MAX_ENTRIES } from "./scan-primitives.js";
+import {
+  digest,
+  fileStatStamp,
+  MAX_ENTRIES,
+  stampedScanEntry,
+  type ScanDirectories,
+  type StampedScanEntry,
+} from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
 import {
   hydrateMetadata,
@@ -68,14 +79,9 @@ type ParsedFile = {
   record?: LoadedRecord;
   issue?: string;
 };
-type ScanEntry = {
-  name: string;
-  isDirectory: boolean;
-  isFile: boolean;
-  isSymbolicLink: boolean;
-  stamp?: string;
-};
-type ScanTree = { stamp: string; directories: Map<string, ScanEntry[]> };
+type ScanTree = { stamp: string; rootStamp: string; directories: ScanDirectories };
+type ScanEntry = Omit<StampedScanEntry, "stamp" | "hardlinked"> & { stamp?: string };
+class ChangedScanFile extends Error {}
 /** Holds one scope's scan state. The owner (RealVault) keeps it across operations.
  * `entry` is the whole last scan, reused only while every file the scan read
  * still has its stamp. `files` and `evidence` are per-file results, so a change
@@ -133,11 +139,39 @@ export class VaultScanner {
       scope: Scope,
       evidence: EvidenceInspector,
       files: ScanCache["files"],
+      directories: ScanDirectories | undefined,
     ) => void,
     private readonly cache?: ScanCache,
   ) {}
-  private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>) {
+  private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>, stamp?: string) {
     const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
+    if (stamp && process.platform !== "win32" && directory.rootDir === directory.rootReal) {
+      const file = path.join(directory.rootReal, relative);
+      const fd = fs.openSync(
+        file,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+      );
+      try {
+        const opened = fs.fstatSync(fd, { bigint: true });
+        if (fileStatStamp(opened) !== stamp || fs.realpathSync.native(file) !== file) {
+          throw new ChangedScanFile("Vault file changed during scan.");
+        }
+        if (!opened.isFile() || opened.nlink !== 1n || opened.size > maxBytes) {
+          throw new Error("Unsafe vault file");
+        }
+        const length = Number(opened.size);
+        const bytes = Buffer.allocUnsafe(length + 1);
+        if (
+          readFileWindowFullySync(fd, bytes, 0) !== length ||
+          fileStamp(this.root, relative) !== stamp
+        ) {
+          throw new ChangedScanFile("Vault file changed during scan.");
+        }
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
     if (isMainThread) {
       return readText(directory, relative, { maxBytes });
     }
@@ -190,19 +224,39 @@ export class VaultScanner {
     ) {
       return hit.data;
     }
-    const { data, evidence } = await this.load(undefined, tree ?? undefined);
-    if (tree) {
-      this.cache.entry = { tree: tree.stamp, evidence: evidence.stamps, data: freeze(data) };
+    const verified = tree && this.verifyDirectories(tree) ? tree : undefined;
+    const { data, evidence } = await this.load(undefined, verified);
+    if (verified) {
+      this.cache.entry = { tree: verified.stamp, evidence: evidence.stamps, data: freeze(data) };
     } else {
       this.cache.entry = undefined;
     }
     return data;
   }
+  private verifyDirectories(tree: ScanTree): boolean {
+    try {
+      for (const [dir, entries] of tree.directories) {
+        for (const entry of entries) {
+          if (!entry.isDirectory) {
+            continue;
+          }
+          const file = dir + entry.name;
+          if (tree.directories.has(file + "/") && fileStamp(this.root, file) !== entry.stamp) {
+            return false;
+          }
+        }
+      }
+      const canonicalRoot = fs.realpathSync.native(this.root);
+      return fileStatStamp(fs.lstatSync(canonicalRoot, { bigint: true })) === tree.rootStamp;
+    } catch {
+      return false;
+    }
+  }
   // Stamp every entry the scan walk visits. Null when the tree exceeds scan
   // limits; the scan itself then reports the failure and nothing is cached.
   private treeStamp(): ScanTree | null {
     const entries: string[] = [];
-    const directories = new Map<string, ScanEntry[]>();
+    const directories = new Map<string, StampedScanEntry[]>();
     let visited = 0;
     const walk = (dir: string, depth: number): boolean => {
       if (depth > 8) {
@@ -214,39 +268,43 @@ export class VaultScanner {
       } catch {
         return false;
       }
-      const children: ScanEntry[] = [];
+      const children: StampedScanEntry[] = [];
       directories.set(dir, children);
       for (const name of names) {
         if (++visited > MAX_ENTRIES) {
           return false;
         }
-        const file = dir + name,
-          observed = fs.lstatSync(path.join(this.root, file), { bigint: true }),
-          directory = observed.isDirectory();
-        const stamp = fileStamp(this.root, file, observed);
-        children.push({
+        const file = dir + name;
+        const entry = stampedScanEntry(
           name,
-          isDirectory: directory,
-          isFile: observed.isFile(),
-          isSymbolicLink: observed.isSymbolicLink(),
-          stamp,
-        });
+          fs.lstatSync(path.join(this.root, file), { bigint: true }),
+        );
+        children.push(entry);
         // Retained originals and publication staging change on every upload
         // and save without changing the catalog; cited files carry their own
         // evidence stamps. Only their kind (a real directory or not) matters here.
         if (!dir && (name === "artifacts" || name === ".knowledge-history")) {
-          entries.push(`${file}|${directory ? "directory" : stamp}`);
+          entries.push(`${file}|${entry.isDirectory ? "directory" : entry.stamp}`);
           continue;
         }
-        entries.push(`${file}|${stamp}`);
-        if (directory && !walk(file + "/", depth + 1)) {
+        entries.push(`${file}|${entry.stamp}`);
+        if (entry.isDirectory && !walk(file + "/", depth + 1)) {
           return false;
         }
       }
       return true;
     };
     try {
-      return walk("", 0) ? { stamp: digest(entries.join("\n")), directories } : null;
+      const root = fs.lstatSync(this.root, { bigint: true });
+      if (!root.isDirectory() || !walk("", 0)) {
+        return null;
+      }
+      const rootStamp = fileStatStamp(root);
+      return {
+        stamp: digest(`${root.dev}:${root.ino}\n${entries.join("\n")}`),
+        rootStamp,
+        directories,
+      };
     } catch {
       return null;
     }
@@ -281,15 +339,13 @@ export class VaultScanner {
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
-    const read = async (file: string) =>
-      overlay?.artifacts[file] ?? (await this.read(file, directory!));
+    const read = async (file: string, stamp?: string) =>
+      overlay?.artifacts[file] ?? (await this.read(file, directory!, stamp));
 
     const walk = async (dir = "", depth = 0): Promise<void> => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
       }
-      // The freshness walk already captured each path's type and stamp. Changed
-      // bytes still go through readText's guarded reader; unchanged parses reuse that snapshot.
       const entries: Iterable<ScanEntry> | AsyncIterable<ScanEntry> =
         tree?.directories.get(dir) ??
         directory!.entries(dir || ".", {
@@ -328,9 +384,12 @@ export class VaultScanner {
         if (file === "ontology.yaml" || (file.startsWith("ontologies/") && /\.ya?ml$/.test(file))) {
           let raw = "";
           try {
-            raw = await read(file);
+            raw = await read(file, entry.stamp);
             sources.push(parseOntology(file, raw, issues));
-          } catch {
+          } catch (error) {
+            if (error instanceof ChangedScanFile) {
+              throw error;
+            }
             sources.push({ path: file, raw, valid: false, manifest: null });
             add(file, "invalid-ontology", "Ontology file is unreadable or exceeds scan limits.");
           }
@@ -381,8 +440,11 @@ export class VaultScanner {
           };
           let raw: string;
           try {
-            raw = await read(file);
+            raw = await read(file, entry.stamp);
           } catch (e) {
+            if (e instanceof ChangedScanFile) {
+              throw e;
+            }
             parsed?.delete(file);
             add(
               file,
@@ -730,7 +792,7 @@ export class VaultScanner {
       }
     }
     if (!overlay) {
-      this.observe?.(records, this.scope, evidence, parsed);
+      this.observe?.(records, this.scope, evidence, parsed, tree?.directories);
     }
     const data = {
       records,

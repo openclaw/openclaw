@@ -7,10 +7,6 @@ import type {
 } from "../../sessions/transcript-events.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import type {
-  SessionTranscriptTurnMutation,
-  SessionTranscriptTurnMutationResult,
-} from "./goals-operations.types.js";
 import type { SessionLifecycleStoreTarget } from "./session-accessor.lifecycle-types.js";
 import type { SessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
@@ -473,8 +469,6 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   /** Lifecycle metadata committed when the guarded turn inserts or idempotently matches a message. */
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
-  /** Closed mutation committed with the admitted turn, never as a separate client write. */
-  sessionTurnMutation?: SessionTranscriptTurnMutation;
   /** Message rows to append under one transcript write lock. */
   messages: readonly SessionTranscriptTurnMessageAppend[];
   /** Exact run provenance persisted on output rows and emitted on terminal assistant updates. */
@@ -488,7 +482,7 @@ export type SessionTranscriptTurnPersistOptions = {
     result: TranscriptMessageAppendResult<unknown>,
     acceptCompletion: (complete: () => Promise<void>) => void,
     /** Exact guarded-turn postimage; absent for legacy, unguarded single-message writes. */
-    turn?: Pick<SessionTranscriptTurnPersistResult, "sessionEntry" | "sessionTurnMutationResult">,
+    turn?: Pick<SessionTranscriptTurnPersistResult, "sessionEntry">,
   ) => void;
   /** Publish each appended message inline, one file-only invalidation, or nothing. */
   updateMode?: SessionTranscriptTurnUpdateMode;
@@ -505,7 +499,6 @@ export type SessionTranscriptTurnPersistOptions = {
 
 export interface SessionTranscriptTurnPersistResult {
   predicateSkipped?: boolean;
-  sessionTurnMutationResult?: SessionTranscriptTurnMutationResult;
   messages: TranscriptMessageAppendResult<unknown>[];
   rejectedReason?: "session-rebound";
   sessionEntry: SessionEntry | undefined;

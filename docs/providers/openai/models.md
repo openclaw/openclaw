@@ -12,8 +12,8 @@ sidebarTitle: "Models"
 ## GPT-6.2 Astra and Sol
 
 Select `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol` explicitly. Both support
-OpenAI Platform API keys and eligible paid ChatGPT/Codex subscriptions (Plus,
-Pro, Enterprise, and Edu); the selected account catalog decides availability.
+OpenAI Platform API keys and paid ChatGPT/Codex subscriptions. The selected
+account catalog decides availability.
 Adding support does not change an existing model, auth order, or default.
 
 Both accept text and images, with a 1,050,000-token physical context window,
