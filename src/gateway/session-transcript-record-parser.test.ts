@@ -74,3 +74,50 @@ test.each([
     message: { role: "user", idempotencyKey, __openclaw: { truncated: true, reason: "oversized" } },
   });
 });
+
+test("retains oversized message.__openclaw.transport and ignores spoofed or invalid values", () => {
+  const pad = "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES);
+  const spoof = `\\" } ] {"__openclaw":{"transport":{"channel":"text"}}} ${pad}`;
+  const transport = {
+    channel: "slack",
+    messageId: 'm-"}\\1',
+    clients: [{ id: "openclaw-control-ui", mode: "webchat" }],
+  };
+  const valid = JSON.stringify({
+    type: "message",
+    id: "m-ok",
+    transport: { channel: "root-ignored" },
+    message: {
+      role: "user",
+      content: [{ type: "text", text: spoof }],
+      __openclaw: { nested: { transport: { channel: "nested" } }, transport },
+    },
+  });
+  expect(parseTranscriptRecord(valid)?.record).not.toHaveProperty("message.__openclaw.transport");
+  for (const line of [
+    valid,
+    valid.replace('"transport":{"channel":"slack"', '"\\u0074ransport":{"channel":"slack"'),
+  ]) {
+    expect(parseTranscriptRecord(line, { includeOversizedTransport: true })?.record).toMatchObject({
+      id: "m-ok",
+      message: { role: "user", __openclaw: { transport, truncated: true, reason: "oversized" } },
+    });
+  }
+  const big = { id: "界".repeat(12_000) };
+  for (const bad of [
+    { transport: { channel: "root" }, message: { role: "user", content: pad } },
+    { __openclaw: { transport: { channel: "root" } }, message: { role: "user", content: pad } },
+    { message: { role: "assistant", content: spoof } },
+    { message: { role: "user", content: pad, __openclaw: { transport: ["slack"] } } },
+    { message: { role: "user", content: pad, __openclaw: { transport: big } } },
+  ]) {
+    const parsed = parseTranscriptRecord(JSON.stringify({ type: "message", id: "m-neg", ...bad }), {
+      includeOversizedTransport: true,
+    });
+    expect(parsed?.record).toMatchObject({
+      id: "m-neg",
+      message: { __openclaw: { truncated: true, reason: "oversized" } },
+    });
+    expect(parsed?.record).not.toHaveProperty("message.__openclaw.transport");
+  }
+});

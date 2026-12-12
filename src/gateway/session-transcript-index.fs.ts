@@ -357,6 +357,7 @@ export async function readIndexedTranscriptEntries(
         const relative = entry.offset - first.offset;
         const parsed = parseTranscriptRecord(
           buffer.toString("utf8", relative, relative + entry.length),
+          { includeOversizedTransport: true },
         );
         if (!parsed) {
           throw new SessionTranscriptProjectionUnavailableError(sessionId);
