@@ -102,7 +102,12 @@ test("sessions.create attaches the running workflow before replying to the fork"
   const key = requireNonEmptyString(copy.payload?.key, "copy key");
   expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
   expect(registration?.requesterSessionKey).toBe(key);
-  expect(source).toMatchObject({ sessionId: "warehouse", spawnedBy: key, forkSource });
+  expect(source).toMatchObject({
+    sessionId: "warehouse",
+    spawnedBy: key,
+    forkSource,
+    backgroundTurn: { runId },
+  });
   expect(source?.movedRunId).toBeUndefined();
 });
 

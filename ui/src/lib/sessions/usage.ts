@@ -52,6 +52,7 @@ export function requestSessionUsage(
     projection?: "overview";
     limit?: number;
     includeContextWeight?: boolean;
+    throughMovedRunId?: string;
     signal?: AbortSignal;
   },
 ): Promise<SessionsUsageResult> {
@@ -77,6 +78,7 @@ export function requestSessionUsage(
           ...(query.sortDirection ? { sortDirection: query.sortDirection } : {}),
         }),
     includeContextWeight: options?.includeContextWeight === true,
+    ...(options?.throughMovedRunId ? { throughMovedRunId: options.throughMovedRunId } : {}),
   };
   return options?.signal
     ? client.request<SessionsUsageResult>("sessions.usage", params, { signal: options.signal })

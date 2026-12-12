@@ -128,6 +128,24 @@ it("skips ACP reads without an ended run and observes newly written ACP metadata
   );
 });
 
+it("keeps a new human turn separate from the completed workflow moved out of this chat", async () => {
+  const run = endedRun();
+  mockEndedRun(run);
+  const sessionEntry = {
+    sessionId: "original",
+    updatedAt: 42,
+    spawnedBy: run.requesterSessionKey,
+    backgroundTurn: { runId: run.runId, endedAt: 42 },
+  };
+  expect(
+    await reactivate({
+      task: "new request",
+      session: { cfg: {}, activeSessionAgentId: "main", sessionEntry },
+    }),
+  ).toBe(false);
+  expect(replaceSubagentRunAfterSteerMock).not.toHaveBeenCalled();
+});
+
 it("does not replace an ended row after its Gateway owner retires", async () => {
   mockEndedRun(endedRun({ runId: "run-ended" }));
   const resolveGatewayContext = vi.fn(() => undefined);

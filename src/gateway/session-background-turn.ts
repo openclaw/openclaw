@@ -62,7 +62,13 @@ export async function registerBackgroundTurn(params: {
   });
   const linked = await patchSessionEntryCore(
     { agentId: child.agentId, sessionKey: turn.sessionKey, storePath: child.storePath },
-    () => ({ spawnedBy: params.foregroundSessionKey }),
+    (entry) => ({
+      spawnedBy: params.foregroundSessionKey,
+      backgroundTurn: {
+        runId: turn.runId,
+        ...(entry.lastRunId === turn.runId ? { endedAt: entry.endedAt } : {}),
+      },
+    }),
     { preserveActivity: true },
   );
   if (!linked) {

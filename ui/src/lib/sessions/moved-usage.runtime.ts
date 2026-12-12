@@ -10,9 +10,9 @@ import type { SessionRequestClient } from "./session-types.ts";
 export async function readMovedUsage(
   client: SessionRequestClient,
   target: { agentId?: string; sessionId?: string },
-  source: NonNullable<GatewaySessionRow["forkSource"]>,
+  source: NonNullable<GatewaySessionRow["forkSource"]> & { runId: string },
   own: SessionUsageEntry["usage"] | undefined,
-  read: (key: string) => Promise<SessionsUsageResult>,
+  read: (key: string, throughMovedRunId: string) => Promise<SessionsUsageResult>,
   signal: AbortSignal,
 ) {
   const seen = new Set([target.sessionId]);
@@ -22,14 +22,15 @@ export async function readMovedUsage(
   if (own) {
     addCostUsageTotals(usage, own);
   }
-  let next: GatewaySessionRow["forkSource"] = source;
+  let next: typeof source | undefined = source;
   while (next && !seen.has(next.sessionId)) {
     signal.throwIfAborted();
     const key: string = next.sessionKey;
     const sessionId: string = next.sessionId;
+    const throughMovedRunId: string = next.runId;
     seen.add(sessionId);
     const [response, { session }] = await Promise.all([
-      read(key),
+      read(key, throughMovedRunId),
       client.request<{ session: GatewaySessionRow | null }>(
         "sessions.describe",
         { key, agentId: target.agentId },
@@ -52,7 +53,10 @@ export async function readMovedUsage(
       break;
     }
     partial ||= Boolean(response.partial || row?.computing || !row?.usage);
-    next = session.movedRunId ? session.forkSource : undefined;
+    next =
+      session.movedRunId && session.forkSource
+        ? { ...session.forkSource, runId: session.movedRunId }
+        : undefined;
     partial ||= Boolean(session.movedRunId && !next);
   }
   return { usage: measured ? usage : undefined, partial };

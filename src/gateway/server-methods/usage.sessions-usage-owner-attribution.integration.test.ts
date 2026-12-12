@@ -359,6 +359,46 @@ it("filters current-instance turns by displayed day before sampling the timeline
   });
 });
 
+it("limits a workflow copy to the original's usage through settlement", async () => {
+  await withUsageState(async (state) => {
+    const key = "agent:main:dashboard:source";
+    const scope = sessionScope(state, "main", key);
+    const sessionId = "source";
+    const runId = "inventory";
+    const endedAt = Math.floor(Date.now() / 60_000) * 60_000 - 30_000;
+    const entry = await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: endedAt - 1,
+      backgroundTurn: { runId },
+    });
+    for (const [id, ts, cost] of [
+      [runId, endedAt, 2],
+      ["later", endedAt + 1, 4],
+    ] as const) {
+      await writeUsage({ ...scope, sessionId }, state.workspaceDir, cost * 10, ts, cost);
+      await applySessionEntryOperation(scope, {
+        kind: "lifecycle",
+        lifecycle: {
+          canonicalKey: key,
+          currentLifecycleGeneration: "test",
+          exactCronRun: false,
+          lifecycleRevision: entry?.lifecycleRevision,
+          event: { runId: id, sessionId, ts, data: { phase: "end", endedAt: ts } },
+        },
+      });
+    }
+    expect(loadSessionEntryReadOnly(scope)?.backgroundTurn).toEqual({ runId, endedAt });
+    await warmTarget(scope, sessionId);
+    const query = { key, range: "all", groupBy: "instance" };
+    expect((await readUsage(query)).totals).toMatchObject({ input: 60, totalCost: 6 });
+    expect((await readUsage({ ...query, throughMovedRunId: runId })).totals).toMatchObject({
+      input: 20,
+      totalCost: 2,
+    });
+    expect((await readUsage({ ...query, throughMovedRunId: "later" })).sessions).toEqual([]);
+  });
+});
+
 it("uses committed metadata for selected usage and families with an empty current window", async () => {
   await withUsageState(async (state) => {
     const key = "agent:main:usage-receipts";

@@ -386,6 +386,8 @@ type SessionEntryCore = SessionEntryProvenance &
     forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
     /** Original workflow run registered to report its result to this fork. */
     movedRunId?: string;
+    /** The one run handed off from this session and its inclusive usage cutoff. */
+    backgroundTurn?: { runId: string; endedAt?: number };
     /** Session id of the prior transcript generation under this same session key. */
     previousSessionId?: string;
     /** Thread parent-seeding settled marker; also set when seeding is deliberately skipped. */

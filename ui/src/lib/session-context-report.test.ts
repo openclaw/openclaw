@@ -400,7 +400,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   expect(await read({ sessionId: "previous", usage: usage(12) })).toBeNull();
   // A copy that took a moved skill adds the original's spend; incomplete original counters give no ratio.
   const original = { sessionKey: "agent:main:original", sessionId: "original-instance" };
-  const moved = { ...target, movedFrom: original };
+  const moved = { ...target, movedFrom: { ...original, runId: "inventory" } };
   store.watch(owner, moved);
   await store.refresh(moved);
   const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
@@ -423,8 +423,18 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
       },
     ];
     request.mockImplementation((method, params) => {
-      const row = rows.find((item) => item.key === asNullableObjectRecord(params)?.key);
-      return method === "sessions.describe" ? { session: row } : { sessions: row ? [row] : [] };
+      const query = asNullableObjectRecord(params);
+      const row = rows.find((item) => item.key === query?.key);
+      if (method === "sessions.describe") {
+        return { session: row };
+      }
+      if (row?.key === original.sessionKey && query?.throughMovedRunId !== "inventory") {
+        return { sessions: [{ ...row, usage: { ...usage(6), input: 9000, cacheRead: 0 } }] };
+      }
+      if (row?.key === earlier.sessionKey && query?.throughMovedRunId !== "stock-check") {
+        return { sessions: [{ ...row, usage: usage(9) }] };
+      }
+      return { sessions: row ? [row] : [] };
     });
     await store.refresh(moved);
     return store.get(moved).cost;

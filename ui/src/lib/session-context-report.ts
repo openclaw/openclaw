@@ -20,7 +20,7 @@ type SessionContextReportTarget = {
   sessionId?: string;
   model?: string;
   provider?: string;
-  movedFrom?: { sessionKey: string; sessionId: string };
+  movedFrom?: { sessionKey: string; sessionId: string; runId: string };
   used: number;
 };
 /** Lifetime spend for the bound session instance; the session row only carries the latest run. */
@@ -63,6 +63,7 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.provider,
     target.movedFrom?.sessionKey,
     target.movedFrom?.sessionId,
+    target.movedFrom?.runId,
   ]);
 
 function createSessionContextReports(gateway: ApplicationGateway) {
@@ -120,7 +121,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
-    const read = (readKey: string) =>
+    const read = (readKey: string, throughMovedRunId?: string) =>
       requestSessionUsage(
         receipt.client,
         {
@@ -129,7 +130,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           scope: "instance",
           agentId: target.agentId,
         },
-        { key: readKey, includeContextWeight: readKey === sessionKey, signal: controller.signal },
+        {
+          key: readKey,
+          throughMovedRunId,
+          includeContextWeight: !throughMovedRunId,
+          signal: controller.signal,
+        },
       );
     const promise = read(sessionKey)
       .then(async (response): Promise<SessionContextReportOutcome> => {
