@@ -359,6 +359,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         expiresAtMs: pendingPayload.expiresAtMs,
       });
       let sent: Awaited<ReturnType<typeof sendGoogleChatMessage>>;
+      let decisionAttempted = false;
       const detailMessageNames: string[] = [];
       let thread = flatOverflow ? undefined : preparedTarget.threadName;
       // Chat permits one write per second per space. Retry only explicit quota
@@ -392,7 +393,6 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
               (!detail.threadName ||
                 (detailMessageNames.length > 0 && detail.threadName !== thread)))
           ) {
-            onDeliveryUncertain?.();
             unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
             return null;
           }
@@ -401,9 +401,11 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
             thread = detail.threadName;
           }
         }
+        decisionAttempted = true;
         sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {
         if (
+          decisionAttempted &&
           !(
             error instanceof GoogleChatApiError &&
             error.status >= 400 &&

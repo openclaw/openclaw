@@ -308,9 +308,17 @@ describe("discordApprovalNativeRuntime", () => {
     expect(pending.detailBodies).toBeUndefined();
   });
 
-  it.each([false, true, "unconfirmed"] as const)(
-    "delivers complete overflow before controls; interrupted=%s",
-    async (interrupt) => {
+  it.each([
+    { phase: "none", failure: "none" },
+    { phase: "detail", failure: "missing" },
+    { phase: "detail", failure: "ambiguous" },
+    { phase: "detail", failure: "rejected" },
+    { phase: "decision", failure: "missing" },
+    { phase: "decision", failure: "ambiguous" },
+    { phase: "decision", failure: "rejected" },
+  ] as const)(
+    "delivers complete overflow before controls; $phase $failure",
+    async ({ phase, failure }) => {
       const command = `${"x`😀".repeat(4000)}TAIL`;
       const pendingPayload = await buildExecApprovalPayload(command);
       const detailText: string[] = [];
@@ -332,12 +340,24 @@ describe("discordApprovalNativeRuntime", () => {
         expect(JSON.stringify(body)).not.toContain("custom_id");
       }
       expect(detailText.join("")).toBe(command);
-      const bodies: unknown[] = [];
+      const bodies: Array<{ nonce: string; enforce_nonce: boolean }> = [];
+      let interruptedNonce: string | undefined;
       const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
         assert(typeof init?.body === "string");
-        bodies.push(JSON.parse(init.body));
-        if (interrupt && bodies.length === 2) {
-          return interrupt === "unconfirmed"
+        const body: { nonce: string; enforce_nonce: boolean } = JSON.parse(init.body);
+        bodies.push(body);
+        const decision = init.body.includes("custom_id");
+        if (
+          !interruptedNonce &&
+          (phase === "decision" ? decision : phase === "detail" && bodies.length === 2)
+        ) {
+          interruptedNonce = body.nonce;
+        }
+        if (body.nonce === interruptedNonce) {
+          if (failure === "ambiguous") {
+            throw new Error("socket hang up");
+          }
+          return failure === "missing"
             ? Response.json({})
             : Response.json({ message: "Forbidden" }, { status: 403 });
         }
@@ -355,23 +375,35 @@ describe("discordApprovalNativeRuntime", () => {
           pendingPayload,
           onDeliveryUncertain: uncertain,
         });
-        if (interrupt) {
-          if (interrupt === "unconfirmed") {
+        if (phase !== "none") {
+          if (failure === "missing") {
             await expect(delivery).resolves.toBeNull();
           } else {
             await expect(delivery).rejects.toThrow();
           }
-          expect(bodies).toHaveLength(2);
-          expect(JSON.stringify(bodies)).not.toContain("custom_id");
-          expect(uncertain).toHaveBeenCalledTimes(interrupt === "unconfirmed" ? 1 : 0);
+          const logicalCreates = new Set(bodies.map((body) => body.nonce));
+          expect(logicalCreates.size).toBe(phase === "detail" ? 2 : detailText.length + 1);
+          if (failure === "ambiguous") {
+            expect(bodies.filter((body) => body.nonce === interruptedNonce).length).toBeGreaterThan(
+              1,
+            );
+          }
+          if (phase === "detail") {
+            expect(JSON.stringify(bodies)).not.toContain("custom_id");
+          }
+          expect(uncertain).toHaveBeenCalledTimes(
+            phase === "decision" && failure !== "rejected" ? 1 : 0,
+          );
         } else {
           const entry = await delivery;
           expect(entry?.detailMessageIds).toHaveLength(detailText.length);
+          expect(new Set(bodies.map((body) => body.nonce)).size).toBe(detailText.length + 1);
           expect(JSON.stringify(bodies.slice(0, -1))).not.toContain("custom_id");
           expect(JSON.stringify(bodies.at(-1))).toContain(
             "execapproval:kind=exec;id=approval-1;action=allow-once",
           );
         }
+        expect(bodies.every((body) => body.enforce_nonce)).toBe(true);
       } finally {
         fetch.mockRestore();
       }

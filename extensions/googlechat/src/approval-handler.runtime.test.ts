@@ -135,12 +135,13 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
   if (!prepared) {
     throw new Error("Expected prepared target");
   }
-  const deliver = () =>
+  const deliver = (onDeliveryUncertain?: () => void) =>
     transport.deliverPending({
       ...params,
       plannedTarget,
       preparedTarget: prepared.target,
       pendingPayload,
+      onDeliveryUncertain,
     });
   return { pendingPayload, request, view, deliver };
 }
@@ -286,20 +287,49 @@ it("stops controls when the pinned thread is gone", async () => {
   expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
 });
 
-it("does not send controls after an unconfirmed detail", async () => {
-  const view = createPendingView();
-  view.commandText = "&".repeat(16_384);
-  sendGoogleChatMessage
-    .mockResolvedValueOnce({
-      messageName: "spaces/AAA/messages/detail-1",
-      threadName: "spaces/AAA/threads/confirmed",
-    })
-    .mockResolvedValueOnce(null);
-  const { deliver } = await preparePendingDelivery(view);
-  await expect(deliver()).resolves.toBeNull();
-  expect(sendGoogleChatMessage).toHaveBeenCalledTimes(2);
-  expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
-});
+it.each([
+  { phase: "detail", failure: "missing" },
+  { phase: "detail", failure: "ambiguous" },
+  { phase: "detail", failure: "rejected" },
+  { phase: "decision", failure: "missing" },
+  { phase: "decision", failure: "ambiguous" },
+  { phase: "decision", failure: "rejected" },
+] as const)(
+  "reports uncertainty only for an actionable $phase $failure",
+  async ({ phase, failure }) => {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    const { pendingPayload, deliver } = await preparePendingDelivery(view);
+    sendGoogleChatMessage.mockImplementation(async ({ cardsV2 }) => {
+      expect(followupSuppressed()).toBe(true);
+      const decision = JSON.stringify(cardsV2).includes("buttonList");
+      if (phase === "decision" ? decision : sendGoogleChatMessage.mock.calls.length === 2) {
+        if (failure === "missing") {
+          return null;
+        }
+        throw new GoogleChatApiError(failure === "ambiguous" ? 408 : 403, failure);
+      }
+      return {
+        messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+        threadName: "spaces/AAA/threads/confirmed",
+      };
+    });
+    const uncertain = vi.fn();
+    if (failure === "missing") {
+      await expect(deliver(uncertain)).resolves.toBeNull();
+    } else {
+      await expect(deliver(uncertain)).rejects.toThrow(failure);
+    }
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(
+      phase === "detail" ? 2 : pendingPayload.detailCards.length + 1,
+    );
+    if (phase === "detail") {
+      expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+    }
+    expect(uncertain).toHaveBeenCalledTimes(phase === "decision" && failure !== "rejected" ? 1 : 0);
+    expect(followupSuppressed()).toBe(false);
+  },
+);
 
 it("retries a rate-limited overflow part without repeating confirmed details", async () => {
   vi.useFakeTimers();

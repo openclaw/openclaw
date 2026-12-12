@@ -373,8 +373,11 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       // retries so multi-target approvals cannot deduplicate into the wrong channel.
       const detailMessageIds: string[] = [];
       let message: Awaited<ReturnType<typeof createChannelMessage>> | undefined;
+      let decisionAttempted = false;
       try {
-        for (const pendingBody of [...(pendingPayload.detailBodies ?? []), pendingPayload.body]) {
+        const bodies = [...(pendingPayload.detailBodies ?? []), pendingPayload.body];
+        for (const [index, pendingBody] of bodies.entries()) {
+          decisionAttempted = index === bodies.length - 1;
           const body = { ...pendingBody, nonce: createDiscordMessageNonce(), enforce_nonce: true };
           message = await discordRequest(
             () => createChannelMessage(rest, preparedTarget.discordChannelId, { body }),
@@ -382,13 +385,16 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
             { safety: "nonce-protected-create" },
           );
           if (!message?.id) {
-            onDeliveryUncertain?.();
+            if (decisionAttempted) {
+              onDeliveryUncertain?.();
+            }
             return null;
           }
           detailMessageIds.push(message.id);
         }
       } catch (error) {
         if (
+          decisionAttempted &&
           !(
             error instanceof DiscordError &&
             error.status >= 400 &&
