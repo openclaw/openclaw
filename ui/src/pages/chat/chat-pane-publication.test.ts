@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.ts";
+import type { GitHubPublicationBinding } from "../../lib/sessions/github-publication-owner.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
 

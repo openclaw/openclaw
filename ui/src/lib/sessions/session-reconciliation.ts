@@ -63,10 +63,7 @@ type Host = {
     ReturnType<typeof createSessionDeletions>,
     "acceptsGeneration" | "deletionState" | "observe"
   >;
-  githubPublication: Pick<
-    ReturnType<typeof createSessionGitHubPublication>,
-    "observeRows" | "observeEvent"
-  >;
+  githubPublication: Pick<ReturnType<typeof createSessionGitHubPublication>, "observeEvent">;
   roster: Pick<
     ReturnType<typeof createSessionRosterRefresh>,
     "captureReconciliation" | "invalidateManagedLists" | "observations"
@@ -270,9 +267,6 @@ export function createSessionReconciliation(host: Host) {
           ).admittedRow
         : undefined);
     const notify = observed ? observation?.stage(observed, historyAgentId) : undefined;
-    if (observed) {
-      host.githubPublication.observeRows([observed], historyAgentId);
-    }
     const agentId = options?.resultAgentId?.trim()
       ? normalizeAgentId(options.resultAgentId)
       : state.agentId;
@@ -379,7 +373,6 @@ export function createSessionReconciliation(host: Host) {
                 state.agentId,
                 owned.agentId,
               );
-              host.githubPublication.observeRows([accepted], owned.agentId);
               if (result !== state.result) {
                 host.publish({ ...state, result: host.decorate(result) });
               }

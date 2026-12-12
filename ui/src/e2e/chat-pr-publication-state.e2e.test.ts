@@ -142,17 +142,15 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         await showPublicationBranch(gateway, branch);
         const environment = await openChatPublication(page);
-        await page.keyboard.press("Escape");
         const trigger = environment.locator(".chat-pr__publication-actions > .chat-pr__create");
         await trigger.getByText("Create PR", { exact: true }).waitFor();
         await trigger.click();
         await gateway.waitForRequest("sessions.github.publish");
         await environment
-          .locator('.chat-pr__publication-outcome[data-state="requested"]')
+          .locator('.chat-pr__publication-status[role="status"]')
           .waitFor({ state: "attached" });
-        expect.soft(await trigger.textContent()).toContain("Creating");
+        expect.soft(await trigger.textContent()).toContain("Publishing");
         expect.soft(await trigger.locator(".btn__spinner").count()).toBe(1);
-        expect.soft(await trigger.locator(".chat-pr__publication-warning").count()).toBe(0);
         const target = (await gateway.waitForRequest(githubOptions)).params;
         if (!target || typeof target !== "object" || Array.isArray(target)) {
           throw new Error("Expected publication request parameters");
@@ -333,7 +331,7 @@ suite.define(() => {
     });
   });
 
-  it("retires superseded publication failure after a merge without hiding new unpublished failures", async () => {
+  it("shows the Gateway's publication failure beside a merged PR until the Gateway retires it", async () => {
     await suite.withPage(publicationContextOptions(), async ({ page }) => {
       const failure = {
         requestId: "3a9d86d9-87fb-4aa1-afc3-e98df3b2cb56",
@@ -341,116 +339,45 @@ suite.define(() => {
         code: "unavailable",
         publisher: { source: "agent-override", accountId: 3, login: "agent-bot" },
         message: "GitHub publication failed.",
-        nextAction:
-          "The pull request base or its Git history could not be verified. Check repository read access, connectivity, and local Git objects before retrying publication.",
+        nextAction: "Check repository read access before retrying publication.",
       };
       const gateway = await installPublicationGateway(page, {
-        methodResponses: {
-          [githubOptions]: sharedOptions(failure),
-        },
+        methodResponses: { [githubOptions]: sharedOptions(failure) },
       });
       await page.goto(suite.server.baseUrl + "chat");
       const key = await waitForWatchedSessionKey(gateway);
-      await gateway.waitForRequest(githubOptions);
-      await openChatPublication(page);
-      await page.getByText(failure.nextAction, { exact: true }).waitFor({ state: "attached" });
-      await emitPrs(gateway, key, {
-        pullRequests: [pullRequest(45, "feature/finished-task", "Completed task")],
-      });
-      const surface = page.locator(".chat-prs");
-      const merged = surface.locator('article[data-state="merged"]');
-      await merged.waitFor();
-      expect(await merged.textContent()).not.toContain(failure.nextAction);
-      expect(await merged.locator("[data-publication-account]").count()).toBe(0);
-      const environment = page.locator('[data-details-group="environment"]');
-      const history = environment.locator("details.chat-pr__publication-status");
-      expect(await history.count()).toBe(1);
-      expect(await history.evaluate((element) => element.closest("article") === null)).toBe(true);
-      expect(await history.getAttribute("open")).toBeNull();
-      const summary = history.locator("summary").first();
-      expect((await summary.textContent())?.trim()).toBe("Couldn’t publish");
-      const guidance = history.getByText(failure.nextAction, { exact: true });
-      expect(await guidance.isVisible()).toBe(false);
-      await openChatPublication(page);
-      await summary.click();
-      await guidance.waitFor();
-      const account = environment.locator("[data-publication-account]");
-      expect(await account.textContent()).toContain("Publish as @agent-bot");
-      expect(await account.textContent()).toContain("Own account");
-      const refresh = environment.getByRole("button", { name: "Refresh publication" });
-      const tokens = await history.evaluate((element) => {
-        const probe = document.createElement("span");
-        element.append(probe);
-        const resolve = (token: string) => {
-          probe.style.color = `var(${token})`;
-          return getComputedStyle(probe).color;
-        };
-        const colors = {
-          danger: resolve("--danger"),
-          muted: resolve("--muted"),
-          text: resolve("--text"),
-        };
-        probe.remove();
-        return colors;
-      });
-      expect(
-        await summary
-          .locator(".chat-pr__publication-headline")
-          .evaluate((element) => getComputedStyle(element).color),
-      ).toBe(tokens.danger);
-      for (const neutral of [account, guidance, refresh]) {
-        const color = await neutral.evaluate((element) => getComputedStyle(element).color);
-        expect(color).not.toBe(tokens.danger);
-        expect([tokens.muted, tokens.text]).toContain(color);
-      }
-      const readsBefore = (await gateway.getRequests(githubOptions)).length;
-      await refresh.click();
-      await gateway.waitForRequest(githubOptions, { after: readsBefore });
-      await refresh.waitFor();
-      expect(await merged.getAttribute("data-state")).toBe("merged");
       const target = (await gateway.waitForRequest(githubOptions)).params;
       if (target === null || typeof target !== "object" || Array.isArray(target)) {
         throw new Error("Expected publication request parameters");
       }
-      const published = {
-        pullRequests: [
-          {
-            ...pullRequest(45, "feature/finished-task", "Completed task"),
-            headSha: "f".repeat(40),
-          },
-        ],
-      };
-      // An inconclusive coverage observation must not permanently suppress another
-      // automatic check of this same PR head after GitHub becomes readable again.
-      const beforeInconclusive = (await gateway.getRequests(githubOptions)).length;
-      await emitPrs(gateway, key, published);
-      await gateway.waitForRequest(githubOptions, { after: beforeInconclusive });
-      await refresh.waitFor({ state: "visible" });
-      await expect.poll(() => refresh.isEnabled()).toBe(true);
-      expect(await history.count()).toBe(1);
+      await emitPrs(gateway, key, {
+        pullRequests: [pullRequest(45, "feature/finished-task", "Completed task")],
+      });
+      await openDetailsPullRequests(page);
+      const merged = page.locator('.chat-prs article[data-state="merged"]');
+      await merged.waitFor();
+      const status = page.locator('.chat-pr__publication-status[role="alert"]');
+      await expect.poll(() => status.textContent()).toBe(`Couldn’t publish: ${failure.nextAction}`);
+      expect(await status.evaluate((element) => element.closest("article") === null)).toBe(true);
+
       await gateway.setMethodResponse(githubOptions, publicationOptions);
       const beforeRetirement = (await gateway.getRequests(githubOptions)).length;
-      await emitPrs(gateway, key, published);
+      await gateway.emitGatewayEvent("sessions.changed", {
+        ...target,
+        reason: "github-publication",
+      });
       await gateway.waitForRequest(githubOptions, { after: beforeRetirement });
-      await expect.poll(() => history.count()).toBe(0);
+      await expect.poll(() => status.count()).toBe(0);
       await page.reload();
       const reloadedKey = await waitForWatchedSessionKey(gateway);
       await gateway.waitForRequest(githubOptions);
-      await emitPrs(gateway, reloadedKey, published);
+      await emitPrs(gateway, reloadedKey, {
+        pullRequests: [pullRequest(45, "feature/finished-task", "Completed task")],
+      });
       await openDetailsPullRequests(page);
       await merged.waitFor();
-      expect(await history.count()).toBe(0);
-      await emitPrs(gateway, reloadedKey, {
-        pullRequests: [],
-        branch: {
-          ...repository,
-          branch: "feature/next-work",
-          changedFiles: 1,
-        },
-      });
-      await environment.locator(".chat-environment__branch").waitFor();
-      expect(await surface.count()).toBe(0);
-      expect(await page.getByText(failure.nextAction, { exact: true }).count()).toBe(0);
+      expect(await status.count()).toBe(0);
+
       await gateway.setMethodResponse(
         githubOptions,
         sharedOptions({
@@ -463,9 +390,9 @@ suite.define(() => {
         ...target,
         reason: "github-publication",
       });
-      await page
-        .getByText("Publish the new changes.", { exact: true })
-        .waitFor({ state: "attached" });
+      await expect
+        .poll(() => status.textContent())
+        .toBe("Couldn’t publish: Publish the new changes.");
       expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
     });
@@ -516,7 +443,7 @@ suite.define(() => {
       const optionsRequest = await gateway.waitForRequest(githubOptions);
       const target = optionsRequest.params as { sessionKey: string; agentId?: string };
       expect(target.sessionKey).toBe(key);
-      await page.locator(".chat-pr__publication-outcome[data-state=requested]").waitFor();
+      await page.locator('.chat-pr__publication-status[role="status"]').waitFor();
       for (let index = 0; index < 5; index += 1) {
         await gateway.emitGatewayEvent("sessions.changed", {
           ...target,
@@ -534,8 +461,11 @@ suite.define(() => {
       expect(
         await environment.locator(".chat-pr__diff, .chat-pr__publication-actions").count(),
       ).toBe(0);
-      expect(await page.locator(".chat-pr__publication-outcome").count()).toBe(0);
-      await expect.poll(async () => (await gateway.getRequests(githubOptions)).length).toBe(2);
+      expect(await page.locator(".chat-pr__publication-status").count()).toBe(0);
+      // The burst during the status read leaves exactly one trailing options read.
+      await gateway.waitForRequest(githubOptions, { after: 1 });
+      expect(await gateway.getRequests(githubOptions)).toHaveLength(2);
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
       expect(await publishedGroup.locator("a.chat-pr__link").getAttribute("href")).toBe(
         published.url,
       );
@@ -562,7 +492,6 @@ suite.define(() => {
         await environment.locator(".chat-pr__diff, .chat-pr__publication-actions").count(),
       ).toBe(0);
       expect(await rows.textContent()).not.toContain("Publish as");
-      expect(await page.getByRole("button", { name: "Choose a new publication" }).count()).toBe(0);
       const prName = "pull request synthetic/publication-demo#44";
       const actions = { name: `Actions for ${prName}`, exact: true };
       const dismiss = { name: "Hide", exact: true };

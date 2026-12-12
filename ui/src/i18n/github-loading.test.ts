@@ -41,7 +41,7 @@ it.each([
     expect(pullRequests.publishPr).toBeUndefined();
     expect(t("chat.pullRequests.open")).toBe("Open");
     expect(connections.manage).toBeUndefined();
-    expect(publication.failedAttempt).toBeUndefined();
+    expect(publication.statusFailed).toBeUndefined();
     await manager.setLocale("de");
     // Preserve dependency registrations across cold imports; skip already-defined elements.
     const define = customElements.define.bind(customElements);
@@ -58,7 +58,7 @@ it.each([
     if (settings) {
       expect(connections.manage).toBe("Manage accounts");
       expect(t("agentTools.githubVerify")).toBe("Verify");
-      expect(publication.failedAttempt).toBeUndefined();
+      expect(publication.statusFailed).toBeUndefined();
       expect(pullRequests.publishPr).toBeUndefined();
       expect(hovercard.agentNotepad).toBeUndefined();
       (await import("./locales/en-github-connections.ts")).registerGitHubConnectionsEnglish();
@@ -68,7 +68,7 @@ it.each([
     }
     expect(connections.manage).toBeUndefined();
     expect(en.agentTools.githubVerify).toBeUndefined();
-    expect(t("githubPublication.failedAttempt")).toBe("Review failed publication");
+    expect(t("githubPublication.statusFailed")).toBe("Couldn’t publish");
     expect(t("sessionHovercard.agentNotepad")).toBe("Task progress");
     expect(t("sessionHovercard.states.open")).toBe("Open");
     expect(t("sessionHovercard.checks.passing")).toBe("CI-Prüfungen erfolgreich");

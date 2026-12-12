@@ -39,7 +39,7 @@ type EnglishCatalog = TranslationMap & {
   openclawId: TranslationMap;
   accessPage: TranslationMap;
   agentTools: TranslationMap;
-  githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
+  githubPublication: TranslationMap;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
   board: TranslationMap & { announcement: TranslationMap; widget: TranslationMap };
   browser: TranslationMap & { errors: TranslationMap; annotatePrompt: TranslationMap };
@@ -1206,11 +1206,7 @@ const startupEnglish = {
     showing: "Showing {shown} of {total}",
     viewingNow: "Viewing now",
   },
-  githubPublication: {
-    newAction: "Choose a new publication",
-    capacity:
-      'Too many publications are awaiting review. Finish an existing publication, then select "{newAction}" to make room. Existing retries remain available.',
-  },
+  githubPublication: {},
   githubConnections: {
     title: "GitHub accounts",
     mine: "My GitHub",

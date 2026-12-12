@@ -4,9 +4,11 @@ import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import { GitHubPublicationOwner } from "../../lib/sessions/github-publication-owner.ts";
+import {
+  createGitHubPublicationOwner,
+  type GitHubPublicationBinding,
+} from "../../lib/sessions/github-publication-owner.ts";
 import type { createSessionGitHubPublication } from "../../lib/sessions/session-github-publication.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.ts";
 
 /** Attach the pane to session-owned publication state without taking custody of the operation. */
 export function synchronizeChatPanePublication(params: {
@@ -36,11 +38,15 @@ export function synchronizeChatPanePublication(params: {
   }
   if (!holder.binding?.matches(row)) {
     holder.binding?.detach();
-    holder.binding = params.publications.attach(row, GitHubPublicationOwner);
+    holder.binding = params.publications.attach(row, createGitHubPublicationOwner);
   }
   const publication = holder.binding;
   const canMutate = !row.archived && !params.participationBlocked;
   const placement = row.placement;
+  if (!params.isPresented()) {
+    publication?.sync(null);
+    return;
+  }
   publication?.sync({
     canPublishShared:
       canMutate &&
@@ -55,10 +61,5 @@ export function synchronizeChatPanePublication(params: {
       (!isCloudWorkerPlacementState(placement?.state) ||
         (Boolean(row.repositoryWorkspaceId) && placement?.state === "active")) &&
       !params.workspaceConflict,
-    isPresented: params.isPresented,
-    isCurrent: () => {
-      const currentRow = readRow();
-      return isScopeCurrent() && currentRow !== undefined && publication?.matches(currentRow);
-    },
   });
 }

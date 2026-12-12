@@ -26,23 +26,27 @@ export const pullRequest = fixture<ControlUiSessionPullRequest>(() => ({
 }));
 
 export const publication = fixture<GitHubPublicationView>(() => ({
-  readiness: { read: null, retired: new Promise(() => {}) },
-  activity: null,
+  busy: null,
   canPublishShared: true,
   canPublishPersonal: true,
-  locked: false,
-  options: null,
-  selection: {
-    source: "shared",
-    expected: { source: "system-configured", accountId: 1, login: "system-bot" },
+  personalReady: true,
+  options: {
+    shared: { source: "system-configured", accountId: 1, login: "system-bot" },
+    personal: null,
+    pendingPersonal: null,
+    latestShared: null,
   },
+  source: "shared",
   result: null,
   confirmation: null,
   error: null,
-  optionsUnavailable: false,
-  personalReady: true,
-  onPublish: () => {},
-  onRefresh: () => {},
+  unconfirmed: false,
+  select: () => {},
+  publish: () => {},
+  confirm: () => {},
+  dismiss: () => {},
+  refresh: () => {},
+  retry: () => {},
 }));
 
 export const sessionBranch = fixture<ControlUiSessionBranch>(() => ({

@@ -23,12 +23,18 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
-  // A live PR replaces the branch unless an unresolved publication still needs attention.
+  const published = publication?.result?.status === "published" ? publication.result : undefined;
+  // A live PR replaces the branch unless a pending, failed or uncertain publication needs attention.
+  // A new branch, or a closed or merged PR, offers the next publication.
   if (
     !candidate ||
-    publication?.result?.status === "published" ||
+    (published &&
+      (!candidate.branch || candidate.branch.branch === published.branch) &&
+      !candidate.pullRequests.some(
+        (pr) => pr.url === published.url && pr.state !== "open" && pr.state !== "draft",
+      )) ||
     (!candidate.branch &&
-      !publication?.locked &&
+      !retainedPublication(publication) &&
       candidate.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft"))
   ) {
     return undefined;

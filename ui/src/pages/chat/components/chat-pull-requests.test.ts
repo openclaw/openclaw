@@ -20,6 +20,7 @@ import {
   chatPullRequestId,
   dismissChatPullRequest,
   listDismissedChatPullRequests,
+  presentedPublication,
   publicationPullRequest,
 } from "./chat-pull-requests.ts";
 
@@ -51,7 +52,7 @@ function failedResult(nextAction: string) {
     code: "unavailable" as const,
     message: "GitHub publication failed.",
     nextAction,
-    publisher: { source: "agent-override" as const, accountId: 3, login: "agent-bot" },
+    publisher: { source: "system-configured" as const, accountId: 1, login: "system-bot" },
   };
 }
 
@@ -92,8 +93,7 @@ describe("ChatPullRequests", () => {
     "keeps the current PR distinct from its %s publication receipt",
     (kind) => {
       const onDismiss = vi.fn();
-      const onNewAction = vi.fn();
-      const onRefresh = vi.fn();
+      const retry = vi.fn();
       paint({
         pullRequests: [
           pullRequest(
@@ -116,44 +116,27 @@ describe("ChatPullRequests", () => {
             kind === "older receipt" ? "https://github.com/openclaw/openclaw/pull/1" : undefined,
           ),
           error: kind === "recovery" ? "Response lost." : null,
-          onNewAction,
-          onRefresh,
+          retry,
         }),
       });
       expect(container.querySelectorAll(".chat-pr")).toHaveLength(1);
       expect(text(".chat-pr__number")).toBe("openclaw/openclaw#103469");
-      if (kind === "merged") {
-        expect(query(".chat-pr")?.getAttribute("data-state")).toBe("merged");
-        expect(query("openclaw-chat-ci-automation")).toBeNull();
-        expect(query(".chat-pr__diff, openclaw-chat-ci-details, .chat-pr__warning")).toBeNull();
-        expect(query(".chat-pr__publication-outcome, .chat-pr__create")).toBeNull();
-        expect(container.querySelector<HTMLButtonElement>(".chat-pr__dismiss")?.disabled).toBe(
-          false,
-        );
-      } else if (kind === "older receipt") {
-        expect(query(".chat-pr__checks")).not.toBeNull();
-      } else {
-        expect(container.textContent).toContain("Response lost.");
-        const recovery = query(".chat-pr__publication-outcome");
-        expect(recovery?.closest("article, details:not([open])")).toBeNull();
-        expect(query(".chat-pr__create")).toBeNull();
-        expect(query('button[aria-label="Refresh publication"]')).not.toBeNull();
-        click('button[aria-label="Refresh publication"]');
-        expect(onRefresh).toHaveBeenCalledOnce();
-        expect(container.querySelectorAll(".chat-pr__dismiss")).toHaveLength(1);
+      if (kind === "recovery") {
+        const recovery = query(".chat-pr__publication-recovery");
+        expect(recovery?.closest("article")).toBeNull();
+        expect(text(".chat-pr__publication-status")).toBe("Response lost.");
+        click(".chat-pr__publication-recovery .chat-pr__create");
+        expect(retry).toHaveBeenCalledOnce();
         return;
       }
+      expect(query(".chat-pr__publication-status, .chat-pr__create")).toBeNull();
       click(".chat-pr__dismiss");
       expect(onDismiss).toHaveBeenCalledOnce();
-      expect(onNewAction).toHaveBeenCalledTimes(kind === "merged" ? 1 : 0);
     },
   );
 
   it("does not attach a failed session publication to any PR when live and settled rows reorder", () => {
-    const failedPublication = publication({
-      result: failedResult("Check repository read access before retrying publication."),
-      onNewAction: vi.fn(),
-    });
+    const failedPublication = publication({ result: failedResult("Retry") });
     const merged = pullRequest({ state: "merged" });
     const unrelated = pullRequest({
       number: 42,
@@ -167,30 +150,23 @@ describe("ChatPullRequests", () => {
       const rows = [...container.querySelectorAll("article.chat-pr")];
       expect(rows).toHaveLength(2);
       for (const row of rows) {
-        expect(row.textContent).not.toContain("Check repository read access");
-        expect(row.querySelector("[data-publication-account], .chat-pr__create")).toBeNull();
+        expect(row.textContent).not.toContain("GitHub publication failed.");
+        expect(row.querySelector(".chat-pr__create")).toBeNull();
       }
-      const history = container.querySelector<HTMLDetailsElement>(
-        "details.chat-pr__publication-history",
-      );
-      expect(history?.closest("article")).toBeNull();
-      expect(history?.querySelector("summary")?.textContent?.trim()).toBe(
-        "Review failed publication",
-      );
-      expect(history?.open).toBe(false);
-      expect(history?.textContent).toContain("Check repository read access before retrying");
+      const status = query(".chat-pr__publication-recovery .chat-pr__publication-status");
+      expect(status?.getAttribute("role")).toBe("alert");
+      expect(status?.textContent).toBe("Couldn’t publish: Retry");
     }
   });
 
   it.each(["requested", "publishing", "needs_confirmation"] as const)(
     "keeps %s publication recovery exposed beside merged history",
     (status) => {
-      const onRefresh = vi.fn();
-      const onConfirm = vi.fn();
+      const confirm = vi.fn();
+      const refresh = vi.fn();
       paint({
         pullRequests: [pullRequest({ state: "merged" })],
         publication: publication({
-          locked: true,
           result: {
             requestId: "active-publication",
             status,
@@ -198,18 +174,17 @@ describe("ChatPullRequests", () => {
             publisher: { source: "personal", accountId: 2, login: "alice-tools" },
           },
           confirmation: status === "needs_confirmation" ? confirmation : null,
-          onRefresh,
-          onConfirm: status === "needs_confirmation" ? onConfirm : undefined,
+          confirm,
+          refresh,
         }),
       });
-      const outcome = query(".chat-pr__publication-outcome");
-      expect(outcome?.textContent).toContain("The original publication still needs attention.");
-      expect(outcome?.closest("details:not([open])")).toBeNull();
-      expect(query(".chat-pr__publication-history")).toBeNull();
+      expect(query(".chat-pr__publication-recovery .chat-pr__publication-status")).not.toBeNull();
+      // A pending My GitHub receipt sends no events, so its action reads status; it never publishes.
       const action = container.querySelector<HTMLButtonElement>(".chat-pr__create");
       expect(action?.disabled).toBe(false);
       action?.click();
-      expect(status === "needs_confirmation" ? onConfirm : onRefresh).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledTimes(status === "needs_confirmation" ? 1 : 0);
+      expect(refresh).toHaveBeenCalledTimes(status === "needs_confirmation" ? 0 : 1);
     },
   );
 
@@ -236,57 +211,50 @@ describe("ChatPullRequests", () => {
     expect(row?.querySelector(".chat-pr__create")).toBeNull();
   });
 
-  it("keeps publication success, failure, and uncertain recovery on the branch row", () => {
+  it("keeps publication success, failure, and lost responses on the branch row", () => {
     const branch = sessionBranch();
     const draw = (patch: Parameters<typeof publication>[0]) =>
       paint({ branch, publication: publication(patch) });
     draw({
-      result: {
-        ...published("publication-1", "https://github.com/openclaw/openclaw/pull/125200"),
-        branch: "openclaw/ui-fix",
-        publisher: { source: "personal", accountId: 2, login: "alice-tools" },
-      },
+      result: published("publication-1", "https://github.com/openclaw/openclaw/pull/125200"),
     });
-    expect(container.querySelector<HTMLAnchorElement>(".chat-pr__create")?.href).toBe(
+    expect(query("a.chat-pr__create")?.getAttribute("href")).toBe(
       "https://github.com/openclaw/openclaw/pull/125200",
     );
     expect(text(".chat-pr__branch")).toBe(branch.branch);
     expect(query(".chat-pr__diff")).not.toBeNull();
-    expect(query(".chat-pr__publication-outcome")).toBeNull();
 
-    draw({
-      result: {
-        ...failedResult("Check repository write access and retry."),
-        code: "push_rejected",
-      },
-      onNewAction: () => {},
-    });
-    const failure = query('.chat-pr__publication-outcome[data-state="failed"]');
-    expect(failure?.textContent).toContain("Check repository write access and retry.");
-    expect(failure?.closest("details:not([open])")).toBeNull();
-    const status = failure?.querySelector<HTMLDetailsElement>(
-      "details.chat-pr__publication-status",
-    );
-    expect(status?.open).toBe(false);
-    expect(status?.querySelector("summary")?.textContent?.trim()).toBe("Couldn’t publish");
-    expect(failure?.closest("article")?.getAttribute("data-state")).toBe("branch");
-    expect(container.querySelector<HTMLButtonElement>(".chat-pr__create")?.textContent).toContain(
-      "Choose a new publication",
-    );
-    expect(query("a.chat-pr__create")).toBeNull();
+    draw({ result: { ...failedResult("Retry"), code: "push_rejected" } });
+    expect(query(".chat-pr__publication-status")?.closest("article")?.dataset.state).toBe("branch");
+    expect(text(".chat-pr__publication-status")).toBe("Couldn’t publish: Retry");
+    expect(text(".chat-pr__create")).toBe("Retry");
 
-    draw({
-      error: "Repository write permission is missing.",
-      locked: true,
-    });
-    const retry = container.querySelector<HTMLButtonElement>(".chat-pr__create");
-    expect(retry?.textContent).toContain("Retry publication");
-    expect(container.textContent).toContain("Repository write permission is missing.");
-    expect(container.textContent).toContain(
-      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
-    );
-    expect(query("a.chat-pr__create")).toBeNull();
+    draw({ error: "Repository write permission is missing." });
+    expect(text(".chat-pr__create")).toBe("Retry");
+    expect(text(".chat-pr__publication-status")).toBe("Repository write permission is missing.");
   });
+});
+
+it("finishes a published receipt once its PR merges or the checkout moves branches", () => {
+  const url = "https://github.com/openclaw/openclaw/pull/4321";
+  const receipt = publication({
+    result: {
+      requestId: "receipt",
+      status: "published",
+      publisher: { source: "system-configured", accountId: 1, login: "system-bot" },
+      url,
+      repository: "openclaw/openclaw",
+      branch: "openclaw/work",
+      headCommit: "a".repeat(40),
+    },
+  });
+  const listed = pullRequest({ number: 4321, url, branch: "openclaw/work", state: "open" });
+  const same = sessionBranch({ branch: "openclaw/work" });
+  expect(presentedPublication(receipt, [listed], same)?.result).toBe(receipt.result);
+  const merged = { ...listed, state: "merged" as const };
+  expect(presentedPublication(receipt, [merged], same)?.result).toBeNull();
+  const moved = sessionBranch({ branch: "openclaw/next" });
+  expect(presentedPublication(receipt, [], moved)?.result).toBeNull();
 });
 
 describe("branch row dismissal", () => {
@@ -297,18 +265,10 @@ describe("branch row dismissal", () => {
     const props = {
       branch: sessionBranch(),
       onDismissBranch,
-      publication: publication({
-        canPublishPersonal: false,
-        options: {
-          shared: { source: "system-configured", accountId: 1, login: "system-bot" },
-          personal: null,
-          pendingPersonal: null,
-          latestShared: null,
-        },
-      }),
+      publication: publication({ canPublishPersonal: false }),
     };
     paint(props);
-    click(".chat-pr__dismiss");
+    click(`button[aria-label="Hide ${sessionBranch().branch} for this session"]`);
     expect(onDismissBranch).toHaveBeenCalledWith(sessionBranch());
 
     paint({ ...props, branchDismissed: true });

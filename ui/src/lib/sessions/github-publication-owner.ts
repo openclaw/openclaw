@@ -1,602 +1,359 @@
 import { readGitHubPublicationSelectionRejectedError } from "@openclaw/gateway-protocol/gateway-error-details";
-import type { Static } from "typebox";
 import type {
-  GitHubPublicationPublisher,
   GitHubPublicationSelection,
-  SessionGitHubOptionsParamsSchema,
-  SessionGitHubOptionsResultSchema,
+  SessionGitHubOptionsResult,
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../../../packages/gateway-protocol/src/schema/session-github-publication.js";
-import type { SessionsDiffResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import { generateUUID } from "../uuid.ts";
+import type { resolveUiConversationIdentity } from "./session-key.ts";
+import type { SessionConnectionScope } from "./session-types.ts";
 
-export type GitHubPublicationOptions = Static<typeof SessionGitHubOptionsResultSchema>;
-type GitHubPublicationPresentation = {
+export type GitHubPublicationSource = "shared" | "personal";
+
+/** A publish whose acknowledgement never arrived; its retry resends the same key and selection. */
+export type GitHubPublicationInvocation = { key: string; selection: GitHubPublicationSelection };
+
+/** Pane facts that decide which publishers this viewer may use right now. */
+export type GitHubPublicationScope = {
   canPublishShared: boolean;
   canPublishPersonal: boolean;
   personalReady: boolean;
-  isPresented: () => boolean;
-  isCurrent: () => boolean;
 };
-type PublicationOwner = {
-  client: Pick<GatewayBrowserClient, "request">;
-  target: Pick<Static<typeof SessionGitHubOptionsParamsSchema>, "sessionKey" | "agentId">;
-  isCurrent: () => boolean;
-  reserve: () => void;
-  release: () => void;
-  unbound: () => void;
-};
-type Presentation = {
-  scope: GitHubPublicationPresentation | null;
-  listeners: Set<() => void>;
-  lifetime: PromiseWithResolvers<void> | null;
-};
-export type GitHubPublicationPresentationBinding = {
-  subscribe: (listener: () => void) => () => void;
-  sync: (scope: GitHubPublicationPresentation | null) => void;
-  view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
-  reset: () => void;
-  detach: () => void;
-  readonly result: SessionGitHubPublicationResult | null;
-};
-type GitHubPublicationActivity = "read" | "publish" | "confirm";
 
-export type GitHubPublicationView = {
-  readiness: { read: Promise<void> | null; retired: Promise<void> };
-  activity: GitHubPublicationActivity | null;
-  canPublishShared: boolean;
-  canPublishPersonal: boolean;
-  choosingNewPublication?: boolean;
-  locked: boolean;
-  options: GitHubPublicationOptions | null;
-  selection: GitHubPublicationSelection | null;
+/** The Gateway's publication state for one session, plus the viewer's publisher choice. */
+export type GitHubPublicationView = GitHubPublicationScope & {
+  busy: "loading" | "publishing" | null;
+  options: SessionGitHubOptionsResult | null;
+  source: GitHubPublicationSource | null;
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
-  /** Account discovery failed with nothing published or pending; `error` holds the reason. */
-  optionsUnavailable: boolean;
-  personalReady: boolean;
-  onSelect?: (source: "shared" | "personal") => void;
-  onPublish?: () => void | Promise<void>;
-  onConfirm?: () => void | Promise<void>;
-  onRefresh: () => void | Promise<void>;
-  onNewAction?: () => void | Promise<void>;
+  /** A publish whose outcome is unknown; only Retry, with its original account, settles it. */
+  unconfirmed: boolean;
+  select: (source: GitHubPublicationSource) => void;
+  publish: () => void;
+  confirm: () => void;
+  refresh: () => void;
+  /** Repeats the failed operation: a failed read reads again, a lost publish resends its key. */
+  retry: () => void;
+  /** Forget a finished receipt the viewer hid; the Gateway keeps it. */
+  dismiss: () => void;
 };
 
-function terminal(result: SessionGitHubPublicationResult | null): boolean {
-  return result?.status === "published" || result?.status === "failed";
+export type GitHubPublicationBinding = {
+  subscribe: (listener: () => void) => () => void;
+  sync: (scope: GitHubPublicationScope | null) => void;
+  view: () => GitHubPublicationView | undefined;
+  matches: (row: GatewaySessionRow) => boolean;
+  detach: () => void;
+};
+
+export function publicationPending(result: SessionGitHubPublicationResult | null | undefined) {
+  return (
+    result?.status === "requested" ||
+    result?.status === "publishing" ||
+    result?.status === "needs_confirmation"
+  );
 }
 
-export function selectedGitHubPublisher(
-  selection: GitHubPublicationSelection | null,
-): GitHubPublicationPublisher | undefined {
-  return selection?.source === "personal"
-    ? { source: "personal", ...selection.account }
-    : selection?.expected;
+/** The publisher a receipt was made with, as a choice the viewer can make again. */
+export function recordedSource(
+  result: SessionGitHubPublicationResult | null | undefined,
+): GitHubPublicationSource | null {
+  const source = result?.publisher?.source;
+  return source ? (source === "personal" ? "personal" : "shared") : null;
 }
 
-export function personalGitHubPublicationSelection(
-  options: GitHubPublicationOptions | null,
-): Extract<GitHubPublicationSelection, { source: "personal" }> | null {
-  const personal = options?.personal;
-  return personal?.state === "connected" && personal.account && personal.generation
-    ? { source: "personal", account: personal.account, generation: personal.generation }
-    : null;
+export function publicationChoices(
+  view: Pick<GitHubPublicationView, "canPublishShared" | "canPublishPersonal" | "options">,
+) {
+  const personal = view.options?.personal;
+  return {
+    shared: view.canPublishShared ? (view.options?.shared ?? null) : null,
+    personal:
+      view.canPublishPersonal &&
+      personal?.state === "connected" &&
+      personal.account &&
+      personal.generation
+        ? { account: personal.account, generation: personal.generation }
+        : null,
+  };
 }
 
-/** Owns one session's explicit publication; connection/access changes retire every response. */
-export class GitHubPublicationOwner {
-  private readonly presentations = new Set<Presentation>();
-  private version = 0;
-  private activity: GitHubPublicationActivity | null = null;
-  private options: GitHubPublicationOptions | null = null;
-  private selection: GitHubPublicationSelection | null = null;
-  private attempt: { idempotencyKey: string; selection: GitHubPublicationSelection } | null = null;
-  result: SessionGitHubPublicationResult | null = null;
-  private confirmation: SessionGitHubStatusResult["confirmation"] = null;
-  private error: string | null = null;
-  private errorActivity: GitHubPublicationActivity | null = null;
-  private reviewedRequest: { id: string; hasChanges?: boolean } | null = null;
-  private refreshPending = false;
-  private readCompletion: PromiseWithResolvers<void> | null = null;
+type State = {
+  busy: "loading" | "publishing" | null;
+  options: SessionGitHubOptionsResult | null;
+  choice: GitHubPublicationSource | null;
+  result: SessionGitHubPublicationResult | null;
+  confirmation: SessionGitHubStatusResult["confirmation"];
+  error: string | null;
+  failed: "read" | "publish" | null;
+};
 
-  constructor(private readonly owner: PublicationOwner) {}
+/** What the session registry hands a publication owner for one session. */
+export type GitHubPublicationContext = {
+  connection: SessionConnectionScope;
+  target: ReturnType<typeof resolveUiConversationIdentity>;
+  /** False once the entry is retired or the connection or viewer changed. */
+  current: () => boolean;
+  matches: (row: GatewaySessionRow) => boolean;
+  retire: () => void;
+  /** The session's unacknowledged publish; the registry keeps it past the last pane. */
+  held: () => GitHubPublicationInvocation | null;
+  hold: (invocation: GitHubPublicationInvocation) => void;
+  /** Releases the held invocation only if it is still the one with this key. */
+  release: (key: string) => void;
+  /** The latest My GitHub outcome, which only this browser saw; kept past the last pane. */
+  kept: () => SessionGitHubPublicationResult | null;
+  keep: (result: SessionGitHubPublicationResult | null) => void;
+};
 
-  private get busy(): boolean {
-    return this.activity !== null;
-  }
+/** Chat-only operation state for one session; the registry keeps it out of the shared boot chunk. */
+export function createGitHubPublicationOwner(context: GitHubPublicationContext) {
+  const { connection, target, current, held, hold, release, kept, keep } = context;
+  const listeners = new Set<() => void>();
+  const scopes = new Map<object, GitHubPublicationScope | null>();
+  // A hidden receipt stays hidden when the Gateway reports it again.
+  let dismissed: string | null = null;
+  // A receipt change seen during another operation; read once when it settles.
+  let stale = false;
+  let state: State = {
+    busy: null,
+    options: null,
+    choice: null,
+    result: kept(),
+    confirmation: null,
+    error: null,
+    failed: null,
+  };
+  const update = (next: Partial<State>) => {
+    state = { ...state, ...next };
+    listeners.forEach((listener) => listener());
+  };
+  const scope = () => [...scopes.values()].find((value) => value !== null) ?? null;
 
-  get hasBindings(): boolean {
-    return this.presentations.size > 0;
-  }
-
-  reset(): void {
-    this.readCompletion?.resolve();
-    this.readCompletion = null;
-    for (const presentation of this.presentations) {
-      presentation.lifetime?.resolve();
-      if (presentation.lifetime) {
-        presentation.lifetime = Promise.withResolvers<void>();
-      }
-    }
-    this.owner.release();
-    this.version += 1;
-    this.activity = null;
-    this.options = null;
-    this.selection = null;
-    this.attempt = null;
-    this.result = null;
-    this.confirmation = null;
-    this.error = null;
-    this.errorActivity = null;
-    this.reviewedRequest = null;
-    this.refreshPending = false;
-  }
-
-  private resetPresentation(checkChanges = false): void {
-    const reviewed = terminal(this.result)
-      ? { id: this.result!.requestId, ...(checkChanges ? { hasChanges: false } : {}) }
-      : this.reviewedRequest;
-    this.reset();
-    this.reviewedRequest = reviewed;
-  }
-
-  invalidate(): void {
-    if (
-      this.attempt?.selection.source === "personal" ||
-      this.result?.publisher?.source === "personal" ||
-      (!this.locked && this.selection?.source === "personal")
-    ) {
+  async function run(
+    kind: "loading" | "publishing",
+    failed: "read" | "publish",
+    work: () => Promise<Partial<State>>,
+  ) {
+    if (state.busy) {
+      stale ||= failed === "read";
       return;
     }
-    this.refreshPending = true;
-    this.flushRefresh();
-  }
-
-  private flushRefresh(): void {
-    if (!this.refreshPending || this.busy || !this.owner.isCurrent()) {
+    if (!current()) {
       return;
     }
-    const presented = [...this.presentations].find((candidate) => this.presented(candidate));
-    // A retained request may settle while its pane is absent; idle hidden panes wait.
-    if (presented || this.locked) {
-      void this.refresh(presented ?? null);
-    }
-  }
-
-  private changed(): void {
-    this.presentations.forEach((presentation) =>
-      presentation.listeners.forEach((listener) => listener()),
-    );
-  }
-
-  private presented(presentation: Presentation): boolean {
-    return (
-      this.presentations.has(presentation) &&
-      this.owner.isCurrent() &&
-      presentation.scope?.isCurrent() === true &&
-      presentation.scope.isPresented()
-    );
-  }
-
-  private retireIdleOptions(): void {
-    if (this.busy || this.locked || this.result || this.error) {
-      return;
-    }
-    if (![...this.presentations].some((presentation) => this.presented(presentation))) {
-      this.resetPresentation();
-    }
-  }
-
-  bind(): GitHubPublicationPresentationBinding {
-    const presentation: Presentation = { scope: null, listeners: new Set(), lifetime: null };
-    this.presentations.add(presentation);
-    const getResult = () => this.result;
-    return {
-      subscribe: (listener) => {
-        presentation.listeners.add(listener);
-        return () => presentation.listeners.delete(listener);
-      },
-      sync: (scope) => {
-        if (!this.presentations.has(presentation)) {
-          return;
-        }
-        presentation.scope = scope;
-        if (this.presented(presentation)) {
-          presentation.lifetime ??= Promise.withResolvers<void>();
-        } else {
-          presentation.lifetime?.resolve();
-          presentation.lifetime = null;
-        }
-        this.retireIdleOptions();
-        if (
-          this.presented(presentation) &&
-          !this.busy &&
-          !this.options &&
-          !this.result &&
-          !this.error
-        ) {
-          void this.refresh(presentation);
-        }
-        this.flushRefresh();
-      },
-      view: (worktreeWithoutPr) => this.view(presentation, worktreeWithoutPr),
-      get result() {
-        return getResult();
-      },
-      reset: () => {
-        if (this.presented(presentation)) {
-          this.resetPresentation();
-          this.changed();
-        }
-      },
-      detach: () => {
-        presentation.lifetime?.resolve();
-        presentation.lifetime = null;
-        presentation.scope = null;
-        presentation.listeners.clear();
-        this.presentations.delete(presentation);
-        this.retireIdleOptions();
-        if (!this.hasBindings) {
-          this.owner.unbound();
-        }
-      },
-    };
-  }
-
-  private get locked(): boolean {
-    return this.attempt !== null || (this.result !== null && !terminal(this.result));
-  }
-
-  private canPublish(presentation: Presentation, source: "shared" | "personal"): boolean {
-    return source === "personal"
-      ? presentation.scope?.canPublishPersonal === true
-      : presentation.scope?.canPublishShared === true &&
-          (this.attempt?.selection.source === "shared" || Boolean(this.options?.shared));
-  }
-
-  private choose(presentation: Presentation, source: "shared" | "personal"): void {
-    const options = this.options;
-    if (
-      !options ||
-      this.locked ||
-      this.busy ||
-      !this.presented(presentation) ||
-      !this.canPublish(presentation, source)
-    ) {
-      return;
-    }
-    this.selection =
-      source === "shared"
-        ? options.shared
-          ? { source, expected: options.shared }
-          : null
-        : personalGitHubPublicationSelection(options);
-    this.version += 1;
-    this.changed();
-  }
-
-  private async run(
-    presentation: Presentation | null,
-    activity: GitHubPublicationActivity,
-    action: (scope: PublicationOwner, current: () => boolean) => Promise<void>,
-  ): Promise<void> {
-    const admitted = presentation
-      ? this.presented(presentation)
-      : activity === "read" && this.owner.isCurrent() && this.locked;
-    if (!admitted || this.busy) {
-      return;
-    }
-    const version = ++this.version;
-    const current = () => this.version === version && this.owner.isCurrent();
-    this.activity = activity;
-    const readCompletion = activity === "read" ? Promise.withResolvers<void>() : null;
-    this.readCompletion = readCompletion;
-    this.error = null;
-    this.errorActivity = null;
+    update({ busy: kind, error: null, failed: null });
+    let next: Partial<State>;
     try {
-      const completion = action(this.owner, current);
-      // Publish the admitted attempt together with its activity to every pane.
-      this.changed();
-      await completion;
+      next = await work();
     } catch (error) {
-      if (current()) {
-        this.error = formatUiError(error);
-        this.errorActivity = activity;
-      }
-    } finally {
-      if (this.readCompletion === readCompletion) {
-        this.readCompletion = null;
-      }
-      readCompletion?.resolve();
-      if (this.version === version) {
-        if (current()) {
-          this.activity = null;
-        } else {
-          this.reset();
-        }
-        this.changed();
-        this.flushRefresh();
-      }
+      next = { error: formatUiError(error), failed };
+    }
+    // Recorded even when the pane closed meanwhile, so reopening the session still shows it. A
+    // pending one is not: the Gateway returns it as pendingPersonal.
+    if (
+      next.result?.publisher?.source === "personal" &&
+      (next.result.status === "published" || next.result.status === "failed")
+    ) {
+      keep(next.result);
+    }
+    if (!current()) {
+      return;
+    }
+    update({ ...next, busy: null });
+    if (stale) {
+      stale = false;
+      refresh();
     }
   }
 
-  private applyResult(result: SessionGitHubPublicationResult): void {
-    this.result = result;
-    this.confirmation = null;
-    if (terminal(result)) {
-      this.attempt = null;
-      if (
-        result.publisher &&
-        result.publisher.source !== "personal" &&
-        ![...this.presentations].some((presentation) => this.presented(presentation))
-      ) {
-        this.owner.release();
-      }
-    }
-  }
-
-  private async readStatus(
-    scope: PublicationOwner,
-    current: () => boolean,
-    requestId: string,
-  ): Promise<void> {
-    const status = await scope.client.request<SessionGitHubStatusResult>("sessions.github.status", {
-      ...scope.target,
+  const readStatus = async (requestId: string) =>
+    await connection.client.request<SessionGitHubStatusResult>("sessions.github.status", {
+      ...target,
       requestId,
     });
-    if (current()) {
-      this.applyResult(status.result);
-      this.confirmation = status.confirmation;
-    }
-  }
 
-  private async refresh(presentation: Presentation | null): Promise<void> {
-    await this.run(presentation, "read", async (scope, current) => {
-      this.refreshPending = false;
-      if (this.result && !terminal(this.result)) {
-        await this.readStatus(scope, current, this.result.requestId);
-        return;
+  function refresh() {
+    void run(publicationPending(state.result) ? "publishing" : "loading", "read", async () => {
+      if (publicationPending(state.result)) {
+        return await readStatus(state.result!.requestId);
       }
-      const sharedAttempt = this.attempt?.selection.source === "shared" ? this.attempt : null;
-      const options = await scope.client.request<GitHubPublicationOptions>(
+      const pending = held();
+      const options = await connection.client.request<SessionGitHubOptionsResult>(
         "sessions.github.options",
-        {
-          ...scope.target,
-          ...(sharedAttempt ? { idempotencyKey: sharedAttempt.idempotencyKey } : {}),
-        },
+        // The key narrows shared recovery to the lost invocation's own receipt.
+        pending ? { ...target, idempotencyKey: pending.key } : target,
       );
-      if (!current()) {
-        return;
+      const latest =
+        options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
+      // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
+      // publish settles only by resending its own key.
+      const pendingPersonal =
+        pending?.selection.source === "personal" ? null : options.pendingPersonal;
+      // Only this browser saw a finished My GitHub publication, possibly from a pane that has
+      // since closed. It outranks the session's older shared receipt until it is hidden or a
+      // shared publish from here replaces it.
+      const personal = kept();
+      // The keyed shared read returns only the lost invocation's receipt; finding it settles custody.
+      if (pending?.selection.source === "shared" && options.latestShared) {
+        release(pending.key);
       }
-      this.options = options;
-      if (
-        this.result?.status === "failed" &&
-        this.result.publisher?.source !== "personal" &&
-        options.latestShared === null
-      ) {
-        // The authoritative discovery owner can retire a failure after its work
-        // is published elsewhere. Do not keep the stale browser copy as recovery.
-        this.result = null;
-        this.selection = null;
-        this.owner.release();
-        if (!current()) {
-          return;
-        }
-      }
-      let recovered = !this.locked && !this.result ? options.pendingPersonal : null;
-      if (
-        !recovered &&
-        (sharedAttempt ||
-          (!this.locked &&
-            this.selection?.source !== "personal" &&
-            (!this.result ||
-              (terminal(this.result) && this.result.publisher?.source !== "personal"))))
-      ) {
-        recovered = options.latestShared;
-      }
-      const reviewed = this.reviewedRequest;
-      if (
-        reviewed?.hasChanges !== undefined &&
-        options.latestShared?.result.requestId === reviewed.id
-      ) {
-        reviewed.hasChanges = false;
-        const diff = await scope.client.request<SessionsDiffResult>("sessions.diff", {
-          ...scope.target,
-          scope: "all",
-          summaryOnly: true,
-        });
-        if (!current()) {
-          return;
-        }
-        reviewed.hasChanges = !diff.unavailableReason && !diff.computing && diff.files.length > 0;
-      }
-      if (recovered && recovered.result.requestId !== reviewed?.id) {
-        const publisher = recovered.result.publisher;
-        if (recovered === options.pendingPersonal || !terminal(recovered.result)) {
-          this.owner.reserve();
-        }
-        this.applyResult(recovered.result);
-        this.confirmation = recovered.confirmation;
-        if (!this.attempt && publisher && publisher.source !== "personal") {
-          this.selection = {
-            source: "shared",
-            expected: {
-              source: publisher.source,
-              accountId: publisher.accountId,
-              login: publisher.login,
-            },
-          };
-        }
-      }
-      // Connecting My GitHub never changes the shared default. An in-flight
-      // attempt retains the exact account/generation even if fresh options differ.
-      if (!this.locked && !this.selection && options.shared) {
-        this.selection = { source: "shared", expected: options.shared };
-      }
-    });
-  }
-  private async publish(presentation: Presentation): Promise<void> {
-    // With no shared account, the labeled Publish as button is the explicit
-    // personal choice. Discovery itself still never selects personal credentials.
-    if (!this.selection && this.options && !this.options.shared) {
-      this.choose(presentation, "personal");
-    }
-    const selection = this.attempt?.selection ?? this.selection;
-    if (
-      !selection ||
-      !this.canPublish(presentation, selection.source) ||
-      terminal(this.result) ||
-      (selection.source === "personal" && !presentation.scope?.personalReady) ||
-      (this.locked && !this.attempt)
-    ) {
-      return;
-    }
-    await this.run(presentation, "publish", async (owner, current) => {
-      this.owner.reserve();
-      const firstInvocation = this.attempt === null;
-      const attempt = this.attempt ?? { idempotencyKey: generateUUID(), selection };
-      this.attempt = attempt;
-      const result = await owner.client
-        .request<SessionGitHubPublicationResult>("sessions.github.publish", {
-          ...owner.target,
-          ...attempt,
-        })
-        .catch((error: unknown) => {
-          // A rejected retry says nothing about an earlier same-key call still preparing.
-          if (
-            firstInvocation &&
-            current() &&
-            this.attempt === attempt &&
-            readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey ===
-              attempt.idempotencyKey
-          ) {
-            this.owner.release();
-            this.attempt = null;
-            this.selection = null;
-            this.options = null;
-          }
-          throw error;
-        });
-      if (!current()) {
-        return;
-      }
-      this.applyResult(result);
-      if (result.status === "needs_confirmation") {
-        await this.readStatus(owner, current, result.requestId);
-      }
+      return {
+        options,
+        result: pendingPersonal?.result ?? personal ?? latest?.result ?? null,
+        confirmation:
+          pendingPersonal?.confirmation ?? (personal ? null : latest?.confirmation) ?? null,
+      };
     });
   }
 
-  private async confirm(presentation: Presentation): Promise<void> {
-    const confirmation = this.confirmation;
-    const requestId = this.result?.requestId;
-    if (
-      !confirmation ||
-      !requestId ||
-      !presentation.scope?.canPublishPersonal ||
-      !presentation.scope.personalReady
-    ) {
+  function selection(): GitHubPublicationSelection | null {
+    const view = readView();
+    if (!view) {
+      return null;
+    }
+    const { shared, personal } = publicationChoices(view);
+    if (view.source === "personal" && personal && view.personalReady) {
+      return { source: "personal", ...personal };
+    }
+    return view.source === "shared" && shared ? { source: "shared", expected: shared } : null;
+  }
+
+  function publish() {
+    const chosen = held()?.selection ?? selection();
+    if (!chosen) {
       return;
     }
-    await this.run(presentation, "confirm", async (scope, current) => {
-      const result = await scope.client.request<SessionGitHubPublicationResult>(
+    void run("publishing", "publish", async () => {
+      const replay = held();
+      const invocation = replay ?? { key: generateUUID(), selection: chosen };
+      if (!replay) {
+        hold(invocation);
+      }
+      let result: SessionGitHubPublicationResult;
+      try {
+        result = await connection.client.request<SessionGitHubPublicationResult>(
+          "sessions.github.publish",
+          { ...target, idempotencyKey: invocation.key, selection: invocation.selection },
+        );
+      } catch (error) {
+        // A rejected first send admitted nothing for this key, so drop the account. A rejected
+        // resend says nothing about the first send, which may still land: keep it for Retry.
+        if (
+          !replay &&
+          readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey === invocation.key
+        ) {
+          release(invocation.key);
+          return { error: formatUiError(error), failed: "read", choice: null };
+        }
+        throw error;
+      }
+      release(invocation.key);
+      if (result.publisher?.source !== "personal") {
+        keep(null);
+      }
+      // The confirmation details are a read; its failure must not resend the publish.
+      stale ||= result.status === "needs_confirmation";
+      return { result, confirmation: null };
+    });
+  }
+
+  function confirm() {
+    const { confirmation, result } = state;
+    if (!confirmation || !result || !scope()?.personalReady) {
+      return;
+    }
+    void run("publishing", "read", async () => {
+      const next = await connection.client.request<SessionGitHubPublicationResult>(
         "sessions.github.confirm",
         {
-          ...scope.target,
-          requestId,
+          ...target,
+          requestId: result.requestId,
           generation: confirmation.generation,
           account: confirmation.account,
           requestDigest: confirmation.requestDigest,
         },
       );
-      if (current()) {
-        this.applyResult(result);
-        if (result.status === "needs_confirmation") {
-          await this.readStatus(scope, current, requestId);
-        }
-      }
+      stale ||= next.status === "needs_confirmation";
+      return { result: next, confirmation: null };
     });
   }
 
-  private view(
-    presentation: Presentation,
-    worktreeWithoutPr = false,
-  ): GitHubPublicationView | undefined {
-    const scope = presentation.scope;
-    if (!scope || !this.presented(presentation) || !presentation.lifetime) {
+  function readView(): GitHubPublicationView | undefined {
+    const facts = scope();
+    if (!facts || !current()) {
       return undefined;
     }
-    const version = this.version;
-    const selection = this.attempt?.selection ?? this.selection;
-    const canPublish = this.canPublish(
-      presentation,
-      selection?.source ?? (this.options?.shared ? "shared" : "personal"),
-    );
-    // A dismissed rejection can still offer another publisher while its receipt is current.
-    const latest = this.options?.latestShared?.result;
-    // Each callback belongs to the displayed operation state, not whichever
-    // publication or confirmation happens to occupy this session later.
-    const invoke = <T>(action: () => T): T | undefined => {
-      if (version === this.version && this.presented(presentation)) {
-        return action();
-      }
-      return undefined;
-    };
+    const { shared, personal } = publicationChoices({ ...facts, options: state.options });
+    // The recorded publisher wins only while it is still available to this viewer.
+    const source =
+      held()?.selection.source ??
+      [state.choice, recordedSource(state.result), "shared" as const, "personal" as const].find(
+        (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
+      ) ??
+      null;
     return {
-      readiness: {
-        read: this.readCompletion?.promise ?? null,
-        retired: presentation.lifetime.promise,
+      ...facts,
+      busy: state.busy,
+      options: state.options,
+      source,
+      result: state.result,
+      confirmation: state.confirmation,
+      error: state.error,
+      unconfirmed: held() !== null,
+      // An unacknowledged publish keeps its account until its outcome is known.
+      select: (choice) => !state.busy && !held() && update({ choice }),
+      publish,
+      confirm,
+      refresh,
+      // A held publish settles only by resending it, even after a read cleared its error.
+      retry: state.failed === "publish" || (!state.failed && held()) ? publish : refresh,
+      dismiss: () => {
+        const { result } = state;
+        if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
+          dismissed = result.requestId;
+          if (result.publisher?.source === "personal") {
+            keep(null);
+          }
+          update({ result: null, confirmation: null });
+        }
       },
-      activity: this.activity,
-      canPublishShared: scope.canPublishShared,
-      canPublishPersonal: scope.canPublishPersonal,
-      choosingNewPublication:
-        worktreeWithoutPr &&
-        this.reviewedRequest?.hasChanges === true &&
-        latest?.requestId === this.reviewedRequest.id &&
-        ((scope.canPublishShared && Boolean(this.options?.shared)) ||
-          (scope.canPublishPersonal && Boolean(personalGitHubPublicationSelection(this.options)))),
-      locked: this.locked,
-      options: this.options,
-      selection,
-      result: this.result,
-      confirmation: this.confirmation,
-      error: this.error,
-      optionsUnavailable:
-        this.errorActivity === "read" && !this.result && !this.locked && this.error !== null,
-      personalReady: scope.personalReady,
-      onSelect:
-        scope.canPublishPersonal && !this.result && !this.locked
-          ? (source) => invoke(() => this.choose(presentation, source))
-          : undefined,
-      onPublish:
-        canPublish && (!this.locked || this.attempt !== null) && !terminal(this.result)
-          ? () => invoke(() => this.publish(presentation))
-          : undefined,
-      onConfirm:
-        scope.canPublishPersonal && this.confirmation
-          ? () => invoke(() => this.confirm(presentation))
-          : undefined,
-      onRefresh: () => invoke(() => this.refresh(presentation)),
-      // Acknowledgement releases local custody; publication and confirmation remain write-gated.
-      onNewAction: terminal(this.result)
-        ? () =>
-            invoke(() => {
-              if (this.busy) {
-                return undefined;
-              }
-              this.resetPresentation(
-                worktreeWithoutPr &&
-                  this.result?.status === "failed" &&
-                  this.result.code === "push_rejected",
-              );
-              return this.refresh(presentation);
-            })
-        : undefined,
     };
   }
+
+  return {
+    refresh,
+    bind(): GitHubPublicationBinding {
+      const handle = {};
+      scopes.set(handle, null);
+      return {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        sync: (next) => {
+          if (!scopes.has(handle)) {
+            return;
+          }
+          scopes.set(handle, next);
+          if (next && !state.busy && !state.options && !state.error) {
+            refresh();
+          }
+        },
+        view: () => (scopes.get(handle) ? readView() : undefined),
+        matches: context.matches,
+        detach: () => {
+          scopes.delete(handle);
+          if (scopes.size === 0) {
+            context.retire();
+          }
+        },
+      };
+    },
+  };
 }

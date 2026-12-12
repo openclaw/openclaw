@@ -165,17 +165,20 @@ it("retains the goal action while approval hides subagent activity, then restore
 it("names a failed publication options read in the pill’s accessible badge", () => {
   const view = mountPills({
     publication: {
-      view: publication({
-        error: "Options response unavailable",
-        optionsUnavailable: true,
-        selection: null,
-        onPublish: undefined,
-      }),
+      view: publication({ error: "Options response unavailable", options: null, source: null }),
       onOpen: vi.fn(),
     },
   });
-  const button = view.button("Publication unavailable, Couldn’t load publishing options");
+  const button = view.button("Publication unavailable, Couldn’t load publication status");
   expect(button.textContent?.trim()).toBe("Publication unavailable");
+});
+
+it("names an unconfirmed publish in the pill instead of offering a new one", () => {
+  const view = mountPills({
+    publication: { view: publication({ unconfirmed: true }), onOpen: vi.fn() },
+  });
+  const button = view.button("Publication not confirmed, Retry");
+  expect(button.textContent?.trim()).toBe("Publication not confirmed");
 });
 
 it("names the last known PR details when an update fails", () => {

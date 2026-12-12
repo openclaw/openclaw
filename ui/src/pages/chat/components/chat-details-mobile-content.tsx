@@ -1,4 +1,5 @@
 import { Match, Show, Switch, createMemo, isPending, lazy, onSettled } from "solid-js";
+import type { ControlUiSessionBranch } from "../../../../../src/gateway/control-ui-contract.js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { StepMarker } from "../../../components/session-progress-card-content.tsx";
 import {
@@ -9,6 +10,7 @@ import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-cha
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { listSubagents } from "../chat-subagent-wait.ts";
 import {
@@ -32,8 +34,6 @@ import {
   type MobileTaskProgressProps,
 } from "./chat-details-progress.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
-import "../../../styles/chat/github-publication-mobile.css";
-import type { GitHubPublicationMobileProps } from "./chat-github-publication-mobile.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatMobilePeopleBody, type ChatMobilePeopleBodyProps } from "./chat-mobile-people.tsx";
 import { getChatOutputsCount } from "./chat-outputs-data.ts";
@@ -67,8 +67,8 @@ const ChatOutputsMobile = lazy(() => import("./chat-outputs.tsx"), {
   export: "ChatOutputsMobile",
 });
 
-const GitHubPublicationMobile = lazy(() => import("./chat-github-publication-mobile.tsx"), {
-  export: "GitHubPublicationMobile",
+const GitHubPublication = lazy(() => import("./chat-github-publication.tsx"), {
+  export: "GitHubPublication",
 });
 
 type ChatDetailsMobileRegionProps = {
@@ -139,7 +139,10 @@ export type ChatDetailsMobilePage =
   | {
       kind: "publication";
       /** publication is the live Details binding, retained independently of its opener. */
-      content: Omit<GitHubPublicationMobileProps, "presented" | "branch">;
+      content: {
+        publication: GitHubPublicationView;
+        onDismissBranch?: (branch: ControlUiSessionBranch) => void;
+      };
     };
 
 export type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
@@ -415,11 +418,25 @@ export function ChatDetailsMobileContent(props: ChatDetailsMobileContentProps) {
       <Match when={props.page.kind === "publication" && props.page}>
         {(page) => (
           <ChatLazyBoundary>
-            <GitHubPublicationMobile
-              {...page().content}
-              branch={props.details.pullRequestsBranch}
-              presented={props.presented}
-            />
+            <div class="chat-pr-mobile__publication">
+              <GitHubPublication
+                publication={page().content.publication}
+                publishLabel={t("chat.pullRequests.createPr")}
+                hideLabel={t("chat.pullRequests.dismissBranch", {
+                  branch: props.details.pullRequestsBranch?.branch ?? "",
+                })}
+                onHide={
+                  props.details.pullRequestsBranch && page().content.onDismissBranch
+                    ? () => {
+                        const branch = props.details.pullRequestsBranch;
+                        if (branch && props.presented) {
+                          page().content.onDismissBranch?.(branch);
+                        }
+                      }
+                    : undefined
+                }
+              />
+            </div>
           </ChatLazyBoundary>
         )}
       </Match>

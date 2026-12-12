@@ -1,63 +1,35 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { t } from "../../i18n/index.ts";
+import type { SessionGitHubPublicationResult } from "../../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
-import type { GitHubPublicationOwner } from "./github-publication-owner.ts";
-import {
-  readSessionChangedEvent,
-  reconcileSessionChanged,
-  reconcileSessionHistory,
-} from "./reconcile.ts";
-import type { createSessionDeletions } from "./session-deletions.ts";
-import {
-  isUiGlobalSessionKey,
-  resolveUiConversationIdentity,
-  scopedSessionArtifactKey,
-} from "./session-key.ts";
 import type {
+  createGitHubPublicationOwner,
   GitHubPublicationBinding,
-  SessionConnectionOwner,
-  SessionGateway,
-} from "./session-types.ts";
-
-const MAX_RETAINED_PUBLICATIONS = 32;
+  GitHubPublicationInvocation,
+} from "./github-publication-owner.ts";
+import { readSessionChangedEvent } from "./reconcile.ts";
+import { isUiGlobalSessionKey, resolveUiConversationIdentity } from "./session-key.ts";
+import type { SessionConnectionOwner, SessionGateway } from "./session-types.ts";
 
 type Host = {
   connection: SessionConnectionOwner;
   snapshot: () => SessionGateway["snapshot"];
-  deletionState: (
-    row: GatewaySessionRow,
-  ) => ReturnType<ReturnType<typeof createSessionDeletions>["deletionState"]>;
+  deletionState: (row: GatewaySessionRow) => string | null | undefined;
 };
 
-function invocationRow(row: GatewaySessionRow): GatewaySessionRow {
-  return {
-    key: row.key,
-    agentId: row.agentId,
-    kind: row.kind,
-    updatedAt: row.updatedAt,
-    sessionId: row.sessionId,
-    sharingRole: row.sharingRole,
-    visibility: row.visibility,
-    archived: row.archived,
-    worktree: row.worktree,
-    repositoryWorkspaceId: row.repositoryWorkspaceId,
-    repository: row.repository,
-  };
-}
-
 function authority(row: GatewaySessionRow): string {
-  const workspace = row.repositoryWorkspaceId
-    ? ["repository", row.repositoryWorkspaceId, row.repository?.branch]
-    : ["worktree", row.worktree?.id, row.worktree?.branch, row.worktree?.repoRoot];
   return JSON.stringify([
     row.sessionId,
     row.sharingRole,
     row.visibility,
     row.archived === true,
-    ...workspace,
+    row.repositoryWorkspaceId ?? null,
+    row.repository?.branch ?? null,
+    row.worktree?.id ?? null,
+    row.worktree?.branch ?? null,
   ]);
 }
+
 function identity(snapshot: SessionGateway["snapshot"]): string {
   return JSON.stringify([
     snapshot.selfUser?.identity ?? null,
@@ -67,187 +39,129 @@ function identity(snapshot: SessionGateway["snapshot"]): string {
   ]);
 }
 
-/** Admitted operations outlive panes; acknowledgement, rejection or authority retirement releases them. */
+/** One entry per session, shared by its open panes; the Gateway owns every outcome. */
 export function createSessionGitHubPublication(host: Host) {
-  const entries = new Map<string, Entry>();
-  type Entry = {
-    row: GatewaySessionRow;
-    retained: boolean;
-    publication: GitHubPublicationOwner;
+  type Entry = ReturnType<typeof createGitHubPublicationOwner> & {
+    rowAuthority: string;
     current: () => boolean;
   };
-  const keyFor = (row: Pick<GatewaySessionRow, "key" | "agentId">, agentId?: string | null) => {
-    const owner = resolveUiConversationIdentity(host.snapshot(), row.key, row.agentId ?? agentId);
-    return `${owner.agentId ?? ""}\0${owner.sessionKey}`;
+  const entries = new Map<string, Entry>();
+  // What outlives a session's panes for the same viewer and row: an unacknowledged publish, so
+  // returning resends the same key, and the latest My GitHub outcome, which no read returns.
+  // The publish is released by its acknowledgement, its found receipt or a rejected first send;
+  // the outcome by dismissal. Another viewer or a changed branch or workspace inherits neither.
+  type Retained = {
+    viewer: string;
+    rowAuthority: string;
+    invocation: GitHubPublicationInvocation | null;
+    personal: SessionGitHubPublicationResult | null;
   };
-  const retire = (key: string, entry: Entry) => {
-    entries.delete(key);
-    entry.publication.reset();
+  const records = new Map<string, Retained>();
+  const keyFor = (sessionKey: string, agentId?: string | null) => {
+    const route = resolveUiConversationIdentity(host.snapshot(), sessionKey, agentId);
+    return `${route.agentId ?? ""}\0${route.sessionKey}`;
   };
-  const releaseIdle = (key: string, entry: Entry) => {
-    if (!entry.retained && !entry.publication.hasBindings && entries.get(key) === entry) {
+  const retire = (key: string, entry: Entry | undefined) => {
+    if (entry && entries.get(key) === entry) {
       entries.delete(key);
     }
   };
-  const reconcile = (
-    apply: (row: GatewaySessionRow, key: string) => GatewaySessionRow | undefined,
-  ) => {
-    for (const [key, entry] of entries) {
-      const next = apply(entry.row, key);
-      if (!entry.current() || !next || authority(next) !== authority(entry.row)) {
-        retire(key, entry);
-      } else {
-        entry.row = invocationRow(next);
-      }
-    }
-  };
-  const snapshotFor = (row: GatewaySessionRow): SessionsListResult => ({
-    ts: 0,
-    path: "",
-    count: 1,
-    defaults: { modelProvider: null, model: null, contextTokens: null },
-    sessions: [row],
-  });
+
   return {
+    /** The chat pane supplies the owner so its code stays out of the shared boot chunk. */
     attach(
       row: GatewaySessionRow,
-      Owner: typeof GitHubPublicationOwner,
+      createOwner: typeof createGitHubPublicationOwner,
     ): GitHubPublicationBinding | null {
       const connection = host.connection.capture();
       if (!connection) {
         return null;
       }
-      const route = resolveUiConversationIdentity(host.snapshot(), row.key, row.agentId);
-      const key = `${route.agentId ?? ""}\0${route.sessionKey}`;
-      const owner = identity(host.snapshot());
+      const key = keyFor(row.key, row.agentId);
       let entry = entries.get(key);
-      if (entry && (!entry.current() || authority(entry.row) !== authority(row))) {
+      if (entry && (!entry.current() || entry.rowAuthority !== authority(row))) {
         retire(key, entry);
         entry = undefined;
       }
       if (!entry) {
-        const candidate: Entry = {
-          // Keep only invocation/authority facts, never a transcript or pane state.
-          row: invocationRow({ ...row, key: route.sessionKey, agentId: route.agentId }),
-          retained: false,
-          // Pending deletion can roll back; matches() fences actions without
-          // discarding custody before the deletion owner confirms retirement.
-          current: () =>
-            entries.get(key) === candidate &&
-            host.connection.isCurrent(connection) &&
-            identity(host.snapshot()) === owner &&
-            host.deletionState(candidate.row) !== "confirmed",
-          publication: new Owner({
-            client: connection.client,
-            target: route,
-            isCurrent: () => candidate.current(),
-            reserve: () => {
-              if (candidate.retained) {
-                return;
+        const viewer = identity(host.snapshot());
+        const rowAuthority = authority(row);
+        const current = () =>
+          entries.get(key) === created &&
+          host.connection.isCurrent(connection) &&
+          identity(host.snapshot()) === viewer;
+        const own = () => {
+          const record = records.get(key);
+          return record?.viewer === viewer && record.rowAuthority === rowAuthority ? record : null;
+        };
+        const write = (next: Partial<Retained>) => {
+          const record = {
+            ...(own() ?? { viewer, rowAuthority, invocation: null, personal: null }),
+            ...next,
+          };
+          if (record.invocation || record.personal) {
+            records.set(key, record);
+          } else {
+            records.delete(key);
+          }
+        };
+        const created: Entry = {
+          rowAuthority,
+          current,
+          ...createOwner({
+            connection,
+            target: resolveUiConversationIdentity(host.snapshot(), row.key, row.agentId),
+            current,
+            matches: (next) =>
+              current() &&
+              !host.deletionState(next) &&
+              keyFor(next.key, next.agentId) === key &&
+              authority(next) === rowAuthority,
+            retire: () => retire(key, created),
+            held: () => own()?.invocation ?? null,
+            // A new publish replaces whatever another viewer or row left here.
+            hold: (invocation) => write({ invocation }),
+            // A retired owner's late settle must not release the session's newer publish.
+            release: (invocationKey) => {
+              if (own()?.invocation?.key === invocationKey) {
+                write({ invocation: null });
               }
-              if (
-                [...entries.values()].filter((operation) => operation.retained).length >=
-                MAX_RETAINED_PUBLICATIONS
-              ) {
-                throw new Error(
-                  t("githubPublication.capacity", { newAction: t("githubPublication.newAction") }),
-                );
+            },
+            kept: () => own()?.personal ?? null,
+            keep: (personal) => {
+              if (own() || !records.has(key)) {
+                write({ personal });
+                // A closed pane's late outcome reaches the pane reopened meanwhile.
+                const live = entries.get(key);
+                if (live && live !== created && live.rowAuthority === rowAuthority) {
+                  live.refresh();
+                }
               }
-              candidate.retained = true;
             },
-            release: () => {
-              candidate.retained = false;
-              releaseIdle(key, candidate);
-            },
-            unbound: () => releaseIdle(key, candidate),
           }),
         };
-        entry = candidate;
-        // Split panes share idle state too; only admitted operations survive the last detach.
+        entry = created;
         entries.set(key, entry);
       }
-      const operation = entry;
-      return Object.assign(operation.publication.bind(), {
-        matches: (next: GatewaySessionRow) =>
-          operation.current() &&
-          !host.deletionState(next) &&
-          keyFor(next) === key &&
-          authority(next) === authority(operation.row),
-      });
-    },
-    observeRows(rows: readonly GatewaySessionRow[], agentId?: string | null) {
-      if (entries.size === 0) {
-        return;
-      }
-      const incoming = new Map(rows.map((row) => [keyFor(row, agentId), row]));
-      reconcile((row, key) => {
-        const next = incoming.get(key);
-        return next
-          ? reconcileSessionHistory(
-              snapshotFor(row),
-              { ...next, key: row.key, agentId: row.agentId },
-              undefined,
-              { archivedFilter: "all", selectedGlobalAgentId: row.agentId },
-            )?.sessions[0]
-          : row;
-      });
+      return entry.bind();
     },
     observeEvent(payload: unknown) {
-      if (entries.size === 0) {
+      const event = entries.size ? readSessionChangedEvent(payload) : null;
+      if (
+        !event ||
+        (isUiGlobalSessionKey(event.key) && !event.agentId) ||
+        asNullableRecord(payload)?.reason !== "github-publication"
+      ) {
         return;
       }
-      const event = readSessionChangedEvent(payload);
-      // Global events without an agent cannot identify which admitted operation they affect.
-      if (!event || (isUiGlobalSessionKey(event.key) && !event.agentId)) {
-        return;
-      }
-      const key = keyFor({ key: event.key }, event.agentId);
-      reconcile((row, retainedKey) =>
-        retainedKey === key
-          ? reconcileSessionChanged(snapshotFor(row), payload, {
-              archivedFilter: "all",
-              selectedGlobalAgentId: row.agentId,
-            }).result?.sessions[0]
-          : row,
-      );
-      if (asNullableRecord(payload)?.reason === "github-publication") {
-        const entry = entries.get(key);
-        if (entry?.current()) {
-          entry.publication.invalidate();
-        }
-      }
-    },
-    observePullRequests(payload: unknown) {
-      const snapshots = asNullableRecord(asNullableRecord(payload)?.sessions);
-      if (!snapshots) {
-        return;
-      }
-      for (const entry of entries.values()) {
-        const snapshot = asNullableRecord(
-          snapshots[scopedSessionArtifactKey(entry.row.key, entry.row.agentId)],
-        );
-        if (snapshot?.status !== "ready" || !Array.isArray(snapshot.pullRequests)) {
-          continue;
-        }
-        // The Gateway decides coverage. Recheck held failure on fresh PR evidence,
-        // even with the same head: an earlier coverage read may have been unavailable.
-        // Existing publication coalescing shares this read across presentations.
-        if (entry.current() && entry.publication.result?.status === "failed") {
-          entry.publication.invalidate();
-        }
-      }
+      entries.get(keyFor(event.key, event.agentId))?.refresh();
     },
     invalidate() {
-      for (const entry of entries.values()) {
-        if (entry.current()) {
-          entry.publication.invalidate();
-        }
-      }
+      entries.forEach((entry) => entry.refresh());
     },
     clear() {
-      for (const [key, entry] of entries) {
-        retire(key, entry);
-      }
+      entries.clear();
+      records.clear();
     },
   };
 }

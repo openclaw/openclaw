@@ -82,24 +82,6 @@
   color: var(--text);
 }
 
-.chat-pr-branch-menu .chat-pr__create {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: start;
-}
-
-.chat-pr-branch-menu .chat-pr__create:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
 .chat-details .chat-pr.chat-pr--summary .chat-pr__icon {
   position: relative;
   flex: 0 0 16px;
@@ -272,8 +254,7 @@
 .chat-pr-mobile__row[data-state="draft"] .chat-pr-mobile__state-icon,
 .chat-pr-mobile__state[data-state="draft"],
 .chat-pr-mobile__diff > :not(.chat-pr__deletions):not(.chat-pr__additions),
-.chat-pr-menu__back .chat-pr-menu__value,
-.chat-pr-account-choice__login {
+.chat-pr-menu__back .chat-pr-menu__value {
   color: var(--muted);
 }
 .chat-pr__checks-row--skipped .chat-pr__check-symbol::after {
@@ -733,23 +714,6 @@
 
 .chat-details .chat-pr__publication-actions > .chat-pr__create:only-child {
   border-radius: var(--radius-sm);
-}
-
-.chat-pr-account-choice {
-  display: grid;
-  gap: 2px;
-}
-
-.chat-pr-branch-menu .oc-menu-item__check {
-  order: 1;
-  margin-inline-start: auto;
-  color: var(--text);
-}
-
-.chat-pr__publication-warning {
-  width: 15px;
-  height: 15px;
-  color: var(--warn);
 }
 
 .chat-environment__branch-controls .chat-pr__diff,
