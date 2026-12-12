@@ -51,6 +51,7 @@ export async function prepareSessionSharingAccess(
     projection,
     query: { key: targetRef.sessionKey, agentId: targetRef.agentId },
     storageTarget: facts.storageTarget,
+    prepareRead: facts.prepareRead,
     readCurrent() {
       assertCaller();
       const currentCfg = context.getRuntimeConfig();
@@ -165,6 +166,7 @@ export async function prepareManagedSessionAccess(
       requireManageable(prepareCurrent(assertRequest), entry);
     return {
       target: selected,
+      prepareRead: access.prepareRead,
       lifecycleStorePath: access.storageTarget.storePath,
       current,
       assertCurrent: composeSessionSourceAssertion(
