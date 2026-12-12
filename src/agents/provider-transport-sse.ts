@@ -11,7 +11,7 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 /** Max decoded characters buffered while waiting for the next SSE event boundary. */
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
-const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
+const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r|\n\r\n|\n\r(?!$)|\r\n\r(?!$)/g;
 const SSE_READABLE_DATA_FIELD = /(?:^|[\r\n])data:[^\S\r\n]*\S/u;
 
 export function hasReadableSseData(block: string): boolean {
