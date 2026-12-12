@@ -138,6 +138,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "beforeRecoveryCompaction"
   > & {
     resumeAfterEngineCompaction?: true;
     /** Spawn preference from the exact session entry already captured by run admission. */

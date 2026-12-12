@@ -204,7 +204,6 @@ export async function runMemoryFlushIfNeeded(
   await params.beforeFlush?.();
   assertMemoryFlushCurrent();
 
-  params.replyOperation?.setPhase("memory_flushing");
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
     entry?.systemPromptReport ??
       (params.sessionKey
@@ -267,6 +266,8 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
+  const replyOperationPhaseBeforeFlush = params.replyOperation?.phase;
+  params.replyOperation?.setPhase("memory_flushing");
   // Only runnable maintenance owns a run context. The matching finally is
   // the sole cleanup path so setup, execution, and persistence exits cannot orphan it.
   try {
@@ -436,6 +437,12 @@ export async function runMemoryFlushIfNeeded(
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
+    if (
+      replyOperationPhaseBeforeFlush === "running" &&
+      params.replyOperation?.phase === "memory_flushing"
+    ) {
+      params.replyOperation.setPhase("running");
+    }
     if (parentRunId && !abortSignal?.aborted) {
       emitAgentRunStatusEvent({
         runId: parentRunId,
