@@ -3,15 +3,23 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
-import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import {
+  isLocalSandboxWorkspaceBackend,
+  resolveSandboxConfigForAgent,
+} from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
-import { getBlockedBindReason } from "../agents/sandbox/validate-sandbox-security.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import {
+  getBlockedBindReason,
+  iterateSandboxBindRefusals,
+} from "../agents/sandbox/validate-sandbox-security.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
@@ -23,6 +31,7 @@ import {
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
+import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
@@ -634,9 +643,6 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         });
         continue;
       }
-      if (blocked.kind !== "covers" && blocked.kind !== "targets") {
-        continue;
-      }
       const verb = blocked.kind === "covers" ? "covers" : "targets";
       findings.push({
         checkId: "sandbox.dangerous_bind_mount",
@@ -693,6 +699,49 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         title: "AppArmor unconfined in sandbox config",
         detail: `${source}.apparmorProfile is "unconfined" which disables AppArmor enforcement.`,
         remediation: `Remove ${source}.apparmorProfile or use a named AppArmor profile.`,
+      });
+    }
+  }
+
+  const bindAgents = agents.length > 0 ? agents : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }];
+  for (const agent of bindAgents) {
+    if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {
+      continue;
+    }
+    const sandbox = resolveSandboxConfigForAgent(cfg, agent.id);
+    if (
+      sandbox.mode === "off" ||
+      !isLocalSandboxWorkspaceBackend(sandbox.backend) ||
+      !sandbox.docker.binds?.length
+    ) {
+      continue;
+    }
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: sandbox,
+      agentId: agent.id,
+      rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
+    });
+    for (const refusal of iterateSandboxBindRefusals(
+      {
+        ...sandbox.docker,
+        allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
+      },
+      sandbox.backend,
+    )) {
+      if (
+        refusal.kind !== "outside_allowed_roots" &&
+        refusal.kind !== "reserved_target" &&
+        refusal.kind !== "podman_init_target"
+      ) {
+        continue;
+      }
+      findings.push({
+        checkId: "sandbox.refused_bind_mount",
+        severity: "warn",
+        title: "Configured sandbox bind mount is refused",
+        detail: `Agent "${agent.id}" (configured main-session layout, no session overrides): ${refusal.message}`,
+        remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agent.id} --session <key> to check a specific sandboxed session.`,
       });
     }
   }
