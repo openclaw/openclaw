@@ -8,6 +8,7 @@ import { resolveCompactionContextTokenBudget } from "./embedded-agent-runner/com
 import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
+import { collectPreparedModelRuntimeProviderIds } from "./prepared-model-runtime.configured.js";
 import { prepareWorkspaceBuildGroup } from "./prepared-model-runtime.facts.js";
 import { prepareFullCatalogFacts } from "./prepared-model-runtime.full-catalog.js";
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
@@ -109,7 +110,11 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     };
     const facts = prepared.agentFacts[0]!;
     const acquire = async (cfg = config, refresh = false) => {
-      const current = { ...facts, input: { ...input, config: cfg } };
+      const current = {
+        ...facts,
+        input: { ...input, config: cfg },
+        providerIds: collectPreparedModelRuntimeProviderIds(cfg, {}, true),
+      };
       // The native plugin loader compiles a cold core copy; HTTP discovery stays bounded.
       const source = await prepareAgentCatalogSource(
         current,
@@ -123,18 +128,18 @@ it("keeps observed serving limits through authored overrides and catalog refresh
       });
     };
     type Catalog = Awaited<ReturnType<typeof acquire>>;
-    const budget = (catalog: Catalog, id: string, cfg = config) => {
+    const budget = (catalog: Catalog, id: string, cfg = config, provider = "vllm") => {
       // A request fork is the same projection used after worker publication.
       const registry = catalog.templateModelRegistry.fork(facts.templateAuthStorage);
-      const selection = { provider: "vllm", modelId: id };
+      const selection = { provider, modelId: id };
       const resolved = resolveExplicitModelWithRegistry({
         ...selection,
         cfg,
         modelRegistry: registry,
-        manifestAlias: { provider: "vllm" },
+        manifestAlias: { provider },
       });
       if (resolved?.kind !== "resolved") {
-        throw new Error("vLLM model not resolved: " + id);
+        throw new Error("Model not resolved: " + id);
       }
       const policy = resolveEmbeddedRuntimeModelPolicy({
         ...selection,
@@ -205,6 +210,24 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     const manual = { ...config, agents: { defaults: { model: "vllm/upper" } } };
     expectBudget(await acquire(manual, true), "upper", 131_072, manual);
     expect(requests).toHaveLength(4); // Explicit/manual configuration never probes.
+
+    cases = [
+      ["upper", 524_288, undefined, { max_model_len: 524_288 }],
+      ["lower", 131_072, undefined, { max_model_len: 49_152 }],
+    ];
+    const custom = {
+      auth: "none" as const,
+      baseUrl,
+      models: [
+        model("upper", { api: vllm.api, contextWindow: undefined }),
+        model("lower", { api: vllm.api }),
+      ],
+    };
+    const customConfig = { models: { providers: { custom } } };
+    const live = await acquire(customConfig, true);
+    for (const [id, expected] of cases) {
+      expect(budget(live, id, customConfig, "custom").contextTokenBudget, id).toBe(expected);
+    }
   } finally {
     try {
       await cleanupPrepared?.();

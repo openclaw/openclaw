@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
@@ -32,11 +33,23 @@ it("keeps credential-only providers out of static catalog preparation", () => {
         referenced: modelProvider({ apiKey: { source: "file", provider: "fixture", id: "key" } }),
         blank: modelProvider({ apiKey: " " }),
         unrelated: modelProvider(),
+        lmstudio: modelProvider({
+          api: "openai-completions",
+          auth: "none",
+          models: [modelDefinition("studio-model")],
+        }),
       },
     },
   };
   expect(providerIds(config, {}, false, [])).toEqual([]);
-  expect(providerIds(config, {}, true, [])).toEqual(["inline", "referenced"]);
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "lmstudio", providers: ["lmstudio"] }],
+  });
+  withPluginMetadataSnapshotScope(
+    metadata,
+    () => expect(providerIds(config, {}, true, [])).toEqual(["inline", "referenced"]),
+    { config, trustConfigIdentity: true },
+  );
 });
 
 it("prepares scoped refs and literal selections without changing config or Decision identity", () => {
