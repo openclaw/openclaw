@@ -73,6 +73,24 @@ it("restarts Slack when plugin approvers are edited", async () => {
   });
 });
 
+it.each([
+  "channels.slack.requireExplicitBotMention",
+  "channels.slack.accounts.support.requireExplicitBotMention",
+  "channels.slack.channels.C123.requireExplicitBotMention",
+  "channels.slack.accounts.support.channels.C123.requireExplicitBotMention",
+])("applies strict Slack bot policy without a connection restart: %s", async (changedPath) => {
+  const { slackSetupPlugin } = await loadBundledPluginFacade<{
+    slackSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
+  );
+  const plan = buildGatewayReloadPlan([changedPath]);
+  expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+  expect(plan.restartChannels.size).toBe(0);
+  expect(plan.restartChannelAccounts).toEqual(new Map());
+});
+
 // Linking a personal phone adds its number to the allowlist right after the channel starts.
 it.each([
   [
