@@ -316,6 +316,43 @@ it("joins a whole Stop that already reserved group TERM", async () => {
   expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual([[0, "SIGTERM"]]);
 });
 
+it.each(["request Stop", "target Stop"] as const)(
+  "retries an unconfirmed manual target during %s without shortening sibling grace",
+  async (retry) => {
+    const { send, delivered } = await fixture();
+    io.denyKill = true;
+    await send({ type: "target-stop", target: { pid: 1236, startTime: 100 } });
+    await send({ type: "cancel", signal: "SIGTERM" });
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(io.frames).toContainEqual(
+      expect.objectContaining({
+        type: "stop-result",
+        outcome: expect.objectContaining({ status: "uncertain" }),
+      }),
+    );
+    io.denyKill = false;
+    await send(
+      retry === "request Stop"
+        ? { type: "cancel", signal: "SIGTERM" }
+        : { type: "target-stop", target: { pid: 1236, startTime: 100 } },
+    );
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual([
+      [1236, "SIGTERM"],
+      [1236, "SIGKILL"],
+      [1236, "SIGKILL"],
+      [0, "SIGTERM"],
+    ]);
+    expect(io.live.has(1236)).toBe(false);
+    expect(io.live.has(1237)).toBe(true);
+    const broadcastAt = delivered.at(-1)!.at;
+    await vi.advanceTimersByTimeAsync(broadcastAt + 4_999 - Date.now());
+    expect(delivered.some(({ pid, signal }) => pid === 0 && signal === "SIGKILL")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(delivered.at(-1)).toEqual({ pid: 0, signal: "SIGKILL", at: broadcastAt + 5_000 });
+  },
+);
+
 it.each(["unreadable identity", "denied signals", "denied KILL"] as const)(
   "retries after %s without resending delivered TERM",
   async (failure) => {
