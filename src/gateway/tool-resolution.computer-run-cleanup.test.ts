@@ -18,21 +18,26 @@ it("releases rebuilt MCP tool sets while their run stays open", async () => {
   const cache = new McpLoopbackToolCache();
   const handlers = runCloseHandlers();
   const rebuilt: WeakRef<object>[] = [];
+  // Exit the async frame holding the strong references before asserting collection.
+  const buildWeakRefs = async () => {
+    const { tools } = await cache.resolve({
+      cfg,
+      admittedRunContext,
+      grantToken: "computer-rebuilds",
+      context: {
+        sessionKey: "agent:main:computer-rebuilds",
+        senderIsOwner: true,
+        runId: admittedRunContext.operationalRunInstance.runId,
+      },
+    });
+    expect(tools.map((tool) => tool.name)).toContain("computer");
+    const refs = tools.map((tool) => new WeakRef(tool));
+    cache.clear();
+    return refs;
+  };
   try {
     for (let rebuild = 0; rebuild < 3; rebuild += 1) {
-      const { tools } = await cache.resolve({
-        cfg,
-        admittedRunContext,
-        grantToken: "computer-rebuilds",
-        context: {
-          sessionKey: "agent:main:computer-rebuilds",
-          senderIsOwner: true,
-          runId: admittedRunContext.operationalRunInstance.runId,
-        },
-      });
-      expect(tools.map((tool) => tool.name)).toContain("computer");
-      rebuilt.push(...tools.map((tool) => new WeakRef(tool)));
-      cache.clear();
+      rebuilt.push(...(await buildWeakRefs()));
     }
     expect(runCloseHandlers()).toBe(handlers);
     await expectCollected(...rebuilt);
