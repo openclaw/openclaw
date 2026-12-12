@@ -25,6 +25,7 @@ export async function runLocalProviderLogin(provider: string | undefined, signal
       },
     },
     createNonExitingRuntime(),
+    "tui",
   );
 }
 
