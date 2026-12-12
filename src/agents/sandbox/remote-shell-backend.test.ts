@@ -18,13 +18,13 @@ type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirec
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function sandboxConfig(workspaceRoot: string, scope?: "session") {
+function sandboxConfig(workspaceRoot: string, scope?: "session", shell?: string) {
   const sandbox = {
     mode: "all",
     backend: "ssh",
     scope,
     workspaceAccess: "rw",
-    ssh: { target: "unused", workspaceRoot },
+    ssh: { target: "unused", workspaceRoot, ...(shell ? { shell } : {}) },
   } satisfies NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["sandbox"];
   return resolveSandboxConfigForAgent({ agents: { defaults: { sandbox } } }, "test");
 }
@@ -82,6 +82,33 @@ async function createCommandCancellationFixture(
   createSession.mockClear();
   return { backend, session, createSession };
 }
+
+describe("remote shell command execution", () => {
+  it("passes the configured shell through the production backend", async () => {
+    const workspaceDir = tempDirs.make("remote-shell-configured-");
+    const session = {
+      runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async () => emptyResult()),
+      uploadDirectory: vi.fn<RemoteShellSandboxSession["uploadDirectory"]>(async () => {}),
+      prepareExec: async () => {
+        throw new Error("unexpected exec preparation");
+      },
+      dispose: vi.fn(async () => {}),
+    } satisfies RemoteShellSandboxSession;
+    const backend = await createBackend(
+      workspaceDir,
+      async () => session,
+      { cfg: sandboxConfig(path.join(workspaceDir, "remote"), undefined, "/bin/bash") },
+    );
+
+    await run(backend);
+    session.runCommand.mockClear();
+    await backend.runShellCommand({ script: "printf '%s\\n' ok" });
+
+    expect(session.runCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ remoteCommand: expect.stringContaining("'/bin/bash'") }),
+    );
+  });
+});
 
 describe("remote shell command cancellation", () => {
   it.each(["acquire", "clear", "upload"] as const)(
