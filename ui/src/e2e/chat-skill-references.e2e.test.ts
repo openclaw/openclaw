@@ -140,4 +140,110 @@ suite.define(() => {
       },
     );
   });
+
+  it("pills leading /skill and /skill <name> invocations in the composer and sent transcript without matching paths or builtins", async () => {
+    const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim()
+      ? createControlUiE2eArtifactDir("chat-slash-skill-references")
+      : undefined;
+    const viewport = { width: 1280, height: 800 };
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const commands = [
+        command("review-pr", "Review PR"),
+        command("status_report", "Status Report"),
+        command("new"),
+      ];
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "chat.startup": {
+            messages: [],
+            metadata: { commands, models: [] },
+            sessionId: "slash-skill-reference-session",
+            thinkingLevel: null,
+          },
+          "commands.list": { commands },
+        },
+      });
+
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      const combobox = page.locator(".agent-chat__composer-combobox");
+      const composer = combobox.locator("textarea");
+      const rich = combobox.locator("[data-composer-editor]");
+      const active = () => combobox.locator("textarea:visible, [data-composer-editor]");
+      const composerChips = combobox.locator(".chat-composer-skill");
+      const draft = (value: string) => expect.poll(() => composer.inputValue()).toBe(value);
+      const screenshot = async (name: string, target: Locator) => {
+        if (artifactDir) {
+          await writeFile(
+            path.join(artifactDir, name),
+            await takeControlUiViewportScreenshot(page, page.locator(".shell"), [target]),
+          );
+        }
+      };
+
+      const baseBox = await combobox.boundingBox();
+      await active().fill("/review-pr");
+      const slashPicker = page.getByRole("listbox", { name: "Slash commands" });
+      await slashPicker.waitFor({ state: "visible" });
+      // Enter selects the skill and leaves room for its prompt; Tab only completes the name.
+      await active().press("Enter");
+      await draft("/review-pr ");
+      await rich.and(page.locator(":focus")).waitFor();
+      await expect.poll(() => composerChips.allTextContents()).toEqual(["Review PR"]);
+      const chipBox = await combobox.boundingBox();
+      expect(Math.abs((chipBox?.height ?? 0) - (baseBox?.height ?? 0))).toBeLessThanOrEqual(2);
+      await page.keyboard.insertText(
+        "check /usr/local/bin and/or https://example.com/review-pr $100 $HOME `/review-pr` $status_report",
+      );
+      await expect.poll(() => composerChips.allTextContents()).toEqual(["Review PR"]);
+      await screenshot("slash-skill-composer.png", combobox);
+
+      await page.getByRole("button", { name: "Send message" }).click();
+      const firstSend = await gateway.waitForRequest("chat.send");
+      expect(firstSend.params).toMatchObject({
+        message:
+          "/review-pr check /usr/local/bin and/or https://example.com/review-pr $100 $HOME `/review-pr` $status_report",
+      });
+
+      const firstBubble = page.locator(".chat-group.user .chat-bubble", {
+        hasText: "/usr/local/bin",
+      });
+      await firstBubble.waitFor();
+      await expect
+        .poll(() => firstBubble.locator(".chat-skill-reference").allTextContents())
+        .toEqual(["Review PR"]);
+      await screenshot("slash-skill-bubble.png", firstBubble);
+
+      await active().fill("/skill status-report summarize");
+      await expect.poll(() => composerChips.allTextContents()).toEqual(["Status Report"]);
+      await page.getByRole("button", { name: "Send message" }).click();
+      const secondSend = await gateway.waitForRequest("chat.send");
+      expect(secondSend.params).toMatchObject({
+        message: "/skill status-report summarize",
+      });
+
+      const secondBubble = page.locator(".chat-group.user .chat-bubble", {
+        hasText: "summarize",
+      });
+      await secondBubble.waitFor();
+      await expect
+        .poll(() => secondBubble.locator(".chat-skill-reference").allTextContents())
+        .toEqual(["Status Report"]);
+      expect(await secondBubble.locator(".chat-text").textContent()).toContain(
+        "/skill Status Report summarize",
+      );
+
+      for (const negative of [
+        "/usr/local/bin",
+        "/tmp/x",
+        "/unknown arg",
+        "/new $review-pr",
+        "$100 $HOME \\$review-pr `/review-pr`",
+      ]) {
+        await active().fill(negative);
+        await expect.poll(() => composerChips.count()).toBe(0);
+      }
+      await screenshot("slash-skill-negative.png", combobox);
+    });
+  });
 });
