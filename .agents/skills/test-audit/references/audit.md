@@ -23,13 +23,7 @@ contract. Audit existing matches:
 
 ## Retention bar
 
-- Keep independent public API, SDK, protocol, config, migration, storage,
-  security, platform, default, prompt-byte, generated cross-language, package,
-  release, architecture contracts. Keep observable ordering + credible regressions.
-- Source inspection valid when cheapest independent guard of user-facing key,
-  byte, path, and survives identifier-only refactoring.
-- Static/slow ≠ deletion reason. Baseline failure may be product bug:
-  reproduce + repair owner; never delete test for it.
+Apply the [retention bar](../SKILL.md#retention-bar). Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
 
 ## Candidate evidence
 

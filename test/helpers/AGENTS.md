@@ -2,7 +2,6 @@
 
 ## Bundled Plugin Imports
 
-- Resolve public surfaces through `src/test-utils/bundled-plugin-public-surface.ts`, never direct `extensions/**` imports. See `scripts/check-test-helper-extension-import-boundary.mts`.
-- For dynamic imports, mocks and entrypoints, prefer `resolveRelativeBundledPluginPublicModuleId(...)` for IDs and `resolveBundledPluginPublicModulePath(...)` for paths.
-- Resolve IDs outside `vi.hoisted(...)`; never call imported helpers inside it. If `vi.mock(...)` runs too early, use `vi.doMock(...)` with the resolved ID.
-- Keep private `src/**` knowledge and deep mocks in the owning plugin.
+- Use `src/test-utils/bundled-plugin-public-surface.ts`, never `extensions/**` imports. Check `scripts/check-test-helper-extension-import-boundary.mts`. Keep deep mocks and private paths in plugins.
+- For imports, mocks and entrypoints prefer `resolveRelativeBundledPluginPublicModuleId(...)` for IDs and `resolveBundledPluginPublicModulePath(...)` for paths.
+- Resolve outside `vi.hoisted(...)`, which can't call imports. If `vi.mock(...)` runs early, pass the resolved ID to `vi.doMock(...)`.

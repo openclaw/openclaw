@@ -10,14 +10,7 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 ## Authoring gate
 
-Before adding or changing a test, answer:
-
-1. Protected observable behavior, invariant, or independent contract?
-2. Credible regression that makes it fail?
-3. Can the existing suite catch this defect? If a helper still passes with the
-   caller broken, test through the caller. Extend rather than duplicate.
-4. Export, flag, wrapper, injection hook with no production caller needed?
-   Move proof to real boundary instead.
+Name the observable contract and a regression that breaks it. Extend existing coverage first. If a helper passes with a broken caller, test the caller. Test real boundaries instead of adding exports, flags, wrappers or injection hooks without production callers.
 
 - Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
 - Regressions must fail pre-fix for intended reason, pass after repair; report
@@ -26,13 +19,7 @@ Before adding or changing a test, answer:
 
 ## Junk patterns
 
-- Reject self-comparisons, copied inventories, source greps that check spelling rather than contracts,
-  implementation/call-shape assertions, duplicate contracts, test-only seams,
-  subject-generated expected values, mocks supplying asserted behavior.
-- Fixtures must not fabricate owner receipts/order or claim persistence path
-  never writes.
-- Negative controls must fail at intended guard; names must match exercised behavior.
-- Auditing candidates: use [full checklist](references/audit.md#junk-patterns).
+Reject assertions that copy the subject, mocks or fixtures that supply the result, implementation coupling, duplicate proof and test-only seams. Check names and negative controls against the intended behavior. For audits use the [full checklist](references/audit.md#junk-patterns).
 
 ## Retention bar
 

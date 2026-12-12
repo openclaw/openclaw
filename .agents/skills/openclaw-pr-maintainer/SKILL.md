@@ -10,7 +10,7 @@ description: "Review, triage, repair, or land OpenClaw issues and pull requests 
 
 ## Maintainer authority
 
-- **Red `main` is an emergency, not an unrelated landing prerequisite.** Push proven red-`main` fixes directly to `main` within repair scope. For a scoped maintainer instruction to land despite unrelated/pre-existing CI, select the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures); do not demand special wording, renewed approval, or repair/rerun unrelated main CI first. Human authorization, failure evidence, and the protected writer's execution capability are separate checks.
+- Push proven red-`main` fixes directly within repair scope. Never make unrelated repair or reruns a landing prerequisite. Use the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures) only within its authorized scope. Check land authority, attribution and writer capability separately.
 - Repair-and-land authority covers internal scheduling, database admission, lifecycle design, risk, verification. In-task bug fixes (including compatible SDK fixes) and backed-up repairs removing only invalid or unreachable data need no renewed approval.
 - Every close/reopen needs task authority. Above 5 items, require explicit scope; above 50, require an explicit count as well.
 - Advisory workflows need explicit security request.
@@ -46,7 +46,7 @@ ghx issue view <issue> --repo openclaw/openclaw \
 - **Real defect:** reproduce → repair owning invariant → prove path/siblings. Simplification over symptom guard; size/LOC ≠ correctness gate.
 - **Useful PR:** improve editable branch; unsafe → authorized credited replacement before closure. Replaced ancestry → maintainer-owned replacement, never squash contributor PR.
 - **Uncertain/product decision:** state gap; no speculative merge/automatic out-of-scope close.
-- Proof + source-trust/host route: `$openclaw-testing`, [landing](references/landing.md#red-main-and-inherited-failures). Focused proof → ready PR; PR CI = broad proof. Prefer bounded local proof on a qualified, available host. Deliberate remote proof can cover expensive checks or environment gaps; queues → stop task-owned allocation, use PR CI or a safe local scope, preserve uncovered requirements. Never execute untrusted source locally. Optional live gaps → meaningful boundary proof + limitation; explicit live, external API, authenticated-risk proof mandatory. Mocks/skips/old head ≠ live.
+- Follow `$openclaw-testing` for proof and isolation and [landing](references/landing.md#red-main-and-inherited-failures) for CI. Never run untrusted source locally. Optional live gap: prove the boundary and state the limitation. Explicit live, external API and authenticated-risk proof remain mandatory. Mocks, skips and old heads do not count.
 - Added or changed error, empty, or loading states: [state-by-state capture](references/media.md#error-empty-and-loading-states), including copy-only edits and real-channel notice/link forms.
 - Behavioral changes: [boundary-proof contract](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) + `$test-audit`. Requested behavior and repo standards: check separately.
 
@@ -70,8 +70,5 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Finalize and clean up
 
-- Never remove worktree holding live session cwd, including yours or subdirectories. Child `cd`/cwd override does not move parent. Retain until owner exits/releases cwd; report path.
-- Verified outcome → remove task logs, receipts, proof archives, `.crabbox`, scratch, finished worktrees via [native closeout](references/landing.md#recovery-and-closeout). No retention/archive/export/handoff just for removal.
-- Remove created worktrees once work/PR lands, unless immediately needed next; never remove a live-cwd worktree.
-- Every task: findings in chat/stdout; files only for deliverables/tool/proof/recovery needs, state purpose/reuse. Pre-merge proof mandatory; optional follow-ups never hold completion.
-- Preserve requested deliverables/retention, unfinished source + necessary recovery state, active/live/unknown owners, credentials, agent state, shared dependencies.
+- Report findings in chat/stdout. Keep files only for deliverables, tools, proof or recovery. State purpose and reuse. Finish required proof before merge, not optional follow-ups.
+- After verification, use [native closeout](references/landing.md#recovery-and-closeout) for task artifacts (including `.crabbox`) and finished worktrees unless immediately needed. Preserve requested deliverables, recovery state, active or unknown owners, credentials, agent state and shared dependencies. Retain live working directories, including your own, and report their paths. A child `cd` cannot release the parent.

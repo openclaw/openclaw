@@ -5,16 +5,12 @@ description: "Clawtributor PRs here, last week or another window: discover conve
 
 # Clawdtributor
 
-Rank OpenClaw PRs/issues shared in the requested conversation. Use authorized
-capabilities; no archive executable or companion skill is required.
+Rank OpenClaw PRs/issues shared in the requested conversation using authorized tools.
 
 ## Source and time window
 
 Resolve account, guild, channel and thread IDs from context. Freeze absolute
-start/end times and timezone. The window applies to **source-message timestamps**,
-never PR creation or update dates:
-include older PRs mentioned inside it; exclude newly created PRs not mentioned
-there. Author identity and recency inform ranking, not source membership.
+start/end times and timezone. Filter by **source-message timestamp**, not PR dates. Author and recency affect rank only.
 
 ## Discover references
 
@@ -56,10 +52,7 @@ review next; broad, unclear or owner-dependent work last. Consider user impact,
 security, regressions, blast radius and proof quality. Prefer clear reproductions
 and focused fixes; flag config/API/upgrade risk and missing live proof.
 
-For refresh/recheck requests, return the updated open queue in importance order,
-not a merged/closed churn report unless requested. For “N new,” exclude refs
-already surfaced and refill from the same source/window; report any shortfall.
-Do not silently widen the window. Group by topic only when useful or requested.
+Refresh the open queue in rank order. For “N new,” skip prior results, refill from the same source and window, and report shortfalls. Group only when useful or requested.
 
 ## Report and write boundaries
 

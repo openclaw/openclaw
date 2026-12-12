@@ -5,12 +5,8 @@ description: "Move a feature out of Control UI Labs, either on by default or sti
 
 # Graduate a Labs feature
 
-Graduation removes a feature's Labs switch and makes it a normal feature. Two separate decisions, made by the owner before any code:
-
-1. **Leave Labs:** the feature gets a permanent home (its own settings or plugin page) and loses Labs wording.
-2. **Default:** on by default, or still off by default.
-
-Ask which decision the owner wants. Leaving Labs does not imply turning the feature on by default.
+Confirm two decisions before editing: leaving Labs and the new default.
+Ask only for missing decisions. Removing the Labs switch does not enable the feature.
 
 ## Before the PR
 

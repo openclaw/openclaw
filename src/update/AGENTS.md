@@ -1,10 +1,9 @@
 # Update owner
 
-`src/update/` owns updates of Git checkouts and npm, pnpm and Bun global installs on Linux, macOS and Windows. The Gateway's `update.run` and `openclaw update` both call it. The flow and the rules for changes are in the [update implementation contract](../../docs/install/updating.md#update-implementation-contract); read it before you change update behavior.
+Read the [update contract](../../docs/install/updating.md#update-implementation-contract) before behavior changes. `update.run` and `openclaw update` use this owner for Git and global npm, pnpm and Bun installs on Linux, macOS and Windows.
 
-- Preflight must refuse before any mutation and explain why. Build in a separate release directory while the Gateway serves. Check config and plugin surfaces from the target’s serving directory.
-- All sources attach the serving release and service to the launcher once (`attach-launcher.ts`); convert shipped services on first update. Publish, record the trial and request one restart. A seeded desktop release publishes itself without opening state (`update publish-app`).
-- Keep `launcher.ts` frozen, with Node built-ins only. It starts the trial, commits on ready or rolls back. The switched Gateway records the outcome.
-
-- Fix release-update behavior here, not in the legacy update code. The legacy code and its limits are in [the bridge rules](../cli/update-cli/AGENTS.md).
-- If a legacy fix also applies to release updates, fix both in the same PR.
+- Keep local fallback before dispatch only. A [lost Gateway acknowledgement](../../docs/install/updating.md#update-openclaw) after dispatch must not start a second update.
+- Explain preflight refusals before mutation. Build separately while Gateway serves. Validate config and plugins from the target serving directory.
+- Attach serving release and service once via `attach-launcher.ts`. Convert shipped services on first update. Publish, record trial and request one restart. Seeded desktop `update publish-app` never opens state.
+- Keep `launcher.ts` frozen. Use Node built-ins only. It starts trials, commits on ready or rolls back. The switched Gateway records outcomes.
+- Fix release updates here. Fix shared [bridge](../cli/update-cli/AGENTS.md) behavior in both owners in one PR.

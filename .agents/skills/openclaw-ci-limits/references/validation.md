@@ -1,9 +1,6 @@
 ## Validation
 
-For docs/skill-only changes, check the edited Markdown, its source claims and
-links, and `git diff --check`; runtime suites are unnecessary. For workflow or
-planner changes, use the changed-file plan and focused tests for the touched
-contract. These are available checks, not a mandatory bundle for every edit:
+Docs/skills: verify Markdown, claims, links and `git diff --check`; skip runtime suites. Workflows/planners: use the changed-file plan and focused contract tests. Choose applicable checks:
 
 ```bash
 node scripts/run-vitest.mjs test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts
