@@ -839,8 +839,7 @@ it.skipIf(process.platform === "win32")(
     const cwd = tempDirs.make("exec-self-match-");
     const command = [
       "pgrep -f selfmatch7c1e >/dev/null && echo pgrep=found || echo pgrep=clear",
-      // Only grep's own argv carries the token.
-      "echo ps=$(ps -A -ww -o args= | grep -c -F selfmatch7c1e)",
+      "echo ps=$(sh -c 'ps -A -ww -o args=; :' selfmatch7c1e | grep -c '[s]elfmatch7c1e')",
       "echo inherited=$(sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}')",
       "exit 3",
     ].join("\n");
