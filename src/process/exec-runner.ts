@@ -293,7 +293,8 @@ async function runCommandWithOutputEncoding(
     (child.pid === undefined || process.platform === "linux" || process.platform === "android")
       ? waitForCommandSpawn(child, Boolean(killProcessTree))
       : undefined);
-  let waitingForSpawn = startupReady !== undefined;
+  const directChild = nodeChild !== undefined && !(nodeChild instanceof BrokerChild);
+  let canInterruptStartup = startupReady !== undefined;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
   let inputReleased = guardedInput ? false : undefined;
   const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
@@ -410,7 +411,7 @@ async function runCommandWithOutputEncoding(
     eofGraceTimer?.clear();
     termination = reason;
     // Keep the caller's file pinned through broker admission, even after cancellation.
-    if (waitingForSpawn && !stdinFile) {
+    if (canInterruptStartup && !stdinFile) {
       startupCanceled.resolve(reason);
     }
     if (childExitState) {
@@ -598,6 +599,9 @@ async function runCommandWithOutputEncoding(
         if (!acceptingOutput) {
           return;
         }
+        if (directChild) {
+          canInterruptStartup = false;
+        }
         release?.onData();
         const buffer = observeOutputChunk(chunk, stream);
         appendPreservedOutputLines({
@@ -681,7 +685,7 @@ async function runCommandWithOutputEncoding(
           : undefined,
       );
     }
-    waitingForSpawn = false;
+    canInterruptStartup = false;
   }
 
   let inputAdmissionError: Error | undefined;
