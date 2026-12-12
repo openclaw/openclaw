@@ -16,8 +16,10 @@ type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEve
 type ToolCall = {
   id: string;
   name: string;
+  transportKind: ToolCallEvent["kind"];
   args: Record<string, unknown>;
   title?: string;
+  unwrapped?: boolean;
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
@@ -40,8 +42,30 @@ function readOutput(event: ToolCallEvent): string | undefined {
 export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
+  openclawToolTitles?: ReadonlyMap<string, string>;
 }) {
   const calls = new Map<string, ToolCall>();
+  const names = new Set(params.openclawToolTitles?.values());
+  const unwrap = (ev: ToolCallEvent, input?: Record<string, unknown>, call?: ToolCall) => {
+    if ((ev.kind ?? call?.transportKind) === "execute" && input?.ServerName === "openclaw") {
+      const name = typeof input.ToolName === "string" ? input.ToolName.trim() : "";
+      try {
+        const raw = input.Arguments;
+        const args =
+          raw === undefined
+            ? {}
+            : asOptionalRecord(typeof raw === "string" ? JSON.parse(raw) : raw);
+        return name && names.has(name) && args ? { name, args } : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const eager =
+      params.openclawToolTitles?.get(ev.title ?? "") ?? (call?.unwrapped ? call.name : undefined);
+    return eager && input?.ServerName === undefined
+      ? { name: eager, args: input ?? {} }
+      : undefined;
+  };
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
     call.result = result;
     const meta = call.title ? { meta: call.title } : {};
@@ -77,12 +101,20 @@ export function createAcpToolCallProjection(params: {
         return;
       }
       let call = calls.get(event.toolCallId);
+      const rawInput = asOptionalRecord(event.rawInput);
+      const needsArgs = Boolean(call && Object.keys(call.args).length === 0);
+      const unwrapped =
+        names.size && (!call || (!call.result && (!call.unwrapped || needsArgs)))
+          ? unwrap(event, rawInput, call)
+          : undefined;
       if (!call) {
         call = {
           id: event.toolCallId,
-          name: event.kind && event.kind !== "other" ? event.kind : "tool",
-          args: asOptionalRecord(event.rawInput) ?? {},
-          ...(event.title ? { title: event.title } : {}),
+          name: unwrapped?.name ?? (event.kind && event.kind !== "other" ? event.kind : "tool"),
+          transportKind: event.kind,
+          args: unwrapped?.args ?? rawInput ?? {},
+          ...(!unwrapped && event.title ? { title: event.title } : {}),
+          ...(unwrapped ? { unwrapped: true } : {}),
           startedAt: Date.now(),
         };
         calls.set(call.id, call);
@@ -108,6 +140,27 @@ export function createAcpToolCallProjection(params: {
             ...meta,
           },
         });
+      } else if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
+        const fill = !call.unwrapped || (needsArgs && Object.keys(unwrapped.args).length > 0);
+        if (!call.unwrapped) {
+          call.name = unwrapped.name;
+          delete call.title;
+          call.unwrapped = true;
+        }
+        if (fill) {
+          call.args = unwrapped.args;
+          if (event.status !== "completed" && event.status !== "failed") {
+            await params.emit({
+              stream: "item",
+              data: projectAgentToolActivity({
+                toolCallId: call.id,
+                name: call.name,
+                phase: "update",
+                args: call.args,
+              }),
+            });
+          }
+        }
       }
       if (call.result || (event.status !== "completed" && event.status !== "failed")) {
         return;

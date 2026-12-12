@@ -579,9 +579,9 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const openclawToolTitles = new Set(
+    const openclawToolTitles = new Map(
       loopback?.toolNames.flatMap((name) =>
-        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => [`${prefix}${name}`, name] as const),
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
@@ -629,6 +629,7 @@ export async function runAcpHarnessAttempt(params: {
     };
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
+      openclawToolTitles,
       emit: async (update) => {
         emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
         await input.onAgentEvent?.(update);
