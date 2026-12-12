@@ -13,7 +13,8 @@ if (!port) {
 }
 const options: DiscordAudioWorkerOptions = workerData;
 const media = new DiscordAudioWorker(options, (event: DiscordAudioEvent) => {
-  port.postMessage(event);
+  const frame = event.type === "capture-frame" && event.frame;
+  port.postMessage(event, frame ? [frame.pcm.buffer, frame.packet.buffer] : []);
   if (event.type === "stopped") {
     port.close();
   }

@@ -17,6 +17,7 @@ export type ServiceChildStart = {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
   terminateOnHostLoss?: true;
+  detachedPayload?: true;
   controlFd?: number;
   /** Host-owned lineage writer; absent for older hosts retained by update --no-restart. */
   lineageFd?: number;
@@ -31,6 +32,8 @@ export type ServiceChildStart = {
    */
   releaseOnRootExit?: true;
   treeOwnership?: "linux-subreaper";
+  /** Strict native scopes retain an outside-anchor subreaper until kernel extinction. */
+  retainNativeCustody?: true;
   /** Package-owned helper inherited by an admitted portable worker, never a remote command. */
   nativeProcessOwner?: string;
 } & (
@@ -86,11 +89,12 @@ export type ServiceChildAnchorPayload =
       type: "closing";
       reason: "cancel" | "lineage-closed" | "lineage-lost" | "parent-lost";
       descendantsReaped?: true;
+      forced?: true;
     }
   | {
-      /** The owner gave up custody without signalling; these processes keep running. */
       type: "released";
       survivors: ReleasedProcess[];
+      forced?: true;
     }
   | {
       type: "startup-error";
@@ -106,6 +110,7 @@ export type ServiceChildAnchorMessage = ServiceChildAnchorPayload & {
 
 export type ServiceChildRelayMessage =
   | ServiceChildStart
+  | { type: "custody-closed"; generation: string }
   | { type: "relay-error"; generation: string; error: string };
 
 /** Host to relay: the anchor released its group; exit without joining group extinction. */

@@ -2,7 +2,7 @@ import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core
 import chalk from "chalk";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { formatFastModeValue, resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import {
@@ -13,10 +13,7 @@ import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
-import {
-  inspectGatewayServiceInstallationDrift,
-  summarizeGatewayServiceLayout,
-} from "../daemon/service-layout.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   ensureSqliteLibrarySelected,
   getSqliteRuntimeCapabilities,
@@ -43,20 +40,21 @@ export async function logGatewayStartup(params: {
   isNixMode: boolean;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 }) {
-  const { provider: agentProvider, model: agentModel } = resolveConfiguredModelRef({
+  const agentModel = resolveConfiguredModelRef({
     cfg: params.cfg,
     agentId: tryResolveAmbientOwnerAgentId(params.cfg),
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
   });
-  const agentModelLog = formatAgentModelStartupLogLine({
-    cfg: params.cfg,
-    provider: agentProvider,
-    model: agentModel,
-  });
-  params.log.info(agentModelLog.message, {
-    consoleMessage: agentModelLog.consoleMessage,
-  });
+  if (agentModel) {
+    const agentModelLog = formatAgentModelStartupLogLine({ cfg: params.cfg, ...agentModel });
+    params.log.info(agentModelLog.message, {
+      consoleMessage: agentModelLog.consoleMessage,
+    });
+  } else {
+    params.log.info(
+      "agent model: not configured (choose one in Settings → Models or run `openclaw models set <provider/model>`)",
+    );
+  }
   const startupDurationMs =
     typeof params.startupStartedAt === "number" ? Date.now() - params.startupStartedAt : null;
   const startupDurationLabel =
@@ -64,7 +62,7 @@ export async function logGatewayStartup(params: {
   params.log.info(
     `http server listening (${formatReadyDetails(params.loadedPluginIds, startupDurationLabel)})`,
   );
-  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file}`);
+  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file ?? "unavailable"}`);
   params.log.info(
     "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
   );
@@ -84,8 +82,7 @@ export async function logGatewayStartup(params: {
         gatewayRoot &&
         cli?.packageRootReal &&
         cli.packageVersion &&
-        ((await inspectGatewayServiceInstallationDrift(cli, gatewayRoot)) ||
-          cli.packageVersion !== VERSION)
+        cli.packageVersion !== VERSION
       ) {
         params.log.warn(
           `PATH CLI ${cli.packageVersion} at ${cli.packageRootReal} differs from this Gateway ${VERSION} at ${gatewayRoot}. Run openclaw update or use the CLI from ${gatewayRoot}.`,
@@ -197,6 +194,15 @@ export async function logGatewayStartup(params: {
       `security warning: dangerous config flags enabled: ${enabledDangerousFlags.join(", ")}. ` +
       "Run `openclaw security audit`.";
     params.log.warn(warning);
+  }
+  // Not a dangerous flag; the audit owns its marker (security.audit.suppressions.active),
+  // and this keeps hidden findings visible in the startup log.
+  const auditSuppressionCount = params.cfg.security?.audit?.suppressions?.length ?? 0;
+  if (auditSuppressionCount > 0) {
+    params.log.warn(
+      `security warning: security.audit.suppressions configured (${auditSuppressionCount}); ` +
+        "audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    );
   }
 }
 

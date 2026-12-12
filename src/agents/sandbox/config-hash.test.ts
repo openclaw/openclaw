@@ -63,6 +63,23 @@ describe("sandbox config hashes", () => {
     expect(hash(binds)).not.toBe(hash(binds.toReversed()));
   });
 
+  it("does not recreate containers when only bind provenance changes", () => {
+    const binds = ["/tmp/workspace/data:/data:ro"];
+    expect(computeSandboxConfigHash(createHashInput({ binds }))).toBe(
+      computeSandboxConfigHash(
+        createHashInput({
+          binds,
+          agentBindSource: {
+            startIndex: 0,
+            agentId: "builder",
+            externalSourcesDisabled: false,
+            reservedTargetsDisabled: false,
+          },
+        }),
+      ),
+    );
+  });
+
   it.each([
     ["skills", "/tmp/workspace/skills:/workspace/skills:ro", []],
     ["resources", "/host/attachments:/openclaw/attachments:ro", undefined],

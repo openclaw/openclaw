@@ -89,7 +89,7 @@ export async function drainAgentDeleteDatabaseWork(
 }
 
 export async function retireAgentDeleteRuntime(
-  deletion: AgentDeletionOperation,
+  deletion: Pick<AgentDeletionOperation, "entry" | "assertCurrentAsync">,
   agentDirs: readonly string[],
 ): Promise<void> {
   const agentId = deletion.entry.agentId;
@@ -127,6 +127,17 @@ export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateData
     throw new Error("OpenClaw agent database registry is unavailable during deletion.");
   }
   return read.result.entries;
+}
+
+/**
+ * A retired agent's registered databases: an agent absent from config can still be
+ * registered. Explicit deletion consumes this; config absence alone never
+ * removes a registration.
+ */
+export async function readRegisteredAgentDatabasePaths(agentId: string): Promise<string[]> {
+  return (await readAgentDeleteDatabaseRegistry())
+    .filter((entry) => normalizeAgentId(entry.agentId) === agentId)
+    .map((entry) => entry.path);
 }
 
 export function prepareJournaledAgentDirOwnership(

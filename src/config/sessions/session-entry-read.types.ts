@@ -1,5 +1,6 @@
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
+import type { PluginHostSessionCleanupStoreParams } from "./plugin-host-cleanup.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionParticipantRecord } from "./session-accessor.sqlite-participant-projection.js";
 import type {
@@ -14,6 +15,7 @@ import type {
   SessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
@@ -52,7 +54,17 @@ export type SessionEntryListWorkerInput = {
   kind: "session-entry-list";
   database: { agentId: string; path: string };
   scope: SessionEntryListScope & {
-    cleanupSession?: string;
+    afterSessionKey?: string;
+    cleanup?: Pick<PluginHostSessionCleanupStoreParams, "mode" | "pluginId" | "sessionKey"> & {
+      slotKeys: readonly string[];
+    };
+    fields?: readonly (keyof SessionEntry)[];
+    keySelection?: SessionEntryKeySelection;
+    sessionId?: string;
+    spawnedBy?: string;
+    activeSubagentCandidates?: number;
+    promptCacheSince?: number;
+    restartRecovery?: true;
   };
   expectedIdentity?: DatabasePathIdentity;
   continuation?: CanonicalSessionReaderContinuation;
@@ -65,10 +77,11 @@ export type SessionEntryListWorkerResult = {
   source?: CapturedSessionEntryReadSource & { databaseIdentity: string };
   revision?: string;
   unchanged?: true;
+  /** Returned without row payloads for prompt-cache recovery. */
+  promptCacheKeys?: string[];
   /** Oldest cron run in the requested logical agent; null means no run rows. */
   nextCronRunUpdatedAt?: number | null;
-  /** Last scanned cron key when another retention page may remain. */
-  nextCronRunSessionKey?: string | null;
+  nextSessionKey?: string;
 };
 
 export type SessionExactEntriesWorkerInput = {
@@ -211,7 +224,11 @@ export type SessionExactEntriesWorkerResult = {
   sharing?: {
     source: { agentId: string; path: string };
     databaseIdentity: string;
-    members: Array<{ sessionKey: string; identityIds: string[] }>;
+    members: Array<{
+      sessionKey: string;
+      identityIds: string[];
+      memberAccess?: Record<string, NonNullable<SessionMember["access"]>>;
+    }>;
     placeholders: Array<{ sessionKey: string; sessionId: string }>;
   };
   transcript?: SessionTranscriptAnchorFacts;

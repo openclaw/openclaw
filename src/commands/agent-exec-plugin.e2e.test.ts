@@ -191,6 +191,8 @@ const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 if (process.argv[2] === "--version") {
   console.log("2.1.0 (Claude Code)");
+} else if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
 } else {
   const child = spawn(process.execPath, ["-e", ${JSON.stringify(`
     const fs = require("node:fs");
@@ -246,6 +248,7 @@ if (process.argv[2] === "--version") {
       ],
       {
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_PATH_BOOTSTRAPPED: "1",
         HOME: root,
         USERPROFILE: root,
         OPENCLAW_STATE_DIR: root,

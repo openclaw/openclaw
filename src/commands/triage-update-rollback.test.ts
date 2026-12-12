@@ -3,12 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   sanitizeTriageUpdateFailure,
   updateFailureSchema,
+  writeTriageUpdateFailure,
 } from "./triage-update.js";
 import { readReleasedTriageUpdateFailure } from "./triage-update.released-reader.test-support.js";
 
@@ -158,7 +158,7 @@ it.each([
   }
   expect(bounded.result.steps[0]).toMatchObject(physical);
   expect(bounded.result.steps[0]).not.toHaveProperty("doctorLintFindings");
-  const artifact = await readTriageUpdateFailure(outputPath, { env, stateDir });
+  const { failure: artifact } = await readTriageUpdateArtifact(outputPath, { env, stateDir });
   const prompt = sanitizeTriageUpdateFailure(artifact, { env, stateDir });
   expect(Buffer.byteLength(JSON.stringify(prompt))).toBeLessThanOrEqual(4 * 1024);
   expect(prompt.error).toContain(path.basename(inventoryPath));
@@ -212,7 +212,7 @@ it("keeps the original bounded failure when the complete inventory cannot be wri
   });
 
   const outputPath = await writeTriageUpdateFailure(lintFailure(), { env });
-  const failure = await readTriageUpdateFailure(outputPath, { env, stateDir });
+  const { failure } = await readTriageUpdateArtifact(outputPath, { env, stateDir });
   expect(failure.error).toContain("Original Doctor failure");
   expect(failure.error).toContain("Complete Doctor lint inventory unavailable: ENOSPC");
   expect(failure.error).not.toContain("Complete Doctor lint inventory:");

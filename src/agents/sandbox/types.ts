@@ -8,6 +8,19 @@ import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js
 export type LocalWorkspacePausePhase =
   | "pause"
   | "operation"
+  | "operation.gitState"
+  | "operation.pristine"
+  | "operation.snapshot"
+  | "operation.commit"
+  | "operation.callback"
+  | "operation.sourceAdmission"
+  | "operation.gitPolicy"
+  | "operation.snapshotSafety"
+  | "operation.snapshotIndex"
+  | "operation.snapshotStage"
+  | "operation.snapshotAdmission"
+  | "operation.snapshotVerification"
+  | "operation.snapshotCleanup"
   | "recovery"
   | "capture"
   | "scan"
@@ -34,7 +47,14 @@ type RequiredDockerConfigKeys =
   | "capDrop";
 
 export type SandboxDockerConfig = Omit<SandboxDockerSettings, RequiredDockerConfigKeys> &
-  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>>;
+  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>> & {
+    agentBindSource?: {
+      agentId: string;
+      startIndex?: number;
+      externalSourcesDisabled: boolean;
+      reservedTargetsDisabled: boolean;
+    };
+  };
 
 /** In-process provenance, bound to the original resolved allowlist; never serialized. */
 export const SANDBOX_DEFAULT_TOOL_ALLOW = Symbol.for("openclaw.sandbox.defaultToolAllow");
@@ -97,6 +117,7 @@ export type SandboxScope = NonNullable<AgentSandboxConfig["scope"]>;
 export type SandboxConfig = {
   mode: "off" | "non-main" | "all";
   backend: SandboxBackendId;
+  dangerous_network_mode?: boolean;
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;

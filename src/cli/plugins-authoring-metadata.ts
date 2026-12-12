@@ -37,6 +37,11 @@ export function buildToolPluginManifest(params: {
     toolMetadata: _existingToolMetadata,
     ...existingManifestFields
   } = params.existingManifest ?? {};
+  // Authors may order contracts.tools; it sets the order their always-loaded tools take the budget.
+  const toolNames = params.metadata.tools.map((tool) => tool.name);
+  const authoredToolNames = filterStringEntries(existingContracts.tools).filter((name) =>
+    toolNames.includes(name),
+  );
   const manifest: JsonObject = {
     ...existingManifestFields,
     id: params.metadata.id,
@@ -48,7 +53,10 @@ export function buildToolPluginManifest(params: {
     activation: params.metadata.activation,
     contracts: {
       ...existingContracts,
-      tools: params.metadata.tools.map((tool) => tool.name),
+      tools: [
+        ...authoredToolNames,
+        ...toolNames.filter((name) => !authoredToolNames.includes(name)),
+      ],
     },
     ...(toolMetadata ? { toolMetadata } : {}),
   };
@@ -147,17 +155,21 @@ export function validateToolPluginProject(params: {
       )}`,
     );
   }
-  const extensionResolution = resolvePackageExtensionEntries(params.packageManifest);
+  return [...errors, ...validatePackageEntry(params.packageManifest, params.entry)];
+}
+
+export function validatePackageEntry(packageManifest: JsonObject, entry: string): string[] {
+  const extensionResolution = resolvePackageExtensionEntries(packageManifest);
   if (extensionResolution.status !== "ok") {
-    errors.push(
+    return [
       extensionResolution.status === "missing" || extensionResolution.status === "empty"
         ? "package.json must include openclaw.extensions"
         : extensionResolution.error,
-    );
-  } else if (!extensionResolution.entries.includes(params.entry)) {
-    errors.push(`package.json openclaw.extensions must include ${params.entry}`);
+    ];
   }
-  return errors;
+  return extensionResolution.entries.includes(entry)
+    ? []
+    : [`package.json openclaw.extensions must include ${entry}`];
 }
 
 export function createConfigSchema() {

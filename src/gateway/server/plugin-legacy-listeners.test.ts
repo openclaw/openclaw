@@ -404,7 +404,7 @@ describe("legacy channel webhook ports", () => {
       register({
         path,
         handler: verifiedCallback((_req, res) => {
-          expect(getPluginRuntimeGatewayRequestScope()?.client?.connect.scopes).toEqual([]);
+          expect(getPluginRuntimeGatewayRequestScope()?.client).toBeUndefined();
           res.end("vendor accepted");
         }, path),
       });

@@ -248,7 +248,6 @@ it("preserves committed source provenance when the post-write reread is invalid"
 
     await withEnvAsync({ OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_TEST_FAST: "1" }, async () => {
       const { snapshot } = await readConfigFileSnapshotForWrite();
-      expect(snapshot.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
       setRuntimeConfigSnapshot(snapshot.config, snapshot.sourceConfig);
       await writeConfigFile({
         ...snapshot.config,

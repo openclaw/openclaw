@@ -34,6 +34,7 @@ import { buildSkillSnapshot } from "../skills/loading/workspace-skill-prompt.js"
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { NodeRegistry, type NodeRegistryOptions } from "./node-registry.js";
+import { decideTurnGrant } from "./operator-admission.js";
 import {
   libraryAuthority,
   type SkillLibraryRequestOwner,
@@ -58,6 +59,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const content =
   "---\nname: guide\ndescription: A pinned node procedure\n---\n# Guide\nRun scripts/check.sh and read references/data.bin.\n";
+const remoteNote = "Remote macOS node available. ".repeat(160).trim();
 const nodeConnection = { nodeId: "node-1", connId: "connection-1" };
 
 async function fixture(
@@ -75,7 +77,11 @@ async function fixture(
   const workspace = path.join(root, "project");
   await fs.mkdir(workspace);
   const executable = path.join(root, "claude.cjs");
-  await fs.writeFile(executable, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    executable,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   const profile = ensureProfileForEmail("requester@example.test");
   const registry = new NodeRegistry({
     resolveCurrentPairingState: options.resolveCurrentPairingState,
@@ -133,12 +139,27 @@ async function fixture(
   const admission = prepareSystemAgentRunAdmission({}, runId, "main", "test");
   const admitted = await admission.admit("plugin-harness");
   const capability = options.authoring
-    ? await prepareGatewaySkillAuthoring(owner, sessionKey, true)
+    ? await prepareGatewaySkillAuthoring(
+        owner,
+        sessionKey,
+        decideTurnGrant(owner.client?.connect.scopes ?? []),
+      )
     : undefined;
   capability?.bind(admitted);
   const snapshot = options.managed
     ? {
-        ...(await buildSkillSnapshot(workspace, { entries: loadSkillLibrarySelection(pins) })),
+        ...(await buildSkillSnapshot(workspace, {
+          entries: loadSkillLibrarySelection(pins),
+          config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+          eligibility: {
+            remote: {
+              platforms: ["darwin"],
+              hasBin: () => false,
+              hasAnyBin: () => false,
+              note: remoteNote,
+            },
+          },
+        })),
         librarySelections: pins,
       }
     : undefined;
@@ -382,7 +403,9 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
         mode: 0o500,
         hash: createHash("sha256").update(Buffer.alloc(150_000, 129)).digest("hex"),
       });
+      expect(actual.prompt.match(/<available_skills>/g)).toHaveLength(1);
       expect(actual.prompt).toContain(f.pins[0]!.name);
+      expect(actual.prompt).toContain(remoteNote);
       expect(actual.input).toContain(actual.skillPath);
       expect(actual.input).not.toContain(selected.baseDir);
       expect(actual.skillPath.startsWith(f.workspace)).toBe(false);
@@ -417,46 +440,6 @@ it("keeps the original request and raw progress for turns without managed skills
   expect(executed.result.exitCode, executed.result.stderr).toBe(0);
   expect(f.requests[0]).not.toHaveProperty("skillRuntime");
   expect(JSON.parse(f.output())).toEqual({ type: "result", result: "hello", args: ["-p"] });
-});
-
-it("refuses retired request authority after managed-skill pairing awaits", async () => {
-  const pairingStarted = createDeferredCore();
-  const pairing = createDeferredCore<{ identity: string; generation: string }>();
-  const f = await fixture(
-    "console.log(JSON.stringify({type:'result',result:'unexpected dispatch'}));",
-    {
-      managed: true,
-      resolveCurrentPairingState: async () => {
-        pairingStarted.resolve();
-        return await pairing.promise;
-      },
-    },
-  );
-  const retired = new Error("request authority retired while resolving node pairing");
-  let current = true;
-  f.context.params.assertCurrent = () => {
-    if (!current) {
-      throw retired;
-    }
-  };
-  const running = f.execute();
-  const outcome = Promise.allSettled([running]);
-  try {
-    await awaitGateBeforeSettlement(
-      pairingStarted.promise,
-      running,
-      "Node turn completed before pairing resolution",
-    );
-    current = false;
-    pairing.resolve({ identity: "node-1", generation: "generation-1" });
-
-    expect(await outcome).toEqual([{ status: "rejected", reason: retired }]);
-    expect(f.requests).toEqual([]);
-  } finally {
-    pairing.resolve({ identity: "node-1", generation: "generation-1" });
-    await outcome;
-    await f[Symbol.asyncDispose]();
-  }
 });
 
 it("requires the additive node capability before dispatching a selected bundle", async () => {

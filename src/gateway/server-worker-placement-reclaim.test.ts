@@ -10,6 +10,7 @@ import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/se
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { armTestProducer } from "./server-methods/chat.abort.test-helpers.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
 import { cancelGatewayWorkerSessionWork } from "./server-worker-placement-cancel.js";
 import { createGatewayWorkerDispatchAdmission } from "./server-worker-placement-dispatch-admission.js";
@@ -36,7 +37,7 @@ function expectPartial(events: unknown[], text: string, runId: string) {
     expect.objectContaining({
       message: expect.objectContaining({
         role: "assistant",
-        content: [expect.objectContaining({ type: "text", text })],
+        openclawDisplayContent: [expect.objectContaining({ type: "text", text })],
         openclawAbort: { aborted: true, origin: "rpc", runId },
       }),
     }),
@@ -194,6 +195,15 @@ async function scenario(
   }
   if (pendingMove) {
     context.chatRunState.getOrCreate(name + "-running").buffer = "partial before queued Move Stop";
+    if (activeController) {
+      // chat.send arms its stopped-reply fallback when the agent run starts; the save reads the
+      // session through the Gateway config, here the fixture's store.
+      armTestProducer(
+        { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
+        name + "-running",
+        activeController,
+      );
+    }
   }
   let cancellationRecovery: Promise<void> | undefined;
   const runningAborted = createDeferred();
@@ -400,6 +410,7 @@ async function scenario(
   cleanupAdmission(freshRunId, freshResult);
   if (pendingMove) {
     expect(await moving).toMatchObject({ ok: false });
+    await activeController?.adapter.abortedPartialSave;
     expectPartial(
       (await loadTranscriptEvents({ storePath, ...REQUEST })).filter(
         (event) =>
@@ -539,6 +550,11 @@ it.each(["missing", "local"] as const)(
     const releaseControllerClaim = await claimRpcSourceForTest(controller);
     expect(admitted.value.activeRunAbort.markExecutionStarted()).toBe(true);
     context.chatRunState.getOrCreate(runId).buffer = "partial before queued dispatch Stop";
+    armTestProducer(
+      { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
+      runId,
+      controller,
+    );
     const aborted = createDeferred();
     controller.input.abortSignal.addEventListener("abort", () => {
       releaseControllerClaim();
@@ -554,6 +570,26 @@ it.each(["missing", "local"] as const)(
     expect((await placements.getAsync(REQUEST.sessionId))?.state).toBe(
       state === "local" ? "local" : undefined,
     );
+    const mutationEntered = createDeferred();
+    const dispatchReady = createDeferred();
+    // Hold ingress with its session owner; unrelated inspection no longer fences dispatch.
+    // Stop borrows this prepare context before it waits for the active RPC to settle.
+    const stopping = runSessionMutation({
+      scope: storePath,
+      identities: [REQUEST.sessionKey, REQUEST.sessionId],
+      agentId: REQUEST.agentId,
+      prepare: async () => {
+        mutationEntered.resolve();
+        await dispatchReady.promise;
+        await coordinated.reclaim(REQUEST);
+      },
+      run: async () => {},
+    }).catch(() => undefined);
+    await awaitGateBeforeSettlement(
+      mutationEntered.promise,
+      stopping,
+      "Lifecycle mutation settled before holding queued dispatch",
+    );
     let dispatchSettled = false;
     const dispatch = coordinated
       .dispatch(REQUEST)
@@ -564,7 +600,7 @@ it.each(["missing", "local"] as const)(
       .finally(() => {
         dispatchSettled = true;
       });
-    const stopping = coordinated.reclaim(REQUEST).catch(() => undefined);
+    dispatchReady.resolve();
     try {
       await awaitGateBeforeSettlement(
         cancellationEntered.promise,
@@ -584,6 +620,7 @@ it.each(["missing", "local"] as const)(
       expect(dispatchSettled).toBe(true);
       expect(harness.environments.createWithRequest).not.toHaveBeenCalled();
     } finally {
+      dispatchReady.resolve();
       cancellationLoad.resolve();
       entered.release.resolve();
       await Promise.all([sweep, dispatch, stopping]);
@@ -593,6 +630,7 @@ it.each(["missing", "local"] as const)(
     expect(await dispatch).toBe("cancelled");
     expect(harness.environments.createWithRequest).not.toHaveBeenCalled();
     expect(harness.environments.destroy).not.toHaveBeenCalled();
+    await controller.adapter.abortedPartialSave;
     const transcript = await loadTranscriptEvents({ storePath, ...REQUEST });
     expectPartial(
       transcript.filter((event) => asRecord(event)?.type === "message"),

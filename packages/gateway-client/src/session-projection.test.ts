@@ -459,7 +459,7 @@ const receipt = (id: string, seq: number, metadata = {}) => ({
   stopReason: "error",
 });
 const selected = reply("Selected answer");
-// #148297: a selected final can inherit the run's toolUse stop reason.
+// A selected final can inherit the run's toolUse stop reason.
 const saved = { ...savedReply("Selected answer", "saved", 217, { runId }), stopReason: "toolUse" };
 const tool = (id = "later-tool", seq = 218, stopReason?: string) => ({
   ...savedReply("Checking another file.", id, seq, { runId }),

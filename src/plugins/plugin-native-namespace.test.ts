@@ -3,10 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import {
   capturePluginNativeNamespace,
   finishPluginNativeNamespace,
   pluginNativeNamespaceIsCurrent,
+  writablePluginNativeMember,
 } from "./plugin-native-namespace.js";
 import type { PluginNativeNamespaceFact } from "./plugin-source-admission.types.js";
 
@@ -67,9 +69,27 @@ it.each([
   },
 );
 
-function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") {
+it.each(["nested", "enclosing"] as const)(
+  "captures native companions when the output directory is %s",
+  (placement) => {
+    const fixture = namespaceFixture("fresh-copy", placement);
+    const fact = fixture.finish();
+    expect(fs.readdirSync(path.dirname(fixture.capturedFile))).toEqual(["LICENSE.md"]);
+    expect(fs.readFileSync(fixture.capturedFile)).toEqual(originalBytes);
+    expect(pluginNativeNamespaceIsCurrent(fact, fixture.sourceDirectory, fixture.outputRoot)).toBe(
+      true,
+    );
+  },
+);
+
+function namespaceFixture(
+  phase: "fresh-copy" | "dormant-finish" | "recapture",
+  outputPlacement?: "nested" | "enclosing",
+) {
   const root = dirs.make("plugin-native-namespace-");
   const sourceDirectory = path.join(root, "source");
+  const outputRoot =
+    outputPlacement && (outputPlacement === "nested" ? path.join(sourceDirectory, "output") : root);
   fs.mkdirSync(sourceDirectory);
   const sourceFile = path.join(sourceDirectory, "LICENSE.md");
   fs.writeFileSync(sourceFile, originalBytes);
@@ -78,14 +98,16 @@ function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") 
   const fixture = {
     sourceDirectory,
     sourceFile,
-    capturedFile: (name: string) => path.join(root, name, "content", "LICENSE.md"),
+    outputRoot,
+    capturedFile: (name: string) => path.join(outputRoot ?? root, name, "content", "LICENSE.md"),
     capture(name: string, previous?: PluginNativeNamespaceFact) {
-      const capturedRoot = path.join(root, name);
-      fs.mkdirSync(capturedRoot);
+      const capturedRoot = path.join(outputRoot ?? root, name);
+      fs.mkdirSync(capturedRoot, { recursive: true });
       return capturePluginNativeNamespace({
         sourceDirectory,
         boundary: sourceDirectory,
         capturedRoot,
+        outputRoot,
         managed: false,
         copyOnly: true,
         previous,
@@ -99,6 +121,7 @@ function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") 
   const name = phase === "recapture" ? "second" : "first";
   return {
     ...fixture,
+    previous,
     previousFile: fixture.capturedFile("first"),
     capturedFile: fixture.capturedFile(name),
     observedFile: phase === "fresh-copy" ? sourceFile : fixture.capturedFile(name),
@@ -109,6 +132,25 @@ function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") 
     },
   };
 }
+
+it.each(["dormant-finish", "recapture"] as const)(
+  "preserves published member facts during %s",
+  (phase) => {
+    const fixture = namespaceFixture(phase);
+    const prior = fixture.previous!;
+    const members = freezeTrustedJsonSnapshot(structuredClone(prior.members));
+    const before = structuredClone(members);
+    prior.members = members;
+    expect(writablePluginNativeMember(prior, "missing.bin")).toBeUndefined();
+    expect(prior.members).toBe(members);
+    const updated = fixture.finish();
+    expect(updated.members["LICENSE.md"]?.contentHash).toBe(
+      createHash("sha256").update(originalBytes).digest("hex"),
+    );
+    expect(prior.members).not.toBe(members);
+    expect(members).toEqual(before);
+  },
+);
 
 // Model an Endpoint-DLP stamp only after a real descriptor read, not before admission.
 // Identify the inode rather than the pathname so the stimulus also follows retained links.

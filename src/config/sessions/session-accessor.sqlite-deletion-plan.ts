@@ -111,7 +111,9 @@ function prepareSessionEntryDeletionInDatabase(
     throw new Error(MODEL_SELECTION_LOCK_REMOVAL_MESSAGE);
   }
   const deleteTranscriptState =
-    params.archiveTranscript || params.deleteTranscriptWithoutArchive === true;
+    params.archiveTranscript ||
+    params.deleteTranscriptWithoutArchive === true ||
+    params.reclaimColdWithoutArchive === true;
   const ownedGenerationIds = deleteTranscriptState
     ? readSessionGenerationIdsForKeys(database, [
         params.target.canonicalKey,
@@ -138,6 +140,7 @@ function prepareSessionEntryDeletionInDatabase(
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
+          reclaimCold: params.archiveTranscript || params.reclaimColdWithoutArchive,
           database,
           entry,
           referencedSessionIds: referencedAfterDelete,
@@ -145,24 +148,37 @@ function prepareSessionEntryDeletionInDatabase(
       )
     : [];
   const entryPlanIds = new Set(entryPlans.map((plan) => plan.sessionId));
-  // Ids only — archive extraction happens lazily one generation at a time
-  // outside the SQLite write transaction.
-  const historicalGenerationIds = deleteTranscriptState
-    ? ownedGenerationIds.filter((sessionId) => !entryPlanIds.has(sessionId))
-    : [];
-  // Historical generations are reclaimed BEFORE the entry-removing
-  // transaction, one generation per transaction: an archive or delete
-  // failure aborts the whole deletion while the live entry still exists,
-  // so a retry rediscovers the remaining history. Acknowledging deletion
-  // first would let surviving generations become unreachable via delete.
-  // Preflight the admission fence over every generation BEFORE deleting
-  // anything, so an in-flight run rejects the whole deletion instead of
-  // aborting it midway through committed removals.
+  const remainingGenerationIds = ownedGenerationIds.filter(
+    (sessionId) => !entryPlanIds.has(sessionId),
+  );
+  const historicalGenerationIds = params.reclaimColdWithoutArchive ? [] : remainingGenerationIds;
+  if (params.reclaimColdWithoutArchive) {
+    const noPreliminaryReferences = new Set<string>();
+    for (const sessionId of remainingGenerationIds) {
+      const plan = planSessionStateDeleteIfUnreferenced({
+        archiveDirectory,
+        archiveTranscript: false,
+        reclaimCold: true,
+        database,
+        reason: "deleted",
+        referencedSessionIds: noPreliminaryReferences,
+        sessionId,
+      });
+      if (plan) {
+        entryPlans.push(plan);
+      }
+    }
+  }
   const preflightFence = collectSessionAdmissionReferences({
     database,
     admissionIdentities: input.admissionIdentities,
   });
-  for (const sessionId of historicalGenerationIds) {
+  const admissionSessionIds = historicalGenerationIds.concat(
+    entryPlans
+      .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
+      .map((plan) => plan.sessionId),
+  );
+  for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
       throw new Error(
         `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
@@ -171,7 +187,15 @@ function prepareSessionEntryDeletionInDatabase(
   }
   return {
     kind: "ready",
-    value: { archiveDirectory, current, entryPlans, historicalGenerationIds, targetSnapshot },
+    value: {
+      admissionSessionIds,
+      archiveDirectory,
+      ...(params.reclaimColdWithoutArchive && { purgeOwnedGenerationIds: ownedGenerationIds }),
+      current,
+      entryPlans,
+      historicalGenerationIds,
+      targetSnapshot,
+    },
   };
 }
 
@@ -209,6 +233,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,

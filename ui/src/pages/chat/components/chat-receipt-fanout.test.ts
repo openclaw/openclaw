@@ -1,15 +1,13 @@
 /* @vitest-environment jsdom */
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { updateLinkReaderDisplay } from "../../../components/markdown-link-display.ts";
 import { extractText } from "../../../lib/chat/message-extract.ts";
 import type { ChatDisplayFacts, ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
-import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createProps } from "../chat-thread.test-support.ts";
 import { buildCachedChatItems } from "../chat-thread.ts";
 import { render } from "../test-helpers/chat-transcript-native.tsx";
-import * as chatMessage from "./chat-message-group-frame.ts";
+import * as activityProjection from "./chat-activity-projection.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
@@ -39,7 +37,89 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
 describe("receipt fanout", () => {
-  it("keeps unchanged tool work and disclosure state while dispatching current file actions", async () => {
+  it("keeps unrelated tool rows idle and discards through the current owner", async () => {
+    const firstDiscard = vi.fn();
+    const currentDiscard = vi.fn();
+    const props = threadProps(
+      "retained-discard",
+      "agent:main:direct:retained-discard",
+      [
+        msg("user", "Pending submission", 1_000, {
+          __openclaw: { id: "pending-send", kind: "pending-send", state: "failed" },
+        }),
+        msg("user", "Inspect the workspace", 2_000, {
+          __openclaw: { id: "tool-request", idempotencyKey: "tools:user" },
+        }),
+      ],
+      {
+        onDiscardQueuedMessage: firstDiscard,
+        runId: "tools",
+        runActive: true,
+        runWorking: true,
+        showToolCalls: true,
+      },
+    );
+    const { transcript, container, rerender } = updatingThread(props);
+    onTestFinished(() => {
+      render(null, container);
+      transcript.dispose();
+    });
+    rerender();
+    transcript.start();
+    const discard = await waitForSolid(() => required(container, ".chat-send-status__discard"));
+
+    for (const index of [1, 2, 3]) {
+      const narration = `Checking file ${index}`;
+      props.onDiscardQueuedMessage = vi.fn();
+      props.messages = [
+        ...props.messages,
+        msg(
+          "assistant",
+          [
+            { type: "text", text: narration },
+            {
+              type: "toolCall",
+              id: `read-${index}`,
+              name: "read",
+              arguments: { path: `file-${index}.txt` },
+            },
+          ],
+          3_000 + index * 2,
+          { __openclaw: { id: `call-${index}`, runId: "tools" } },
+        ),
+        msg("toolResult", `File ${index} contents`, 3_001 + index * 2, {
+          toolCallId: `read-${index}`,
+          toolName: "read",
+          __openclaw: { id: `result-${index}`, runId: "tools" },
+        }),
+      ];
+      rerender();
+      await waitForSolid(() => expect(container.textContent).toContain(narration));
+      expect(required(container, ".chat-send-status__discard")).toBe(discard);
+    }
+
+    await settleToolBridges(container);
+    const segmentActivity = vi.spyOn(activityProjection, "segmentActivityGroup");
+    onTestFinished(() => segmentActivity.mockRestore());
+    props.onDiscardQueuedMessage = currentDiscard;
+    props.messages = [
+      ...props.messages.slice(0, -1),
+      msg("toolResult", "Updated third result", 3_007, {
+        toolCallId: "read-3",
+        toolName: "read",
+        __openclaw: { id: "result-3", runId: "tools" },
+      }),
+    ];
+    rerender();
+    await settleToolBridges(container);
+    expect(segmentActivity).toHaveBeenCalledOnce();
+
+    discard.click();
+    expect(currentDiscard).toHaveBeenCalledExactlyOnceWith("pending-send");
+    expect(firstDiscard).not.toHaveBeenCalled();
+  });
+
+  it("keeps tool identity, focus and disclosure state while dispatching current file actions", async () => {
     const first = msg(
       "assistant",
       [
@@ -70,7 +150,6 @@ describe("receipt fanout", () => {
     });
     const oldOpen = vi.fn();
     const newOpen = vi.fn();
-    const prepare = vi.spyOn(chatMessage, "prepareGroupMessage");
     const props = threadProps(
       "current-tool-actions",
       "agent:main:direct:tool-actions",
@@ -92,6 +171,13 @@ describe("receipt fanout", () => {
     rerender();
     transcript.start();
     await settleToolBridges(container);
+    const summary = await waitForSolid(() => {
+      const element = required(container, ".chat-activity-group__summary");
+      expect(element.closest("[hidden]")).toBeNull();
+      return element;
+    });
+    summary.click();
+    await settleToolBridges(container);
     const tools = () => [
       ...container.querySelectorAll<HTMLElement>(".chat-tool-msg-collapse--manual"),
     ];
@@ -108,12 +194,6 @@ describe("receipt fanout", () => {
     firstToggle.focus();
     firstLink.click();
     expect(oldOpen).toHaveBeenCalledWith(expect.objectContaining({ path: "src/first.ts" }));
-    const firstPreparations = () =>
-      prepare.mock.calls.filter(([, item]) =>
-        extractToolCardsCached(item.message).some((card) => card.callId === "first"),
-      ).length;
-    const preparedBefore = firstPreparations();
-    expect(preparedBefore).toBeGreaterThan(0);
     props.onOpenWorkspaceFile = newOpen;
     props.messages = [
       first,
@@ -124,7 +204,6 @@ describe("receipt fanout", () => {
     rerender();
     await settleToolBridges(container);
     await waitForSolid(() => expect(tools()[1]?.textContent).toContain("Second output updated"));
-    expect(firstPreparations()).toBe(preparedBefore);
     expect(tools()[0]).toBe(firstTool);
     expect(required(firstTool, ".chat-tool-row__toggle")).toBe(firstToggle);
     expect(document.activeElement).toBe(firstToggle);
@@ -132,23 +211,20 @@ describe("receipt fanout", () => {
     firstLink.click();
     expect(newOpen).toHaveBeenCalledWith(expect.objectContaining({ path: "src/first.ts" }));
     expect(oldOpen).toHaveBeenCalledOnce();
-    const displayedSource = expectDefined(
-      prepare.mock.calls.find(([, item]) =>
-        extractToolCardsCached(item.message).some((card) => card.callId === "first"),
-      ),
-      "displayed first tool",
-    )[1];
-    const firstCard = expectDefined(
-      extractToolCardsCached(displayedSource.message).find((card) => card.callId === "first"),
-      "retained first result",
-    );
-    firstCard.isError = true;
+    props.messages = [
+      first,
+      { ...firstResult, isError: true, content: "First read failed" },
+      second,
+      { ...secondResult, content: "Second output updated" },
+    ];
     rerender();
     await settleToolBridges(container);
     await waitForSolid(() =>
       expect(required(firstTool, ".chat-tool-card__outcome").textContent).toContain("failed"),
     );
-    expect(firstPreparations()).toBeGreaterThan(preparedBefore);
+    expect(tools()[0]).toBe(firstTool);
+    expect(document.activeElement).toBe(firstToggle);
+    expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
     props.onOpenWorkspaceFile = undefined;
     rerender();
     await settleToolBridges(container);

@@ -1,7 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
-import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -416,8 +416,240 @@ class ChatControllerCatalogTest {
       assertTrue(controller.modelCatalog.value.isEmpty())
     }
 
+  @Test
+  fun explicitRefreshRetriesModelDiscovery() =
+    runTest {
+      var refreshFailed = true
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") {
+            """{"refreshFailed":$refreshFailed,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(
+        "Some models could not be refreshed. Available models can still be selected. Tap Refresh to retry.",
+        controller.errorText.value,
+      )
+      assertTrue(catalogRefreshFlags(requests).all { it == null })
+
+      refreshFailed = false
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertEquals(JsonPrimitive(true), catalogRefreshFlags(requests).last())
+      assertNull(controller.errorText.value)
+      assertEquals(listOf("chat"), controller.modelCatalog.value.map { it.id })
+    }
+
+  @Test
+  fun passiveCatalogReadsDoNotForceModelDiscoveryAndWarningOffersRefresh() =
+    runTest {
+      var refreshFailed = true
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") {
+            """{"refreshFailed":$refreshFailed,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.handleGatewayEvent("chat.metadata.changed", "{}")
+      advanceUntilIdle()
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      controller.refresh(retryModelDiscovery = false)
+      advanceUntilIdle()
+
+      val passiveFlags = catalogRefreshFlags(requests)
+      assertTrue(passiveFlags.size >= 3)
+      assertTrue(passiveFlags.all { it == null })
+      assertTrue(controller.errorOffersRefresh.value)
+
+      refreshFailed = false
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertNull(controller.errorText.value)
+      assertFalse(controller.errorOffersRefresh.value)
+    }
+
+  @Test
+  fun chatErrorsOfferRefreshOnlyForCatalogNotices() =
+    runTest {
+      val (controller, _) =
+        chatControllerTestSetup {
+          gatewayAdvertisesCapability = { false }
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+
+      assertEquals("Update your Gateway to use session model choices.", controller.errorText.value)
+      assertFalse(controller.errorOffersRefresh.value)
+    }
+
+  @Test
+  fun explicitRefreshCoalescesUntilDiscoveryAnswers() =
+    runTest {
+      val retryResponse = CompletableDeferred<String>()
+      val warning = """{"refreshFailed":true,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") { params ->
+            val retry = chatControllerTestJson.parseToJsonElement(params!!).jsonObject["refresh"] == JsonPrimitive(true)
+            if (retry) retryResponse.await() else warning
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.refresh(retryModelDiscovery = false)
+      advanceUntilIdle()
+      assertFalse(controller.modelDiscoveryRetrying.value)
+
+      controller.refresh()
+      runCurrent()
+      assertTrue(controller.modelDiscoveryRetrying.value)
+      controller.refresh()
+      runCurrent()
+      retryResponse.complete(warning)
+      advanceUntilIdle()
+      assertEquals(1, catalogRefreshFlags(requests).count { it == JsonPrimitive(true) })
+      assertFalse(controller.modelDiscoveryRetrying.value)
+      assertTrue(controller.errorOffersRefresh.value)
+      assertEquals(listOf("chat"), controller.modelCatalog.value.map { it.id })
+
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(2, catalogRefreshFlags(requests).count { it == JsonPrimitive(true) })
+    }
+
+  @Test
+  fun metadataChangePreservesAnUnsentDiscoveryRetry() =
+    runTest {
+      val metadata = CompletableDeferred<String>()
+      var holdNext = false
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata") {
+            if (holdNext) {
+              holdNext = false
+              metadata.await()
+            } else {
+              """{"commands":[]}"""
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      holdNext = true
+      controller.refresh()
+      runCurrent()
+      controller.handleGatewayEvent("chat.metadata.changed", """{"commandsChanged":true,"modelCatalogChanged":false}""")
+      runCurrent()
+      metadata.complete("""{"commands":[]}""")
+      advanceUntilIdle()
+
+      assertFalse(holdNext)
+      assertEquals(1, catalogRefreshFlags(requests).count { it == JsonPrimitive(true) })
+      assertFalse(controller.modelDiscoveryRetrying.value)
+    }
+
+  @Test
+  fun invalidationAfterDiscoveryDispatchReadsFreshStateWithoutForcingTwice() =
+    runTest {
+      val discovery = CompletableDeferred<String>()
+      val fresh = CompletableDeferred<String>()
+      var initial = true
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("models.list") { params ->
+            if (chatControllerTestJson.parseToJsonElement(params!!).jsonObject["refresh"] == JsonPrimitive(true)) {
+              discovery.await()
+            } else if (initial) {
+              """{"models":[{"provider":"fixture","id":"initial","name":"Initial"}]}"""
+            } else {
+              fresh.await()
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      initial = false
+      requests.clear()
+      controller.refresh()
+      runCurrent()
+      controller.handleGatewayEvent("chat.metadata.changed", """{"modelCatalogChanged":true}""")
+      runCurrent()
+      controller.refresh()
+      runCurrent()
+      discovery.complete("""{"models":[{"provider":"fixture","id":"old","name":"Old"}]}""")
+      runCurrent()
+      val modelsWhileRefreshing = controller.modelCatalog.value.map { it.id }
+      fresh.complete("""{"models":[{"provider":"fixture","id":"current","name":"Current"}]}""")
+      advanceUntilIdle()
+
+      assertEquals(listOf("initial"), modelsWhileRefreshing)
+      assertEquals(listOf(JsonPrimitive(true), null), catalogRefreshFlags(requests))
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      assertFalse(controller.modelDiscoveryRetrying.value)
+    }
+
+  @Test
+  fun switchingChatsRetiresTheRetryAndDoesNotRejoinItOnReturn() =
+    runTest {
+      val old = CompletableDeferred<String>()
+      val current = CompletableDeferred<String>()
+      var attempts = 0
+      val (controller, _) =
+        chatControllerTestSetup {
+          respond("models.list") { params ->
+            if (chatControllerTestJson.parseToJsonElement(params!!).jsonObject["refresh"] == JsonPrimitive(true)) {
+              if (++attempts == 1) old.await() else current.await()
+            } else {
+              """{"refreshFailed":true,"models":[]}"""
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.refresh()
+      runCurrent()
+      controller.switchSession("agent:main:other")
+      runCurrent()
+      val busyInOtherChat = controller.modelDiscoveryRetrying.value
+      controller.switchSession("agent:main:work")
+      runCurrent()
+      controller.refresh()
+      runCurrent()
+      old.complete("""{"models":[{"provider":"fixture","id":"old","name":"Old"}]}""")
+      runCurrent()
+      val busyAfterOldReply = controller.modelDiscoveryRetrying.value
+      current.complete("""{"models":[{"provider":"fixture","id":"new","name":"New"}]}""")
+      advanceUntilIdle()
+
+      assertFalse(busyInOtherChat)
+      assertEquals(2, attempts)
+      assertTrue(busyAfterOldReply)
+      assertFalse(controller.modelDiscoveryRetrying.value)
+      assertEquals(listOf("new"), controller.modelCatalog.value.map { it.id })
+    }
+
   private fun supersededMetadataRead() =
     GatewayRequestRejected(
-      GatewaySession.ErrorShape("UNAVAILABLE", "Session changed while preparing its metadata. Retry the request."),
+      ErrorShape("UNAVAILABLE", "Session changed while preparing its metadata. Retry the request."),
     )
+
+  private fun catalogRefreshFlags(requests: List<Pair<String, String?>>) =
+    requests
+      .filter { it.first == "models.list" }
+      .map { chatControllerTestJson.parseToJsonElement(it.second!!).jsonObject["refresh"] }
 }

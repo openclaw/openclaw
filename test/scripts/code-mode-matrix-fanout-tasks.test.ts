@@ -72,7 +72,6 @@ it("scores child submissions and rejects incorrect, missing, excessive, and prem
   await expect(invoke("F", "matrix_fanout_submit", { report: empty("F") })).rejects.toThrow(
     "predecessor reports",
   );
-  await invoke("A", "matrix_fanout_read", { stage: "A" });
   for (const stage of ["A", "B", "C", "D", "E"]) {
     const report = empty(stage);
     const source = (await invoke(stage, "matrix_fanout_read", { stage })) as {

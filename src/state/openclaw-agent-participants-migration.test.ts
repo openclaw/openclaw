@@ -10,6 +10,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   ensureOpenClawAgentDatabaseSchema,
@@ -35,9 +36,8 @@ async function historicalStore(
   const native = requireNativeSqliteDatabase(initial.db);
   restoreEmptyV21StorageForHistoricalFixture(native);
   removeCanonicalValidationFromHistoricalAgentFixture(native);
-  initial.db.exec(
-    `DROP TABLE session_participants; PRAGMA user_version = ${version}; UPDATE schema_meta SET schema_version = ${version};`,
-  );
+  initial.db.exec(`DROP TABLE session_participants; PRAGMA user_version = ${version};`);
+  persistAgentSchemaMetadata(native, "main", version);
   return initial;
 }
 function migrate(
@@ -145,7 +145,7 @@ describe("participant identity migration", () => {
             scenario === "rollback"
               ? /injected/
               : scenario === "marker-mismatch"
-                ? /markers disagree/
+                ? `Agent schema markers disagree for ${databasePath}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`
                 : /column definitions differ for session_participants/,
           );
           expect(

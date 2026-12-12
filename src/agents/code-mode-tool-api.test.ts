@@ -4,9 +4,22 @@ import { typeCheckSources } from "../../test/helpers/typescript.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { defineToolOutputSchema } from "./schema/tool-output-schema.js";
 
+it("shows input constraints without erasing formatted output fields", async () => {
+  const file = await createCodeModeToolApiFile("findRecord", {
+    source: "openclaw",
+    parameters: Type.Object({ query: Type.String({ minLength: 1 }) }),
+    outputSchema: Type.Object(
+      { id: Type.String({ format: "uuid" }) },
+      { additionalProperties: false },
+    ),
+  });
+  expect(file.content).toContain("query: string /* minLength 1 */");
+  expect(file.content).toContain("Promise<{ id: string }>");
+});
+
 it("preserves extended action results within the shared declaration allowance", async () => {
   const fields = {
-    id: Type.String(),
+    id: Type.String({ format: "uuid" }),
     ...Object.fromEntries(
       Array.from({ length: 120 }, (_, index) => [
         `field_${index}_${"x".repeat(85)}`,
@@ -90,6 +103,35 @@ async function consume() {
   const absent: typeof nullable = null;
   // @ts-expect-error A nullable root cannot promise the inherited object.
   nullable.id;
+}`,
+    }),
+  ).toEqual([]);
+});
+
+it("keeps unmapped output branches in the compact fallback", async () => {
+  const branches = Array.from({ length: 8 }, (_, i) => Type.Literal(i));
+  const file = await createCodeModeToolApiFile("handoff", {
+    source: "openclaw",
+    parameters: Type.Object({ action: Type.String() }),
+    outputSchema: Type.Union(branches, {
+      "x-openclaw-input-discriminator": {
+        version: 1,
+        inputProperty: "action",
+        mapping: Object.fromEntries(branches.slice(0, -1).map((_, i) => [String(i), i])),
+      },
+    }),
+  });
+  expect(
+    typeCheckSources({
+      "/consumer.ts":
+        file.content +
+        `
+async function check(action:string) {
+  const fallback = await handoff({action});
+  const unmapped: typeof fallback = 7;
+  // @ts-expect-error The fallback still has only the declared branches.
+  const invalid: typeof fallback = 8;
+  const exact: 0 = await handoff({action:"0"});
 }`,
     }),
   ).toEqual([]);

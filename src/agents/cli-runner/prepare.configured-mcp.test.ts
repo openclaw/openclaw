@@ -168,14 +168,14 @@ describe("configured MCP servers on CLI turns", () => {
   });
 
   afterEach(async () => {
-    await fixture.settle();
+    await fixture.cleanup();
     clearRuntimeConfigSnapshot();
     resetCliRunnerPrepareTestDeps();
     cliBackendsTesting.resetDepsForTest();
   });
 
   it.each(["config", "run"] as const)(
-    "bridges configured MCP with a %s-selected node exec host without restricting native tools",
+    "bridges configured MCP with a %s-selected node exec host through guarded tools",
     async (source) => {
       const { sessionTarget } = fixture.session;
       const probeServer = await startProbeServer();
@@ -211,7 +211,10 @@ describe("configured MCP servers on CLI turns", () => {
           ...(source === "run" ? { execOverrides: { host: "node" as const } } : {}),
         });
         try {
-          expect(context.params.cliToolAvailability).toBeUndefined();
+          expect(context.params.cliToolAvailability).toMatchObject({
+            native: [],
+            openClaw: expect.arrayContaining(["exec", "probe__echo"]),
+          });
           expect(context.hostOwnedTools).toBeUndefined();
           const args = context.preparedBackend.backend.args ?? [];
           expect(args[args.indexOf("--disallowedTools") + 1]?.split(",")).toContain("WebSearch");

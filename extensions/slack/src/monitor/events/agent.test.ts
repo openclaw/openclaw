@@ -770,7 +770,10 @@ describe("Slack agent lifecycle events", () => {
       expect(harness.postMessage).not.toHaveBeenCalled();
       const index = keys.indexOf(params.ctx.CommandTargetSessionKey);
       expect(index).toBeGreaterThanOrEqual(0);
+      const current = params.replyOptions.isCommandTargetCurrent;
+      current.onTargetStopped?.();
       releases[index]?.();
+      current.sessionSource();
       await params.dispatcherOptions.deliver({ text: "Stopped." }, { kind: "final" });
       return { counts: { final: 1, tool: 0, block: 0 } };
     });

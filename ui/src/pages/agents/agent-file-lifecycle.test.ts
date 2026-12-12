@@ -3,7 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { AgentsFilesGetResult, AgentsFilesListResult } from "../../api/types.ts";
+import type {
+  AgentsFilesGetResult,
+  AgentsFilesListResult,
+  AgentsFilesSetResult,
+} from "../../api/types.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
@@ -39,20 +43,22 @@ function createFilePage(
   );
 }
 
+const workspace = "/tmp/workspace";
+const agentFile = { name: "AGENTS.md", path: `${workspace}/AGENTS.md` };
+
 function fileList(): AgentsFilesListResult {
   return {
     agentId: "main",
-    workspace: "/tmp/workspace",
-    files: [{ name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false }],
+    workspace,
+    files: [{ ...agentFile, missing: false }],
   };
 }
 
-function fileResult(content: string, missing = false) {
-  const list = fileList();
+function fileResult(content: string, missing = false): AgentsFilesGetResult {
   return {
     agentId: "main",
-    workspace: list.workspace,
-    file: { ...list.files[0], missing, content },
+    workspace,
+    file: { ...agentFile, missing, content },
   };
 }
 
@@ -244,13 +250,14 @@ describe("agent file lifecycle", () => {
   );
 
   it.each([false, true])(
-    "renders a failed cache rebuild without replacing a newer save error: %s",
+    "renders a failed cache rebuild and gives a subsequent save error precedence: %s",
     async (newerSaveFails) => {
       const list = fileList();
       const savedContent = "saved content";
       const rebuildError = "workspace metadata refresh failed";
       const writeError = "newer workspace write failed";
       const rebuild = createDeferred<AgentsFilesListResult>();
+      const firstWrite = createDeferred<AgentsFilesSetResult>();
       let listCalls = 0;
       let writeCalls = 0;
       const request = vi.fn(async (method: string) => {
@@ -263,7 +270,7 @@ describe("agent file lifecycle", () => {
           if (writeCalls > 1) {
             throw new Error(writeError);
           }
-          return { ok: true, ...fileResult(savedContent) };
+          return await firstWrite.promise;
         }
         if (method === "agents.list") {
           return agentsList;
@@ -285,31 +292,40 @@ describe("agent file lifecycle", () => {
       page.read().agentFiles.onFileDraftChange("AGENTS.md", savedContent);
       const mounted = mountSolid(Agents, page.read());
       const { container } = mounted;
-      const saveDraft = () => {
-        mounted.update(page.read());
-        const button = container.querySelector<HTMLButtonElement>(
-          ".agent-file-header .agent-file-actions button.primary",
-        );
-        expect(button?.disabled).toBe(false);
-        button?.click();
+      const saveDraft = async () => {
+        const button = await vi.waitFor(() => {
+          mounted.update(page.read());
+          const save = container.querySelector<HTMLButtonElement>(
+            ".agent-file-header .agent-file-actions button.primary",
+          );
+          expect(save?.disabled).toBe(false);
+          return save!;
+        });
+        button.click();
       };
 
       try {
+        await saveDraft();
+        await vi.waitFor(() => expect(writeCalls).toBe(1));
         agents.invalidateFiles(["main"]);
-        saveDraft();
+        firstWrite.resolve({ ok: true, ...fileResult(savedContent) });
         await vi.waitFor(() => {
           expect(page.data().agentFileSaving).toBe(false);
           expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe(savedContent);
           expect(listCalls).toBe(2);
         });
-        if (newerSaveFails) {
-          page.read().agentFiles.onFileDraftChange("AGENTS.md", "newer draft");
-          saveDraft();
-          expect(await page.data().agentFileOutcome).toEqual({ error: writeError });
-        }
+        mounted.update(page.read());
         rebuild.reject(new Error(rebuildError));
         await expect(agents.files("main").read).resolves.toEqual({ error: rebuildError });
+        await vi.waitFor(() =>
+          expect(container.querySelector(".callout.danger")?.textContent).toBe(rebuildError),
+        );
 
+        if (newerSaveFails) {
+          page.read().agentFiles.onFileDraftChange("AGENTS.md", "newer draft");
+          await saveDraft();
+          expect(await page.data().agentFileOutcome).toEqual({ error: writeError });
+        }
         mounted.update(page.read());
 
         await vi.waitFor(() =>
@@ -323,6 +339,7 @@ describe("agent file lifecycle", () => {
         expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe(savedContent);
       } finally {
         page.dispose();
+        firstWrite.resolve({ ok: true, ...fileResult(savedContent) });
         rebuild.resolve(list);
         agents.dispose();
         mounted.dispose();

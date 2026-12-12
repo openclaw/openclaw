@@ -1160,9 +1160,7 @@ describe("native hook relay registry", () => {
     setActivePluginRegistry(policyRegistry);
     initializeGlobalHookRunner(hookRegistry);
 
-    const relay = registerRelay({
-      preToolUseLoopDetection: false,
-    });
+    const relay = registerRelay();
 
     expect(relay.shouldRelayEvent("pre_tool_use")).toBe(true);
     expect(relay.toolMatcherForEvent("pre_tool_use")).toEqual(["apply_patch", "exec"]);
@@ -1636,7 +1634,7 @@ describe("native hook relay registry", () => {
       const payload = {
         hook_event_name: "PreToolUse",
         ...(mode === "timeout" ? { cwd: "/repo" } : {}),
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: "native-failure",
         tool_input: { cmd: "pnpm test" },
       };
@@ -1657,7 +1655,7 @@ describe("native hook relay registry", () => {
         });
         await invokeRelay(relay.relayId, "pre_tool_use", {
           hook_event_name: "PreToolUse",
-          tool_name: "exec_command",
+          tool_name: "Bash",
           tool_use_id: "native-failure",
           tool_input: { cmd: "pnpm test" },
         });
@@ -1669,7 +1667,7 @@ describe("native hook relay registry", () => {
   it.each([
     {
       kind: "stale command",
-      nativeToolName: "exec_command",
+      nativeToolName: "Bash",
       toolName: "exec",
       input: { command: "echo safe", cmd: "rm -rf dist", yield_time_ms: 1000 },
       params: { command: "rm -rf dist", cmd: "rm -rf dist", yield_time_ms: 1000 },
@@ -1677,24 +1675,23 @@ describe("native hook relay registry", () => {
     },
     {
       kind: "argv command",
-      nativeToolName: "exec_command",
+      nativeToolName: "Bash",
       toolName: "exec",
       input: { cmd: ["cat", "/tmp/private key"] },
       params: { cmd: ["cat", "/tmp/private key"], command: "cat '/tmp/private key'" },
       reason: "argv command blocked",
     },
     {
-      kind: "Write alias",
-      nativeToolName: "Write",
-      toolName: "apply_patch",
-      input: { patch: "*** Begin Patch" },
-      params: { patch: "*** Begin Patch" },
-      reason: "tool blocked",
+      kind: "custom-namespace spawn_agent",
+      nativeToolName: "Crewspawn_agent",
+      toolName: "spawn_agent",
+      input: { task_name: "helper", message: "go" },
+      params: { task_name: "helper", message: "go" },
+      reason: "sub-agents blocked",
     },
   ])(
     "applies canonical policy to Codex $kind",
     async ({ kind, nativeToolName, toolName, input, params, reason }) => {
-      const alias = nativeToolName !== "exec_command";
       const beforeToolCall = vi.fn(async (event: unknown) => {
         const command = requireRecord(
           requireRecord(event, "before tool call event").params,
@@ -1713,12 +1710,10 @@ describe("native hook relay registry", () => {
           },
         ]),
       );
-      const relay = alias
-        ? registerRelay({ preToolUseLoopDetection: false })
-        : registerAgentRelay(kind === "stale command" ? { channelId: "telegram" } : {});
-      if (alias) {
-        expect(relay.toolMatcherForEvent("pre_tool_use")).toEqual([toolName]);
-      }
+      const relay =
+        nativeToolName === "Bash"
+          ? registerAgentRelay(kind === "stale command" ? { channelId: "telegram" } : {})
+          : registerOwnedRelay({ nativeToolNames: new Map([[nativeToolName, toolName]]) });
       const response = await invokeRelay(relay.relayId, "pre_tool_use", {
         hook_event_name: "PreToolUse",
         ...(kind === "argv command" ? { cwd: "/repo" } : {}),
@@ -1746,6 +1741,26 @@ describe("native hook relay registry", () => {
     },
   );
 
+  it("forwards a native tool name outside the owner's table under its own name", async () => {
+    const beforeToolCall = vi.fn(async () => undefined);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_tool_call", handler: beforeToolCall }]),
+    );
+    const relay = registerOwnedRelay({
+      nativeToolNames: new Map([["collaborationspawn_agent", "spawn_agent"]]),
+    });
+    await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      tool_name: "crew_spawn_agent",
+      tool_use_id: "native-unmapped-tool",
+      tool_input: { task: "go" },
+    });
+    expectRecordFields(getMockCallArg(beforeToolCall, 0, 0, "before tool call event"), {
+      toolName: "crew_spawn_agent",
+      toolCallId: "native-unmapped-tool",
+    });
+  });
+
   it.each(["report rewrite", "report in-place mutation"] as const)(
     "blocks Codex native pre-tool execution after a policy %s",
     async (mode) => {
@@ -1768,7 +1783,7 @@ describe("native hook relay registry", () => {
         hook_event_name: "PreToolUse",
         openclaw_approval_mode: "report",
         cwd: "/repo",
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: "native-policy-rewrite",
         tool_input: { cmd: "cat /tmp/private_key" },
       });
@@ -1985,7 +2000,7 @@ describe("native hook relay registry", () => {
       hook_event_name: "PreToolUse",
       openclaw_approval_mode: "report",
       cwd: "/repo",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       tool_use_id: toolUseId,
       tool_input: { cmd: "pwd" },
     });
@@ -2099,7 +2114,7 @@ describe("native hook relay registry", () => {
         hook_event_name: "PreToolUse",
         openclaw_approval_mode: "report",
         cwd: "/repo",
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: toolUseId,
         tool_input: { cmd: command },
       });
@@ -2201,7 +2216,6 @@ describe("native hook relay registry", () => {
       sessionKey: "agent:main:session-1",
       config: config as never,
       allowedEvents: ["pre_tool_use"],
-      preToolUseLoopDetection: false,
     });
 
     expect(relay.shouldRelayEvent("pre_tool_use")).toBe(true);
@@ -2585,4 +2599,3 @@ describe("native hook relay command builder", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

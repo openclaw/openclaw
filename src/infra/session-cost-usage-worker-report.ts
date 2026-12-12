@@ -1,4 +1,5 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { createUsageCalendar } from "../shared/usage-calendar.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
   readSessionCostUsageRollupRowsInDatabase,
@@ -15,10 +16,7 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import { readSessionCostUsagePartitionsInDatabase } from "./session-cost-usage-partitions.worker.js";
-import {
-  createUsageDayKeyFormatter,
-  projectSessionCostSummaries,
-} from "./session-cost-usage-projection.js";
+import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
 import type { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   decodeUsageCostRollup,
@@ -26,7 +24,10 @@ import {
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import {
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -37,7 +38,10 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
 import { WorkerTaskError } from "./worker-task-pool.js";
 
-type RollupScan = Omit<Parameters<typeof scanUsageCostRollupInWorker>[0], "file" | "previous">;
+type RollupScan = Omit<
+  Parameters<typeof scanUsageCostRollupInWorker>[0],
+  "file" | "previous" | "sqliteRollup"
+>;
 
 /** Prepare bounded cache inputs synchronously inside their shared read snapshot. */
 export function prepareUsageCostReportEntry(params: {
@@ -125,13 +129,19 @@ export async function readUsageCostReportEntry(params: {
         }
       }
     }
-    const formatDay = createUsageDayKeyFormatter(params.dayBucket);
+    const calendar = createUsageCalendar(params.dayBucket);
     if (
-      Object.values(rollup.buckets).every(
-        (bucket) =>
-          formatDay(new Date(bucket.firstTimestampMs ?? bucket.timestampMs)) ===
-          formatDay(new Date(bucket.lastTimestampMs ?? bucket.timestampMs)),
-      )
+      Object.values(rollup.buckets).every((bucket) => {
+        const first = bucket.firstTimestampMs ?? bucket.timestampMs;
+        const last = bucket.lastTimestampMs ?? bucket.timestampMs;
+        if (first === last) {
+          return true;
+        }
+        const from = calendar.at(first);
+        const to = calendar.at(last);
+        // A clock change can briefly enter a different day between equal date labels.
+        return from.date === to.date && from.offset === to.offset;
+      })
     ) {
       return { ...cached, rollup };
     }
@@ -162,6 +172,7 @@ export async function readUsageCostReportEntry(params: {
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
     file: snapshotFile,
+    sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
     resolveCosts: async (pairs) => {
       checkProgress();
@@ -204,7 +215,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
   // Exact sub-quarter/day-crossing requests share one bounded replay allowance.
-  const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
+  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
   // Keep retained cache payloads and decoded JSON within one allowance. SQL readers
   // omit individual blobs above 1 MiB and metadata above 64 KiB before materialization.
   // Reserve compact numeric checkpoints before bodies can exhaust the allowance.

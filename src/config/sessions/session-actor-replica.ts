@@ -1,7 +1,6 @@
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sessionChangeAffectsStoredRow } from "../../sessions/session-row-facts.js";
-import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
 import {
@@ -14,13 +13,16 @@ import type {
   SessionActorLifetime,
   SessionActorOutcome,
 } from "./session-actor-contract.js";
+import { shareSessionActorEntryFields } from "./session-actor-entry-fields.js";
 import {
+  chargeSessionActorReplicaEntryFields,
   estimateSessionActorReplicaBytes,
   indexSessionActorReplicaCell,
   retainSessionActorReplicaCell,
   sessionActorReplicaTargetKey,
   unindexSessionActorReplicaCell,
 } from "./session-actor-replica-index.js";
+import { discard, sessionActorReplicaPool as pool } from "./session-actor-replica-pool.js";
 import {
   readSessionActorParticipantPostimage,
   readSessionActorProjectionReceiptFromCells,
@@ -31,24 +33,21 @@ import {
 import type {
   FileTarget,
   ReplicaCell,
-  ReplicaPool,
   SessionActorEntryFacts,
 } from "./session-actor-replica.types.js";
 import { readSessionActorTranscriptAnchors } from "./session-actor-transcript-anchors.js";
 import {
   advanceSessionActorTranscriptReplica,
   rewriteSessionActorTranscriptReplica,
-  sameSessionActorTranscriptVersion,
   type SessionActorTranscriptReplica,
 } from "./session-actor-transcript-replica.js";
 import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
-import { internSessionSkillSnapshot } from "./session-skill-snapshot-intern.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
-import type { SessionEntry } from "./types.js";
 
 const MAX_SNAPSHOTS = 128;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -56,22 +55,6 @@ const MAX_BYTES = 8 * 1024 * 1024;
 // Transcript producers replace changed rows and envelopes. Memoize array items
 // (rows or exact-context events), not their immutable payload descendants.
 const transcriptSizes = new WeakMap<object, number>();
-
-const pool = resolveGlobalSingleton<ReplicaPool>(
-  Symbol.for("openclaw.sessionActorReplicas"),
-  () => ({ cells: new Map(), cellsBySessionKey: new Map(), snapshots: 0, bytes: 0 }),
-  (owner) => {
-    owner.unsubscribe?.();
-    owner.unsubscribe = undefined;
-    for (const cell of owner.cells.values()) {
-      discard(cell);
-    }
-    owner.cells.clear();
-    owner.cellsBySessionKey.clear();
-    owner.snapshots = 0;
-    owner.bytes = 0;
-  },
-);
 
 export function ensureReplicaSubscription(): void {
   if (pool.unsubscribe) {
@@ -207,7 +190,7 @@ export function ensureReplicaSubscription(): void {
           if (
             previousTranscript &&
             previousTranscript.sessionId === prepared.actorPostimage.entry?.sessionId &&
-            sameSessionActorTranscriptVersion(
+            sameSessionTranscriptContextVersion(
               previousTranscript.version,
               prepared.actorPostimage.transcript.version,
             )
@@ -253,39 +236,11 @@ export function ensureReplicaSubscription(): void {
   });
 }
 
-function discard(cell: ReplicaCell): void {
-  if (cell.snapshot || cell.entry || cell.transcript) {
-    pool.snapshots -= 1;
-  }
-  pool.bytes -= cell.bytes;
-  cell.transcript = undefined;
-  cell.transcriptBytes = 0;
-  cell.snapshot = undefined;
-  cell.entry = undefined;
-  cell.bytes = 0;
-}
-
-function shareEntrySkills(entry: SessionEntry | undefined): SessionEntry | undefined {
-  if (!entry?.skillsSnapshot) {
-    return entry;
-  }
-  const snapshot = entry.skillsSnapshot;
-  const shared = internSessionSkillSnapshot(snapshot);
-  if (shared !== snapshot) {
-    // Prepared publications can be frozen; worker-decoded entries remain owned here.
-    if (Object.isFrozen(entry)) {
-      return { ...entry, skillsSnapshot: shared };
-    }
-    entry.skillsSnapshot = shared;
-  }
-  return entry;
-}
-
 function retainEntry(cell: ReplicaCell, entry: SessionActorEntryFacts): void {
   discard(cell);
-  entry.entry = shareEntrySkills(entry.entry);
+  entry.entry = shareSessionActorEntryFields(entry.entry);
   cell.entry = freezeTrustedJsonSnapshot(entry);
-  cell.bytes = estimateSessionActorReplicaBytes(entry);
+  cell.bytes = chargeSessionActorReplicaEntryFields(pool, cell, entry);
   pool.snapshots += 1;
   pool.bytes += cell.bytes;
   touch(cell);
@@ -304,7 +259,7 @@ function retainSnapshot(
   // Worker-decoded facts are plain data. Protect borrowed reads without inspecting
   // their shape again; unchanged frozen subtrees retain their identity.
   freezeTrustedJsonSnapshot(state.target);
-  state.entry = shareEntrySkills(state.entry);
+  state.entry = shareSessionActorEntryFields(state.entry);
   freezeTrustedJsonSnapshot(state.entry);
   freezeTrustedJsonSnapshot(state.members);
   freezeTrustedJsonSnapshot(state.participants);
@@ -312,13 +267,13 @@ function retainSnapshot(
   Object.freeze(state.transcript.watermark);
   cell.snapshot = state;
   cell.generation = generation;
-  cell.bytes = estimateSessionActorReplicaBytes(state);
+  cell.bytes = chargeSessionActorReplicaEntryFields(pool, cell, state);
   pool.snapshots += 1;
   pool.bytes += cell.bytes;
   if (
     previousTranscript &&
     previousTranscript.sessionId === state.entry?.sessionId &&
-    sameSessionActorTranscriptVersion(previousTranscript.version, state.transcript.version)
+    sameSessionTranscriptContextVersion(previousTranscript.version, state.transcript.version)
   ) {
     retainTranscript(cell, previousTranscript);
   }
@@ -408,7 +363,13 @@ export function readSessionActorProjectionReceipt(params: {
   sessionId: string;
   sessionKey?: string;
 }): SessionTranscriptProjectionReceipt | undefined {
-  return readSessionActorProjectionReceiptFromCells(pool.cells.values(), touch, params);
+  return readSessionActorProjectionReceiptFromCells(
+    params.sessionKey === undefined
+      ? pool.cells.values()
+      : (pool.cellsBySessionKey.get(params.sessionKey) ?? []),
+    touch,
+    params,
+  );
 }
 
 function readCurrentEntryCell(target: FileTarget, admitted?: DatabasePathIdentity) {
@@ -480,7 +441,8 @@ function readCurrentEntryCellForPath(
   admitted?: DatabasePathIdentity,
 ) {
   ensureReplicaSubscription();
-  for (const { target } of sessionActorReplicaCellsForPath(pool.cells.values(), params.path)) {
+  const candidates = pool.cellsBySessionKey.get(params.sessionKey) ?? [];
+  for (const { target } of sessionActorReplicaCellsForPath(candidates, params.path)) {
     const { database, sessionKey } = target;
     if (database.kind === "file" && sessionKey === params.sessionKey) {
       return readCurrentEntryCell({ database, sessionKey }, admitted);
@@ -490,19 +452,19 @@ function readCurrentEntryCellForPath(
 }
 
 /** Only the complete actor postimage covers pending-input absence for its current window. */
-export function hasSessionActorEmptyPendingInputHistory(
+export function readSessionActorEmptyPendingInputHistory(
   admitted: DatabasePathIdentity,
   sessionKey: string,
   sessionId: string,
-): boolean {
+) {
   const snapshot = readCurrentEntryCellForPath(
     { path: admitted.canonicalPath, sessionKey },
     admitted,
   )?.cell.snapshot;
-  return (
-    snapshot?.entry?.sessionId === sessionId &&
+  return snapshot?.entry?.sessionId === sessionId &&
     snapshot.pendingInputs.every((row) => row.consumed_event_id !== null)
-  );
+    ? { status: snapshot.entry.status, lastRunId: snapshot.entry.lastRunId }
+    : undefined;
 }
 
 /** Borrow current physical facts; the admitted reader retains disclosure authority. */
@@ -570,12 +532,30 @@ export function readSessionActorRowFacts(params: {
   if (summary && !projection.activitySummaryWatermark) {
     return undefined;
   }
+  const transcript = current?.cell.snapshot?.transcript.projection;
+  // Raw active counts include pre-reset messages; only complete, unreset actors can answer here.
+  const transcriptHasMessages =
+    transcript && !transcript.cold && transcript.latestSeq === null
+      ? false
+      : transcript?.state &&
+          !transcript.cold &&
+          !transcript.hasUnindexedPrefix &&
+          !transcript.latestIndexedReset &&
+          !transcript.state.needsRebuild &&
+          transcript.state.indexedSeq === transcript.latestSeq
+        ? transcript.state.activeMessageCount > 0
+        : undefined;
   // The row owns its mutable shell; nested facts already belong to the frozen replica.
   return {
     sessionKey: params.sessionKey,
     entry: attachSessionEntrySnapshots({ ...state.entry }, {}, "list"),
     hasBoard: projection.hasBoard,
-    transcriptAssistantMessage: "unknown",
+    transcriptHasMessages,
+    // An empty actor transcript settles its row facts; history needs the page's exact read.
+    ...(transcriptHasMessages === false
+      ? { transcriptPreview: null, transcriptTerminalModel: null, fallbackTitle: null }
+      : {}),
+    transcriptAssistantMessage: transcriptHasMessages === false ? null : "unknown",
     ...(summary ? { activitySummaryWatermark: projection.activitySummaryWatermark } : {}),
   };
 }

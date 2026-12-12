@@ -1,11 +1,18 @@
+import { Buffer } from "node:buffer";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
-import { createCodeModeCatalogBindings, type CodeModeCatalogBinding } from "./code-mode-catalog.js";
+import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
 import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
@@ -19,26 +26,25 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
+import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
+import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
 import {
   isCodeModeEngagedForModel,
   readCode,
   readRunId,
   resolveCodeModeConfig,
 } from "./code-mode-runtime.js";
-import { recordCodeModeToolOutcome } from "./code-mode-tool-outcome.js";
+import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
-import {
-  applyToolCatalogCompaction,
-  compactToolSearchCatalogEntry,
-  isDirectVisibleCatalogTool,
-} from "./tool-search-catalog.js";
+import { applyToolCatalogCompaction, isDirectVisibleCatalogTool } from "./tool-search-catalog.js";
+import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_DESCRIBE_RAW_TOOL_NAME,
@@ -50,11 +56,13 @@ import type {
   ToolSearchCatalogRef,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   hasToolUsageRanking,
   selectUsageRankedToolRows,
   type ToolUsageRankingSnapshot,
 } from "./tool-usage-ranking.js";
+import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 export { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME };
@@ -121,14 +129,17 @@ function formatCodeModeCatalogIndex(
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const priority = (entry: CodeModeCatalogBinding) =>
-    entry.id === `openclaw:core:${entry.name}` && isCoreCodingSurfaceToolName(entry.name)
+    entry.id === `openclaw:core:${entry.name}` &&
+    (isCoreCodingSurfaceToolName(entry.name) ||
+      entry.name === AUTOMATIONS_TOOL_NAME ||
+      entry.name === "progress_card")
       ? 0
       : entry.output
         ? 1
         : 2;
   const rows = bindings
-    // Keep the same core file/shell contracts visible as Tool Search, even without
-    // declared outputs. Otherwise catalog growth hides their input argument names.
+    // Keep native file, shell, and scheduling signatures visible when the index fills.
+    // A hidden scheduler can send the agent through a separate CLI process.
     .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
     .map((entry) => ({
       id: entry.id,
@@ -183,12 +194,18 @@ export function buildCodeModeCatalogPrompt(
   catalog: readonly ToolSearchCatalogEntry[],
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
-  const namespacePrompt = describeCodeModeNamespacesForPrompt(catalog);
+  const { descriptors, prompts } = getToolSearchCatalogDescriptors(catalog);
+  const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
+  const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  const cached = prompts.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const namespacePrompt = describeCodeModeNamespacesForPrompt(descriptors);
   // Native tools have schema-derived declarations too; keep remote schemas deferred.
   const hasMcp = catalog.some((entry) => entry.source === "mcp") ?? false;
   // Detached reviews retain the admitted catalog. Execution-only restrictions
   // belong to the bridge; applying them here rewrites the shared prompt prefix.
-  const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
   const apiGuidance =
     catalog.length > 0 || swarmEnabled
       ? " Read types with `API.list(prefix?)` and `API.read(path)`; read returns `{ path, description, content, bytes }`, not a string. Use `.content` for declaration text. Native tools: `tools/`. Types are documentation; write plain JavaScript."
@@ -216,23 +233,33 @@ export function buildCodeModeCatalogPrompt(
       : "");
   // The catalog already reserves built-in namespace globals without constructing their runtimes.
   // MCP tools bind through namespaces, so skip rendering their compact hints here.
-  const bindings = createCodeModeCatalogBindings(
-    catalog
-      .filter((entry) => entry.source !== "mcp")
-      .map((entry) => compactToolSearchCatalogEntry(entry)),
-  );
+  const bindings = getPreparedCodeModeCatalogBindings(catalog);
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
   // Only the effective core binding proves shell capability after client overrides.
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool
-    ? ` Use the shell tool \`${shellTool.callableName}\` for heavier computation.`
+    ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
+    : "";
+  const editTools = bindings.filter(
+    (entry) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
+  );
+  const editGuidance = editTools.length
+    ? ` Prefer ${editTools.map((entry) => `\`${entry.callableName}\``).join(" or ")} for file changes instead of shell/Python rewriting with nested escaping.`
     : "";
   const askUserTool = bindings.find((entry) => entry.id === "openclaw:core:ask_user");
   const humanActionGuidance = askUserTool
     ? describeRequiredHumanActionTool(askUserTool.callableName)
     : "";
-  return [
-    [shellGuidance, apiGuidance, mcpGuidance, swarmGuidance, nodesGuidance, skillsGuidance]
+  const prompt = [
+    [
+      shellGuidance,
+      editGuidance,
+      apiGuidance,
+      mcpGuidance,
+      swarmGuidance,
+      nodesGuidance,
+      skillsGuidance,
+    ]
       .join("")
       .trim(),
     namespacePrompt,
@@ -241,6 +268,9 @@ export function buildCodeModeCatalogPrompt(
   ]
     .filter(Boolean)
     .join("\n\n");
+  prompts.set(cacheKey, prompt);
+  pruneMapToMaxSize(prompts, 12);
+  return prompt;
 }
 
 function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeModeConfig>): string {
@@ -252,6 +282,48 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
+function renderCompletedText(
+  result: { output?: unknown[]; value?: unknown; warnings?: string[] },
+  runtime: ToolSearchRuntime | undefined,
+): string {
+  const render = (value: unknown) => {
+    if (isCodeModeTruncationMarker(value)) {
+      return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
+    }
+    const retained = takeRetainedCodeModeValue(value);
+    if (retained) {
+      const full = runtime?.ownToolText(retained.json) ?? retained.json;
+      const budget = Buffer.byteLength(JSON.stringify(retained.marker));
+      const fullBytes = Buffer.byteLength(full);
+      if (fullBytes <= budget) {
+        return full;
+      }
+      const cut = (bytes: number) =>
+        `\n… ${bytes} bytes cut; full result: results.load(${JSON.stringify(retained.marker.reference.id)}) in a later exec …\n`;
+      const half = Math.floor((budget - Buffer.byteLength(cut(fullBytes))) / 2);
+      const head = truncateUtf8Prefix(full, half);
+      const tail = truncateUtf8Suffix(full.slice(head.length), half);
+      return `${head}${cut(fullBytes - Buffer.byteLength(head) - Buffer.byteLength(tail))}${tail}`;
+    }
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return runtime?.ownToolText(text) ?? text;
+  };
+  const parts = (result.output ?? []).map((entry) =>
+    render(
+      isRecord(entry) && entry.type === "text"
+        ? entry.text
+        : isRecord(entry) && entry.type === "json"
+          ? entry.value
+          : entry,
+    ),
+  );
+  if (result.value !== null && result.value !== undefined) {
+    parts.push(render(result.value));
+  }
+  parts.push(...(result.warnings ?? []));
+  return parts.join("\n") || "(no output)";
+}
+
 export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   // The surface planner owns activation. Capture limits once so an admitted
@@ -261,21 +333,40 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,
     runtime: ToolSearchRuntime | undefined,
+    toolCallId: string,
     signal?: AbortSignal,
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
-    const controlResult = formatToolSearchControlResult(result, runtime, {
-      terminalBatchStatus: result.status,
-    });
-    runtime?.sourceReplyCell.attach(controlResult, result.status);
-    return recordCodeModeToolOutcome(
-      copyInternalToolResultState(controlResult, {
-        ...controlResult,
-        ...(runtimeRefresh.isRequested() ? { terminate: runtimeRefresh.isPending() } : {}),
-      }),
-      result,
+    const controlResult = formatToolSearchControlResult(
+      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      runtime,
+      {
+        terminalBatchStatus: result.status,
+        ...(result.status === "completed"
+          ? {
+              modelContent: [
+                {
+                  type: "text" as const,
+                  text: renderCompletedText(result, runtime),
+                },
+              ],
+            }
+          : { modelPayload: result }),
+      },
     );
+    if (result.status === "completed") {
+      runtime?.clearToolText();
+    }
+    const images = runtime?.drainValueDeliveryImages(toolCallId);
+    if (images?.length) {
+      controlResult.content.push(...images);
+    }
+    runtime?.sourceReplyCell.attach(controlResult, result.status);
+    return copyInternalToolResultState(controlResult, {
+      ...controlResult,
+      ...(runtimeRefresh.isRequested() ? { terminate: runtimeRefresh.isPending() } : {}),
+    });
   };
   const execTool = markCodeModeControlTool({
     name: CODE_MODE_EXEC_TOOL_NAME,
@@ -294,7 +385,14 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       ctx.abortSignal?.throwIfAborted();
       const input = readCode(args);
       let runtime: ToolSearchRuntime | undefined;
+      const start = ctx.runId
+        ? toolStartData.get(buildToolStartKey(ctx.runId, toolCallId))
+        : undefined;
+      let catalogCalls = 0;
       const result = await runCodeModeExec({
+        onCatalogOnlyCompletion: (count) => {
+          catalogCalls = count;
+        },
         toolCallId,
         ctx,
         config,
@@ -308,13 +406,18 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      const formatted = formatResult(result, runtime, toolCallId, signal);
+      if (start && catalogCalls > 0 && runtime?.completedReadCalls === catalogCalls) {
+        start.codeModeReadResult = getInternalToolResultProvenance(formatted);
+      }
+      return formatted;
     },
   } as AnyAgentTool);
   const waitTool = markCodeModeControlTool({
     name: CODE_MODE_WAIT_TOOL_NAME,
     label: "wait",
     hideFromChannelProgress: true,
+    repeatable: true,
     description:
       'Resume only when the outer exec result has status "waiting", using its top-level runId. A completed exec may return a still-running tool operation inside value; manage that operation through its enabled tool in a new exec. Never pass a nested sessionId or process ID to wait.',
     parameters: CODE_MODE_WAIT_PARAMETERS,
@@ -337,7 +440,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      return formatResult(result, runtime, toolCallId, signal);
     },
   } as AnyAgentTool);
   return [execTool, waitTool];

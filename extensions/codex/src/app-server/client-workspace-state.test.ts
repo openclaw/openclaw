@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it } from "vitest";
+import { expectCollected, useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   readCodexWorkspaceModelContext,
+  readCodexWorkspaceSessionMeta,
   type CodexClientWorkspaceState,
 } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -26,16 +27,45 @@ function workspaceState(): CodexClientWorkspaceState {
   };
 }
 
+it("releases old rollout metadata after the byte budget fills on a live client", async () => {
+  const sessionsRoot = tempDirs.make("codex-metadata-residency-");
+  const state = workspaceState();
+  const read = (id: string) =>
+    readCodexWorkspaceSessionMeta(client, state, sessionsRoot, path.join(sessionsRoot, id), id, 64);
+  const older: WeakRef<object>[] = [];
+  for (let index = 0; index < 6; index++) {
+    const id = `thread-${index}`;
+    await fs.writeFile(
+      path.join(sessionsRoot, id),
+      line("session_meta", { id, dynamic_tools: [{ name: id, description: id.repeat(112_500) }] }),
+    );
+    const metadata = await read(id);
+    if (index < 2) {
+      older.push(new WeakRef(metadata));
+    }
+  }
+
+  const newest = await read("thread-5");
+  await expectCollected(...older);
+  expect(await read("thread-5")).toBe(newest);
+  await expect(read("thread-0")).resolves.toMatchObject({ id: "thread-0" });
+});
+
 describe("readCodexWorkspaceModelContext", () => {
   it("follows Codex's recorded base instructions and current AGENTS.md across appends", async () => {
     const sessionsRoot = tempDirs.make("codex-model-context-");
     const rolloutPath = path.join(sessionsRoot, "rollout.jsonl");
+    const output = line("response_item", {
+      type: "function_call_output",
+      output: "x".repeat(150_000),
+    });
     await fs.writeFile(
       rolloutPath,
       line("session_meta", {
         id: threadId,
         base_instructions: { text: "Base policy.", provenance: { type: "custom" } },
       }) +
+        output +
         // A nested "world_state" string inside a message must not count as a record.
         line("response_item", { type: "message", content: [{ text: '"type":"world_state"' }] }) +
         worldState(true, { agents_md: { directory: "/workspace", text: "Use tabs." } }) +
@@ -47,10 +77,16 @@ describe("readCodexWorkspaceModelContext", () => {
     const read = () =>
       readCodexWorkspaceModelContext(client, state, sessionsRoot, rolloutPath, threadId, 8);
 
-    await expect(read()).resolves.toEqual({
-      baseInstructions: "Base policy.",
-      agentsMd: { directory: "/workspace", text: "Use spaces." },
-    });
+    const decode = vi.spyOn(Buffer.prototype, "toString");
+    try {
+      await expect(read()).resolves.toEqual({
+        baseInstructions: "Base policy.",
+        agentsMd: { directory: "/workspace", text: "Use spaces." },
+      });
+      expect(decode.mock.results.map(({ value }) => value)).not.toContain(output.slice(0, -1));
+    } finally {
+      decode.mockRestore();
+    }
 
     await fs.appendFile(
       rolloutPath,
@@ -63,12 +99,24 @@ describe("readCodexWorkspaceModelContext", () => {
     await fs.appendFile(
       rolloutPath,
       worldState(true, { agents_md: { directory: null, text: null } }) +
-        worldState(false, { agents_md: { directory: "/workspace", text: "Back again." } }),
+        worldState(false, { agents_md: { directory: "/workspace", text: "Back again." } }) +
+        line("event_msg", { type: "compacted" }) +
+        line("response_item", { type: "thread_rolled_back" }),
     );
     await expect(read()).resolves.toEqual({
       baseInstructions: "Base policy.",
       agentsMd: { directory: "/workspace", text: "Back again." },
     });
+
+    const replacement = `${rolloutPath}.replacement`;
+    await fs.writeFile(
+      replacement,
+      line("session_meta", { id: threadId }) +
+        worldState(true, { agents_md: { text: "Replacement rules." } }) +
+        line("response_item", { type: "message", text: "x".repeat(output.length * 2) }),
+    );
+    await fs.rename(replacement, rolloutPath);
+    await expect(read()).resolves.toMatchObject({ agentsMd: { text: "Replacement rules." } });
   });
 
   it("drops AGENTS.md after a thread rollback and recovers from an abandoned scan", async () => {

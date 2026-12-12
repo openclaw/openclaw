@@ -44,14 +44,9 @@ it("keeps a non-channel plugin independent of a same-named disabled channel", ()
 });
 
 it("retains runtime catalog aliases when no manifest owner is available", () => {
-  vi.spyOn(channelCatalog, "listBundledChannelCatalogEntries").mockReturnValue([
-    {
-      id: "runtime-channel",
-      aliases: ["runtime-alias"],
-      channel: { id: "runtime-channel" },
-      order: 0,
-    },
-  ]);
+  vi.spyOn(channelCatalog, "findBundledChannelCatalogMetadata").mockImplementation((id) =>
+    id === "runtime-channel" || id === "runtime-alias" ? { id: "runtime-channel" } : undefined,
+  );
   const result = materializePluginAutoEnableCandidates({
     config: {},
     candidates: [

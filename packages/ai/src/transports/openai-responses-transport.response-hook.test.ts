@@ -228,6 +228,37 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each([
+  { baseUrl: openAIModel.baseUrl, supportsTopP: false, expected: undefined },
+  { baseUrl: "", supportsTopP: false, expected: undefined },
+  { baseUrl: "https://compatible.example/v1", supportsTopP: false, expected: 0.5 },
+  { baseUrl: openAIModel.baseUrl, supportsTopP: true, expected: 0.5 },
+])(
+  "respects top_p compatibility on $baseUrl (supportsTopP: $supportsTopP)",
+  async ({ baseUrl, supportsTopP, expected }) => {
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
+    const fetchMock = vi.fn<typeof fetch>(async () => completedResponse());
+    configureAiTransportHost({ buildModelFetch: () => fetchMock });
+    const stream = createManagedFixtureStream(
+      managedOpenAIStream,
+      { ...openAIModel, id: "gpt-6.3-astra", baseUrl, compat: { supportsTopP } },
+      { topP: 0.5 },
+    );
+    await stream.result();
+    const call = fetchMock.mock.calls[0];
+    if (!call) {
+      throw new Error("missing request");
+    }
+    const body: unknown = await new Request(...call).json();
+    expect(body).toMatchObject({ model: "gpt-6.3-astra" });
+    if (expected === undefined) {
+      expect(body).not.toHaveProperty("top_p");
+    } else {
+      expect(body).toHaveProperty("top_p", expected);
+    }
+  },
+);
+
 it.each([{ id: "gpt-6-sol", api: "azure-openai-responses" }] as const)(
   "preserves $id sampling on the managed $api route",
   async ({ id, api }) => {
@@ -304,32 +335,35 @@ describe.each([fixtures.azure, fixtures.chatgpt])(
   },
 );
 
-describe.each([fixtures.shared])("$name response hook", ({ createStream, installResponse }) => {
-  it("applies the first-event timeout while the hook is pending", async ({ signal }) => {
-    const lifecycle = installResponse();
-    const onFirstEventTimeout = vi.fn();
-    const onResponse = vi.fn(() => new Promise<void>(() => {}));
-    const stream = createStream({
-      firstEventTimeoutMs: 20,
-      onFirstEventTimeout,
-      onResponse,
-    });
-    const eventTypes: string[] = [];
-    const consume = collectEventTypes(stream, eventTypes);
-    const result = await withinTest(stream.result(), signal);
-    await consume;
+describe.each([fixtures.openai, fixtures.shared])(
+  "$name first-event deadline",
+  ({ createStream, installResponse }) => {
+    it("applies the first-event timeout while the hook is pending", async ({ signal }) => {
+      const lifecycle = installResponse();
+      const onFirstEventTimeout = vi.fn();
+      const onResponse = vi.fn(() => new Promise<void>(() => {}));
+      const stream = createStream({
+        firstEventTimeoutMs: 20,
+        onFirstEventTimeout,
+        onResponse,
+      });
+      const eventTypes: string[] = [];
+      const consume = collectEventTypes(stream, eventTypes);
+      const result = await withinTest(stream.result(), signal);
+      await consume;
 
-    expect(onResponse).toHaveBeenCalledOnce();
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toMatch(
-      /responses HTTP stream opened but did not deliver a first SSE event within 20ms/,
-    );
-    expect(onFirstEventTimeout).toHaveBeenCalledWith(expect.any(Error));
-    expect(eventTypes).toEqual(["error"]);
-    expect(lifecycle.requestAborted).toHaveBeenCalledOnce();
-    lifecycle.assertListenersRemoved();
-  });
-});
+      expect(onResponse).toHaveBeenCalledOnce();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toMatch(
+        /responses HTTP stream opened but did not deliver a first SSE event within 20ms/,
+      );
+      expect(onFirstEventTimeout).toHaveBeenCalledWith(expect.any(Error));
+      expect(eventTypes).toEqual(["error"]);
+      expect(lifecycle.requestAborted).toHaveBeenCalledOnce();
+      lifecycle.assertListenersRemoved();
+    });
+  },
+);
 
 describe.each([fixtures.openai, fixtures.chatgpt])(
   "$name response hook",

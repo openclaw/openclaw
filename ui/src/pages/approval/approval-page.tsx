@@ -22,8 +22,13 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
+import {
+  GatewayMascot,
+  GatewayWordmarkText,
+} from "../../components/solid/gateway-connection-view.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -79,6 +84,9 @@ function createApprovalPage(
   const approvalId = () => host.approvalId;
   const state: {
     approval: ApprovalSnapshot | null;
+    pluginReviewEvidence: string | null;
+    systemAgentEvidence: string | null;
+    systemAgentEvidenceUnavailable: boolean;
     connected: boolean;
     approvalsAccess: boolean;
     approvalGrantAccess: boolean;
@@ -87,6 +95,9 @@ function createApprovalPage(
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
+    pluginReviewEvidence: null,
+    systemAgentEvidence: null,
+    systemAgentEvidenceUnavailable: false,
     connected: false,
     approvalsAccess: true,
     approvalGrantAccess: false,
@@ -161,6 +172,9 @@ function createApprovalPage(
       retirePresentation();
       clearPollTimer();
       state.approval = null;
+      state.pluginReviewEvidence = null;
+      state.systemAgentEvidence = null;
+      state.systemAgentEvidenceUnavailable = false;
       beginRead();
       if (!id) {
         completion.resolve();
@@ -204,6 +218,9 @@ function createApprovalPage(
         completion.resolve();
         clearPollTimer();
         state.resolvingDecision = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
       }
       if (!state.approvalsAccess) {
         // A revoke can arrive in the same snapshot as disconnect; redact before
@@ -276,22 +293,66 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", { id });
+      const result = await client.request<ApprovalGetResult>("approval.get", {
+        id,
+        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+      });
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
       if (!validateApprovalGetResult(result) || result.approval.id !== id) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
         return;
       }
+      const previousApproval = state.approval;
+      state.pluginReviewEvidence =
+        result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
+          ? (result.reviewEvidence ??
+            (previousApproval?.id === result.approval.id ? state.pluginReviewEvidence : null))
+          : null;
+      const sameSystemAgentProposal =
+        previousApproval?.status === "pending" &&
+        result.approval.status === "pending" &&
+        previousApproval.id === result.approval.id &&
+        previousApproval.presentation.kind === "system-agent" &&
+        result.approval.presentation.kind === "system-agent" &&
+        previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
       state.approval = result.approval;
+      if (!sameSystemAgentProposal) {
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
+      }
       if (result.approval.status === "pending") {
         state.resolutionOrigin = "observed";
       } else if (previousStatus === "pending" && state.resolutionOrigin === "observed") {
         state.resolutionOrigin = "elsewhere";
         shouldFocusTerminal = true;
+      }
+      if (
+        result.approval.status === "pending" &&
+        result.approval.presentation.kind === "system-agent"
+      ) {
+        notify();
+        let evidence: string | null = null;
+        try {
+          evidence = await loadSystemAgentApprovalEvidence(
+            client,
+            id,
+            result.approval.presentation.proposalHash,
+          );
+        } catch {
+          // Canonical status remains usable for denial; incomplete evidence is retryable.
+        }
+        if (!isCurrentOperation(client, generation, id)) {
+          return;
+        }
+        state.systemAgentEvidence = evidence;
+        state.systemAgentEvidenceUnavailable = evidence === null;
       }
     } catch (error) {
       if (!isCurrentOperation(client, generation, id)) {
@@ -299,6 +360,9 @@ function createApprovalPage(
       }
       if (isUnavailableApprovalError(error)) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
       } else {
         state.requestError = "connection";
@@ -333,6 +397,9 @@ function createApprovalPage(
       !hasApprovalGrantAccess() ||
       !id ||
       approval?.status !== "pending" ||
+      (decision !== "deny" &&
+        approval.presentation.kind === "system-agent" &&
+        state.systemAgentEvidence === null) ||
       !Array.prototype.includes.call(approval.presentation.allowedDecisions, decision) ||
       state.resolvingDecision !== null
     ) {
@@ -392,6 +459,9 @@ function createApprovalPage(
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
+          state.pluginReviewEvidence = null;
+          state.systemAgentEvidence = null;
+          state.systemAgentEvidenceUnavailable = false;
           state.resolutionOrigin = result.applied ? "here" : "elsewhere";
           shouldFocusTerminal = true;
         }
@@ -542,6 +612,11 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
       };
       const missingScope = () => read().connected && !read().approvalsAccess;
       const disconnected = () => read().requestError === "connection" && !read().approval;
+      const unavailable = () =>
+        !missingScope() &&
+        !props.loading &&
+        !disconnected() &&
+        (read().requestError === "unavailable" || !read().approval);
       const documentState = () =>
         missingScope()
           ? "missing-scope"
@@ -576,12 +651,14 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
         return (
           <div
             class={[
-              "approval-page__state",
+              kind === "unavailable" ? "gateway-connection-view__body" : "approval-page__state",
               `approval-page__state--${kind === "missing-scope" ? "unavailable" : kind}`,
             ]}
             role={kind === "loading" ? "status" : "alert"}
           >
-            {kind === "loading" ? (
+            {kind === "unavailable" ? (
+              <GatewayMascot pose="error" />
+            ) : kind === "loading" ? (
               <div class="approval-page__spinner" aria-hidden="true" />
             ) : (
               <div class="approval-page__state-mark" aria-hidden="true">
@@ -591,7 +668,7 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
             <h1 ref={page.setHeading} id="approval-page-title">
               {t(title)}
             </h1>
-            <p>
+            <p class={kind === "unavailable" ? "gateway-connection-view__description" : undefined}>
               {kind === "missing-scope" ? (
                 <>
                   {t("approvalPage.accessRequiredDescription")}{" "}
@@ -601,30 +678,53 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
                 t(description[kind])
               )}
             </p>
+            {kind === "unavailable" ? (
+              <div class="gateway-connection-view__actions">
+                <a class="btn primary" href={`${context.basePath}/chat`}>
+                  {t("approvalPage.openControlUi")}
+                </a>
+              </div>
+            ) : null}
             {kind === "connection" ? retry("btn") : null}
           </div>
         );
       };
       return (
-        <main class="approval-page" data-state={documentState()}>
-          <div class="approval-page__backdrop" aria-hidden="true" />
+        <main
+          class={["approval-page", { "approval-page--unavailable": unavailable() }]}
+          data-state={documentState()}
+        >
+          {unavailable() ? null : <div class="approval-page__backdrop" aria-hidden="true" />}
           <section
-            class={["approval-page__card", `approval-page__card--severity-${severity()}`]}
+            class={[
+              unavailable() ? "gateway-connection-view" : "approval-page__card",
+              { [`approval-page__card--severity-${severity()}`]: !unavailable() },
+            ]}
             aria-labelledby="approval-page-title"
             aria-busy={props.loading || page.resolvingDecision() !== null ? "true" : "false"}
           >
-            <header class="approval-page__brand">
-              <img
-                class="approval-page__logo"
-                src={controlUiPublicAssetPath("apple-touch-icon.png", context.resourceBasePath)}
-                alt=""
-              />
-              <div>
-                <div class="approval-page__eyebrow">{t("approvalPage.eyebrow")}</div>
-                <div class="approval-page__brand-name">{t("approvalPage.brandName")}</div>
-              </div>
-            </header>
-            <div class="approval-page__content">
+            {unavailable() ? (
+              <header class="topbar-connection-brand approval-page__status-brand">
+                <GatewayWordmarkText
+                  class="approval-page__status-wordmark"
+                  fill="currentColor"
+                  label={t("approvalPage.brandName")}
+                />
+              </header>
+            ) : (
+              <header class="approval-page__brand">
+                <img
+                  class="approval-page__logo"
+                  src={controlUiPublicAssetPath("apple-touch-icon.png", context.resourceBasePath)}
+                  alt=""
+                />
+                <div>
+                  <div class="approval-page__eyebrow">{t("approvalPage.eyebrow")}</div>
+                  <div class="approval-page__brand-name">{t("approvalPage.brandName")}</div>
+                </div>
+              </header>
+            )}
+            <div class={unavailable() ? undefined : "approval-page__content"}>
               {missingScope() ? (
                 renderState("missing-scope")
               ) : props.loading && !read().approval ? (
@@ -642,9 +742,11 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
               )}
             </div>
           </section>
-          <a class="approval-page__back-link" href={`${context.basePath}/chat`}>
-            {t("approvalPage.openControlUi")}
-          </a>
+          {unavailable() ? null : (
+            <a class="approval-page__back-link" href={`${context.basePath}/chat`}>
+              {t("approvalPage.openControlUi")}
+            </a>
+          )}
         </main>
       );
     }

@@ -15,8 +15,10 @@ import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
 import { isSessionHistoryReadOperation } from "./session-history-read-operation-kind.js";
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
+import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
 import {
+  closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
   pruneClosedHistoryDatabaseScopes,
 } from "./session-transcript-worker-scopes.js";
@@ -28,6 +30,17 @@ import type {
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
 
+// Only fixed request kinds belong in diagnostics. Maintenance selectors can carry transcript data.
+const diagnosticMaintenanceOperations = new Set<SessionTranscriptMaintenanceRead["operation"]>([
+  "code-mode-store",
+  "custom-branch",
+  "identity",
+  "nested-activity",
+  "previous",
+  "suffix",
+  "version",
+]);
+
 const startup: { databaseEngineSelection?: DatabaseEngineSelection } | undefined = workerData;
 if (startup?.databaseEngineSelection) {
   installDatabaseEngineSelection(startup.databaseEngineSelection);
@@ -38,7 +51,7 @@ let releaseReadValidation:
   | undefined;
 const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
 
-serveOwnedWorkerTasks(
+export const startHostedWorker = serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
     // Pressure stays inside this isolate and drops decoded caches before the next snapshot.
     // Bun's compatibility probe walks the heap instead of describing a V8 allocation limit.
@@ -116,13 +129,17 @@ serveOwnedWorkerTasks(
         if (!channel) {
           throw new Error("Transcript search requires its host status channel");
         }
-        const { searchSessionTranscriptsReadOnlySync } =
-          await import("./session-transcript-search.js");
+        const { searchSessionTranscriptsReadOnlySync, searchSessionTranscriptsFiltered } =
+          await import("./session-transcript-search.worker.js");
         const options = {
           ...request.database,
           env: cloneEnvWithPlatformSemantics(request.params.env ?? process.env),
         };
-        const { found, ...result } = searchSessionTranscriptsReadOnlySync(request.params, options);
+        const { found, ...result } = request.params.filterCandidates
+          ? await searchSessionTranscriptsFiltered(request.params, options, channel, () =>
+              control.throwIfCancelled(),
+            )
+          : searchSessionTranscriptsReadOnlySync(request.params, options);
         let indexing = false;
         if (found) {
           // Search hits describe their read snapshot; readiness comes from the projection owner.
@@ -313,12 +330,36 @@ serveOwnedWorkerTasks(
           result: readSessionArchivePruningInWorker(request),
         };
       }
+      if (request.kind === "session-maintenance-usage") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { readSessionEntryCount } =
+          await import("./session-accessor.sqlite-entry-inventory.js");
+        const count = withOpenClawAgentDatabaseReadOnly(
+          (database) => readSessionEntryCount(database, { includeArchived: false }),
+          { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+        );
+        if (!count.found) {
+          throw new Error("Session maintenance usage could not read the database");
+        }
+        const diskBytes = request.measureDisk
+          ? (
+              await (
+                await import("./disk-budget-files.js")
+              ).readSessionPhysicalDiskUsage(request.storePath)
+            ).totalBytes
+          : undefined;
+        return { kind: request.kind, unarchived: count.value, diskBytes };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
-          : { kind: request.kind, ...cold.readSessionColdStorageInventoryInWorker(options) };
+          : {
+              kind: request.kind,
+              ...cold.readSessionColdStorageInventoryInWorker(options, request.detachPreview),
+            };
       }
       if (request.kind === "session-target-prepare" || request.kind === "session-store-target") {
         const { readSessionStoreTargetWorkerRequest } =
@@ -337,8 +378,23 @@ serveOwnedWorkerTasks(
         return readExactSessionEntriesWithLifecycleAsync(request, control.signal);
       }
       if (request.kind === "session-row-facts") {
-        const { readSessionRowDatabaseFacts } = await import("./session-entry-read.worker.js");
-        return readSessionRowDatabaseFacts(request);
+        const [{ readSessionRowDatabaseFacts }, title] = await Promise.all([
+          import("./session-entry-read.worker.js"),
+          request.transcript
+            ? Promise.all([
+                import("../../gateway/session-transcript-title-reader.worker.js"),
+                import("../../gateway/derive-goal-session-title.js"),
+              ])
+            : undefined,
+        ]);
+        return readSessionRowDatabaseFacts(
+          request,
+          title &&
+            ((scope) =>
+              title[1].deriveGoalSessionTitle(
+                title[0].readSessionTitleFieldsFromTranscript(scope).firstUserMessage,
+              ) ?? null),
+        );
       }
       if (request.kind === "session-entry-current") {
         const { readSessionEntryCurrentFacts } =
@@ -391,7 +447,7 @@ serveOwnedWorkerTasks(
         const { readSessionEntryList } = await import("./session-entry-list.worker.js");
         return {
           kind: "session-entry-list" as const,
-          ...(await readSessionEntryList(request)),
+          ...readSessionEntryList(request),
         };
       }
       if (request.kind === "session-store-projection") {
@@ -544,33 +600,6 @@ serveOwnedWorkerTasks(
         );
         return { kind: "conversation-delivery", record: result.found ? result.value : undefined };
       }
-      if (request.kind === "goal-operation-receipt") {
-        const { withOpenClawAgentDatabaseReadOnly } =
-          await import("../../state/openclaw-agent-db-readonly.js");
-        const { readSessionGoalOperationInDatabase } =
-          await import("./goals-operation-receipts.js");
-        const { SessionGoalOperationError } = await import("./goals-operations.types.js");
-        const { assertSessionGoalOperationTime } = await import("./goals-operation-policy.js");
-        try {
-          assertSessionGoalOperationTime(request.operation, Date.now());
-          const result = withOpenClawAgentDatabaseReadOnly(
-            (database) => readSessionGoalOperationInDatabase(database, request),
-            { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
-          );
-          return {
-            kind: "goal-operation-receipt",
-            result: { receipt: result.found ? result.value : undefined },
-          };
-        } catch (error) {
-          if (!(error instanceof SessionGoalOperationError)) {
-            throw error;
-          }
-          return {
-            kind: "goal-operation-receipt",
-            result: { error: { code: error.code, message: error.message } },
-          };
-        }
-      }
       if (request.kind === "session-progress-card") {
         const { withOpenClawAgentDatabaseReadOnly } =
           await import("../../state/openclaw-agent-db-readonly.js");
@@ -609,8 +638,12 @@ serveOwnedWorkerTasks(
               source: readActivitySummaryBatch(request),
             };
           }
+          if (request.kind === "compaction-preparation") {
+            const { readPreparedSessionCompaction } =
+              await import("./session-compaction-prepared.worker.js");
+            return readPreparedSessionCompaction(request, control);
+          }
           if (
-            request.kind === "compaction-source" ||
             request.kind === "transcript-hydration" ||
             request.kind === "transcript-maintenance" ||
             request.kind === "current-turn-entry" ||
@@ -650,8 +683,16 @@ serveOwnedWorkerTasks(
                 : request.kind,
             () => withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
             request.validation,
-            request.kind === "transcript-match" ? request.request.diagnostics : undefined,
+            request.kind === "transcript-match"
+              ? request.request.diagnostics
+              : request.kind === "transcript-maintenance" &&
+                  diagnosticMaintenanceOperations.has(request.request.operation)
+                ? { maintenanceOperation: request.request.operation }
+                : undefined,
             request.readCustody,
+            request.creationClaim
+              ? { witness: request.creationClaim, assertCurrent: () => control.throwIfCancelled() }
+              : undefined,
           )
         : { ok: true, value: await readRequest() };
     } catch (error) {
@@ -679,8 +720,9 @@ serveOwnedWorkerTasks(
             : undefined;
       const deflated = value.kind === "rpc" ? value.page.encodedMessagesDeflate : undefined;
       const activity = value.kind === "rpc" ? value.page.encodedResponse?.activity : undefined;
-      const buffers = [body?.buffer, deflated?.buffer, activity?.buffer];
-      return buffers.filter((buffer) => buffer !== undefined);
+      return [body?.buffer, deflated?.buffer, activity?.buffer].filter(
+        (buffer) => buffer !== undefined,
+      );
     },
     closeResource: (key) => {
       const request = decodeAgentDatabaseReaderRequest(key);
@@ -693,5 +735,6 @@ serveOwnedWorkerTasks(
       );
       pruneClosedHistoryDatabaseScopes();
     },
+    releaseRetainedResources: closeIdleHistoryDatabaseScopes,
   },
 );

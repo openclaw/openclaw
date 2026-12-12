@@ -68,3 +68,10 @@ local session neither proves success nor permits a competing run on the lease.
 For untrusted contributor source, follow the root trust-isolation rules;
 never expose a hydrated Testbox, user credentials, or local repository tooling
 to unreviewed code.
+
+## Required product evidence
+
+- Reject unavailable providers, unknown agents, mocks, skips, fallback responses and earlier heads as live proof.
+- Resolve scenario IDs from the current index and YAML. Inspect the harness and summary for a nonzero total, zero failures, and the requested model, provider mode and behavior.
+- For live subagent fanout, verify setup, timeout recovery, original parent, child completion and final nonzero result separately.
+- Bound stress and soak runs and complete the [long-running evidence record](campaign-evidence.md#long-running-evidence). Never count a partial duration as complete.

@@ -2,11 +2,13 @@ import {
   ErrorCodes,
   errorShape,
   validateModelsAuthOrderSetParams,
+  validateModelsAuthProfileRenameParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveExplicitAuthOrderSelection } from "../../agents/auth-profiles.js";
 import {
-  resolveExplicitAuthOrderSelection,
-  setAuthProfileOrder,
-} from "../../agents/auth-profiles.js";
+  resolveAuthProfileDisplayNameTarget,
+  setAuthProfileDisplayName,
+} from "../../agents/auth-profiles/display-name.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
@@ -14,7 +16,10 @@ import { readPreparedCatalog } from "../server-model-catalog-auth.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import { resolveConfigBoundProfileIds } from "./models-auth-status-config.js";
-import type { ModelAuthOrderSetResult } from "./models-auth-status.types.js";
+import type {
+  ModelAuthOrderSetResult,
+  ModelAuthProfileRenameResult,
+} from "./models-auth-status.types.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -22,6 +27,75 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 const log = createSubsystemLogger("models-auth-order");
 
 export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
+  "models.authProfileRename": defineValidatedGatewayHandler(
+    "models.authProfileRename",
+    validateModelsAuthProfileRenameParams,
+    async ({ params, context, respond }) => {
+      await respondUnavailableOnThrow(respond, async () => {
+        const scope = resolveModelAuthAgentScope(context.getRuntimeConfig(), params.agentId);
+        if (!scope.ok) {
+          respond(false, undefined, scope.error);
+          return;
+        }
+        const snapshot = await readPreparedCatalog(context, scope.agentId);
+        if (!snapshot) {
+          throw new Error("Prepared model auth owner is unavailable");
+        }
+        const { profileId } = params;
+        const { authStore: store, config: cfg, agentDir } = snapshot;
+        const configBound = resolveConfigBoundProfileIds(cfg, store, {
+          config: cfg,
+          workspaceDir: snapshot.workspaceDir,
+          metadataSnapshot: snapshot.metadataSnapshot,
+          includeUntrustedWorkspacePlugins: false,
+        }).has(profileId);
+        const target = resolveAuthProfileDisplayNameTarget({
+          cfg,
+          store,
+          agentDir,
+          profileId,
+          configBound,
+        });
+        const reject = (message: string) =>
+          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+        if (target !== "local" && target !== "shared") {
+          reject(
+            target === "config"
+              ? "Account name is managed in configuration"
+              : "Account name is not editable for this agent",
+          );
+          return;
+        }
+        const displayName = params.displayName.trim() || null;
+        const outcome = await setAuthProfileDisplayName({
+          agentDir: target === "local" ? agentDir : undefined,
+          profileId,
+          displayName,
+          preserveStateProfileIds: Object.keys(store.profiles),
+        });
+        if (outcome === "unwritable") {
+          reject("Account name is not editable for this agent");
+          return;
+        }
+        if (outcome === "unavailable") {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.UNAVAILABLE, "Unable to save the account name"),
+          );
+          return;
+        }
+        const result: ModelAuthProfileRenameResult = { profileId, displayName };
+        try {
+          await refreshModelAuthStateAfterMutation(context.getRuntimeConfig, scope.agentId);
+        } catch (err) {
+          log.warn("auth profile name saved but runtime publication failed: " + formatForLog(err));
+          result.warning = "Account name saved. Live status is unavailable; refresh Models.";
+        }
+        respond(true, result, undefined);
+      });
+    },
+  ),
   "models.authOrderSet": defineValidatedGatewayHandler(
     "models.authOrderSet",
     validateModelsAuthOrderSetParams,
@@ -96,7 +170,9 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const updated = await setAuthProfileOrder({
+        const { saveModelAuthProfileOrder } = await import("../../commands/models/auth-order.js");
+        const updated = await saveModelAuthProfileOrder({
+          cfg: preparedSnapshot.config,
           agentDir: preparedSnapshot.agentDir,
           provider: authProvider,
           order: profileIds,
@@ -109,7 +185,12 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const result: ModelAuthOrderSetResult = { provider, profileIds };
+        const { billingRouteWarnings } = updated;
+        const result: ModelAuthOrderSetResult = {
+          provider,
+          profileIds,
+          ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+        };
         // The store already started auth publication. Await that owner so immediate status
         // is current, but do not report a committed write as failed if publication rejects.
         try {

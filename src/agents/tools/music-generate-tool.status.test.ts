@@ -45,7 +45,7 @@ it("reports an active task and rejects a duplicate request without starting more
   expect(duplicate?.content).toStrictEqual([
     {
       type: "text",
-      text: "Music generation task task-active is already queued with minimax.\nProgress: Queued music generation.\nDo not call music_generate again for this request. Do not wait, poll, or yield for it: end this turn; the completion arrives as a later turn and sends the finished music here.",
+      text: "Music generation task task-active is already queued with minimax.\nProgress: Queued music generation.\nDo not call music_generate again for this request.\nNo need to poll or yield; completion arrives in a later turn.",
     },
   ]);
 });

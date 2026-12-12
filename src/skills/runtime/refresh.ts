@@ -49,10 +49,12 @@ import {
 } from "./refresh-remote.js";
 import {
   bumpSkillsSnapshotVersion,
+  getSkillsResourceVersion,
   markSkillsSupportingFilesChanged,
   notifySkillsWatchAvailable,
   resetSkillsRefreshStateForTest,
 } from "./refresh-state.js";
+import { prepareSkillReadIndex } from "./skill-read-index.js";
 export { registerSkillsChangeListener } from "./refresh-state.js";
 
 const log = createSubsystemLogger("gateway/skills");
@@ -67,6 +69,9 @@ type Source = {
   dirty: boolean;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
+  syncedContentDigest?: string;
+  syncedContentStamp?: string;
+  syncedContentVersion?: number;
   unavailable?: boolean;
   watchDirectories?: string[];
   observations: Map<string, ReturnType<typeof observeOwnedDirectory>>;
@@ -209,6 +214,12 @@ function scanDirtySources(): Promise<void> {
       if (!selected.length) {
         return;
       }
+      const resourceVersions = new Map(
+        selected.map(([, source]) => [
+          source.workspaceDir,
+          getSkillsResourceVersion(source.workspaceDir),
+        ]),
+      );
       for (const [, source] of selected) {
         source.dirty = false;
       }
@@ -251,7 +262,11 @@ function scanDirtySources(): Promise<void> {
         return;
       }
       const changed = new Set<string>();
-      const refreshed = new Set<string>();
+      const syncedContentChanged = new Set<string>();
+      const previouslyObserved = [...state.sources.values()].filter(
+        (source) => source.sources || source.unavailable,
+      );
+      const currentObservations: Source[] = [];
       const recovered: Source[] = [];
       // Install the completed batch before publishing any revision or listener event.
       for (const result of results) {
@@ -266,6 +281,42 @@ function scanDirtySources(): Promise<void> {
         if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
           changed.add(source.workspaceDir);
         }
+        const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+        const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+        if (contentChanged) {
+          const peers =
+            current && stamp !== undefined && !source.sources && !source.unavailable
+              ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+              : [];
+          if (
+            peers.length === 0 ||
+            peers.some(
+              (peer) =>
+                peer.unavailable ||
+                peer.syncedContentVersion !== resourceVersion ||
+                peer.syncedContentDigest !== digest ||
+                peer.syncedContentStamp !== stamp ||
+                peer.fingerprint !== result.fingerprint,
+            )
+          ) {
+            syncedContentChanged.add(source.workspaceDir);
+          }
+        }
+        if (
+          current &&
+          stamp !== undefined &&
+          (contentChanged ||
+            (source.syncedContentStamp === stamp &&
+              source.syncedContentVersion === resourceVersion))
+        ) {
+          currentObservations.push(source);
+        } else {
+          source.syncedContentVersion = undefined;
+        }
+        source.syncedContentDigest = digest;
+        source.syncedContentStamp = stamp;
         if (source.unavailable) {
           source.unavailable = false;
           recovered.push(source);
@@ -281,18 +332,19 @@ function scanDirtySources(): Promise<void> {
         source.fingerprint = result.fingerprint;
         source.watchDirectories = result.watchDirectories;
         observeSource(source);
-        refreshed.add(source.workspaceDir);
       }
       while (state.plans.size > MAX_SOURCES) {
         state.plans.delete(state.plans.keys().next().value!);
       }
-      // A completed bounded pass also invalidates supporting-file copies. This
-      // deliberately conservative revision avoids a second recursive tree scan.
-      for (const workspaceDir of refreshed) {
+      // Every pass re-reads the synced trees; only changed bytes invalidate sandbox copies.
+      for (const workspaceDir of syncedContentChanged) {
         markSkillsSupportingFilesChanged({ workspaceDir });
       }
       for (const workspaceDir of changed) {
         bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+      }
+      for (const source of currentObservations) {
+        source.syncedContentVersion = getSkillsResourceVersion(source.workspaceDir);
       }
       for (const source of recovered) {
         notifySkillsWatchAvailable({
@@ -440,11 +492,13 @@ export async function projectSkillSnapshot(
   const skills = input.eligible.map(({ skill }, index) =>
     shareCatalogSkill({ ...skill, resourceRootIdentity: result.resourceRoots[index] }),
   );
-  return {
+  const snapshot = {
     ...result.snapshot,
     resolvedSkills: result.resolvedIndices.map((index) => skills[index]!),
     discoverySkills: result.discoveryIndices.map((index) => skills[index]!),
   };
+  prepareSkillReadIndex(snapshot);
+  return snapshot;
 }
 
 export async function prepareSkillStatusFacts(

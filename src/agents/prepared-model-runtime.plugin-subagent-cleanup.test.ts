@@ -74,7 +74,6 @@ it.each(["admitted", "inherited", "managed"] as const)(
     vi.mocked(registerSubagentRun).mockClear();
     await registerPluginSubagentRunFromGateway({
       ...admittedScope,
-      cfg: config,
       runId: "plugin-run",
       childSessionKey: "agent:work:subagent:plugin-run",
       childAgentId: "work",

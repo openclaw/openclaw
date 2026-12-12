@@ -1,9 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { temporaryAuthorizationFailureKind } from "../../packages/agent-core/src/errors.js";
 import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
-import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
+import {
+  TEMPORARY_AUTHORIZATION_COPY,
+  renderCodexAppServerFailureCopy,
+} from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,
@@ -13,10 +17,18 @@ import type { CustomMessageReportAppend } from "../config/sessions/session-acces
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
-import { isProviderRefusalNoticeText } from "../shared/assistant-error-format.js";
-import { readRunFailureCause } from "../shared/run-failure-notice.js";
+import {
+  formatProviderCyberPolicyText,
+  isProviderRefusalNoticeText,
+  PROVIDER_CYBER_POLICY_NOTICE,
+} from "../shared/assistant-error-format.js";
+import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
-import { STATE_CONTENTION_SUMMARY } from "./session-run-error-presentation.js";
+import {
+  renderManagedWorktreeFailureCopy,
+  STATE_CONTENTION_SUMMARY,
+} from "./session-run-error-presentation.js";
 
 const RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE = "run-failed-before-reply";
 
@@ -28,9 +40,10 @@ type GatewaySessionRunFailure = {
   suppressErrorNotice?: boolean;
   /** Host-authored copy already shown to the requester; wins over error-derived copy. */
   notice?: string;
+  summaryAsTitle?: true;
   /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded provider and failover reason are kept. */
+  /** Provider error observation; only its bounded cause is kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -41,31 +54,63 @@ export async function recordGatewaySessionRunFailure(
 ): Promise<void> {
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
+  const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
   const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
+  const cyberPolicyNotice =
+    formatProviderCyberPolicyText(observation?.providerErrorCode) ??
+    (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const authKind =
+    temporaryAuthorizationFailureKind(observation?.providerErrorCode) ??
+    observation?.providerRuntimeFailureKind;
+  const authNotice =
+    authKind === "auth_unavailable" || authKind === "refresh_contention"
+      ? TEMPORARY_AUTHORIZATION_COPY[authKind]
+      : undefined;
+  const content =
+    params.errorKind === "state_contention"
+      ? STATE_CONTENTION_SUMMARY
+      : (params.notice ??
+        renderAssistantRequestFailureCopy({ storageFailure }) ??
+        renderManagedWorktreeFailureCopy(sanitized) ??
+        cyberPolicyNotice ??
+        // A host-created update error's message is the instruction the user needs.
+        (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        renderCodexAppServerFailureCopy(sanitized) ??
+        (isProviderRefusalNoticeText(sanitized)
+          ? `Your request couldn't be completed: ${sanitized}`
+          : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        authNotice ??
+        renderRecordedAssistantFailureCopy(
+          {
+            errorMessage: sanitized,
+            observedFailure: observation
+              ? { code: observation.providerErrorCode, reason: observation.failoverReason }
+              : undefined,
+          },
+          { includeRawFormatDetails: false },
+        ) ??
+        "Your request couldn't be completed.");
+  if (content === authNotice && cause?.failoverReason === "auth") {
+    delete cause.failoverReason;
+  }
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
-    content:
-      params.errorKind === "state_contention"
-        ? STATE_CONTENTION_SUMMARY
-        : (params.notice ??
-          renderAssistantRequestFailureCopy({ storageFailure }) ??
-          renderCodexAppServerFailureCopy(sanitized) ??
-          (isProviderRefusalNoticeText(sanitized)
-            ? `Your request couldn't be completed: ${sanitized}`
-            : undefined) ??
-          (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
-          renderRecordedAssistantFailureCopy(
-            { errorMessage: sanitized },
-            { includeRawFormatDetails: false },
-          ) ??
-          "Your request couldn't be completed."),
+    content,
     display: params.suppressErrorNotice !== true,
     excludeFromContext: true,
     details: {
       runId,
       error,
+      ...(params.summaryAsTitle ||
+      content === authNotice ||
+      isHostMissingReplyNoticeText(content) ||
+      (cyberPolicyNotice && !params.notice && !params.errorKind)
+        ? { summaryAsTitle: true }
+        : {}),
       ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),

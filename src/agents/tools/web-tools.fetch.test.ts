@@ -241,6 +241,15 @@ describe("web_fetch extraction fallbacks", () => {
     expect(spilledText).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it("returns the rest of a cached page after the download limit is raised", async () => {
+    installResponse("x".repeat(40_000));
+    const options = { cacheTtlMinutes: 1, maxChars: 50_000, maxCharsCap: 50_000 };
+    const fetchWithLimit = (maxResponseBytes: number) =>
+      fetchPage("cached-byte-cap", { ...options, maxResponseBytes });
+    expect((await fetchWithLimit(32_000)).details).toMatchObject({ rawLength: 32_000 });
+    expect((await fetchWithLimit(64_000)).details).toMatchObject({ rawLength: 40_000 });
+  });
+
   it("bounds endless response streams and marks their spills as partial", async () => {
     const fullText = "z".repeat(40_000);
     const chunk = new TextEncoder().encode(fullText);
@@ -305,6 +314,125 @@ describe("web_fetch extraction fallbacks", () => {
     expect(details).toMatchObject({
       extractor: "readability",
       text: expect.stringContaining("readability content"),
+    });
+  });
+
+  describe("thin JavaScript pages", () => {
+    const SPA_SHELL =
+      '<!doctype html><html><head><title>Docs</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>';
+    const SHORT_PAGE = '<html><body><h1>Pricing</h1><script src="/app.js"></script></body></html>';
+    const ARTICLE = `Release notes. ${"The full article body explains the change in detail. ".repeat(60)}`;
+
+    function mockReadability(text: string) {
+      extractReadableContentMock.mockResolvedValue({ extractor: "readability", text });
+    }
+
+    it("uses the fetch provider when Readability only finds a loading placeholder", async () => {
+      installResponse(SPA_SHELL, "text/html");
+      mockReadability("Loading…");
+      const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
+      mockProvider(providerExecute);
+
+      const { details } = await fetchPage("spa-docs");
+
+      expect(providerExecute).toHaveBeenCalledOnce();
+      expect(details).toMatchObject({
+        extractor: "test-fetch",
+        text: expect.stringContaining("The full article body"),
+      });
+      expect(details.warning).toBeUndefined();
+    });
+
+    it.each([
+      ["has no more text", async () => ({ text: "Hi" })],
+      [
+        "returns another placeholder",
+        async () => ({ text: "Please enable JavaScript to continue." }),
+      ],
+      [
+        "throws",
+        async () => {
+          throw new Error("provider down");
+        },
+      ],
+      ["is not configured", null],
+    ] as const)(
+      "keeps the direct result and warns when the provider %s",
+      async (label, execute) => {
+        installResponse(SPA_SHELL, "text/html");
+        mockReadability("Loading...");
+        if (execute) {
+          mockProvider(execute);
+        }
+
+        const { details } = await fetchPage(`thin-${label.replaceAll(" ", "-")}`);
+
+        expect(details).toMatchObject({
+          extractor: "readability",
+          text: expect.stringContaining("Loading..."),
+          warning: expect.stringContaining("appears to need JavaScript"),
+        });
+        expect(details).not.toHaveProperty("spill");
+      },
+    );
+
+    it("does not swap in a provider copy when operator headers shaped the direct fetch", async () => {
+      installResponse(SPA_SHELL, "text/html");
+      mockReadability("Loading...");
+      const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
+      mockProvider(providerExecute);
+
+      const { details } = await fetchPage("thin-with-headers", {
+        headers: { "X-Route": "internal" },
+      });
+
+      expect(providerExecute).not.toHaveBeenCalled();
+      expect(details).toMatchObject({
+        extractor: "readability",
+        warning: expect.stringContaining("appears to need JavaScript"),
+      });
+    });
+
+    it("tries the provider for short text but does not warn when it cannot help", async () => {
+      installResponse(SHORT_PAGE, "text/html");
+      mockReadability("Pricing");
+      const providerExecute = vi.fn(async () => ({ text: "" }));
+      mockProvider(providerExecute);
+
+      const { details } = await fetchPage("short-page");
+
+      expect(providerExecute).toHaveBeenCalledOnce();
+      expect(details).toMatchObject({ extractor: "readability" });
+      expect(details.warning).toBeUndefined();
+    });
+
+    it.each([
+      [
+        "a full article",
+        `<html><body><article>${ARTICLE}</article><div id="app"></div><script src="/a.js"></script></body></html>`,
+        ARTICLE,
+      ],
+      [
+        "a short page with no scripts",
+        "<html><body><p>Short note.</p></body></html>",
+        "Short note.",
+      ],
+      [
+        "a short help page that mentions JavaScript",
+        "<html><body><p>To use the dashboard, enable JavaScript in your browser. Then reload the dashboard.</p></body></html>",
+        "To use the dashboard, enable JavaScript in your browser. Then reload the dashboard.",
+      ],
+    ])("does not call the provider for %s", async (label, html, text) => {
+      installResponse(html, "text/html");
+      mockReadability(text);
+      const providerExecute = vi.fn(async () => ({ text: `${ARTICLE} extra` }));
+      mockProvider(providerExecute);
+
+      const { details } = await fetchPage(`unchanged-${label.replaceAll(" ", "-")}`);
+
+      expect(providerExecute).not.toHaveBeenCalled();
+      expect(details.extractor).toBe("readability");
+      expect(details.warning).toBeUndefined();
     });
   });
 

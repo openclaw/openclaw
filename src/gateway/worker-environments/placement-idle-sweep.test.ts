@@ -17,6 +17,7 @@ import {
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createDesktopSessionRegistry } from "../desktop/session-registry.js";
 import { createGatewayWorkerPlacementChangePublisher } from "../server-worker-placement-change-events.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
@@ -75,9 +76,11 @@ describe("worker placement idle suspension", () => {
       (sessionId: string) => options.isPlacementOperationInFlight?.(sessionId) ?? false,
     );
     vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const desktop = createDesktopSessionRegistry();
     const idleSweep = createWorkerPlacementIdleSweep({
       placements,
       environments: harness.environments,
+      hasDesktopSession: desktop.hasSession,
       dispatch: { reclaim: options.reclaim ?? harness.service.reclaim },
       reportChanges: options.reportChanges ?? ((operation) => operation()),
       getConfig: () => ({ cloudWorkers: { profiles: { [REQUEST.profileId]: profile } } }),
@@ -92,7 +95,7 @@ describe("worker placement idle suspension", () => {
       expect(info).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
     };
-    return { harness, idleSweep, profile, info, warn, expectNotSuspended };
+    return { harness, idleSweep, desktop, profile, info, warn, expectNotSuspended };
   }
 
   it("reports enabled suspension at the activation deadline through real reclaim", async () => {
@@ -206,6 +209,34 @@ describe("worker placement idle suspension", () => {
       await closeOpenClawAgentDatabaseByPathAsync(sessionDatabase.path, REQUEST.agentId);
     }
     expect(writerSettled).toBe(true);
+  });
+
+  it("keeps the worker during desktop use and reconnect until the desktop session ends", async () => {
+    const { harness, idleSweep, desktop } = await createIdleFixture();
+    const active = await harness.service.dispatch(REQUEST);
+    const sourceKey = active.environmentId;
+    const ownerEpoch = active.activeOwnerEpoch;
+    await desktop.activate({ sourceKey, ownerEpoch });
+    try {
+      const observer = desktop.attachObserver(sourceKey, {
+        ownerEpoch,
+        control: false,
+        close() {},
+      });
+      expect(observer).toBeDefined();
+      nowMs += 60_000;
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("active");
+      observer?.release();
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("active");
+      await desktop.stop(sourceKey, ownerEpoch);
+      nowMs += 60_000;
+      await idleSweep.sweep();
+      expect(placements.get(REQUEST.sessionId)?.state).toBe("reclaimed");
+    } finally {
+      await desktop.stopAll();
+    }
   });
 
   it("starts the idle clock at the latest authoritative turn-claim release", async () => {

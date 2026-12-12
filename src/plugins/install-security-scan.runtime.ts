@@ -862,4 +862,3 @@ export async function evaluateSkillInstallPolicyRuntime(params: {
     skipHook: shouldBypassOpenClawInstallFriction({ source: params.source }),
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
