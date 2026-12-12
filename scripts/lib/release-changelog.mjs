@@ -7,7 +7,7 @@ const VERSION =
   /^(?:Unreleased|\d{4}\.[1-9]\d*\.[1-9]\d*(?:-(?:(?:alpha|beta)\.[1-9]\d*|[1-9]\d*))?)$/u;
 const INDEX_MARKER = "<!-- openclaw:split-changelog -->";
 
-/** @typedef {{ rootDir: string, ref?: string }} ChangelogSource */
+/** @typedef {{ rootDir: string, ref?: string, allowLazyFetch?: boolean }} ChangelogSource */
 
 function normalizeVersion(version) {
   const normalized = typeof version === "string" ? version.replace(/^v/u, "") : "";
@@ -88,7 +88,7 @@ function recordFromSection(section) {
 }
 
 /** @param {ChangelogSource} source */
-function sourceReader({ rootDir, ref }) {
+function sourceReader({ rootDir, ref, allowLazyFetch = false }) {
   if (!rootDir) {
     throw new Error("rootDir is required for changelog reads");
   }
@@ -97,7 +97,7 @@ function sourceReader({ rootDir, ref }) {
     execFileSync("git", ["-C", root, ...args], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      env: { ...process.env, GIT_NO_LAZY_FETCH: allowLazyFetch ? "0" : "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
   if (ref !== undefined) {
