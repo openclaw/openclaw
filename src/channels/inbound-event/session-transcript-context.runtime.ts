@@ -73,6 +73,7 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
+  const bodies = new Map(candidates.map((entry) => [entry.messageId!, entry.body]));
   const timestamps = candidates.map((entry) => entry.timestamp);
   // Internal runtime activity is not a channel candidate; follow the selected identities.
   // A session row is never older than its platform message, give or take clock skew,
@@ -81,7 +82,7 @@ export async function filterAnsweredChannelHistory(params: {
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    candidateMessageIds: [...bodies.keys()],
     ...(timestamps.every((timestamp) => timestamp !== undefined)
       ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
       : {}),
@@ -110,7 +111,16 @@ export async function filterAnsweredChannelHistory(params: {
       turn.messageId &&
       !answered.has(turn.messageId)
     ) {
-      answered.set(turn.messageId, turn.text);
+      if (turn.messageIds) {
+        const parts = turn.messageIds.map((id) => bodies.get(id));
+        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+          for (const id of turn.messageIds) {
+            answered.set(id, bodies.get(id)!.trim());
+          }
+        }
+      } else {
+        answered.set(turn.messageId, turn.text);
+      }
     }
     replied = false;
     unidentifiedReply = false;
