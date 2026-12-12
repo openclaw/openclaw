@@ -1672,11 +1672,37 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
+  it.each([true, false])(
+    "removes clawdbot-gateway with current unit present: %s",
+    async (current) => {
+      const { env, unitPath } = await fixture("user");
+      const name = "clawdbot-gateway.service";
+      const legacy = path.join(path.dirname(unitPath), name);
+      await writeUnit(legacy, "[Service]\n");
+      if (current) {
+        await writeUnit(unitPath, "[Service]\n");
+      }
+      execFileMock.mockImplementation(async (_command, args) =>
+        !current && args[1] === "disable" && args.includes(GATEWAY_SERVICE)
+          ? failure(`Failed to disable unit: Unit ${GATEWAY_SERVICE} does not exist.`)
+          : nativeExit(),
+      );
+
+      await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+      const disable = ["--user", "disable", "--now", name];
+      expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+      await expectFiles({ [unitPath]: null, [legacy]: null });
+    },
+  );
+
   it("disables and removes the installed legacy profile unit", async () => {
     const { env, unitPath } = await fixture("user");
     env.OPENCLAW_PROFILE = "work";
     const name = "openclaw-work.service";
     const installed = path.join(path.dirname(unitPath), name);
+    const legacy = path.join(path.dirname(unitPath), "clawdbot-gateway.service");
+    await writeUnit(legacy, "[Service]\n");
     await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
     execFileMock.mockResolvedValue(nativeExit());
 
@@ -1684,38 +1710,77 @@ describe("systemd service install and uninstall", () => {
 
     const disable = ["--user", "disable", "--now", name];
     expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
-    await expectFiles({ [installed]: null });
+    await expectFiles({ [installed]: null, [legacy]: "[Service]\n" });
   });
 
-  it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
-    const { env, stateDir, unitPath } = await fixture("user");
-    const installed = path.join(stateDir, "custom config/systemd/user", GATEWAY_SERVICE);
-    await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
-    await writeUnit(`${installed}.bak`, "previous definition");
-    await writeUnit(unitPath, "stale shell-path definition");
-    execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
-    );
-
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
-
-    await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
-    await expect(fs.readFile(unitPath, "utf8")).resolves.toBe("stale shell-path definition");
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "removes an authored mask without deleting /dev/null",
-    async () => {
-      const { env, unitPath } = await fixture("user");
-      await fs.symlink("/dev/null", unitPath);
+  it.each([GATEWAY_SERVICE, "clawdbot-gateway.service", "openclaw-work.service"])(
+    "removes the manager-reported %s and preserves a stale shell copy",
+    async (name) => {
+      const { env, stateDir, unitPath } = await fixture("user");
+      if (name === "openclaw-work.service") {
+        env.OPENCLAW_PROFILE = "work";
+      }
+      const installed = path.join(stateDir, "custom config/systemd/user", name);
+      await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
+      await writeUnit(`${installed}.bak`, "previous definition");
+      const stale = env.OPENCLAW_PROFILE ? unitPath : path.join(path.dirname(unitPath), name);
+      await writeUnit(stale, "stale shell-path definition");
       execFileMock.mockImplementation(async (_command, args) =>
-        nativeExit(args.includes("--property=FragmentPath") ? "/dev/null\n" : ""),
+        nativeExit(
+          args.includes("--property=FragmentPath") && args.includes(name) ? `${installed}\n` : "",
+        ),
       );
 
       await uninstallSystemdService({ env, stdout: captureOutput().stdout });
 
-      await expect(fs.lstat(unitPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expectFiles({
+        [installed]: null,
+        [`${installed}.bak`]: null,
+        [stale]: "stale shell-path definition",
+      });
+    },
+  );
+
+  it("keeps the shared Gateway service and backup when disabling it for one user", async () => {
+    const { env } = await fixture("user");
+    const name = "clawdbot-gateway.service";
+    const shared = path.join(tempDirs.make("shared-"), "systemd/user", name);
+    await writeUnit(shared, "shared");
+    await writeUnit(`${shared}.bak`, "backup");
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(args.includes("--property=FragmentPath") && args.includes(name) ? shared : ""),
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    expect(execFileMock).toHaveBeenCalledWith(
+      "systemctl",
+      ["--user", "disable", "--now", name],
+      expect.anything(),
+    );
+    await expectFiles({ [shared]: "shared", [`${shared}.bak`]: "backup" });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "removes the current mask before considering a legacy profile unit",
+    async () => {
+      const { env, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = "work";
+      env.XDG_CONFIG_HOME = tempDirs.make("shell-config-");
+      const mask = resolveSystemdUnitPath(env);
+      const legacy = path.join(path.dirname(unitPath), "openclaw-work.service");
+      await fs.mkdir(path.dirname(mask), { recursive: true });
+      await fs.symlink("/dev/null", mask);
+      await writeUnit(legacy, "old unit");
+      execFileMock.mockImplementation(async (_command, args) =>
+        nativeExit(args.includes("openclaw-work.service") ? legacy : "/dev/null"),
+      );
+
+      await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+      await expect(fs.lstat(mask)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await fs.stat("/dev/null")).isCharacterDevice()).toBe(true);
+      await expectFiles({ [legacy]: "old unit" });
     },
   );
 
@@ -1917,11 +1982,7 @@ describe("uninstallLegacySystemdUnits", () => {
       }
       return access(pathname, mode);
     });
-    execFileMock.mockImplementation(async (_command, args) =>
-      args[0] === "--version"
-        ? nativeExit("systemd 252")
-        : failure("disabled", { stdout: "disabled" }),
-    );
+    execFileMock.mockResolvedValue(nativeExit());
     const { write, stdout } = captureOutput();
 
     await expect(uninstallLegacySystemdUnits({ env, stdout })).rejects.toBe(inspectionError);
