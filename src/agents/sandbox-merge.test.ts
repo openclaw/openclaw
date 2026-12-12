@@ -81,6 +81,7 @@ describe("sandbox config merges", () => {
         ssh: {
           target: "global@example.com:22",
           command: "ssh",
+          shell: "/bin/bash",
           identityFile: "~/.ssh/global",
           strictHostKeyChecking: true,
         },
@@ -89,6 +90,7 @@ describe("sandbox config merges", () => {
         ssh: {
           target: "agent@example.com:2222",
           certificateFile: "~/.ssh/agent-cert.pub",
+          shell: "/bin/zsh",
           strictHostKeyChecking: false,
         },
       },
@@ -96,6 +98,7 @@ describe("sandbox config merges", () => {
     expect(ssh).toMatchObject({
       target: "agent@example.com:2222",
       command: "ssh",
+      shell: "/bin/zsh",
       identityFile: "~/.ssh/global",
       certificateFile: "~/.ssh/agent-cert.pub",
       strictHostKeyChecking: false,

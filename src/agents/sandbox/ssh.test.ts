@@ -114,6 +114,18 @@ describe("sandbox ssh helpers", () => {
     ).toThrow(/environment.*secure|secure.*environment/i);
   });
 
+  it("uses the configured remote command shell", () => {
+    const command = buildExecRemoteCommand({
+      command: "printf '%s\\n' ok",
+      shell: "/bin/bash",
+      env: {},
+    });
+
+    expect(command).toContain(`'/bin/bash'`);
+    expect(command).not.toContain(`'/bin/sh'`);
+    expect(command).not.toContain(`'/bin/sh' '-c' 'printf`);
+  });
+
   it("keeps the public exec command builder quote-only for compatibility", () => {
     const command = buildExecRemoteCommand({
       command: "workflow run <workflow-id> --ref main",
