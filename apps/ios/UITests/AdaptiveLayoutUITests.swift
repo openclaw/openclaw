@@ -361,6 +361,29 @@ final class AdaptiveLayoutUITests: XCTestCase {
         self.assertReply(streaming, in: app)
     }
 
+    func testTranscriptDragDismissesKeyboardAtComposerTop() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone composer")
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = self.launchColumnFixture()
+        defer { app.terminate() }
+        let input = app.textViews["chat-message-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.keys.firstMatch.waitForExistence(timeout: 5))
+        let composer = app.otherElements["chat-composer-surface"].firstMatch.frame
+        let top = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: composer.midX, dy: composer.minY))
+        let start = top.withOffset(CGVector(dx: 0, dy: -120))
+        start.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: -16)))
+        XCTAssertTrue(keyboard.exists)
+        let inside = top.withOffset(CGVector(dx: 0, dy: 36))
+        XCTAssertLessThan(inside.screenPoint.y, keyboard.frame.minY)
+        start.press(forDuration: 0.05, thenDragTo: inside)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+    }
+
     /// Spec §2: one width rule from the measured pane, on iPhone and on iPad in both orientations.
     func testTranscriptColumnFollowsWidthRule() {
         continueAfterFailure = false

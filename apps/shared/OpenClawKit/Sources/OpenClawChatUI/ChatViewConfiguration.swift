@@ -40,6 +40,23 @@ final class ChatTranscriptRoom {
 }
 
 #if os(iOS)
+struct ChatKeyboardDismissArea: UIViewRepresentable {
+    final class Area: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            self.keyboardLayoutGuide.keyboardDismissPadding = self.bounds.height
+        }
+    }
+
+    func makeUIView(context: Context) -> Area {
+        let area = Area()
+        area.isUserInteractionEnabled = false
+        return area
+    }
+
+    func updateUIView(_ uiView: Area, context: Context) {}
+}
+
 struct ChatSafeAreaBar<Bar: View>: ViewModifier {
     var edge: VerticalEdge
     @ViewBuilder let bar: () -> Bar
