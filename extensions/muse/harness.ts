@@ -107,6 +107,11 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           "Muse cannot enforce this OpenClaw sandbox or workspace-only policy. Select the openclaw runtime for this session.",
         );
       }
+      if (params.thinkLevel === "persistent") {
+        throw museRefusal(
+          "Persistent requires the OpenClaw runtime. Choose another thinking level.",
+        );
+      }
       if (params.thinkLevel === "adaptive") {
         throw museRefusal(
           "Muse does not support adaptive reasoning; choose a fixed thinking level.",

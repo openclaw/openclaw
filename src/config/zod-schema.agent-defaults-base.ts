@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
+import { CONFIGURABLE_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
   AgentModelMapSchema,
@@ -17,7 +17,7 @@ const NonNegativeByteSizeSchema = z.union([
   z.string().refine(isValidNonNegativeByteSizeString, "Expected byte size string like 2mb"),
 ]);
 
-const AgentThinkingLevelSchema = z.enum(ALL_THINKING_LEVELS);
+const AgentThinkingLevelSchema = z.enum(CONFIGURABLE_THINKING_LEVELS);
 
 const EmbeddedAgentConfigSchema = z.strictObject({
   projectSettingsPolicy: z

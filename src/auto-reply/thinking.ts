@@ -1,13 +1,15 @@
 import { ResponsesPersistentCodeModeError } from "@openclaw/ai/diagnostics";
-import { supportsPersistentReasoning } from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  listMappedModelThinkingLevels,
+  supportsPersistentReasoning,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "../agents/code-mode-runtime.js";
+import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "../agents/code-mode-config.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

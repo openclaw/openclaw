@@ -10,7 +10,7 @@ export { normalizeFastMode };
 export type { FastMode };
 
 /** Canonical thinking level values accepted by chat commands and session state. */
-export const ALL_THINKING_LEVELS = [
+export const CONFIGURABLE_THINKING_LEVELS = [
   "off",
   "minimal",
   "low",
@@ -20,8 +20,8 @@ export const ALL_THINKING_LEVELS = [
   "adaptive",
   "max",
   "ultra",
-  "persistent",
 ] as const;
+export const ALL_THINKING_LEVELS = [...CONFIGURABLE_THINKING_LEVELS, "persistent"] as const;
 export type ThinkLevel = (typeof ALL_THINKING_LEVELS)[number];
 export type VerboseLevel = "off" | "on" | "full";
 export type TraceLevel = "off" | "on" | "raw";
@@ -87,6 +87,11 @@ export function formatThinkingLevelClampNotice(params: {
     return undefined;
   }
   return `Thinking level clamped to ${params.effective} for ${params.provider}/${params.model} (requested ${params.requested}; preference retained).`;
+}
+
+export function normalizeConfiguredThinkLevel(raw?: string | null) {
+  const level = normalizeThinkLevel(raw);
+  return level === "persistent" ? undefined : level;
 }
 
 /** Normalizes user-provided thinking level strings to the canonical enum. */

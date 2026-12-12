@@ -68,6 +68,7 @@ describe("embedded native provider authority", () => {
         ...testModel,
         provider: "openai",
         id: "gpt-6.3-astra",
+        reasoning: true,
         api: "openai-responses",
         baseUrl: "https://api.openai.com/v1",
       },

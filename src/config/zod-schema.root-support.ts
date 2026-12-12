@@ -1,7 +1,7 @@
 import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
-import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
+import { CONFIGURABLE_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { findEdgeAuthIssue } from "../shared/gateway-edge-auth-headers.js";
 import { McpServerSchema } from "./zod-schema.mcp-server.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
@@ -263,7 +263,7 @@ export const TalkSchema = z
     providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
     realtime: TalkRealtimeSchema.optional(),
     transcription: z.strictObject({ provider: z.string().trim().min(1).optional() }).optional(),
-    consultThinkingLevel: z.enum(ALL_THINKING_LEVELS).optional(),
+    consultThinkingLevel: z.enum(CONFIGURABLE_THINKING_LEVELS).optional(),
     consultFastMode: z.boolean().optional(),
     speechLocale: z.string().optional(),
     interruptOnSpeech: z.boolean().optional(),

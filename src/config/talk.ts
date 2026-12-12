@@ -6,7 +6,7 @@ import {
   normalizeFastMode,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
+import { normalizeConfiguredThinkLevel } from "../auto-reply/thinking.shared.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import type {
   ResolvedTalkConfig,
@@ -148,7 +148,9 @@ export function normalizeTalkSection(value: TalkConfig | undefined): TalkConfig 
     speechLocale: normalizeOptionalString(value.speechLocale),
     interruptOnSpeech:
       typeof value.interruptOnSpeech === "boolean" ? value.interruptOnSpeech : undefined,
-    consultThinkingLevel: normalizeThinkLevel(normalizeOptionalString(value.consultThinkingLevel)),
+    consultThinkingLevel: normalizeConfiguredThinkLevel(
+      normalizeOptionalString(value.consultThinkingLevel),
+    ),
     consultFastMode: parseBoolean(normalizeFastMode(value.consultFastMode)),
     silenceTimeoutMs: normalizeInteger(value.silenceTimeoutMs, 1),
     providers: normalizeTalkProviders(value.providers),

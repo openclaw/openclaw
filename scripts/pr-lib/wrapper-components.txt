@@ -127,6 +127,7 @@ packages/model-catalog-core/src/model-catalog-reasoning.ts
 packages/model-catalog-core/src/model-catalog-refs.ts
 packages/model-catalog-core/src/model-catalog-types.ts
 packages/model-catalog-core/src/model-inference-capabilities.ts
+packages/model-catalog-core/src/openai-responses-capabilities.ts
 packages/model-catalog-core/src/provider-id.ts
 packages/model-catalog-core/src/provider-model-id-normalization.ts
 packages/model-catalog-core/src/provider-model-id-normalize.ts
@@ -326,6 +327,8 @@ src/agents/auth-profiles/sqlite-json.ts
 src/agents/auth-profiles/store-unreadable-error.ts
 src/agents/auth-profiles/store-update-commit.ts
 src/agents/auth-profiles/sqlite-read-pool.ts
+src/agents/code-mode-config.ts
+src/agents/code-mode-worker-types.ts
 src/agents/configured-provider-fallback.ts
 src/agents/configured-provider-model.ts
 src/agents/defaults.ts
@@ -361,6 +364,7 @@ src/agents/model-selection-resolve.ts
 src/agents/model-selection-warnings.ts
 src/agents/model-serving-context.ts
 src/agents/model-thinking-compat.ts
+src/agents/model-tool-support.ts
 src/agents/openai-model-routes.ts
 src/agents/openai-routing.ts
 src/agents/operator-model-policy.ts

@@ -41,7 +41,7 @@ type TimingItem = {
   id: string;
 };
 
-export function isResponsesTimingItem(item: unknown): item is TimingItem {
+export function isTimingItem(item: unknown): item is TimingItem {
   if (!isRecord(item) || typeof item.id !== "string") {
     return false;
   }
@@ -60,9 +60,7 @@ export function isResponsesTimingItem(item: unknown): item is TimingItem {
 }
 
 export function recordResponsesTiming(message: AssistantMessage, output: readonly unknown[]) {
-  const timing = output.flatMap((item, index) =>
-    isResponsesTimingItem(item) ? [{ index, item }] : [],
-  );
+  const timing = output.flatMap((item, index) => (isTimingItem(item) ? [{ index, item }] : []));
   if (timing.length) {
     Object.assign(message, {
       openclawResponsesInputReplay: { ...readResponsesInputReplayState(message), timing },
@@ -84,7 +82,7 @@ function appendTimedOutput(
       Number.isSafeInteger(entry.index) &&
       entry.index >= 0 &&
       start + entry.index <= input.length &&
-      isResponsesTimingItem(entry.item)
+      isTimingItem(entry.item)
     ) {
       input.splice(start + entry.index, 0, entry.item);
     }
@@ -120,13 +118,12 @@ export function createResponsesInputReplay(model: Model, replayTiming = false) {
     if (key && start) {
       starts.set(key, start);
     }
-    const timing =
-      replayTiming &&
+    const sameRoute =
       message.provider === model.provider &&
       message.api === model.api &&
-      message.model === model.id
-        ? readResponsesInputReplayState(message)?.timing
-        : undefined;
+      message.model === model.id;
+    const timing =
+      replayTiming && sameRoute ? readResponsesInputReplayState(message)?.timing : undefined;
     if (Array.isArray(timing)) {
       appendTimedOutput(input, output, timing);
     } else {
@@ -135,13 +132,7 @@ export function createResponsesInputReplay(model: Model, replayTiming = false) {
     let end = input.at(-1);
     const replay = readResponsesInputReplay(message);
     const parent = replay ? ends.get(replay.afterResponseId) : undefined;
-    if (
-      replay &&
-      parent &&
-      message.provider === model.provider &&
-      message.api === model.api &&
-      message.model === model.id
-    ) {
+    if (replay && parent && sameRoute) {
       const take = (keys: string[]) => {
         const moved: ResponseInput = [];
         // Match the most recent occurrence within this parent's suffix. Identical

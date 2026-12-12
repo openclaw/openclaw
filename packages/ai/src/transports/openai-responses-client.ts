@@ -38,7 +38,7 @@ import {
   supportsPersistentReasoning,
 } from "./openai-responses-endpoint.js";
 import {
-  isResponsesTimingItem,
+  isTimingItem,
   recordResponsesInputReplay,
   recordResponsesTiming,
 } from "./openai-responses-input-replay.js";
@@ -200,8 +200,8 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
-        const nativeAstra =
-          model.id === "gpt-6-astra" && supportsNativeOpenAIResponsesEndpoint(model);
+        const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
+        const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
           options?.asyncToolExecution === true &&
@@ -304,7 +304,6 @@ function createResponsesTransportExecutor(config: {
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         // Custom routes require an explicit capability; native routes retain
         // their existing eligibility and final request storage checks below.
-        const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
@@ -599,10 +598,10 @@ function createResponsesTransportExecutor(config: {
             );
           }
           if (continuationClaim && continuationBaseline && terminal) {
-            if (persistent && continuationBaseline.input?.some(isResponsesTimingItem)) {
+            if (persistent && continuationBaseline.input?.some(isTimingItem)) {
               continuationBaseline = {
                 ...continuationBaseline,
-                input: continuationBaseline.input.filter((item) => !isResponsesTimingItem(item)),
+                input: continuationBaseline.input.filter((item) => !isTimingItem(item)),
               };
             }
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);

@@ -5,6 +5,7 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import { supportsPersistentReasoning } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
@@ -454,7 +455,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     persistentReasoning &&
     (selectedCredential?.source === "harness" ||
       selectedCredential?.requirement !== "api-key" ||
-      attempt.model.api !== "openai-responses")
+      !supportsPersistentReasoning(attempt.model))
   ) {
     throw new Error(
       "Persistent requires an OpenAI Responses API key. Select another thinking level or account.",

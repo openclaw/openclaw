@@ -36,7 +36,7 @@ type AgentRuntimeThinkLevel = NonNullable<BuildAgentRuntimePlanParams["thinkingL
 // AgentRuntimePlan structural type compatibility
 
 // keeps scalar unions and the failover projection aligned with their owners
-expectTypeOf<AgentRuntimeThinkLevel>().toEqualTypeOf<Exclude<ThinkLevel, "ultra">>();
+expectTypeOf<AgentRuntimeThinkLevel>().toEqualTypeOf<Exclude<ThinkLevel, "ultra" | "persistent">>();
 expectTypeOf<AgentRuntimeFailoverReason>().toEqualTypeOf<(typeof FAILOVER_REASONS)[number]>();
 expectTypeOf<AgentRuntimePromptMode>().toEqualTypeOf<PromptMode>();
 

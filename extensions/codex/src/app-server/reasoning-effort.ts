@@ -38,6 +38,9 @@ export function resolveCodexAppServerReasoningEffort(
   if (params.thinkLevel === undefined) {
     return undefined;
   }
+  if (params.thinkLevel === "persistent") {
+    throw new Error("Persistent requires the OpenClaw runtime. Choose another thinking level.");
+  }
   // Ultra is a runtime mode, not an API effort tier. Codex owns its inference
   // budget and proactive delegation; route metadata must not erase the runtime mode.
   if (params.thinkLevel === "ultra") {

@@ -4,7 +4,7 @@ import {
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
 import {
-  normalizeThinkLevel,
+  normalizeConfiguredThinkLevel,
   type ThinkLevel,
   type ThinkingCatalogEntry,
 } from "../auto-reply/thinking.shared.js";
@@ -91,7 +91,7 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   model: string;
   agentId?: string;
   withoutAgentThinkingDefault?: boolean;
-}): ThinkLevel | undefined {
+}) {
   const agentThinking =
     params.agentId && !params.withoutAgentThinkingDefault
       ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
@@ -110,8 +110,9 @@ export function resolveConfiguredThinkingDefaultCore(params: {
     return "off";
   }
   return (
-    (typeof perModelThinking === "string" ? normalizeThinkLevel(perModelThinking) : undefined) ??
-    params.cfg.agents?.defaults?.thinkingDefault
+    (typeof perModelThinking === "string"
+      ? normalizeConfiguredThinkLevel(perModelThinking)
+      : undefined) ?? params.cfg.agents?.defaults?.thinkingDefault
   );
 }
 

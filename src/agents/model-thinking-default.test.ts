@@ -888,7 +888,10 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
             await options?.onPayload?.(payload, wireModel);
             return createAssistantMessageEventStream();
           };
-          assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+          assert(
+            selection.level !== "ultra" && selection.level !== "persistent",
+            "Qwen profiles do not select host-only modes",
+          );
           const wrapped = wrap({
             provider,
             modelId,
@@ -1020,7 +1023,10 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         await options?.onPayload?.(payload, wireModel);
         return createAssistantMessageEventStream();
       };
-      assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+      assert(
+        selection.level !== "ultra" && selection.level !== "persistent",
+        "Qwen profiles do not select host-only modes",
+      );
       const wrapped = wrap({
         provider: "qwen",
         modelId,
@@ -1150,7 +1156,10 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           await options?.onPayload?.(qwen4Payload, wireModel);
           return createAssistantMessageEventStream();
         };
-        assert(qwen4Selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+        assert(
+          qwen4Selection.level !== "ultra" && qwen4Selection.level !== "persistent",
+          "Qwen profiles do not select host-only modes",
+        );
         const wrappedQwen4 = wrapQwen4({
           provider: "qwen",
           modelId: qwen4ModelId,

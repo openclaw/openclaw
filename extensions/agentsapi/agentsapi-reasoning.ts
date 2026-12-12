@@ -10,6 +10,9 @@ import {
 export function resolveAgentsApiReasoningEffort(
   params: Pick<AgentHarnessAttemptParamsV2, "model" | "thinkLevel">,
 ): AgentReasoningParam["effort"] {
+  if (params.thinkLevel === "persistent") {
+    throw new Error("Persistent requires the OpenClaw runtime. Choose another thinking level.");
+  }
   if (params.thinkLevel === "ultra") {
     throw new Error("Agents API MVP does not support the ultra delegation mode");
   }

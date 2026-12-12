@@ -1,6 +1,6 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { z } from "zod";
-import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
+import { CONFIGURABLE_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
 import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
 
@@ -98,7 +98,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),
   modelPolicy: AgentModelPolicySchema.optional(),
-  thinkingDefault: z.enum(ALL_THINKING_LEVELS).optional(),
+  thinkingDefault: z.enum(CONFIGURABLE_THINKING_LEVELS).optional(),
   verboseDefault: z.enum(["off", "on", "full"]).optional(),
   toolProgressDetail: z.enum(["explain", "raw"]).optional(),
   reasoningDefault: z.enum(["on", "off", "stream"]).optional(),

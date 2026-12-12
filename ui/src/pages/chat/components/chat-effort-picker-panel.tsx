@@ -241,7 +241,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       { duration: 420 },
     );
     const halo = (blur: number, spread: number) =>
-      `0 0 ${blur}px ${spread}px var(--reasoning-impact-color)`;
+      `0 0 ${blur}px ${spread}px color-mix(in srgb, var(--reasoning-ramp-end) 42%, transparent)`;
     glowAnimation = glow?.animate(
       [
         { boxShadow: halo(0, 0), opacity: 0, easing: "ease-out" },
@@ -449,6 +449,16 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               <span
                 ref={(element) => (ring = element)}
                 class="chat-controls__reasoning-ring"
+                style={{
+                  position: "absolute",
+                  "inset-block": "2px",
+                  "inset-inline-start": "calc((100% - 24px) * var(--reasoning-fill, 0))",
+                  width: "24px",
+                  border: "2px solid var(--accent)",
+                  "border-radius": "var(--radius-full)",
+                  opacity: 0,
+                  "pointer-events": "none",
+                }}
                 aria-hidden="true"
               />
               <input

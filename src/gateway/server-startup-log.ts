@@ -230,7 +230,8 @@ function formatAgentModelStartupDetails(params: {
   model: string;
 }): string {
   const soleAgentId = tryResolveAmbientOwnerAgentId(params.cfg);
-  let thinking = resolveConfiguredThinkingDefaultCore({ ...params, agentId: soleAgentId });
+  let thinking: ReturnType<typeof resolveThinkingDefault> | undefined =
+    resolveConfiguredThinkingDefaultCore({ ...params, agentId: soleAgentId });
   if (thinking === undefined) {
     const configuredCatalog = buildThinkingCatalog(params);
     // Catalog reasoning=false is authoritative; avoid loading provider policy artifacts
