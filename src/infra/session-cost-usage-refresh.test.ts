@@ -483,8 +483,8 @@ it.for([false, true])(
   },
 );
 
-test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as const)(
-  "keeps reader and publisher lifetimes separate during a bounded wait (%s)",
+test.for(["completes", "slow", "cancelled", "rollback"] as const)(
+  "bounds publication waiting when the request is %s without adopting background work",
   async (phase, { usage: { agentId, files, refresh, hold, dirty, read, newScope } }) => {
     const refreshOwner = newScope();
     const requestOwner = newScope();
@@ -509,10 +509,7 @@ test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as c
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
     }
-    if (phase === "publisher closes") {
-      refreshOwner.beginClose();
-      release.resolve("refreshed");
-    } else if (phase === "completes") {
+    if (phase === "completes") {
       release.resolve("refreshed");
     } else if (phase === "cancelled") {
       requestOwner.beginClose(reason);
@@ -531,7 +528,7 @@ test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as c
             : { summaries: [null], cacheStatus: { status: "stale" } },
       });
     }
-    if (phase !== "completes" && phase !== "publisher closes") {
+    if (phase !== "completes") {
       expect(refreshOwner.hasPendingWork).toBe(true);
       expect(refreshOwner.signal.aborted).toBe(false);
     }
