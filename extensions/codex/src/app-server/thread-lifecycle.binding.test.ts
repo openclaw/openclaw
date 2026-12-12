@@ -1052,6 +1052,20 @@ describe("Codex app-server thread lifecycle bindings", () => {
     }
   });
 
+  it("cold-resumes when Codex persists an absent output schema as null", async () => {
+    const tool = createNamedDynamicTool("example");
+    const fixture = await createManualResumeFixture({
+      cold: true,
+      dynamicTools: [tool],
+      recordedTools: [{ ...tool, outputSchema: null }],
+    });
+    try {
+      expect((await fixture.start()).threadId).toBe(fixture.threadId);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it.each([
     { options: { receipt: "unrelated" as const }, error: "did not confirm unloading" },
     { options: { receipt: "stale" as const }, error: "did not confirm unloading" },
