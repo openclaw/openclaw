@@ -157,19 +157,21 @@ export function classifyAcpToolApproval(params: {
 
   const isTrustedToolId = isKnownCoreToolId(toolName) || TRUSTED_SAFE_TOOL_ALIASES.has(toolName);
   if (isTrustedToolId && (toolName === "read" || SAFE_SEARCH_TOOL_IDS.has(toolName))) {
-    const locations =
-      toolName !== "read" && Array.isArray(params.toolCall?.locations)
-        ? params.toolCall.locations
-        : [];
+    const locations = Array.isArray(params.toolCall?.locations) ? params.toolCall.locations : [];
     const pathKeys = ["path", "file_path", "filePath"];
     const rawPaths = [
       readFirstStringValue(asRecord(params.toolCall?.rawInput), pathKeys),
       extractPathFromToolTitle(params.toolCall?.title ?? undefined, toolName),
-      ...locations.map((location) => readFirstStringValue(asRecord(location), pathKeys)),
     ].filter((value): value is string => value !== undefined);
+    const locationPaths = locations
+      .map((location) => readFirstStringValue(asRecord(location), pathKeys))
+      .filter((value): value is string => value !== undefined);
+    // Locations alone never grant a read, but any declared location outside cwd denies it.
     const autoApprove =
       (toolName !== "read" || rawPaths.length > 0) &&
-      rawPaths.every((rawPath) => isToolPathScopedToCwd(rawPath, params.cwd));
+      [...rawPaths, ...locationPaths].every((rawPath) =>
+        isToolPathScopedToCwd(rawPath, params.cwd),
+      );
     return {
       toolName,
       approvalClass: autoApprove
