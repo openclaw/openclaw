@@ -20,7 +20,7 @@
   display: none;
 }
 
-.workspace-desktop button,
+.workspace-desktop button:where(:not(.workspace-desktop__attachment-search)),
 .workspace-breadcrumb button {
   color: inherit;
   font: inherit;

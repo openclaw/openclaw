@@ -289,8 +289,10 @@ export function TranscriptAttachmentRow(props: {
           {(reason) => <span role="status">{reason()}</span>}
         </Show>
         <Show when={childProps.action().onFindWorkspaceFile}>
+          {" "}
           <button
             type="button"
+            class="btn btn--xs workspace-desktop__attachment-search"
             aria-label={t("chat.attachments.findInFilesFor", { name: props.entry.label })}
             onClick={() => childProps.action().onFindWorkspaceFile?.()}
           >

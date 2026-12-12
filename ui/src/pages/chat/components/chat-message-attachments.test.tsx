@@ -606,7 +606,7 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "file-too-large",
       label: "orders-large.zip",
-      reason: "Too large to attach. Look for this file in Files.",
+      reason: "This file is too large to attach.",
     },
     {
       code: "invalid-reference",
@@ -664,6 +664,13 @@ describe("attachment sidebar source ownership", () => {
     expect(onOpenSidebar).not.toHaveBeenCalled();
     draw([failure], { sessionKey: options.sessionKey });
     expect(card("__action")).toBeNull();
+    draw([failure], { ...options, sessionKey: undefined });
+    expect(card("__action")).toBeNull();
+    for (const label of ["  ", "Attachment 12"]) {
+      draw([{ ...failure, attachment: { ...failure.attachment, label } }], options);
+      expect(text("__status-reason")).toBe("This file is too large to attach.");
+      expect(card("__action")).toBeNull();
+    }
     draw([{ ...failure, attachment: { ...failure.attachment, code: "delivery-failed" } }], options);
     expect(card("__action")).toBeNull();
   });

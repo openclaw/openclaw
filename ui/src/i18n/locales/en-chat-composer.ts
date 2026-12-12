@@ -362,7 +362,7 @@ const catalog = {
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
-      failureFileTooLarge: "Too large to attach. Look for this file in Files.",
+      failureFileTooLarge: "This file is too large to attach.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",

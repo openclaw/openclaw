@@ -250,7 +250,9 @@ it.each([
       { sessionKey: mainSession.sessionKey, agentId: "main", onFindWorkspaceFile },
     );
     await vi.dynamicImportSettled();
-    await vi.waitFor(() => expect(container.textContent).toContain("Too large to attach."));
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("This file is too large to attach."),
+    );
     const find = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent?.trim() === "Find in Files",
     );
