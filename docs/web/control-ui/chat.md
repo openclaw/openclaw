@@ -412,6 +412,15 @@ compaction command and appears only with the required permissions; it is
 disabled while a run is active. Latest input/output token counts appear in the
 same panel. Compaction preserves the composer draft.
 
+When the provider reports how long the session's prompt cache lives, the
+popover that the context ring opens shows a **Prompt cache** row in its Usage
+table: `warm for 2:30` counts down, `expired` follows once it runs out, and `—`
+stands in while a run is active. With more than five minutes left, as with
+hour-long caches, the row shows the clock time it expires (`warm until 2:31 PM`)
+and counts down only in the last five minutes. The row is absent when the lifetime is unknown, including after
+compaction or a model switch. Idle keep-warm pushes it forward with each
+prewarm. `/usage` reports the same countdown, or that the cache has expired.
+
 ## Math rendering
 
 The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
@@ -544,8 +553,7 @@ Saving keeps your existing draft and does not send a message.
 **Ask in side chat** asks about the passage in Side chat. While the Home agent
 sidebar is open alongside another chat, that action becomes **Add to Home
 agent**. Choosing it attaches the passage to Home's work context and focuses
-the Home composer. Closing the sidebar or switching to **Ask OpenClaw**
-restores **Ask in side chat**. **New session**
+the Home composer. Closing the sidebar restores **Ask in side chat**. **New session**
 opens the new-session launcher with the passage attached as a
 comment; starting the session sends it as a quote ahead of your prompt,
 followed by a link to the session it came from. The launcher's comment preview can delete the passage but not edit it, and your
@@ -621,6 +629,8 @@ In Chat, New session, and the command palette composer, an exact model name, ID,
 On desktop, hover a model row to reveal its favorite star in the trailing column. On the selected row, the star replaces the check while hovered. Arrow-key navigation does not reveal stars. Favorites become available in the provider rail immediately, without closing the picker; model order within each provider stays stable until reopening. Removing the last favorite removes **Favorites** and returns to the selected model’s provider without changing the model. To reorder models in **Favorites**, drag a model row, or focus the row and press **Alt+Up Arrow** or **Alt+Down Arrow**. The new order is saved with your favorites for that agent.
 
 Drag provider icons to reorder the rail, or focus an icon and press **Alt+Arrow**. The order is saved in this browser and survives reloading. While the picker is open and search is not focused, **/** focuses search and **1–9** selects the corresponding available option. The number labels stay hidden; context-window values remain visible.
+
+Inside a provider, drag a model row or focus it and press **Alt+Up Arrow** or **Alt+Down Arrow**. Expand **All models** to move a model into the initial list. The order is saved in this browser for that provider, separately from **Favorites**. **Default** stays at the top, and reordering is unavailable while searching.
 
 While composing text with an input method in model search, Enter, Escape, and arrow keys stay with the input method. They do not select a model, clear the search, or move the highlighted model until composition finishes. Open tooltips also leave Escape to the input method.
 
@@ -1078,6 +1088,8 @@ Filesystem paths and credential-shaped values remain readable in tool activity a
 
 Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
 
+If the provider gives a future reset time, select **Try at [time]** to retry once. Keep the chat open. The notice shows the time, then counts down in the last minute. **Cancel**, **Stop**, or `/stop` in the pane where you set the retry cancels the wait. Editing the draft, changing models, leaving the chat, disconnecting, or receiving newer input also cancels it. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again**. After that, you can stop the reply from any client with permission to stop the session.
+
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 
 Other chat error banners, including cloud runner startup failures, show short messages in full. Use **Copy error** beside **Details** in the header to copy the complete diagnostic received by the UI, even while collapsed. **Details** appears only when the complete diagnostic adds information beyond the preview, such as additional lines or text shortened for the preview; repeated lines and whitespace-only differences do not add details. Open it to read and select the complete diagnostic. The disclosure works with Enter or Space; the expanded text wraps long lines and can be scrolled with the keyboard. Copying does not open or close the details, and neither copying nor expanding an error retries the failed operation. Retry and other recovery actions remain separate from the disclosure.
@@ -1090,7 +1102,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   <Accordion title="Send and history semantics">
     - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit. While disconnected, recall skips prompts whose complete text still needs to be fetched; those prompts become available again after reconnecting.
     - `chat.send` is **non-blocking**: it acknowledges admission with `{ runId, status: "started" }` and the response streams via `chat` events. An optional `messageSeq` identifies an already committed transcript position; it is omitted when input remains only in accepted custody. Trusted Control UI clients may also receive optional ACK timing metadata for local diagnostics.
-    - A submitted message stays pending until the Gateway acknowledges it or returns a duplicate response. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+    - Quick sends skip the progress label. If the first delivery attempt takes time to start, the outgoing row shows **Waiting to send** with **Discard** to remove the local copy. While awaiting acceptance, the row shows **Sending…** in place of its timestamp until the Gateway acknowledges it or the matching input appears in history. A reconnected row waiting to replay also shows **Waiting to send**, without offering a manual retry: the earlier attempt may already have reached the Gateway. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
     - Chat uploads accept images, videos, and other files. Images keep the native image path; other files are stored as managed media and shown in history as attachment links. Files appear in their final composer slots as soon as preparation starts, with a per-file progress fill and an in-place error icon if reading fails. Before sending, use **Remove attachment** at the corner of a staged attachment, including one still being prepared; the control supports touch and keyboard input in both Chat and New session.
     - Opening a Markdown attachment (`.md`, `.markdown`, or a Markdown MIME type) in the side panel shows formatted headings, lists, tables, and code blocks. HTML attachments open a sandboxed page with a **Source** switch; other text attachments stay literal. HTML attachment previews accept up to 2 MiB of UTF-8 content; other text previews keep the 256 KiB limit. All retain the original download link; Markdown does not execute embedded HTML or automatically load remote images.
     - Same-origin PDF attachments up to 16 MiB open in a native reader that fills the side panel. Background download-link renewal keeps the reader’s page and zoom when the document is unchanged. Unavailable or oversized previews offer the original download instead; external PDFs and Office documents remain download-only.
@@ -1163,6 +1175,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
 
+    If the connection drops or you close the browser while dictating in an existing chat, the Gateway can finish transcribing audio it already received. Reopen the same conversation in the same browser and account to recover the text into the composer. If the draft has changed, you can insert the recovered text without replacing your edits. Recovery never sends a message. The browser remembers the recording locally; if browser draft storage is unavailable or cleared, reopening cannot recover it. The Gateway can hold the finished text in memory for up to 30 minutes after transcription; it does not survive a Gateway restart. Cancelled and Incognito dictation are not restored this way.
+
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">
     Talk mode uses a registered realtime voice provider. Configure OpenAI with `talk.realtime.provider: "openai"`. GA `gpt-realtime-*` browser WebRTC uses Platform auth in this order: `talk.realtime.providers.openai.apiKey`, an `openai` API-key profile, then `OPENAI_API_KEY`. The released GPT-Live browser and Gateway-relay WebRTC route tries a ChatGPT OAuth subscription profile first and falls back to Platform API-key access. Unlisted or private GPT-Live browser sessions and the direct Gateway-relay transport require Platform API-key access. Both keep the authenticated GPT-Live control path on the Gateway. GPT-Live has its own voice choices, shown by the model-aware Talk picker; GA Realtime voices do not apply. See [Talk mode](/nodes/talk) for setup and transport details. Configure Google with `talk.realtime.provider: "google"` plus `talk.realtime.providers.google.apiKey`. The browser never receives a standard provider API key or a ChatGPT OAuth token: Platform GA OpenAI receives an ephemeral Realtime client secret, native GPT-Live WebRTC receives a one-use Gateway reservation, and Google Live receives a one-use constrained Live API auth token for a browser WebSocket session. Gateway relay keeps provider credentials and vendor sockets server-side while browser audio moves through authenticated Gateway RPCs. Platform GA sessions use the Gateway's direct-tool prompt, while GPT-Live uses provider delegations. `talk.client.create` does not accept caller-provided instruction overrides.
@@ -1194,7 +1208,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Reorder the queue from the handle on the left of a queued message: drag it, or focus it and press the up and down arrow keys. The position is stored with the message, so it survives a reload and decides delivery order, not just what the list looks like. Rows already handed to a run — sending, steering, running a command, awaiting settings, or awaiting acknowledgment — hold their place and split the queue: a message moves only among the rows between two of them, so it can never reach the Gateway ahead of work already handed over.
     - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Saving the edit keeps your place in the conversation. It replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
     - **Settings → Appearance → Chat → Follow-ups while the agent is working** can override that server default for the current browser. The page marks an override explicitly and offers **Reset to server default**. `Steer into the active run` sends follow-ups immediately, while `Queue until the run ends` holds them until the run finishes.
-    - Type `/stop` (or standalone abort phrases like `stop`, `stop action`, `stop run`, `stop openclaw`, `please stop`) to abort out-of-band. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
+    - Type `/stop` to cancel a run. Plain text like `stop` or `please stop` is a normal message. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
     - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running. The Control UI uses the broader `sessions.abort` path when it has no local run ID.
 
   </Accordion>
@@ -1513,14 +1527,22 @@ the diagram. Diagram source cannot run scripts or click handlers, load external
 images, or add custom CSS to the Control UI.
 
 Renderer loading or timeout errors instead suggest reloading the dashboard and
-checking proxy authentication. The renderer runs in an isolated frame, so its
-`assets/pele.min-*.js` and `assets/frame-*.js` requests do not send `SameSite=Lax`
-or `SameSite=Strict` cookies. Behind a cookie-authenticated reverse proxy, those
-static asset URLs must be reachable without those cookies, including under any
-configured `gateway.controlUi.basePath`. Check the browser Network panel for
-blocked requests or redirects to a login page. Keep authentication on the
+checking proxy authentication. The dashboard page fetches the renderer's
+`assets/pele.min-*.js` and `assets/frame-*.js` itself, with the same cookies and
+transport as its other assets, including over OpenClaw ID remote access. It then
+runs them inside an isolated frame that makes no network requests. The Gateway's
+Content-Security-Policy allows exactly these two scripts by hash. Check the
+browser Network panel for those two requests being blocked or redirected to a
+login page, including under any configured `gateway.controlUi.basePath`, and
+reload after correcting the access rules.
+
+A custom `gateway.controlUi.root` or development server whose `index.html` does
+not declare the renderer script hashes loads these scripts from the isolated
+frame instead. Those requests do not send `SameSite=Lax` or `SameSite=Strict`
+cookies, so behind a cookie-authenticated reverse proxy the two static asset
+URLs must be reachable without those cookies. Keep authentication on the
 dashboard and Gateway APIs; any proxy exception should cover only these static
-renderer assets. Reload after correcting the asset access rules.
+renderer assets.
 
 ## Hosted embeds
 

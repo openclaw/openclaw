@@ -230,6 +230,9 @@ A Gateway that was already stopped stays stopped. Custom launchers are left in p
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
+On Linux, a CLI that supports file-only refresh prepares the installed package through the
+running Gateway's resident updater before its service is pinned to Bun. The installer then restarts
+through the normal release trial and verifies the serving build, even without `--verify`.
 When the installed package has a build ID, the installer checks it against the running managed
 Gateway, even if the saved runtime stays in place. If the builds differ, verification fails and the
 Gateway keeps serving its selected release. The installer prints a recovery command for the saved
@@ -428,6 +431,14 @@ system Node packages.
 Quote `--prefix` and `--git-dir` values containing spaces or shell characters when invoking the installer. The generated launcher preserves those literal paths when called from another working directory.
 
 ### Flow (install-cli.sh)
+
+For Git installs, the script checks the checkout for local changes before writing
+Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
+When the installer creates `<prefix>/tools` inside the checkout, it adds a local
+`.gitignore` for the `node` link and the individual files Node installed.
+The rules match those same paths under other Node versions so you can retry
+after a version refusal. Other untracked files still block an exact-commit
+install unless Git already ignores them.
 
 <Steps>
   <Step title="Install local Node runtime">

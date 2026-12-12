@@ -93,6 +93,7 @@ it.each([
 ] as const)("preserves state access identity and retry classification: %s", (error, retryable) => {
   const decoded = roundTrip(error);
   expect(decoded).toBeInstanceOf(StateDatabaseAccessError);
+  expect(classifyGatewayStorageFailure(decoded)).toBeUndefined();
   expect(isStateDatabaseMaintenanceContention(decoded)).toBe(retryable);
   if ("databasePath" in error) {
     expect(decoded).toMatchObject({ databasePath: error.databasePath });
@@ -101,6 +102,17 @@ it.each([
   expect(
     isStateDatabaseMaintenanceContention(new AggregateError([decoded, new Error("other")])),
   ).toBe(false);
+});
+
+it("distinguishes owner file exhaustion from denied access across worker replies", () => {
+  const ownerFailure = (code: string) => {
+    const cause = Object.assign(new Error(), { code });
+    return roundTrip(new StateDatabaseAccessError("owner read failed", { cause }));
+  };
+  const exhausted = ownerFailure("EMFILE");
+  expect(classifyGatewayStorageFailure(exhausted)).toBe("SQLITE_IOERR");
+  expect(classifyGatewayStorageFailure(exhausted.cause)).toBeUndefined();
+  expect(classifyGatewayStorageFailure(ownerFailure("EACCES"))).toBeUndefined();
 });
 
 it("shares the state access error family across module copies", async () => {
