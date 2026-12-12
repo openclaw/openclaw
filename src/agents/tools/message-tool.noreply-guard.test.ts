@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as decisionAudit from "../../audit/message-action-decision.js";
 import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/types.adapters.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionAdapter,
+  ChannelPlugin,
+} from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -41,11 +44,14 @@ const post = async (ctx: ChannelOutboundContext) => {
 };
 
 // Core delivery: the channel's prepared payload reaches outbound preparation, then the transport.
-function createWorkspaceMessageTool(config: OpenClawConfig = workspaceConfig) {
+function createWorkspaceMessageTool(
+  config: OpenClawConfig = workspaceConfig,
+  actions: Partial<ChannelMessageActionAdapter> = {},
+) {
   stubMessageSecrets();
   registerMessageChannel({
     ...workspaceTestPlugin,
-    actions: { describeMessageTool: () => ({ actions: ["send"] }) },
+    actions: { describeMessageTool: () => ({ actions: ["send"] }), ...actions },
     outbound: { ...directOutbound, sendText: post, sendMedia: post },
   } satisfies ChannelPlugin);
   setRuntimeConfigSnapshot(config);
@@ -237,6 +243,28 @@ describe("message tool NO_REPLY refusal at the prepared payload", () => {
 
     expect(result.details).not.toMatchObject({ status: "suppressed" });
     expect(posted).toEqual([{ text: "Deploy finished." }, { text: "NO_REPLY" }]);
+  });
+
+  it("refuses the token when the channel's payload preparation sends something first", async () => {
+    const independentSend = () =>
+      sendMessage({
+        cfg: workspaceConfig,
+        channel: "workspace",
+        to: "C99999999",
+        content: "NO_REPLY",
+        queuePolicy: "best_effort",
+      });
+    const tool = createWorkspaceMessageTool(workspaceConfig, {
+      prepareSendPayload: async ({ payload }) => {
+        await independentSend();
+        return payload;
+      },
+    });
+
+    const result = await tool.execute("outer-send", { action: "send", message: "NO_REPLY" });
+
+    expect(result.details).toEqual({ ...REFUSAL, message: expect.any(String) });
+    expect(posted).toEqual([{ text: "NO_REPLY" }]);
   });
 
   it("posts synthesized speech sent beside the token", async () => {

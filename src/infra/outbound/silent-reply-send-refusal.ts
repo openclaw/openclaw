@@ -18,7 +18,7 @@ export const SILENT_REPLY_SEND_REFUSAL = {
     "Refused to send NO_REPLY: it is a private silent-reply control token, not channel content. End the turn with NO_REPLY as the entire final answer instead of sending it.",
 } as const;
 
-/** Open until the send's own core preparation claims it, or the send settles. */
+/** Open from the send's hand-off to its own delivery until that delivery's preparation claims it. */
 type RefusalScope = { open: boolean; refused: boolean };
 
 // Plugin transports reach core delivery through the SDK's lazy runtime chunk; share one store.
@@ -38,7 +38,7 @@ export function isSilentReplyOnlyPayload(payload: ReplyPayload): boolean {
 export async function runSilentReplyRefusingSend<T>(
   run: () => Promise<T>,
 ): Promise<{ value: T; refused: boolean }> {
-  const scope: RefusalScope = { open: true, refused: false };
+  const scope: RefusalScope = { open: false, refused: false };
   try {
     const value = await refusalScope.run(scope, run);
     return { value, refused: scope.refused };
@@ -48,14 +48,25 @@ export async function runSilentReplyRefusingSend<T>(
   }
 }
 
+/**
+ * The message-tool send is about to enter its own delivery, after any channel payload preparation,
+ * so a send started from a plugin callback before this point cannot claim the refusal.
+ */
+export function armSilentReplyRefusal(): void {
+  const scope = refusalScope.getStore();
+  if (scope) {
+    scope.open = true;
+  }
+}
+
 /** Runs a send that is not a message-tool send's own core delivery outside its refusal. */
 export function runOutsideSilentReplyRefusal<T>(run: () => T): T {
   return refusalScope.exit(run);
 }
 
 /**
- * The first outbound preparation under a message-tool send is that send's own batch and claims
- * the refusal. Hooks, transports and other sends started while it delivers find it claimed.
+ * The first outbound preparation after the send is armed is that send's own batch and claims the
+ * refusal. Hooks, transports and other sends started while it delivers find it claimed.
  */
 export function claimSilentReplyRefusal(): ((payload: ReplyPayload) => boolean) | undefined {
   const scope = refusalScope.getStore();

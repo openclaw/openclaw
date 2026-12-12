@@ -45,6 +45,7 @@ import type { OutboundSessionRoute } from "./outbound-session.js";
 import { buildOutboundSessionContext } from "./session-context.js";
 import {
   SILENT_REPLY_SEND_REFUSAL,
+  armSilentReplyRefusal,
   isSilentReplyOnlyDirectSend,
   runOutsideSilentReplyRefusal,
   runSilentReplyRefusingSend,
@@ -285,7 +286,10 @@ async function deliverSendAction(params: SendActionParams): Promise<SendActionRe
       return silentReplySendRefusal();
     }
     // One decision per send: a handler that posts itself, and anything it starts, runs outside
-    // the core refusal.
+    // the core refusal; any other handler's core delivery decides.
+    if (!handlerPostsSend) {
+      armSilentReplyRefusal();
+    }
     const runPluginSend = <T>(run: () => Promise<T>) =>
       handlerPostsSend
         ? runOutsideSilentReplyRefusal(() => runPluginActionHistoryScope(producerSession, run))
@@ -366,6 +370,7 @@ async function deliverSendAction(params: SendActionParams): Promise<SendActionRe
       ? materializeMessagePresentationFallback({ payload: corePayload, text: params.message })
       : params.message;
   const deliveredPayloads: NormalizedOutboundPayload[] = [];
+  armSilentReplyRefusal();
   const result = await sendMessage({
     cfg: params.ctx.cfg,
     to: params.to,
