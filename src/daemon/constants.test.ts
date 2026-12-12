@@ -46,9 +46,10 @@ it.each([
 
 it.each([
   ["linux", { OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work" }],
+  ["linux", { OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: "openclaw-work.service" }],
   ["linux", { OPENCLAW_SYSTEMD_UNIT: "custom-gateway.service" }],
   ["win32", { OPENCLAW_PROFILE: "work", OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (work)" }],
-] as const)("accepts canonical or default-profile %s identities: %j", (platform, env) => {
+] as const)("accepts supported %s identities: %j", (platform, env) => {
   expect(resolveGatewayNativeServiceIdentityConflict(env, platform)).toBeNull();
 });
 

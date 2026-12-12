@@ -9,7 +9,11 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
-import { installSystemdService, stageSystemdService } from "./systemd-install.js";
+import {
+  installSystemdService,
+  stageSystemdService,
+  uninstallSystemdService,
+} from "./systemd-install.js";
 
 const native = vi.hoisted(() => ({
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
@@ -23,7 +27,10 @@ vi.mock("./systemd-exec.js", async (importOriginal) => ({
   execSystemctlUser: native.exec,
   isSystemdUnitActive: native.active,
 }));
-vi.mock("./systemd-scope.js", () => ({ assertNoSystemGatewayOwnership: async () => {} }));
+vi.mock("./systemd-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-scope.js")>()),
+  assertNoSystemGatewayOwnership: async () => {},
+}));
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.read,
@@ -65,6 +72,49 @@ async function createInstallFixture() {
   };
   return { env, unit, environment, originals, installArgs };
 }
+
+const nodeCommand = ["/usr/bin/openclaw", "node", "run"];
+const nodeArgs = ["--profile", "work", "--log-level", "debug", "node", "run"];
+const entry = "/srv/openclaw/dist/index.js";
+it.each([
+  ["node-work", undefined, false, nodeCommand],
+  ["node-work", "gateway", false, ["/usr/bin/openclaw", ...nodeArgs]],
+  ["node-work", "gateway", true, ["/usr/bin/node", "--enable-source-maps", entry, ...nodeArgs]],
+  ["default", "node", false, nodeCommand],
+  ["work", "gateway", false, ["/usr/bin/openclaw", "--profile", "other", "gateway"]],
+  [
+    "work",
+    "gateway",
+    false,
+    ["/usr/bin/node", "--max-http-header-size", "32768", entry, "node", "run"],
+  ],
+] as const)(
+  "leaves foreign legacy commands untouched (profile=%s, kind=%s, explicit=%s, argv=%j)",
+  async (profile, kind, explicit, argv) => {
+    const { env, unit, installArgs } = await createInstallFixture();
+    const name = profile === "default" ? "openclaw.service" : `openclaw-${profile}.service`;
+    const legacy = path.join(path.dirname(unit), name);
+    const original = `[Service]\nExecStart=${argv.join(" ")}\n`;
+    await fs.writeFile(legacy, original, { mode: 0o600 });
+    native.read.mockResolvedValue({
+      programArguments: [...argv],
+      environment: { OPENCLAW_PROFILE: profile, ...(kind && { OPENCLAW_SERVICE_KIND: kind }) },
+    });
+    const args = {
+      ...installArgs,
+      env: {
+        ...env,
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
+      },
+    };
+    await expect(stageSystemdService(args)).rejects.toThrow("Gateway service identity");
+    if (explicit) {
+      await expect(uninstallSystemdService(args)).rejects.toThrow("Gateway service identity");
+    }
+    expect(await fs.readFile(legacy, "utf8")).toBe(original);
+  },
+);
 
 it.each([false, true])(
   "retains generated input referenced by a concurrent unit edit (replacement=%s)",

@@ -7,6 +7,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveGatewayNativeServiceIdentityConflict } from "./constants.js";
 import { execFileUtf8 } from "./exec-file.js";
 import {
   buildSystemdManagerPropertyOutput,
@@ -43,6 +44,7 @@ import {
 } from "./systemd-definition-mutation.js";
 import { refreshLegacySystemdServiceMetadata, stageSystemdService } from "./systemd-install.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
+import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 describe.skipIf(process.platform === "win32")("systemd definition mutation ownership", () => {
   let root: string;
@@ -241,6 +243,8 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     environmentFiles: Array<[string, boolean]> = [],
     isLoaded = async () => true,
     includeLoadedLookup = false,
+    managerArguments = ["/usr/bin/node", "gateway"],
+    managerEnvironment: string[] = [],
   ) {
     busctl.mockImplementation(async (_env, args) => {
       const loaded = await isLoaded();
@@ -258,13 +262,101 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
                   loadState: loaded ? "loaded" : "not-found",
                 })
               : buildSystemdManagerPropertyOutput({
-                  programArguments: ["/usr/bin/node", "gateway"],
-                  environment: ["TOKEN=manager-secret-canary"],
+                  programArguments: managerArguments,
+                  environment: ["TOKEN=manager-secret-canary", ...managerEnvironment],
                   environmentFiles,
                 }),
       };
     });
   }
+
+  async function legacyGateway(selectors = [`OPENCLAW_STATE_DIR=${stateDir}`], profile = "work") {
+    env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_PROFILE: profile };
+    const legacy = path.join(root, `.config/systemd/user/openclaw-${profile}.service`);
+    await writeFixtureFile(legacy, previousUnit);
+    managerDefinition(
+      legacy,
+      [],
+      [],
+      undefined,
+      false,
+      ["/usr/bin/node", path.join(process.cwd(), "openclaw.mjs"), "gateway"],
+      [`HOME=${root}`, `OPENCLAW_PROFILE=${profile}`, ...selectors],
+    );
+    return legacy;
+  }
+
+  it("refreshes the installed legacy profile unit in place", async () => {
+    const legacy = await legacyGateway();
+    const canonical = path.join(path.dirname(legacy), "openclaw-gateway-work.service");
+    await expect(stage()).resolves.toEqual({ unitPath: legacy });
+    expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");
+    expect(await read(`${legacy}.bak`)).toBe(previousUnit);
+    await missing(canonical);
+  });
+
+  it("keeps a refreshed node-work Gateway eligible for managed update", async () => {
+    const legacy = await legacyGateway(undefined, "node-work");
+    await stage({ OPENCLAW_PROFILE: "node-work" });
+    const saved = parseSystemdInlineEnvironment(await read(legacy));
+    expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe("openclaw-node-work.service");
+    expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
+  });
+
+  it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"])(
+    "preserves a legacy service with a different %s",
+    async (key) => {
+      const legacy = await legacyGateway([
+        ...(key === "OPENCLAW_CONFIG_PATH" ? [`OPENCLAW_STATE_DIR=${stateDir}`] : []),
+        `${key}=${root}/other`,
+      ]);
+      await expect(stage()).rejects.toThrow("Gateway service identity");
+      expect(await read(legacy)).toBe(previousUnit);
+    },
+  );
+
+  it.each(["openclaw-work.service", "openclaw-gateway-work.service"])(
+    "refuses staging before writing a backup when the system owns %s",
+    async (name) => {
+      const legacy = await legacyGateway();
+      assertNoSystemOwnership.mockImplementation(async (unit) => {
+        if (unit === name) {
+          await missing(`${legacy}.bak`);
+          throw new Error("system-owned");
+        }
+      });
+      await expect(stage()).rejects.toThrow("system-owned");
+    },
+  );
+
+  it.each(["index.js", "other.js", "wrapper"])(
+    "repairs only a known managed Gateway launcher (%s)",
+    async (file) => {
+      env.OPENCLAW_SYSTEMD_UNIT = "openclaw.service";
+      const legacy = path.join(path.dirname(unitPath), "openclaw.service");
+      const wrapper = path.join(root, "bin/openclaw-doppler");
+      const args =
+        file === "wrapper"
+          ? [wrapper, "gateway"]
+          : ["/usr/bin/node", path.join(root, "gone/openclaw/dist", file), "gateway"];
+      const old = `[Service]\nExecStart=${args.join(" ")}\nEnvironment=OPENCLAW_WRAPPER=${wrapper}\n`;
+      await writeFixtureFile(legacy, old);
+      managerDefinition(legacy, [], [], undefined, false, args, [
+        `HOME=${env.HOME}`,
+        `OPENCLAW_STATE_DIR=${stateDir}`,
+        `OPENCLAW_WRAPPER=${wrapper}`,
+        "OPENCLAW_SERVICE_MARKER=openclaw",
+        "OPENCLAW_SERVICE_KIND=gateway",
+      ]);
+      if (file === "other.js") {
+        await expect(stage()).rejects.toThrow("launcher identity is unknown");
+        expect(await read(legacy)).toBe(old);
+        return;
+      }
+      await expect(stage()).resolves.toEqual({ unitPath: legacy });
+      expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");
+    },
+  );
 
   function afterTemporaryWrite(file: string, fault: () => void | Promise<void>, aliased = false) {
     const writeFile = fs.writeFile.bind(fs);

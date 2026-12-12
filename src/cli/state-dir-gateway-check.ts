@@ -1,10 +1,7 @@
 import path from "node:path";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolveGatewayNativeServiceIdentityConflict,
-  resolveGatewaySystemdServiceNameCandidates,
-} from "../daemon/constants.js";
+import { resolveGatewayNativeServiceIdentityConflict } from "../daemon/constants.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import {
   buildGatewayConnectionDetails,
@@ -174,14 +171,7 @@ export async function checkCliGatewayStateDir(params: {
     // Name the active backend's selector only when clearing it would pick this profile's service.
     const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);
     const selectorValue = conflict && process.env[conflict.envKey]?.trim();
-    // Systemd discovery also finds this profile's legacy unit name; clearing a selector for it changes nothing.
-    const selectsLegacyUnit =
-      conflict?.envKey === "OPENCLAW_SYSTEMD_UNIT" &&
-      resolveGatewaySystemdServiceNameCandidates(process.env.OPENCLAW_PROFILE).some(
-        (name) => selectorValue === name || selectorValue === `${name}.service`,
-      );
-    const redirectingSelector =
-      conflict && !selectsLegacyUnit ? `${conflict.envKey}=${selectorValue}` : undefined;
+    const redirectingSelector = conflict ? `${conflict.envKey}=${selectorValue}` : undefined;
     return compareCliGatewayStateDirs({
       cliStateDir,
       cliConfigPath,

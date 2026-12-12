@@ -51,7 +51,11 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  findSystemdGatewayScope,
+  resolveLegacySystemdGatewayUnit,
+} from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -202,26 +206,37 @@ export async function refreshLegacySystemdServiceMetadata(
 
 async function writeSystemdUnit(
   {
-    env,
+    env: invocationEnv,
     programArguments,
     workingDirectory,
-    environment,
+    environment: plannedEnvironment,
     environmentValueSources,
     description,
     definitionTransaction,
     warn,
     beforeRecovery,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
-  load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
+  load?: (
+    env: GatewayServiceEnv,
+    replacing: boolean,
+    beforeAction?: (action: string) => void,
+  ) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
-  await withGatewayServiceInstallationRecovery(
+  const { env, environment } = await withGatewayServiceInstallationRecovery(
     async () => {
-      await assertSystemdAvailable(env);
-      await assertNoSystemGatewayOwnership(env);
+      await assertSystemdAvailable(invocationEnv);
+      const legacy = await resolveLegacySystemdGatewayUnit(invocationEnv, plannedEnvironment);
+      const selected = legacy ? { ...invocationEnv, OPENCLAW_SYSTEMD_UNIT: legacy } : invocationEnv;
+      await assertNoSystemGatewayOwnership(selected);
+      return {
+        env: selected,
+        environment: legacy
+          ? { ...plannedEnvironment, OPENCLAW_SYSTEMD_UNIT: legacy }
+          : plannedEnvironment,
+      };
     },
     async () => false,
   );
-
   const unitPath = resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(
     env,
@@ -458,11 +473,11 @@ async function writeSystemdUnit(
       if (load) {
         if (recovery) {
           await withGatewayServiceInstallationRecovery(
-            () => load(existingUnit !== null, recovery.beforeAction),
+            () => load(env, existingUnit !== null, recovery.beforeAction),
             restore,
           );
         } else {
-          await load(existingUnit !== null);
+          await load(env, existingUnit !== null);
         }
       }
       return { unitPath, backedUp: existingUnit !== null };
@@ -564,8 +579,12 @@ export async function stageSystemdService({
 export async function installSystemdService(
   args: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
-    const { env, preserveAutoStart } = args;
+  const load = async (
+    env: GatewayServiceEnv,
+    replacing: boolean,
+    beforeAction?: (action: string) => void,
+  ) => {
+    const { preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
     // A system unit may appear after publication. Refuse before the user manager
     // can load a second supervisor for the same gateway name.
