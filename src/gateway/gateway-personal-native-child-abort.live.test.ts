@@ -25,7 +25,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { isLiveTestEnabled } from "../agents/live-test-helpers.js";
-import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { normalizeConfiguredThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { isTruthyEnvValue } from "../infra/env.js";
@@ -80,7 +80,7 @@ describeLive("gateway live (personal native descendant Stop)", () => {
       throw new Error("Set OPENCLAW_LIVE_CODEX_HARNESS_MODEL to the approved openai model");
     }
     const thinkingText = process.env.OPENCLAW_LIVE_CODEX_HARNESS_THINKING;
-    const thinking = thinkingText ? normalizeThinkLevel(thinkingText) : undefined;
+    const thinking = thinkingText ? normalizeConfiguredThinkLevel(thinkingText) : undefined;
     if (thinkingText && !thinking) {
       throw new Error("Invalid OPENCLAW_LIVE_CODEX_HARNESS_THINKING");
     }

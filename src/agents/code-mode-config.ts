@@ -1,4 +1,5 @@
 import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -90,9 +91,5 @@ export function isCodeModeEngagedForModel(
   if (config.enabled !== "auto") {
     return config.enabled;
   }
-  const compat =
-    model?.compat && typeof model.compat === "object"
-      ? (model.compat as { codeMode?: unknown })
-      : undefined;
-  return compat?.codeMode === "preferred";
+  return asOptionalRecord(model?.compat)?.codeMode === "preferred";
 }

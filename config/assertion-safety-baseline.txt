@@ -1043,7 +1043,6 @@ src/agents/cli-runner/execute-node-claude.ts	3
 src/agents/cli-runner/execute.ts	1
 src/agents/cli-runner/prepare.ts	1
 src/agents/cli-runner/session-history.ts	1
-src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
 src/agents/code-mode.ts	2
 src/agents/command/attempt-execution.helpers.ts	1
