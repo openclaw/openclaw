@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createAgentRegistry } from "acpx/agent-registry";
 import {
   getAcpRuntimeBackend,
@@ -16,7 +17,36 @@ import { registerPiSessionCatalog } from "./src/pi-session-catalog-plugin.js";
 import { createLazyAcpRuntimeProxy, type CompleteAcpRuntime } from "./src/runtime-proxy.js";
 
 const ACPX_BACKEND_ID = "acpx";
+const ACPX_PUBLISHED_RUNTIMES_KEY = Symbol.for("openclaw.acpx.publishedRuntimes");
 type RealAcpxServiceModule = typeof import("./src/service.js");
+type PublishedRuntimeEntry = {
+  runtime: CompleteAcpRuntime;
+  configSnapshot: unknown;
+  stateDir: string;
+};
+
+function getPublishedRuntimes(): WeakMap<object, PublishedRuntimeEntry> {
+  // SAFETY: process-wide WeakMap keyed by runtime facade survives cross-module reloads.
+  const store = globalThis as Record<PropertyKey, unknown>;
+  const existing = store[ACPX_PUBLISHED_RUNTIMES_KEY];
+  if (existing instanceof WeakMap) {
+    // SAFETY: only this plugin writes PublishedRuntimeEntry values under ACPX_PUBLISHED_RUNTIMES_KEY.
+    return existing as WeakMap<object, PublishedRuntimeEntry>;
+  }
+  const created = new WeakMap<object, PublishedRuntimeEntry>();
+  store[ACPX_PUBLISHED_RUNTIMES_KEY] = created;
+  return created;
+}
+
+function snapshotEffectivePluginConfig(pluginConfig: unknown): unknown {
+  if (!pluginConfig || typeof pluginConfig !== "object" || Array.isArray(pluginConfig)) {
+    return pluginConfig;
+  }
+  const filtered = Object.fromEntries(
+    Object.entries(pluginConfig).filter(([key]) => key !== "nativeAgents"),
+  );
+  return structuredClone(filtered);
+}
 const loadServiceModule = createLazyRuntimeModule(() => import("./src/service.js"));
 
 function unregisterOwnedRuntime(runtime: CompleteAcpRuntime | null): void {
@@ -148,6 +178,22 @@ const plugin = {
         if (stopPromise) {
           await stopPromise;
         }
+        if (!ctx && !published) {
+          const existingRuntime = getAcpRuntimeBackend(ACPX_BACKEND_ID)?.runtime;
+          const publishedEntry = existingRuntime
+            ? getPublishedRuntimes().get(existingRuntime)
+            : undefined;
+          if (
+            publishedEntry &&
+            publishedEntry.stateDir === serviceContext.stateDir &&
+            isDeepStrictEqual(
+              publishedEntry.configSnapshot,
+              snapshotEffectivePluginConfig(pluginConfig),
+            )
+          ) {
+            return publishedEntry.runtime;
+          }
+        }
         if (!ctx) {
           ctx = serviceContext;
           lifecycleRevision += 1;
@@ -192,6 +238,11 @@ const plugin = {
           await realService?.promote(serviceContext, assertCurrent);
           assertCurrent();
           published = true;
+          getPublishedRuntimes().set(ownedRuntime, {
+            runtime: ownedRuntime,
+            configSnapshot: snapshotEffectivePluginConfig(pluginConfig),
+            stateDir: serviceContext.stateDir,
+          });
           registerAcpRuntimeBackend({ id: ACPX_BACKEND_ID, runtime: ownedRuntime });
           return;
         }
@@ -200,6 +251,11 @@ const plugin = {
         ctx = serviceContext;
         const deferredRuntime = createDeferredRuntime(lifecycleRevision);
         ownedRuntime = deferredRuntime;
+        getPublishedRuntimes().set(deferredRuntime, {
+          runtime: deferredRuntime,
+          configSnapshot: snapshotEffectivePluginConfig(pluginConfig),
+          stateDir: serviceContext.stateDir,
+        });
         registerAcpRuntimeBackend({
           id: ACPX_BACKEND_ID,
           runtime: deferredRuntime,
