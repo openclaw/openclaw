@@ -210,7 +210,8 @@ export function UpdateSteps(props: {
   restartScheduled?: boolean;
 }) {
   const steps = createMemo(() => projectSteps(props.run));
-  const detail = (step: ReturnType<typeof projectSteps>[number]) => {
+  // A ticking duration is a timer: the enclosing status region must not announce every second.
+  const detail = (step: ReturnType<typeof projectSteps>[number]): string | { timer: string } => {
     const restart = step.step === "restart";
     const duration = (ms: number) => formatUpdateRunDuration(ms);
     if (step.status === "failed") {
@@ -231,7 +232,7 @@ export function UpdateSteps(props: {
       }
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt
-        ? t("updates.history.step.soFar", { duration: duration(now - step.openAt) })
+        ? { timer: t("updates.history.step.soFar", { duration: duration(now - step.openAt) }) }
         : t("updates.history.step.gatewayUp");
     }
     if (step.status === "done") {
@@ -263,7 +264,25 @@ export function UpdateSteps(props: {
               </Show>
               {t(`updates.history.step.${step().step}`)}
             </span>
-            <span class="updates-steps__detail">{(getLocale(), detail(step()))}</span>
+            {(() => {
+              const shown = createMemo(() => {
+                getLocale();
+                return detail(step());
+              });
+              const timer = () => typeof shown() !== "string";
+              return (
+                <span
+                  class="updates-steps__detail"
+                  role={timer() ? "timer" : undefined}
+                  aria-live={timer() ? "off" : undefined}
+                >
+                  {(() => {
+                    const value = shown();
+                    return typeof value === "string" ? value : value.timer;
+                  })()}
+                </span>
+              );
+            })()}
           </li>
         )}
       </For>

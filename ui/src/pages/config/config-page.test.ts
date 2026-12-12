@@ -838,6 +838,9 @@ it.each([true, false])(
     vi.advanceTimersByTime(2_000);
     await waitForSolid(() => expect(step()).toContain(live ? "7s so far" : "In progress"));
     expect(step()).not.toContain(live ? "5s so far" : "so far");
+    const detail = container.querySelector('[data-step="prepare"] .updates-steps__detail');
+    expect(detail?.getAttribute("role")).toBe(live ? "timer" : null);
+    expect(detail?.getAttribute("aria-live")).toBe(live ? "off" : null);
   },
 );
 
