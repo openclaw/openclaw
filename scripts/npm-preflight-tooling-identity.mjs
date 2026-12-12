@@ -17,6 +17,7 @@ import {
 import {
   isBuildOnlyNpmPreflight,
   SEALED_NPM_PREFLIGHT_SCHEMA,
+  verifyBuildOnlyNpmLocks,
   verifyNpmBundleProducer,
 } from "./npm-prepared-bundle.mjs";
 import {
@@ -370,6 +371,18 @@ export async function downloadFullReleaseNpmPreflight({
     const path = join(outputDir, name);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, bytes, { flag: "wx" });
+  }
+  // Qualification can predate the publisher. Fail before dispatching npm, not
+  // during the later GitHub release upload after registry publication.
+  if (descriptor.schema === SEALED_NPM_PREFLIGHT_SCHEMA && npmManifest.npmDistTag !== "beta") {
+    try {
+      verifyBuildOnlyNpmLocks(outputDir, npmManifest, npmManifest.releaseTag, options.sourceSha);
+    } catch (cause) {
+      throw new Error(
+        "Missing or invalid stable build-only npm locks. Requalify the same candidate with updated tooling before publishing.",
+        { cause },
+      );
+    }
   }
   return resolved;
 }
