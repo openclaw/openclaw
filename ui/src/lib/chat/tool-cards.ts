@@ -127,6 +127,14 @@ function coerceArgs(value: unknown): unknown {
     : value;
 }
 
+function formatToolReferenceText(entry: Record<string, unknown>): string | undefined {
+  if (typeof entry.type !== "string" || entry.type.toLowerCase() !== "tool_reference") {
+    return undefined;
+  }
+  const toolName = readNonBlankString(entry.tool_name ?? entry.toolName);
+  return toolName ? `Loaded tool ${toolName}` : undefined;
+}
+
 function extractToolText(item: Record<string, unknown>): string | undefined {
   if (typeof item.text === "string") {
     return item.text;
@@ -136,8 +144,15 @@ function extractToolText(item: Record<string, unknown>): string | undefined {
   }
   if (Array.isArray(item.content)) {
     const parts = item.content.flatMap((entry) => {
-      const text = readRecord(entry)?.text;
-      return typeof text === "string" ? [text] : [];
+      const record = readRecord(entry);
+      if (!record) {
+        return [];
+      }
+      if (typeof record.text === "string") {
+        return [record.text];
+      }
+      const toolReference = formatToolReferenceText(record);
+      return toolReference ? [toolReference] : [];
     });
     if (parts.length > 0) {
       return parts.join("\n");
