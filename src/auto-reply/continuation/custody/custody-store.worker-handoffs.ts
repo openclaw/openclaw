@@ -6,7 +6,10 @@ import { upsertBoundDeliveryQueueEntryInDatabase } from "../../../infra/delivery
 import { getDeliveryQueueEntryOwnersInDatabase } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../../../infra/session-delivery-queue.records.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
-import { isHeldContinuationQuarantine } from "./custody-record-codec.js";
+import {
+  CONTINUATION_QUARANTINE_HOLD_ENDED_AT,
+  isHeldContinuationQuarantine,
+} from "./custody-record-codec.js";
 import {
   casCheck,
   commitFacts,
@@ -102,9 +105,8 @@ export function quarantineContinuationRecordInDatabase(
     revision: 0,
     status: "failed",
     updatedAt: input.record.createdAt,
-    endedAt: input.record.createdAt,
+    endedAt: CONTINUATION_QUARANTINE_HOLD_ENDED_AT,
     spawnAttempts: [],
-    terminalNoticePending: "retry-exhausted",
   };
   insertRecord(database.db, record);
   upsertBoundDeliveryQueueEntryInDatabase(input.receipt, database);
@@ -133,7 +135,7 @@ export function reconcileContinuationQuarantineInDatabase(
   }
   const plan = planPatch(
     current,
-    { status: "cancelled", phase: input.phase, terminalNoticePending: null },
+    { status: "cancelled", phase: input.phase, endedAt: input.now, terminalNoticePending: null },
     input.now,
   );
   if ("invalid" in plan) {

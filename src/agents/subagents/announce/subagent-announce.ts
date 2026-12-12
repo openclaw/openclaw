@@ -407,6 +407,7 @@ async function runSubagentAnnounceFlowBound(
     });
     findings = continuation.findings;
     if (
+      continuation.bracketElectionUnresolved ||
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||
       ((await prepareChildSessionEffects()) &&

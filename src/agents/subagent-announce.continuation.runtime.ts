@@ -236,6 +236,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   isContinuationChainDelegate: boolean;
   ownerAgentId: string;
   originDelegateFlowStatus?: OriginDelegateFlowStatus;
+  bracketElectionUnresolved?: boolean;
 }> {
   const ownerSession = createContinuationOwnerSessionLoader(
     params.childSessionKey,
@@ -322,6 +323,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   let bracketReserved = false;
   let bracketDrainArmed = false;
   let originDelegateFlowStatus: OriginDelegateFlowStatus | undefined;
+  let bracketElectionUnresolved = false;
   if (continuationResult.signal?.kind === "work") {
     findings = findingsWithoutSignal;
     const traceparent = resolveContinuationTraceparent(params.traceparent);
@@ -400,6 +402,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             },
           });
         } catch (error) {
+          bracketElectionUnresolved = true;
           defaultRuntime.error?.(
             `[continuation:bracket-election-quarantine-failed] run=${params.childRunId} session=${params.childSessionKey} bracketRecordId=${bracketRecordId} error=${String(error)}`,
           );
@@ -786,5 +789,6 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     isContinuationChainDelegate: isChain,
     ownerAgentId: childOwnerAgentId,
     ...(originDelegateFlowStatus ? { originDelegateFlowStatus } : {}),
+    ...(bracketElectionUnresolved ? { bracketElectionUnresolved: true } : {}),
   };
 }

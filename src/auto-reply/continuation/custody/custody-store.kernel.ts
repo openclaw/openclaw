@@ -240,9 +240,7 @@ export function planPatch(
     failureReason: pick(patch.failureReason, current.failureReason),
     cancelRequestedAt: pick(patch.cancelRequestedAt, current.cancelRequestedAt),
     endedAt: terminal
-      ? isTerminalContinuationStatus(current.status)
-        ? current.endedAt
-        : now
+      ? (patch.endedAt ?? (isTerminalContinuationStatus(current.status) ? current.endedAt : now))
       : undefined,
     dueAt: pick(patch.dueAt, current.dueAt),
     handoff,

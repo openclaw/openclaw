@@ -73,6 +73,7 @@ export type ContinuationRecordPatch = {
   failureReason?: string | null;
   cancelRequestedAt?: number | null;
   updatedAt?: number;
+  endedAt?: number;
   dueAt?: number | null;
   stateJson?: string;
   handoff?: ContinuationHandoff | null;
