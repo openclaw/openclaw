@@ -386,7 +386,6 @@ export class TwilioProvider implements VoiceCallProvider {
   <Pause length="30"/>
 </Response>`;
 
-  // Calls are served one media stream at a time; an overlapping inbound caller hears busy.
   private static readonly BUSY_TWIML =
     '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
