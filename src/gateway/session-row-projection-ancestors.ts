@@ -272,7 +272,7 @@ export function createSessionRowAncestorReads(owner: {
   ) => Promise<void> | undefined;
   prepareSelection: (
     options?: SessionRowSelectionPreparationOptions,
-    candidateIds?: () => Iterable<string>,
+    exactRows?: readonly (records.Row | undefined)[],
   ) => Promise<void> | undefined;
   retainExactPreparation: () => () => void;
   retainArchiveRows: () => { update: (ids: readonly string[]) => void; release: () => void };
@@ -379,9 +379,7 @@ export function createSessionRowAncestorReads(owner: {
                   );
                 }
                 if (options?.metadataOnly) {
-                  return owner.prepareSelection({ metadataOnly: true }, () =>
-                    selectedRows.flatMap((row) => (row ? [records.identity(row)] : [])),
-                  );
+                  return owner.prepareSelection({ metadataOnly: true }, selectedRows);
                 }
                 return owner.prepareExactRows(
                   targets,

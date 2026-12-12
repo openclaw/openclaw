@@ -9,6 +9,7 @@ import {
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -407,15 +408,14 @@ async function constructMcpLoopbackTools(
           }
           // An unavailable tool can still run part of its work (a scoped read split), so only
           // an inert refusal keeps its own message; anything else outside the grant is refused.
-          return readToolExecutionRefusal(tool.execute)?.pureGate === true
-            ? tool
-            : markAgentToolExecutionUnavailable(
-                gateAgentToolExecution(
+          const refused =
+            readToolExecutionRefusal(tool.execute)?.pureGate === true
+              ? copyAgentToolMetadata(tool, { ...tool })
+              : gateAgentToolExecution(
                   tool,
                   `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                ),
-                true,
-              );
+                );
+          return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);
