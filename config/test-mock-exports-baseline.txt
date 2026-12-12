@@ -2212,7 +2212,6 @@
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","../../plugins/provider-thinking.js","a6ab364ef6d3e72f4d9c9341f4a76ff85f037b17b162ae32922467b4a728bc87",1]
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","../../utils/provider-utils.js","8a3c11469b506abca4f74d22b3901775e83190d2b51639447d32acfcb14b8c12",1]
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","../command-detection.js","740ad2860d2f016f67ded0d26213346c90badd0e1b10ab7571e78da3231f6b87",1]
-["src/auto-reply/reply/get-reply-run.media-only.test.ts","./current-turn-images.js","714a182f3677196fc32267dba9ee94d394acae3911a23ec360a1919a738beb83",1]
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","./get-reply-fast-path.js","192831ac32b8c9d5d2ad149b263dc8172a2fd3711cc15858f21ff7038e2eb4e0",1]
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","./queue/settings-runtime.js","977829ee3a4f8561c1b6da425e8a1b95dbbb548939e70ac3457875f58296a484",1]
 ["src/auto-reply/reply/get-reply-run.media-only.test.ts","./session-reset-prompt.js","7261c5e57485cad15c469891d9c2ce50332c96c502d90e038373a2a21850fd0c",1]
