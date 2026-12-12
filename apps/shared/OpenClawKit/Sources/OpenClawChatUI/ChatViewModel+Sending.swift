@@ -666,6 +666,12 @@ extension OpenClawChatViewModel {
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
+            if !draft.isImageComment, self.isCurrentSession(draft.session), self.input.isEmpty,
+               self.visibleComposerKey == draft.composerSessionKey,
+               self.composerRevision(for: self.sessionKey) == draft.composerRevision, self.cancelInputRecall()
+            {
+                self.flushComposerDraftText()
+            }
             self.finishAcceptedComposerSend(draft)
         }
         return accepted
