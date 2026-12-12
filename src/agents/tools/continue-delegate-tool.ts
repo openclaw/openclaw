@@ -6,7 +6,10 @@ import {
 } from "../../auto-reply/continuation/config.js";
 import { getContinuationDelegateQueueDepths } from "../../auto-reply/continuation/delegate-flow-store.js";
 import { stagePostCompactionCustodyDelegate } from "../../auto-reply/continuation/delegate-store-post-compaction.js";
-import { enqueuePendingDelegate } from "../../auto-reply/continuation/delegate-store.js";
+import {
+  continuationToolDelegateRecordId,
+  enqueuePendingDelegate,
+} from "../../auto-reply/continuation/delegate-store.js";
 import { reserveContinueDelegateTurnSlot } from "../../auto-reply/continuation/delegate-turn-admission.js";
 import {
   CONTINUATION_DELEGATE_FANOUT_MODES,
@@ -405,10 +408,11 @@ export function createContinueDelegateTool(opts: {
             ...traceContextFields,
             ...modelField,
           };
-          await stagePostCompactionCustodyDelegate(sessionKey, {
-            ...delegate,
-            stagedAt: acceptedAt,
-          });
+          await stagePostCompactionCustodyDelegate(
+            sessionKey,
+            { ...delegate, stagedAt: acceptedAt },
+            { recordId: continuationToolDelegateRecordId() },
+          );
           return jsonResult({
             status: "queued-for-compaction",
             mode: "post-compaction",
@@ -438,7 +442,9 @@ export function createContinueDelegateTool(opts: {
           ...traceContextFields,
           ...modelField,
         };
-        await enqueuePendingDelegate(sessionKey, delegate);
+        await enqueuePendingDelegate(sessionKey, delegate, {
+          recordId: continuationToolDelegateRecordId(),
+        });
 
         return jsonResult({
           status: "scheduled",

@@ -292,7 +292,9 @@ export function writePlanned(
   );
 }
 
-export function validateNewRecord(input: NewContinuationRecord): string | undefined {
+export function validateNewRecord(
+  input: Pick<NewContinuationRecord, "kind" | "chainId" | "attachmentId" | "stateJson">,
+): string | undefined {
   if (input.chainId !== undefined && input.kind !== "work") {
     return "only work records carry a chain id";
   }

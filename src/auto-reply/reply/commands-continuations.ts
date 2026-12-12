@@ -5,7 +5,8 @@ import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from ".
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 import type { CommandHandler } from "./commands-types.js";
 
-const USAGE = "Usage: /continuations [list] | /continuations cancel <id> [id...]";
+const USAGE =
+  "Usage: /continuations [list] | /continuations cancel <id> [id...] | /continuations reconcile <id> [id...]";
 const SUMMARY_PREVIEW_CHARS = 80;
 
 function preview(text: string | undefined): string {
@@ -18,17 +19,23 @@ function preview(text: string | undefined): string {
   return ` · ${JSON.stringify(clipped)}`;
 }
 
-async function listLiveElections(sessionKey: string): Promise<string> {
-  const [{ listContinuationRecords }, { decodeDelegateState }, { decodeWorkState }] =
-    await Promise.all([
-      import("../continuation/custody/custody-store.js"),
-      import("../continuation/delegate-flow-store.js"),
-      import("../continuation/work-flow-state.js"),
-    ]);
+async function listLiveElections(sessionKey: string, agentId: string): Promise<string> {
+  const [
+    { listContinuationRecords },
+    { decodeDelegateState },
+    { decodeWorkState },
+    { listHeldBracketElections },
+  ] = await Promise.all([
+    import("../continuation/custody/custody-store.js"),
+    import("../continuation/delegate-flow-store.js"),
+    import("../continuation/work-flow-state.js"),
+    import("../continuation/bracket-election-quarantine.js"),
+  ]);
   const live = (
     await listContinuationRecords({ ownerSessionKey: sessionKey, statuses: ["queued", "running"] })
   ).filter((record) => record.cancelRequestedAt === undefined);
-  if (live.length === 0) {
+  const held = await listHeldBracketElections({ sessionKey, agentId });
+  if (live.length === 0 && held.length === 0) {
     return "No live continuation elections for this session.";
   }
   const lines = live.map((record) => {
@@ -37,11 +44,48 @@ async function listLiveElections(sessionKey: string): Promise<string> {
     const due = record.dueAt === undefined ? "" : ` · due ${new Date(record.dueAt).toISOString()}`;
     return `• ${record.recordId} · ${record.kind} · ${record.status}${due}${preview(summary)}`;
   });
+  const heldLines = held.map((record) => {
+    const state = decodeDelegateState(record);
+    return `• ${record.recordId} · ${record.kind} · held: bracket election of run ${state?.originRunId ?? "unknown"} in ${record.ownerSessionKey}${preview(state?.task)}`;
+  });
   return [
-    `Continuation elections (${live.length} live):`,
-    ...lines,
-    "Cancel with /continuations cancel <id> [id...].",
+    ...(live.length > 0
+      ? [
+          `Continuation elections (${live.length} live):`,
+          ...lines,
+          "Cancel with /continuations cancel <id> [id...].",
+        ]
+      : []),
+    ...(held.length > 0
+      ? [
+          `Held bracket elections (${held.length}), each unproven, neither dispatched nor counted as elected:`,
+          ...heldLines,
+          "Reconcile with /continuations reconcile <id> [id...]; that cancels it without dispatch.",
+        ]
+      : []),
   ].join("\n");
+}
+
+async function reconcileNamedElections(
+  requester: { sessionKey: string; agentId: string },
+  recordIds: string[],
+): Promise<string> {
+  const { reconcileBracketElection } =
+    await import("../continuation/bracket-election-quarantine.js");
+  const lines: string[] = [];
+  for (const recordId of new Set(recordIds)) {
+    try {
+      const outcome = await reconcileBracketElection({ recordId, requester });
+      lines.push(
+        `• ${recordId} → ${outcome === "reconciled" ? "reconciled: cancelled without dispatch" : outcome}`,
+      );
+    } catch (error) {
+      lines.push(
+        `• ${recordId} → ⚠️ did not complete: ${error instanceof Error ? error.message : String(error)}. Retry.`,
+      );
+    }
+  }
+  return ["Continuation reconcile receipt:", ...lines].join("\n");
 }
 
 async function cancelNamedElections(sessionKey: string, recordIds: string[]): Promise<string> {
@@ -76,7 +120,7 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
       return { action: action.toLowerCase(), recordIds };
     },
     // Listing only reads; ending an election the session's agent made is the owner's call.
-    ownerOnly: (_params, match) => match.action === "cancel",
+    ownerOnly: (_params, match) => match.action === "cancel" || match.action === "reconcile",
   },
   async (params, { action, recordIds }) => {
     const sessionKey = resolveCommandSourceSessionKey(params);
@@ -84,10 +128,15 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
       return commandReply("⚠️ Missing session key.");
     }
     if (action === "list" && recordIds.length === 0) {
-      return commandReply(await listLiveElections(sessionKey));
+      return commandReply(await listLiveElections(sessionKey, params.agentId));
     }
     if (action === "cancel" && recordIds.length > 0) {
       return commandReply(await cancelNamedElections(sessionKey, recordIds));
+    }
+    if (action === "reconcile" && recordIds.length > 0) {
+      return commandReply(
+        await reconcileNamedElections({ sessionKey, agentId: params.agentId }, recordIds),
+      );
     }
     return commandReply(USAGE);
   },

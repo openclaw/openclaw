@@ -94,15 +94,18 @@ import {
 import { recoverPendingContinuationDelegates } from "../auto-reply/continuation/delegate-dispatch-recovery.js";
 import { resetDelegateDispatchHedgesForTests } from "../auto-reply/continuation/delegate-dispatch.js";
 import {
+  continuationBracketDelegateRecordId,
   enqueuePendingDelegate,
   resetDelegateStoreForTests,
 } from "../auto-reply/continuation/delegate-store.js";
 import { resetContinueDelegateTurnAdmissionForTests } from "../auto-reply/continuation/delegate-turn-admission.js";
+import { captureContinuationQueueContext } from "../auto-reply/continuation/queue-context.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
+import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -360,6 +363,13 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       bracket: { task: "TB-BRACKET" },
       runEnd: "before the tool rows",
     },
+    {
+      work: "a late tool delegate and a same-task bracket",
+      chain: true,
+      toolTasks: ["TB-SAME-LATE"],
+      bracket: { task: "TB-SAME-LATE" },
+      runEnd: "before the tool rows",
+    },
     { work: "a tool delegate only", chain: true, toolTasks: ["TB-TOOL"] },
     { work: "two tool delegates only", chain: true, toolTasks: ["TB-TOOL-ONE", "TB-TOOL-TWO"] },
     { work: "a bracket only", chain: true, toolTasks: [], bracket: { task: "TB-BRACKET" } },
@@ -468,16 +478,15 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     expect(dispatchesOf("TB-STAGED")).toBe(0);
   });
 
-  it("does not elect again a bracket a run elected before bracket records had their own identity", async () => {
+  it("neither elects again nor counts as elected the bracket row an earlier build wrote, and says so", async () => {
     const run = await spawnRunA(true);
-    await queueToolDelegate(run.childSessionKey, run.runA, "TB-TOOL");
     const runAEndedAt = Date.now();
     await waitFor(() => Date.now() > runAEndedAt);
-    // What an earlier build's coordination wrote for A's bracket before a restart: a fresh
-    // record ID, A's origin, created after A ended, still queued behind its delay.
+    // What an earlier build's coordination wrote for A's bracket before a restart: a bare record
+    // ID, A's origin, created after A ended, queued behind the delay it clamped `+1s` to.
     const legacy = await enqueuePendingDelegate(run.childSessionKey, {
       task: "TB-LEGACY-BRACKET",
-      delayMs: 1_500,
+      delayMs: 1_000,
       originRunId: run.runA,
     });
     const findings = "A done [[CONTINUE_DELEGATE: TB-LEGACY-BRACKET +1s]]";
@@ -488,16 +497,35 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       endedAt: runAEndedAt,
       text: findings,
     });
-    await waitFor(() => dispatchesOf("TB-TOOL") > 0, 15_000);
+    const quarantineRecordId = continuationBracketDelegateRecordId(run.childSessionKey, run.runA);
+    const receipts = async () =>
+      (await loadPendingSessionDeliveries(captureContinuationQueueContext())).filter(
+        (entry) =>
+          entry.kind === "systemEvent" &&
+          entry.text.includes(quarantineRecordId) &&
+          entry.text.includes(legacy.recordId),
+      );
+    await waitFor(async () => (await receipts()).length > 0, 15_000);
     await waitFor(() => getActiveGatewayRootWorkCount() === 0);
 
-    const rows = await delegateRows(run.childSessionKey, "TB-LEGACY-BRACKET");
-    expect(rows.map((row) => row.record.recordId)).toEqual([legacy.recordId]);
-    await expect(replayElection(run, findings)).resolves.toMatchObject({
-      originDelegateFlowStatus: "queued",
+    const statuses = async () =>
+      Object.fromEntries(
+        (await delegateRows(run.childSessionKey, "TB-LEGACY-BRACKET")).map((row) => [
+          row.record.recordId,
+          row.record.status,
+        ]),
+      );
+    expect(await statuses()).toEqual({
+      [legacy.recordId]: "queued",
+      [quarantineRecordId]: "failed",
     });
+    // The pending bare row holds the completion, whether or not its delay has run out yet.
+    expect(["queued", "running"]).toContain(
+      (await replayElection(run, findings)).originDelegateFlowStatus,
+    );
+    expect(await receipts()).toHaveLength(1);
 
-    // Startup recovery owns the queued election and dispatches it once.
+    // Startup recovery owns the bare row and dispatches it once; the held election stays.
     resetDelegateDispatchHedgesForTests();
     await recoverPendingContinuationDelegates({
       queuedCreatedAtOrBefore: Date.now(),
@@ -506,12 +534,10 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     await waitFor(() => dispatchesOf("TB-LEGACY-BRACKET") > 0, 15_000);
     await settle(1_000);
     expect(dispatchesOf("TB-LEGACY-BRACKET")).toBe(1);
-    expect(dispatchesOf("TB-TOOL")).toBe(1);
-    expect(
-      (await delegateRows(run.childSessionKey, "TB-LEGACY-BRACKET")).map(
-        (row) => row.record.status,
-      ),
-    ).toEqual(["succeeded"]);
+    expect(await statuses()).toEqual({
+      [legacy.recordId]: "succeeded",
+      [quarantineRecordId]: "failed",
+    });
   });
   it.for<{ drain: string; toolTask?: string; findings: string; dispatched: string }>([
     {

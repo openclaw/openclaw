@@ -52,6 +52,8 @@ import type {
 } from "./custody-store.types.js";
 import type { ContinuationCustodyWorkerOperations } from "./custody-store.worker-contract.js";
 import {
+  quarantineContinuationRecordInDatabase,
+  reconcileContinuationQuarantineInDatabase,
   releaseContinuationPostCompactionInDatabase,
   settleContinuationNoticeInDatabase,
 } from "./custody-store.worker-handoffs.js";
@@ -460,6 +462,14 @@ export const continuationCustodyOperations: ContinuationCustodyOperationHandlers
   "continuationCustody.settleNotice": (input, context) =>
     runCustodyCommand("continuationCustody.settleNotice", context, (database) =>
       settleContinuationNoticeInDatabase(database, input),
+    ),
+  "continuationCustody.quarantine": (input, context) =>
+    runCustodyCommand("continuationCustody.quarantine", context, (database) =>
+      quarantineContinuationRecordInDatabase(database, input),
+    ),
+  "continuationCustody.reconcileQuarantine": (input, context) =>
+    runCustodyCommand("continuationCustody.reconcileQuarantine", context, (database) =>
+      reconcileContinuationQuarantineInDatabase(database, input),
     ),
   "continuationCustody.releasePostCompaction": (input, context) =>
     runCustodyCommand("continuationCustody.releasePostCompaction", context, (database) =>

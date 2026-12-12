@@ -384,6 +384,7 @@ async function runSubagentAnnounceFlowBound(
       childRunEndedAt: params.endedAt,
       followUpActive,
       targetRequesterSessionKey,
+      targetRequesterAgentId,
       targetRequesterOrigin,
       task: params.task ?? "",
       findings,

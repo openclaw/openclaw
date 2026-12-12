@@ -1,0 +1,1033 @@
+// Spawn admission verifies model account facts. Provision them through the
+// shared spawn-model fixture so the chain never depends on an ambient account.
+import "./subagents/spawn/subagent-spawn-model.mocks.shared.js";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type GatewayRequest = {
+  method?: string;
+  params?: Record<string, unknown>;
+};
+
+const gatewayState = vi.hoisted(() => ({
+  runCounter: 0,
+  waitResults: new Map<string, { status: string; startedAt?: number; endedAt?: number }>(),
+}));
+
+const callGatewayMock = vi.hoisted(() =>
+  vi.fn(async (request: GatewayRequest) => {
+    if (request.method === "agent") {
+      gatewayState.runCounter += 1;
+      return {
+        runId: `run-${gatewayState.runCounter}`,
+        status: "accepted",
+        acceptedAt: Date.now(),
+      };
+    }
+    if (request.method === "agent.wait") {
+      const runId =
+        typeof request.params?.runId === "string" ? request.params.runId.trim() : undefined;
+      return (runId && gatewayState.waitResults.get(runId)) || { status: "pending" };
+    }
+    if (request.method === "chat.history") {
+      return { messages: [] };
+    }
+    return { ok: true };
+  }),
+);
+
+/**
+ * Faults injected at custody commits that name one record: `before` throws before the commit
+ * runs, `after` lets it commit and then throws, as a process that dies right after a commit
+ * does; `race` lets another writer commit the same call first.
+ */
+const ELECTION_COMMITS = ["createContinuationRecord", "quarantineContinuationRecord"];
+const custodyFault = vi.hoisted(() => ({
+  recordId: undefined as string | undefined,
+  at: undefined as "before" | "after" | "race" | undefined,
+  calls: [] as string[],
+}));
+/** The quarantine receipt cannot be handed to delivery: enqueueing or arming it fails. */
+const receiptFault = vi.hoisted(() => ({ armed: false }));
+const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
+const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
+
+// Passes the real custody store through; only an armed fault on a named record changes a commit.
+vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../auto-reply/continuation/custody/custody-store.js")>();
+  const wrapped: Record<string, unknown> = { ...actual };
+  for (const name of [
+    "createContinuationRecord",
+    "quarantineContinuationRecord",
+    "reconcileContinuationQuarantine",
+  ]) {
+    const value = (actual as Record<string, unknown>)[name];
+    if (typeof value !== "function") {
+      continue;
+    }
+    wrapped[name] = async (...args: unknown[]) => {
+      const fault = custodyFault.at;
+      const named =
+        fault !== undefined &&
+        custodyFault.recordId !== undefined &&
+        custodyFault.calls.includes(name) &&
+        JSON.stringify(args[0] ?? null).includes(custodyFault.recordId);
+      if (!named) {
+        return await (value as (...callArgs: unknown[]) => unknown)(...args);
+      }
+      custodyFault.at = undefined;
+      if (fault === "before") {
+        throw new Error("simulated crash before the custody commit");
+      }
+      if (fault === "race") {
+        await (value as (...callArgs: unknown[]) => unknown)(...args);
+        return await (value as (...callArgs: unknown[]) => unknown)(...args);
+      }
+      await (value as (...callArgs: unknown[]) => unknown)(...args);
+      throw new Error("simulated crash after the custody commit");
+    };
+  }
+  return wrapped;
+});
+// Passes the real subsystem loggers through; records what the bracket election logs.
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "continuation/bracket-election"
+        ? {
+            ...logger,
+            warn: (...args: Parameters<typeof logger.warn>) => {
+              bracketElectionLog.lines.push(args[0]);
+              logger.warn(...args);
+            },
+          }
+        : logger;
+    },
+  };
+});
+// Passes the real delivery queue through; an armed fault fails only the quarantine receipt.
+vi.mock("../infra/session-delivery-queue-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../infra/session-delivery-queue-runtime.js")>();
+  const storage = await vi.importActual<
+    typeof import("../infra/session-delivery-queue-storage.js")
+  >("../infra/session-delivery-queue-storage.js");
+  return {
+    ...actual,
+    scheduleSessionDelivery: async (...args: Parameters<typeof actual.scheduleSessionDelivery>) => {
+      const entry = receiptFault.armed
+        ? await storage.loadPendingSessionDelivery(args[0], args[1])
+        : undefined;
+      if (entry?.kind === "systemEvent" && entry.text.includes(RECEIPT_TAG)) {
+        throw new Error("simulated session delivery scheduling failure");
+      }
+      return await actual.scheduleSessionDelivery(...args);
+    },
+  };
+});
+vi.mock("../infra/session-delivery-queue-storage.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../infra/session-delivery-queue-storage.js")>();
+  return {
+    ...actual,
+    enqueueSessionDeliveryWithStatus: async (
+      ...args: Parameters<typeof actual.enqueueSessionDeliveryWithStatus>
+    ) => {
+      const [entry] = args;
+      if (receiptFault.armed && entry.kind === "systemEvent" && entry.text.includes(RECEIPT_TAG)) {
+        throw new Error("simulated session delivery enqueue failure");
+      }
+      return await actual.enqueueSessionDeliveryWithStatus(...args);
+    },
+  };
+});
+// mock-isolation: Continuation wakes are recorded without running the session-event handoff.
+vi.mock("../auto-reply/continuation/continuation-wake.js", () => ({
+  requestContinuationWake: vi.fn(() => undefined),
+}));
+// mock-isolation: Gateway calls get scripted replies; no live Gateway is contacted.
+vi.mock("../gateway/call.js", () => ({
+  callGateway: (...args: [GatewayRequest]) => callGatewayMock(...args),
+}));
+vi.mock("../gateway/server-plugin-in-process-dispatch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/server-plugin-in-process-dispatch.js")>()),
+  dispatchGatewayMethodInProcess: vi.fn(
+    async (_method: string, params: Record<string, unknown>) => ({
+      runId: typeof params.idempotencyKey === "string" ? params.idempotencyKey : "return-run",
+      status: "accepted",
+    }),
+  ),
+}));
+// mock-isolation: Browser cleanup has owner tests; these cases load no browser plugin.
+vi.mock("../browser-lifecycle-cleanup.js", () => ({
+  cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
+}));
+// mock-isolation: Plugin runtime activation has owner tests; these cases load no plugins.
+vi.mock("./runtime-plugins.js", () => ({
+  loadAgentRuntimePluginRegistryHandle: vi.fn(),
+}));
+
+import {
+  maintainContinuationCustody,
+  runContinuationCustodyBoot,
+} from "../auto-reply/continuation/custody-boot.js";
+import { resetContinuationCustodyProjection } from "../auto-reply/continuation/custody/custody-projection.js";
+import {
+  hydrateContinuationCustody,
+  newContinuationRecordId,
+  settleContinuationNotice,
+} from "../auto-reply/continuation/custody/custody-store.js";
+import type { ContinuationRecord } from "../auto-reply/continuation/custody/custody-store.types.js";
+import {
+  custodyStateForTest,
+  listCustodyRecordsForTest,
+  readCustodyRecordForTest,
+} from "../auto-reply/continuation/custody/custody.test-support.js";
+import { recoverPendingContinuationDelegates } from "../auto-reply/continuation/delegate-dispatch-recovery.js";
+import { resetDelegateDispatchHedgesForTests } from "../auto-reply/continuation/delegate-dispatch.js";
+import {
+  continuationBracketDelegateRecordId,
+  enqueuePendingDelegate,
+  findContinuationBracketDelegateFlow,
+  resetDelegateStoreForTests,
+} from "../auto-reply/continuation/delegate-store.js";
+import { resetContinueDelegateTurnAdmissionForTests } from "../auto-reply/continuation/delegate-turn-admission.js";
+import { captureContinuationQueueContext } from "../auto-reply/continuation/queue-context.js";
+import { handleContinuationsCommand } from "../auto-reply/reply/commands-continuations.js";
+import {
+  baseCommandTestConfig,
+  buildCommandTestParams,
+} from "../auto-reply/reply/commands.test-harness.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { deliverQueuedSessionDelivery } from "../gateway/server-restart-sentinel.js";
+import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
+import { recoverPendingSessionDeliveries } from "../infra/session-delivery-queue-recovery.js";
+import {
+  ackSessionDelivery,
+  loadPendingSessionDeliveries,
+  prepareSessionDeliveryEnqueue,
+} from "../infra/session-delivery-queue-storage.js";
+import {
+  drainSystemEventEntries,
+  peekSystemEvents,
+  resetSystemEventsForTest,
+} from "../infra/system-events.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayRootWorkHolders,
+} from "../process/gateway-work-admission.js";
+import { defaultRuntime } from "../runtime.js";
+import { closeOpenClawAgentDatabasesForTestAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
+import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
+import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
+import { getSubagentRunByRunId } from "./subagents/registry/subagent-registry.js";
+import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const QUARANTINE_TAG = RECEIPT_TAG;
+const RECONCILED_TAG = "[continuation:bracket-election-reconciled]";
+const rootSessionKey = "agent:main:root";
+let stateDir: string;
+
+function makeConfig(overrides: { maxDelegatesPerTurn?: number } = {}): OpenClawConfig {
+  return {
+    ...baseCommandTestConfig,
+    session: { mainKey: "main", scope: "per-sender" as const },
+    agents: {
+      entries: { main: {}, ops: { subagents: { allowAgents: ["research"] } }, research: {} },
+      defaults: {
+        workspace: process.cwd(),
+        model: { primary: "openai/gpt-5.5" },
+        subagents: { maxSpawnDepth: 10, maxChildrenPerAgent: 10 },
+        continuation: {
+          enabled: true,
+          maxChainLength: 10,
+          costCapTokens: 500_000,
+          minDelayMs: 25,
+          maxDelayMs: 60_000,
+          maxDelegatesPerTurn: overrides.maxDelegatesPerTurn ?? 10,
+          crossSessionTargeting: "disabled" as const,
+        },
+      },
+    },
+  };
+}
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() <= deadline) {
+    if (await predicate()) {
+      return;
+    }
+    await new Promise<void>((resolveTurn) => {
+      setTimeout(resolveTurn, 20);
+    });
+  }
+  throw new Error("timed out waiting for condition");
+}
+
+/** Wait, but leave the verdict to the assertions that follow. */
+async function waitQuietly(predicate: () => boolean | Promise<boolean>, timeoutMs = 15_000) {
+  await waitFor(predicate, timeoutMs).catch(() => undefined);
+}
+
+async function settle(ms: number) {
+  await new Promise<void>((resolveTurn) => {
+    setTimeout(resolveTurn, ms);
+  });
+  await waitFor(() => getActiveGatewayRootWorkCount() === 0);
+}
+
+/** Gateway agent dispatches carrying this delegate's task. */
+function dispatchesOf(task: string) {
+  return callGatewayMock.mock.calls.filter(
+    ([request]) => request.method === "agent" && JSON.stringify(request.params).includes(task),
+  ).length;
+}
+
+async function delegateRows(ownerSessionKey: string, task: string) {
+  return (await listCustodyRecordsForTest({ ownerSessionKey }))
+    .map((record) => ({ record, state: custodyStateForTest(record) }))
+    .filter((row) => row.state.task === task);
+}
+
+/** Each delegate row carrying this task, by record ID, with its status. */
+async function statusesOf(ownerSessionKey: string, task: string) {
+  return Object.fromEntries(
+    (await delegateRows(ownerSessionKey, task)).map((row) => [
+      row.record.recordId,
+      row.record.status,
+    ]),
+  );
+}
+
+type Requester = { sessionKey: string; agentId: string; queueKey: string };
+const rootRequester: Requester = {
+  sessionKey: rootSessionKey,
+  agentId: "main",
+  queueKey: rootSessionKey,
+};
+
+type Run = Awaited<ReturnType<typeof spawnRun>>;
+
+async function spawnRun(
+  options: { chain?: boolean; requester?: Requester; childAgentId?: string } = {},
+) {
+  const requester = options.requester ?? rootRequester;
+  const task = options.chain === false ? "run R" : "[continuation:chain-hop:1] run R";
+  const spawned = await spawnSubagentDirect(
+    {
+      task,
+      ...(options.childAgentId ? { agentId: options.childAgentId } : {}),
+      drainsContinuationDelegateQueue: true,
+      continuationChainState: { count: 1, startedAt: Date.now(), tokens: 0, chainId: "qr" },
+    },
+    {
+      agentSessionKey: requester.sessionKey,
+      requesterAgentIdOverride: requester.agentId,
+      agentChannel: "discord",
+      agentTo: "chan-root",
+    },
+  );
+  if (spawned.status !== "accepted") {
+    throw new Error(`run R spawn failed: ${JSON.stringify(spawned)}`);
+  }
+  const runId = spawned.runId as string;
+  return {
+    childSessionKey: spawned.childSessionKey as string,
+    childAgentId: options.childAgentId ?? requester.agentId,
+    runId,
+    task,
+    requester,
+    startedAt: getSubagentRunByRunId(runId)?.execution.startedAt ?? Date.now(),
+    bracketRecordId: continuationBracketDelegateRecordId(spawned.childSessionKey as string, runId),
+  };
+}
+
+function endRun(run: Run, endedAt: number, text: string) {
+  gatewayState.waitResults.set(run.runId, { status: "ok", startedAt: run.startedAt, endedAt });
+  emitAgentEvent({
+    runId: run.runId,
+    stream: "lifecycle",
+    sessionKey: run.childSessionKey,
+    data: {
+      phase: "end",
+      startedAt: run.startedAt,
+      endedAt,
+      terminalReply: { disposition: "visible", text },
+    },
+  });
+}
+
+/** A run's end, stamped before the earlier build's row below commits. */
+async function markRunEnd(): Promise<number> {
+  const endedAt = Date.now();
+  await waitFor(() => Date.now() > endedAt);
+  return endedAt;
+}
+
+/** The run's election again, as an announce retry or a restarted Gateway's recovery runs it. */
+async function replayElection(run: Run, findings: string) {
+  const endedAt = getSubagentRunByRunId(run.runId)?.execution.endedAt;
+  expect(endedAt).toBeTypeOf("number");
+  return await coordinateSubagentContinuation({
+    cfg: makeConfig(),
+    childSessionKey: run.childSessionKey,
+    childAgentId: run.childAgentId,
+    childRunId: run.runId,
+    childRunEndedAt: endedAt,
+    targetRequesterSessionKey: run.requester.sessionKey,
+    targetRequesterAgentId: run.requester.agentId,
+    targetRequesterOrigin: { channel: "discord", to: "chan-root" },
+    task: run.task,
+    findings,
+    skipAnnounceDelivery: false,
+    loadEntry: async (sessionKey) => await loadSessionEntryByKey(sessionKey),
+    invalidateSessionEntry: () => {},
+  });
+}
+
+/**
+ * The row an earlier build's continue_delegate wrote for this run after its end: a bare UUIDv7
+ * record ID, the run as origin, and no delay field when the call named none.
+ */
+async function writeEarlierBuildToolRow(run: Run, task: string) {
+  return await enqueuePendingDelegate(
+    run.childSessionKey,
+    { task, delayMs: undefined, originRunId: run.runId },
+    { recordId: newContinuationRecordId() },
+  );
+}
+
+async function queueToolDelegate(run: Run, task: string, args: Record<string, unknown> = {}) {
+  const tool = createOpenClawContinuationTools({
+    config: makeConfig(),
+    runSessionKey: run.childSessionKey,
+    runId: run.runId,
+    drainsContinuationDelegateQueue: true,
+  }).find((candidate) => candidate.name === "continue_delegate");
+  if (!tool) {
+    throw new Error("continue_delegate was not registered");
+  }
+  const result = await tool.execute(`queue-${task}-${performance.now()}`, { task, ...args });
+  expect(result?.details).toMatchObject({ status: "scheduled" });
+  const row = (await delegateRows(run.childSessionKey, task)).find(
+    (candidate) => candidate.record.status === "queued",
+  );
+  return row!.record;
+}
+
+/** Durable receipt rows of one kind for this run, still owed to their recipient. */
+async function receiptRows(run: Run, tag = QUARANTINE_TAG) {
+  return (await loadPendingSessionDeliveries(captureContinuationQueueContext())).flatMap((entry) =>
+    entry.kind === "systemEvent" && entry.text.includes(tag) && entry.text.includes(run.runId)
+      ? [entry]
+      : [],
+  );
+}
+
+function liveReceipts(queueKey: string, run: Run, tag = QUARANTINE_TAG) {
+  return peekSystemEvents(queueKey).filter(
+    (text) => text.includes(tag) && text.includes(run.runId),
+  );
+}
+
+/** A Gateway restart: process memory is gone, custody boots, the delivery queue replays. */
+async function restartGateway(requesters: readonly Requester[] = [rootRequester]) {
+  resetDelegateDispatchHedgesForTests();
+  for (const requester of requesters) {
+    drainSystemEventEntries(requester.queueKey);
+  }
+  resetContinuationCustodyProjection();
+  await closeOpenClawStateDatabaseAsync();
+  await runContinuationCustodyBoot({
+    armedAt: Date.now(),
+    whenSubagentRegistryActivated: async () => {},
+  });
+  await recoverPendingSessionDeliveries({
+    deliver: (entry, context) =>
+      deliverQueuedSessionDelivery({
+        deps: {} as never,
+        entry,
+        ...(context.queueContext.environment.OPENCLAW_STATE_DIR
+          ? { stateDir: context.queueContext.environment.OPENCLAW_STATE_DIR }
+          : {}),
+      }),
+    queueContext: captureContinuationQueueContext(),
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  });
+}
+
+async function runCommand(
+  body: string,
+  caller: { sessionKey: string; agentId: string; owner?: boolean },
+): Promise<string> {
+  const params = buildCommandTestParams(body, makeConfig());
+  params.sessionKey = caller.sessionKey;
+  params.agentId = caller.agentId;
+  params.command.senderIsOwner = caller.owner ?? true;
+  return (await handleContinuationsCommand(params, true))?.reply?.text ?? "";
+}
+
+/**
+ * Quarantine run R's bracket: an earlier build's late tool row carries the bracket's task, so
+ * it may be the bracket. Returns once that row was dispatched and the election settled.
+ */
+async function quarantineRun(
+  options: { task?: string; bracket?: string; run?: Run; settled?: boolean } = {},
+) {
+  const run = options.run ?? (await spawnRun());
+  const task = options.task ?? "QR-HELD";
+  const runEndedAt = await markRunEnd();
+  const earlier = await writeEarlierBuildToolRow(run, task);
+  const findings = `R done [[CONTINUE_DELEGATE: ${options.bracket ?? task}]]`;
+  endRun(run, runEndedAt, findings);
+  if (options.settled !== false) {
+    await waitQuietly(() => dispatchesOf(task) > 0);
+    await settle(200);
+  }
+  return { run, earlier, findings };
+}
+
+async function seedRequesterSession(requester: Requester) {
+  await upsertSessionEntryCore(
+    {
+      sessionKey: requester.sessionKey,
+      agentId: requester.agentId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: requester.agentId }),
+    },
+    { sessionId: `sess-${requester.agentId}-${requester.sessionKey}`, updatedAt: Date.now() },
+  );
+}
+
+describe("a bracket election that an earlier build's bare row leaves unproven", () => {
+  beforeEach(async () => {
+    gatewayState.runCounter = 0;
+    gatewayState.waitResults.clear();
+    custodyFault.recordId = undefined;
+    custodyFault.at = undefined;
+    custodyFault.calls = [...ELECTION_COMMITS];
+    receiptFault.armed = false;
+    bracketElectionLog.lines = [];
+    callGatewayMock.mockClear();
+    stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    await hydrateContinuationCustody();
+    resetAgentEventsForTest();
+    await resetSubagentRegistryForTests();
+    resetDelegateStoreForTests();
+    resetContinueDelegateTurnAdmissionForTests();
+    resetSystemEventsForTest();
+    setRuntimeConfigSnapshot(makeConfig());
+    await seedRequesterSession(rootRequester);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(async () => {
+    try {
+      await waitFor(() => getActiveGatewayRootWorkCount() === 0);
+    } catch {
+      throw new Error(
+        `Gateway root work still active at teardown: ${getActiveGatewayRootWorkHolders().join(", ")}`,
+      );
+    }
+    vi.restoreAllMocks();
+    resetDelegateDispatchHedgesForTests();
+    clearRuntimeConfigSnapshot();
+    resetSystemEventsForTest();
+    resetDelegateStoreForTests();
+    resetContinueDelegateTurnAdmissionForTests();
+    await resetSubagentRegistryForTests();
+    resetAgentEventsForTest();
+    resetContinuationCustodyProjection();
+    vi.unstubAllEnvs();
+    await closeOpenClawAgentDatabasesForTestAsync();
+    await closeOpenClawStateDatabaseAsync();
+    rmSync(stateDir, { recursive: true, force: true });
+    expect(existsSync(stateDir)).toBe(false);
+  });
+
+  it("keeps the bracket's requested delay in the held intent and names the election in its log line and receipt", async () => {
+    const { run, earlier } = await quarantineRun({ task: "QR-DELAY", bracket: "QR-DELAY +30s" });
+
+    const held = await readCustodyRecordForTest(run.bracketRecordId);
+    expect(held && custodyStateForTest(held)).toMatchObject({
+      task: "QR-DELAY",
+      delayMs: 30_000,
+      originRunId: run.runId,
+    });
+    const [receipt] = await receiptRows(run);
+    expect(receipt?.kind === "systemEvent" ? receipt.text : "").toContain("delay 30s");
+    const logged = bracketElectionLog.lines.filter((line) => line.includes(run.runId));
+    expect(logged).toHaveLength(1);
+    for (const part of [QUARANTINE_TAG, run.bracketRecordId, earlier.recordId, "task=QR-DELAY"]) {
+      expect(logged[0]).toContain(part);
+    }
+  });
+
+  it("keeps the held election past the retention window and across restarts", async () => {
+    const { run, findings } = await quarantineRun();
+    const held = await readCustodyRecordForTest(run.bracketRecordId);
+    expect(held).toMatchObject({ kind: "delegate", status: "failed", revision: 0 });
+
+    await restartGateway();
+    await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() + 8 * DAY_MS });
+    await restartGateway();
+    await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() + 40 * DAY_MS });
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(held);
+    await expect(replayElection(run, findings)).resolves.toMatchObject({
+      originDelegateFlowStatus: "failed",
+    });
+    await settle(200);
+    expect(dispatchesOf("QR-HELD")).toBe(1);
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(held);
+  });
+
+  it("delivers the receipt to its requester after a crash right after the quarantine commits", async () => {
+    const run = await spawnRun();
+    custodyFault.recordId = run.bracketRecordId;
+    custodyFault.at = "after";
+    const { earlier, findings } = await quarantineRun({ run, task: "QR-CRASH" });
+    expect(custodyFault.at).toBeUndefined();
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      status: "failed",
+    });
+
+    await restartGateway();
+
+    const delivered = liveReceipts(rootRequester.queueKey, run);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain(earlier.recordId);
+    expect(delivered[0]).toContain("Task: QR-CRASH");
+    await replayElection(run, findings);
+    await settle(200);
+    expect(await receiptRows(run)).toHaveLength(1);
+    // A crash may interrupt the claimed bare row; it never runs twice.
+    expect(dispatchesOf("QR-CRASH")).toBeLessThanOrEqual(1);
+  });
+
+  it("commits nothing on a crash before the quarantine commits, and the replay records it once", async () => {
+    const run = await spawnRun();
+    custodyFault.recordId = run.bracketRecordId;
+    custodyFault.at = "before";
+    const { earlier, findings } = await quarantineRun({ run, task: "QR-EARLY" });
+    expect(custodyFault.at).toBeUndefined();
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+    expect(await receiptRows(run)).toEqual([]);
+
+    await restartGateway();
+    await replayElection(run, findings);
+    await settle(200);
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      status: "failed",
+    });
+    const rows = await receiptRows(run);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.kind === "systemEvent" ? rows[0].text : "").toContain(earlier.recordId);
+    expect(dispatchesOf("QR-EARLY")).toBeLessThanOrEqual(1);
+  });
+
+  it("routes the receipt to the requester's own agent, not the child's", async () => {
+    const requester: Requester = {
+      sessionKey: "global",
+      agentId: "ops",
+      queueKey: "agent:ops:global",
+    };
+    await seedRequesterSession(requester);
+    const run = await spawnRun({ requester, childAgentId: "research" });
+    expect(run.childSessionKey.startsWith("agent:research:")).toBe(true);
+
+    await quarantineRun({ run, task: "QR-ROUTE" });
+
+    expect(
+      (await receiptRows(run)).map((entry) =>
+        entry.kind === "systemEvent"
+          ? { sessionKey: entry.sessionKey, agentId: entry.agentId }
+          : entry.kind,
+      ),
+    ).toEqual([{ sessionKey: "global", agentId: "ops" }]);
+    expect(liveReceipts("agent:ops:global", run)).toHaveLength(1);
+    expect(liveReceipts("agent:research:global", run)).toEqual([]);
+  });
+
+  it.for<{ fault: string; arm: (run: Run) => void }>([
+    {
+      fault: "its receipt cannot be armed for delivery",
+      arm: () => {
+        receiptFault.armed = true;
+      },
+    },
+    {
+      fault: "its custody commit fails",
+      arm: (run) => {
+        custodyFault.recordId = run.bracketRecordId;
+        custodyFault.at = "before";
+      },
+    },
+    {
+      fault: "another coordinator recorded it first",
+      arm: (run) => {
+        custodyFault.recordId = run.bracketRecordId;
+        custodyFault.at = "race";
+      },
+    },
+  ])("still spawns the run's claimed tool delegates when $fault", async ({ arm }) => {
+    const run = await spawnRun();
+    const tool = await queueToolDelegate(run, "QR-TOOL");
+    arm(run);
+    await quarantineRun({ run, task: "QR-BRACKET", settled: false });
+    await waitQuietly(() => dispatchesOf("QR-TOOL") > 0 && dispatchesOf("QR-BRACKET") > 0);
+    await settle(200);
+
+    expect(dispatchesOf("QR-TOOL")).toBe(1);
+    expect(await statusesOf(run.childSessionKey, "QR-TOOL")).toEqual({
+      [tool.recordId]: "succeeded",
+    });
+    expect(dispatchesOf("QR-BRACKET")).toBe(1);
+  });
+
+  it("refuses a generic notice settle on the held election and keeps the hold once its receipt is acknowledged", async () => {
+    const { run } = await quarantineRun({ task: "QR-SETTLE" });
+    const held = await readCustodyRecordForTest(run.bracketRecordId);
+    const [receipt] = await receiptRows(run);
+    expect(receipt).toBeDefined();
+    await ackSessionDelivery(receipt!.id, captureContinuationQueueContext());
+    expect(await receiptRows(run)).toEqual([]);
+
+    const { bound } = prepareSessionDeliveryEnqueue({
+      kind: "systemEvent",
+      sessionKey: run.childSessionKey,
+      text: "a notice some other drain owes",
+      idempotencyKey: `qr-generic-settle:${run.bracketRecordId}`,
+    });
+    const settled = await settleContinuationNotice({
+      recordId: run.bracketRecordId,
+      ownerSessionKey: run.childSessionKey,
+      expectedRevision: held!.revision,
+      notice: bound,
+      now: Date.now(),
+    });
+
+    expect(settled.outcome).toBe("not_owed");
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(held);
+    await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() + 8 * DAY_MS });
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(held);
+  });
+
+  it("lists the held election to its requester, refuses everyone else, and ends it only on the requester's reconcile", async () => {
+    const { run } = await quarantineRun({ task: "QR-RECONCILE" });
+    const held = await readCustodyRecordForTest(run.bracketRecordId);
+    const requester = { sessionKey: rootSessionKey, agentId: "main" };
+
+    const listing = await runCommand("/continuations", requester);
+    expect(listing).toContain(run.bracketRecordId);
+    expect(listing).toContain(run.runId);
+    expect(listing).toContain("QR-RECONCILE");
+    expect(
+      await runCommand("/continuations", { sessionKey: "agent:main:other", agentId: "main" }),
+    ).not.toContain(run.bracketRecordId);
+
+    const reconcile = `/continuations reconcile ${run.bracketRecordId}`;
+    for (const caller of [
+      { sessionKey: "agent:main:other", agentId: "main" },
+      { sessionKey: run.childSessionKey, agentId: "main" },
+    ]) {
+      expect(await runCommand(reconcile, caller)).toContain(`${run.bracketRecordId} → denied`);
+    }
+    expect(await runCommand(reconcile, { ...requester, owner: false })).toContain("owner-only");
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(held);
+
+    expect(await runCommand(reconcile, requester)).toContain(
+      `${run.bracketRecordId} → reconciled: cancelled without dispatch`,
+    );
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      status: "cancelled",
+      revision: held!.revision + 1,
+    });
+    const reconciled = await receiptRows(run, RECONCILED_TAG);
+    expect(
+      reconciled.map((entry) =>
+        entry.kind === "systemEvent"
+          ? { sessionKey: entry.sessionKey, agentId: entry.agentId }
+          : {},
+      ),
+    ).toEqual([{ sessionKey: rootSessionKey, agentId: "main" }]);
+    expect(await runCommand(reconcile, requester)).toContain(
+      `${run.bracketRecordId} → already-reconciled`,
+    );
+    expect(await receiptRows(run, RECONCILED_TAG)).toHaveLength(1);
+    expect(await runCommand("/continuations", requester)).not.toContain(run.bracketRecordId);
+    await settle(200);
+    expect(dispatchesOf("QR-RECONCILE")).toBe(1);
+
+    // Retention resumes once the requester decided.
+    await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() + DAY_MS });
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeDefined();
+    await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() + 8 * DAY_MS });
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+  });
+
+  it.for<{ crash: "before" | "after" }>([{ crash: "before" }, { crash: "after" }])(
+    "releases the hold and commits the requester's receipt together on a crash $crash the reconcile commit",
+    async ({ crash }) => {
+      const { run } = await quarantineRun({ task: "QR-ATOMIC" });
+      const held = await readCustodyRecordForTest(run.bracketRecordId);
+      custodyFault.calls = ["reconcileContinuationQuarantine"];
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = crash;
+
+      const reply = await runCommand(`/continuations reconcile ${run.bracketRecordId}`, {
+        sessionKey: rootSessionKey,
+        agentId: "main",
+      });
+      expect(custodyFault.at).toBeUndefined();
+      expect(reply).toContain("did not complete");
+      await restartGateway();
+
+      const record = await readCustodyRecordForTest(run.bracketRecordId);
+      if (crash === "before") {
+        expect(record).toEqual(held);
+        expect(liveReceipts(rootSessionKey, run, RECONCILED_TAG)).toEqual([]);
+      } else {
+        expect(record).toMatchObject({ status: "cancelled" });
+        expect(liveReceipts(rootSessionKey, run, RECONCILED_TAG)).toHaveLength(1);
+      }
+    },
+  );
+
+  it("holds a bare legacy bracket row written in the same millisecond as runEndedAt without a second dispatch", async () => {
+    const run = await spawnRun();
+    const task = "QR-EQUAL-MS";
+    const runEndedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(runEndedAt);
+    const earlier = await writeEarlierBuildToolRow(run, task);
+    now.mockRestore();
+    expect(earlier.createdAt).toBe(runEndedAt);
+
+    expect(
+      await findContinuationBracketDelegateFlow(run.childSessionKey, {
+        originRunId: run.runId,
+        task,
+        runEndedAt,
+      }),
+    ).toMatchObject({
+      kind: "quarantined",
+      ambiguous: [{ recordId: earlier.recordId }],
+    });
+
+    const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+    endRun(run, runEndedAt, findings);
+    await waitQuietly(() => dispatchesOf(task) > 0);
+    await settle(200);
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      kind: "delegate",
+      status: "failed",
+    });
+    expect(dispatchesOf(task)).toBe(1);
+    expect(await receiptRows(run)).toHaveLength(1);
+
+    await expect(replayElection(run, findings)).resolves.toMatchObject({
+      originDelegateFlowStatus: "failed",
+    });
+    await settle(200);
+    expect(dispatchesOf(task)).toBe(1);
+  });
+
+  it("still elects the bracket when a bare legacy row carrying its task was recorded before runEndedAt", async () => {
+    const run = await spawnRun();
+    const task = "QR-BEFORE-END";
+    const runEndedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(runEndedAt - 1);
+    const earlier = await writeEarlierBuildToolRow(run, task);
+    now.mockRestore();
+    expect(earlier.createdAt).toBe(runEndedAt - 1);
+
+    const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+    endRun(run, runEndedAt, findings);
+    await waitQuietly(() => dispatchesOf(task) >= 2);
+    await settle(200);
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      kind: "delegate",
+      status: "succeeded",
+    });
+    expect(dispatchesOf(task)).toBe(2);
+    expect(await receiptRows(run)).toEqual([]);
+  });
+
+  it.for<{ order: string; rows: (run: Run) => Promise<ContinuationRecord[]> }>([
+    {
+      order: "a new-writer tool row ahead of a later bare row",
+      rows: async (run) => [
+        await queueToolDelegate(run, "QR-FIFO-A"),
+        await writeEarlierBuildToolRow(run, "QR-FIFO-B"),
+      ],
+    },
+    {
+      order: "a new-writer tool row ahead of its run's bracket",
+      rows: async (run) => [
+        await queueToolDelegate(run, "QR-FIFO-A"),
+        await enqueuePendingDelegate(
+          run.childSessionKey,
+          { task: "QR-FIFO-B", originRunId: run.runId },
+          { recordId: run.bracketRecordId },
+        ),
+      ],
+    },
+  ])(
+    "within one process, dispatches $order first when both share a creation time and one slot is free",
+    async ({ rows }) => {
+      const run = await spawnRun();
+      const createdAt = Date.now();
+      const now = vi.spyOn(Date, "now").mockReturnValue(createdAt);
+      const [first, second] = await rows(run);
+      now.mockRestore();
+      expect([first?.createdAt, second?.createdAt]).toEqual([createdAt, createdAt]);
+
+      setRuntimeConfigSnapshot(makeConfig({ maxDelegatesPerTurn: 1 }));
+      await recoverPendingContinuationDelegates({
+        queuedCreatedAtOrBefore: Date.now(),
+        includeRunningUpdatedAtOrBefore: Date.now(),
+      });
+      await waitQuietly(() => dispatchesOf("QR-FIFO-A") + dispatchesOf("QR-FIFO-B") > 0);
+      await settle(200);
+
+      expect([dispatchesOf("QR-FIFO-A"), dispatchesOf("QR-FIFO-B")]).toEqual([1, 0]);
+      expect((await readCustodyRecordForTest(second!.recordId))?.failureReason).toContain(
+        "maxDelegatesPerTurn",
+      );
+      expect(first?.recordId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-continuation-tool$/,
+      );
+    },
+  );
+
+  // Documented cross-process / cross-build equal-millisecond FIFO residual:
+  // `uuidv7()` is monotonic only within one process, so separate processes at the
+  // same millisecond draw independent random sequences and may reverse under
+  // `ORDER BY created_at, record_id`. Advancing `created_at` on the new writer
+  // alone (`T + 1`) makes rollback ordering strictly worse (a rolled-back old
+  // writer at wall-clock `T` always sorts before `T + 1`).
+  it.for<{
+    label: string;
+    seed: number;
+    tsOffsetA: number;
+    expectedDispatches: [number, number];
+  }>([
+    {
+      label: "equal-ms old-after-new reversal when separate processes draw idB < idA (seed 2)",
+      seed: 2,
+      tsOffsetA: 0,
+      expectedDispatches: [0, 1],
+    },
+    {
+      label:
+        "advanced-new counterexample where bumping new A to T+1 reverses a seed that preserved FIFO at equal T (seed 1)",
+      seed: 1,
+      tsOffsetA: 1,
+      expectedDispatches: [0, 1],
+    },
+  ])(
+    "documents the separate-process equal-millisecond FIFO residual: $label",
+    async ({ seed, tsOffsetA, expectedDispatches }) => {
+      const uuidModulePath = resolve(
+        process.cwd(),
+        "packages/agent-core/src/harness/session/uuid.ts",
+      );
+      const generateInSeparateProcess = (
+        role: "new" | "old",
+        timestamp: number,
+        procSeed: number,
+      ) =>
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `
+            import fs from "node:fs";
+            import { stripTypeScriptTypes } from "node:module";
+            const [uuidPath, role, tsStr, seedStr] = process.argv.slice(1);
+            Date.now = () => Number(tsStr);
+            let state = (Number(seedStr) >>> 0) || 1;
+            const nextU32 = () => {
+              state = (state + 0x6d2b79f5) >>> 0;
+              let t = Math.imul(state ^ (state >>> 15), 1 | state);
+              t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+              return (t ^ (t >>> 14)) >>> 0;
+            };
+            Object.defineProperty(globalThis, "crypto", {
+              configurable: true,
+              value: {
+                getRandomValues(arr) {
+                  for (let i = 0; i < arr.length; i++) arr[i] = nextU32() & 0xff;
+                  return arr;
+                },
+              },
+            });
+            const src = stripTypeScriptTypes(fs.readFileSync(uuidPath, "utf8"));
+            const { uuidv7 } = await import("data:text/javascript," + encodeURIComponent(src));
+            const base = uuidv7();
+            process.stdout.write(role === "new" ? base + "-continuation-tool" : base);
+            `,
+            uuidModulePath,
+            role,
+            String(timestamp),
+            String(procSeed),
+          ],
+          { encoding: "utf8" },
+        ).trim();
+
+      const run = await spawnRun();
+      const baseMs = Date.now() - 10;
+      const seedA = (seed * 2654435761 + 101) >>> 0;
+      const seedB = (seed * 2654435761 + 202) >>> 0;
+      const idA = generateInSeparateProcess("new", baseMs + tsOffsetA, seedA);
+      const idB = generateInSeparateProcess("old", baseMs, seedB);
+
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(baseMs + tsOffsetA);
+      await enqueuePendingDelegate(
+        run.childSessionKey,
+        { task: "QR-RESIDUAL-A", originRunId: run.runId },
+        { recordId: idA },
+      );
+      now.mockReturnValue(baseMs);
+      await enqueuePendingDelegate(
+        run.childSessionKey,
+        { task: "QR-RESIDUAL-B", originRunId: run.runId },
+        { recordId: idB },
+      );
+      now.mockRestore();
+
+      setRuntimeConfigSnapshot(makeConfig({ maxDelegatesPerTurn: 1 }));
+      await recoverPendingContinuationDelegates({
+        queuedCreatedAtOrBefore: Date.now(),
+        includeRunningUpdatedAtOrBefore: Date.now(),
+      });
+      await waitQuietly(() => dispatchesOf("QR-RESIDUAL-A") + dispatchesOf("QR-RESIDUAL-B") > 0);
+      await settle(200);
+
+      expect([dispatchesOf("QR-RESIDUAL-A"), dispatchesOf("QR-RESIDUAL-B")]).toEqual(
+        expectedDispatches,
+      );
+    },
+  );
+});

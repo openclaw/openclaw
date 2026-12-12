@@ -38,6 +38,10 @@ const NOTICES: ReadonlySet<string> = new Set<ContinuationTerminalNotice>([
 ]);
 export const CONTINUATION_SPAWN_FAILURE_PHASES: ReadonlySet<string> =
   new Set<ContinuationSpawnFailurePhase>(["initialize", "dispatch", "register"]);
+export function isHeldContinuationQuarantine(record: ContinuationRecord): boolean {
+  return record.kind !== "work" && record.terminalNoticePending === "retry-exhausted";
+}
+
 export function isTerminalContinuationStatus(status: ContinuationRecordStatus): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }

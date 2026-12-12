@@ -39,6 +39,10 @@ import type {
   ContinuationPostCompactionReleaseInput,
   ContinuationPostCompactionReleaseResult,
   ContinuationPruneResult,
+  ContinuationQuarantineInput,
+  ContinuationQuarantineReconcileInput,
+  ContinuationQuarantineReconcileResult,
+  ContinuationQuarantineResult,
   ContinuationRecord,
   ContinuationRecordPatch,
   ContinuationRecordQuery,
@@ -50,8 +54,10 @@ import type { ContinuationCustodyWorkerOperations } from "./custody-store.worker
 
 /**
  * A new record id. Listings order ties on `created_at` by `record_id`, so ids
- * sort in creation order (monotonic UUIDv7) and same-millisecond records keep
- * the order their writers created them in.
+ * sort in creation order within one process (monotonic UUIDv7). `uuidv7()` is
+ * monotonic only per process: equal-millisecond writes across a process restart
+ * or upgrade->rollback boundary draw independent random sequences and may
+ * reorder under `ORDER BY created_at, record_id`.
  */
 export function newContinuationRecordId(): string {
   return uuidv7();
@@ -466,6 +472,24 @@ export function settleContinuationNotice(
   options?: ContinuationCustodyStoreOptions,
 ): Promise<ContinuationNoticeSettlementResult> {
   return execute(capture(options), "continuationCustody.settleNotice", input, [
+    input.ownerSessionKey,
+  ]);
+}
+
+export function quarantineContinuationRecord(
+  input: ContinuationQuarantineInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationQuarantineResult> {
+  return execute(capture(options), "continuationCustody.quarantine", input, [
+    input.record.ownerSessionKey,
+  ]);
+}
+
+export function reconcileContinuationQuarantine(
+  input: ContinuationQuarantineReconcileInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationQuarantineReconcileResult> {
+  return execute(capture(options), "continuationCustody.reconcileQuarantine", input, [
     input.ownerSessionKey,
   ]);
 }
