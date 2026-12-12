@@ -103,7 +103,6 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
     @ObservationIgnored private var localSpeech: (any ChatSpeechLocalSpeaking)?
     private let playbackCoordinator: ChatMediaPlaybackCoordinator
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
-    @ObservationIgnored private var playbackAllowed: @MainActor @Sendable () -> Bool = { true }
     @ObservationIgnored private var ownsAudioSession = false
 
     public convenience init(synthesize: @escaping OpenClawChatSpeechSynthesis) {
@@ -163,7 +162,6 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         guard self.phase != .idle else { return }
         self.phase = .idle
         self.deactivateAudioSession()
-        self.playbackAllowed = { true }
     }
 
     private func start(
@@ -174,18 +172,21 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         self.stop()
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty, playbackAllowed() else { return }
-        self.playbackAllowed = playbackAllowed
         self.playbackCoordinator.activate(self)
         self.phase = .preparing(messageID)
         self.playbackTask = Task { [weak self] in
-            await self?.run(messageID: messageID, text: spoken)
+            await self?.run(messageID: messageID, text: spoken, playbackAllowed: playbackAllowed)
         }
     }
 
-    private func run(messageID: UUID, text: String) async {
+    private func run(
+        messageID: UUID,
+        text: String,
+        playbackAllowed: @MainActor @Sendable () -> Bool) async
+    {
         let clip = try? await self.synthesize(text)
         guard !Task.isCancelled else { return }
-        guard self.playbackAllowed() else {
+        guard playbackAllowed() else {
             self.stop()
             return
         }
@@ -216,7 +217,6 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         self.phase = .idle
         self.playbackCoordinator.release(self)
         self.deactivateAudioSession()
-        self.playbackAllowed = { true }
     }
 
     func stopForMediaPlaybackInterruption() {
