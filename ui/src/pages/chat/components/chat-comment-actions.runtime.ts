@@ -231,11 +231,13 @@ export function ChatCommentController(view: {
               return false;
             }
             retireEditor();
-            focusFrame = requestAnimationFrame(() => {
-              focusFrame = undefined;
-              if (canChange(signal)) {
-                restoreFocus(replacement.id);
-              }
+            onSettled(() => {
+              focusFrame = requestAnimationFrame(() => {
+                focusFrame = undefined;
+                if (canChange(signal) && view.sessionKey === sessionKey) {
+                  restoreFocus(replacement.id);
+                }
+              });
             });
             return true;
           },

@@ -354,6 +354,9 @@ suite.define(() => {
       await thread.evaluate((element) => (element.scrollTop = element.scrollHeight));
       await pin.click();
       expect(await input.inputValue()).toBe("Check the rollback plan.");
+      await input.fill("Confirm the rollback plan.");
+      await input.press("Enter");
+      await expectFocus(pin);
     });
   });
 
