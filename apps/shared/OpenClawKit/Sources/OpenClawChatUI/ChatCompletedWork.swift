@@ -37,7 +37,13 @@ extension ChatTranscriptRow {
         runDurations: [String: Double]? = nil,
         onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
     {
-        guard !searchActive else { return rows }
+        guard !searchActive, rows.contains(where: { row in
+            switch row {
+            case let .message(message): message.recordsWork || message.isNestedToolActivity
+            case .completedWork: true
+            case .systemNotice, .historyDivider: false
+            }
+        }) else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
         var turns: [[Self]] = []
         for row in rows {
@@ -46,8 +52,6 @@ extension ChatTranscriptRow {
             }
             turns[turns.count - 1].append(row)
         }
-        guard !turns.isEmpty else { return rows }
-
         let (continuations, predecessors) = Self.continuationIndexes(in: turns)
         let ownership = Self.completedWorkOwnership(
             in: turns, continuations: continuations, predecessors: predecessors)
