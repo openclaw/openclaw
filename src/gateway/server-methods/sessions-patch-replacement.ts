@@ -130,7 +130,8 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     guardFields.push("markedUnreadAt");
   }
   if (patch.fastMode !== undefined) {
-    fields.push("fastMode");
+    // Choosing a speed also clears a provider's declined Fast (`applySessionsPatchToStore`).
+    fields.push("fastMode", "fastModeDeclined");
   }
   return {
     fields,

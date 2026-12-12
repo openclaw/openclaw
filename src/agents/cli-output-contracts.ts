@@ -70,6 +70,8 @@ export type CliOutput = {
   /** Safe native fork checkpoint. A control operation can explicitly invalidate it with null. */
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
+  /** Claude Code's reason for running a requested Fast turn at standard speed. */
+  fastModeDeclinedReason?: string;
   /**
    * Terminal cumulative turn usage for persisted transcript accounting and turn diagnostics;
    * live reply and context accounting keep using `usage`.

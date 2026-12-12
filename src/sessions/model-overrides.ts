@@ -145,6 +145,7 @@ export function applyModelOverrideToSessionEntry(params: {
       entry.liveModelSwitchPending = true;
     }
     delete entry.fallbackNotice;
+    delete entry.fastModeDeclined;
     entry.updatedAt = Date.now();
   }
 

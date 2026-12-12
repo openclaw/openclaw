@@ -181,3 +181,51 @@ describe("fast-mode request assembly", () => {
     },
   );
 });
+
+it("stops requesting Fast for the model whose provider declined it in this session", () => {
+  const run = {
+    agentId: "main",
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    thinkingCatalog: [],
+  } as unknown as FollowupRun["run"];
+  const sessionEntry = {
+    fastMode: true,
+    fastModeDeclined: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    },
+  };
+  const candidate = (modelId: string, agentRuntimeId?: string) =>
+    resolveRunFastModeForFallbackCandidate({
+      run: { ...run, model: modelId },
+      config: {},
+      provider: "anthropic",
+      model: modelId,
+      sessionEntry,
+      sessionModel: { provider: "anthropic", model: modelId },
+      agentRuntimeId,
+    }).fastMode;
+
+  // Claude CLI receives `--fast-mode on` only for `fastMode === true`.
+  expect(candidate("claude-opus-5-5", "claude-cli")).toBe(false);
+  expect(candidate("claude-fable-5-2", "claude-cli")).toBe(true);
+  // The same model on an API route is a separate entitlement.
+  expect(candidate("claude-opus-5-5")).toBe(true);
+  expect(
+    resolveFastModeState({
+      cfg: {},
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      sessionEntry,
+      agentRuntimeId: "claude-cli",
+    }),
+  ).toMatchObject({
+    mode: false,
+    enabled: false,
+    source: "session",
+    declinedReason: "extra_usage_disabled",
+  });
+});

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type {
   CostUsageSummary,
@@ -268,6 +268,38 @@ describe("handleFastCommand", () => {
       expect(resolveFastModeStateMock).not.toHaveBeenCalled();
     },
   );
+
+  it("clears a provider's declined Fast when /fast on is chosen again", async () => {
+    await withTempDir("openclaw-fast-declined-", async (dir) => {
+      const target = entry({
+        updatedAt: 1,
+        fastMode: true,
+        fastModeDeclined: {
+          provider: "anthropic",
+          model: "claude-opus-5-5",
+          runtime: "claude-cli",
+          reason: "extra_usage_disabled",
+        },
+      });
+      const params = fastParams("/fast on", {
+        storePath: path.join(dir, "sessions.json"),
+        sessionEntry: target,
+        initialSessionEntry: structuredClone(target),
+      });
+      setTarget(params, target);
+      await replaceSessionEntry(
+        { storePath: params.storePath, sessionKey: params.sessionKey },
+        target,
+      );
+
+      expect((await handleFastCommand(params, true))?.reply?.text).toBe("⚙️ Fast mode enabled.");
+      const saved = loadSessionEntry({
+        storePath: params.storePath,
+        sessionKey: params.sessionKey,
+      });
+      expect([saved?.fastMode, saved?.fastModeDeclined]).toEqual([true, undefined]);
+    });
+  });
 
   it("reports a /fast default persistence conflict", async () => {
     await withTempDir("openclaw-fast-conflict-", async (dir) => {

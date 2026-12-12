@@ -267,6 +267,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           model,
           sessionEntry: speedEntry,
           sessionModel: speedModel,
+          agentRuntimeId: runOptions.route.kind === "cli" ? runOptions.route.backend : undefined,
         });
         const activeProbe = params.effectiveRun.autoFallbackPrimaryProbe;
         if (activeProbe && provider === activeProbe.provider && model === activeProbe.model) {

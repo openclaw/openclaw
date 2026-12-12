@@ -131,6 +131,9 @@ export function resolveDirectiveTouchedSessionFields(params: {
       fields.add(sessionField);
     }
   }
+  if (directives.hasFastDirective) {
+    fields.add("fastModeDeclined");
+  }
   if (directives.hasExecDirective && params.allowPrivilegedPersistence) {
     for (const field of SESSION_EXEC_DIRECTIVE_FIELDS) {
       if (directives[field]) {
@@ -219,6 +222,15 @@ export function applySessionDirectiveFields(params: {
     }
   } else if (directives.hasFastDirective && directives.fastMode !== undefined) {
     updateField("fastMode", directives.fastMode);
+  }
+  // Choosing a speed again is the explicit retry after a provider declined Fast.
+  if (
+    (directives.clearFastMode ||
+      (directives.hasFastDirective && directives.fastMode !== undefined)) &&
+    sessionEntry.fastModeDeclined
+  ) {
+    delete sessionEntry.fastModeDeclined;
+    updated = true;
   }
   if (
     directives.hasVerboseDirective &&

@@ -43,6 +43,7 @@ export type SessionEntryBookkeepingReducer =
   | { kind: "goal-continuation"; goalId: string }
   | { kind: "group-intro"; needsSystemIntro: boolean }
   | { kind: "fallback-notice"; notice: SessionEntry["fallbackNotice"] }
+  | { kind: "fast-mode-declined"; declined: NonNullable<SessionEntry["fastModeDeclined"]> }
   | {
       kind: "live-model";
       expected: Partial<
@@ -245,6 +246,9 @@ export function reduceSessionBookkeeping(
       return { groupActivationNeedsSystemIntro: reducer.needsSystemIntro };
     case "fallback-notice":
       return { fallbackNotice: structuredClone(reducer.notice) };
+    case "fast-mode-declined":
+      // A speed chosen during the turn either keeps Fast off or clears this on its next choice.
+      return { fastModeDeclined: { ...reducer.declined } };
     case "live-model":
       // SAFETY: This internal reducer's closed expected record contains only SessionEntry keys.
       for (const key of Object.keys(reducer.expected) as Array<keyof typeof reducer.expected>) {

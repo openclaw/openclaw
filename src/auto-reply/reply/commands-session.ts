@@ -11,6 +11,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { formatFastModeCurrentStatus, resolveFastModeState } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
   setChannelConversationBindingMaxAgeBySessionKeyAsync,
@@ -18,7 +19,7 @@ import {
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { formatThreadBindingDurationLabel } from "../../channels/thread-bindings-messages.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
-import { extractDeliveryInfo } from "../../config/sessions.js";
+import { extractDeliveryInfo, type SessionEntry } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
@@ -126,7 +127,13 @@ async function persistSessionCommandSetting<
     } else {
       params.sessionEntry[field] = value;
     }
-    if (!(await persistCommandSession({ ...params, touchedFields: [field] }))) {
+    // Choosing a speed is the retry after a provider declined Fast.
+    const touchedFields: Array<keyof SessionEntry> =
+      field === "fastMode" ? [field, "fastModeDeclined"] : [field];
+    if (field === "fastMode") {
+      delete params.sessionEntry.fastModeDeclined;
+    }
+    if (!(await persistCommandSession({ ...params, touchedFields }))) {
       return sessionEntryPersistenceConflictReply();
     }
   }
@@ -266,6 +273,14 @@ export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
         model: params.model,
         agentId: params.agentId,
         sessionEntry: targetSessionEntry,
+        agentRuntimeId: resolveEffectiveAgentRuntime({
+          cfg: params.cfg,
+          provider: params.provider,
+          modelId: params.model,
+          agentId: params.agentId,
+          sessionKey: params.runtimePolicySessionKey,
+          sessionEntry: targetSessionEntry,
+        }),
       });
       return sessionCommandReply(
         formatFastModeCurrentStatus({
@@ -273,6 +288,9 @@ export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
           source: state.source,
           fastAutoOnSeconds: state.fastAutoOnSeconds,
           label: "⚙️ Current fast mode",
+          ...(state.declinedReason
+            ? { declined: { provider: params.provider, reason: state.declinedReason } }
+            : {}),
         }),
       );
     }

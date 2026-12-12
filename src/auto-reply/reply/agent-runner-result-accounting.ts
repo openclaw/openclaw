@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
-import { resolveFastModeState } from "../../agents/fast-mode.js";
+import { recordFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -384,6 +384,17 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     activeSessionEntry = patchBookkeeping(fallbackStateEntry, [
       { kind: "fallback-notice", notice: fallbackNotice },
       { kind: "activity", updatedAt: Date.now() },
+    ]);
+  }
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: runResult.meta?.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey ?? followupRun.run.sessionId,
+  });
+  if (fastModeDeclined && !preserveUserFacingSessionState) {
+    activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
+      { kind: "fast-mode-declined", declined: fastModeDeclined },
     ]);
   }
   const runtimeContextTokens =

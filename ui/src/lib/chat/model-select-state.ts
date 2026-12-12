@@ -58,6 +58,8 @@ export type ChatFastModeSelectState = {
   /** Resolved speed label, separate from the saved preference. */
   label: string;
   hint?: string;
+  /** The provider declined Fast for this session's model; choosing Fast again retries it. */
+  declined?: true;
   /** Value the toggle commits when clicked. */
   nextValue: ChatFastModeSelectValue;
   supported: boolean;
@@ -73,7 +75,8 @@ export type ChatFastModePresentation = Pick<
 export type ChatFastModeTarget = Pick<
   GatewaySessionRow,
   "effectiveFastMode" | "fastMode" | "model" | "modelProvider" | "agentRuntime"
->;
+> &
+  Partial<Pick<GatewaySessionRow, "fastModeDeclinedReason">>;
 
 // Preserve existing controls only when the selected request's applicability is unknown.
 const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "openai", "xai"]);
@@ -366,6 +369,16 @@ export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
   return undefined;
 }
 
+/** Plain-language reason a provider declined Fast for the session's model. */
+function formatChatFastModeDeclined(reason: string, provider: string | null | undefined): string {
+  return t(
+    reason === "extra_usage_disabled"
+      ? "chat.modelControls.fastDeclinedUsageCredits"
+      : "chat.modelControls.fastDeclined",
+    { provider: provider === "anthropic" ? "Anthropic" : (provider ?? ""), reason },
+  );
+}
+
 export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined): string {
   const mode = session?.effectiveFastMode ?? session?.fastMode;
   const value =
@@ -387,7 +400,10 @@ export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined
           : source === "default"
             ? t("chat.commandResults.fast.sourceDefault")
             : "";
-  return `${t("chat.commandResults.fast.current", { value })}${sourceSuffix}.`;
+  const status = `${t("chat.commandResults.fast.current", { value })}${sourceSuffix}.`;
+  return session?.fastModeDeclinedReason
+    ? `${status} ${formatChatFastModeDeclined(session.fastModeDeclinedReason, session.modelProvider)}`
+    : status;
 }
 
 function resolveFastModeProvider(
@@ -586,6 +602,10 @@ export function resolveChatFastModeSelectState(input: {
   const observation = selectedEntries
     .flatMap(({ runtime }) => runtime?.serviceTierObservations ?? [])
     .find((value) => value.requestedTier === requestedTier);
+  const declinedReason = supported && !active ? activeRow?.fastModeDeclinedReason : undefined;
+  const declinedHint = declinedReason
+    ? formatChatFastModeDeclined(declinedReason, effectiveProvider)
+    : undefined;
   return {
     active,
     currentOverride,
@@ -593,14 +613,17 @@ export function resolveChatFastModeSelectState(input: {
     persistedOverride: configuredOverride,
     disabled: !supported || !input.connected || input.loading || !input.gatewayAvailable,
     label,
-    hint: observation
-      ? observation.responseTier
-        ? t("chat.modelControls.tierDowngrade", {
-            requested: label,
-            served: observation.responseTier,
-          })
-        : t("chat.modelControls.tierRejected", { requested: label })
-      : undefined,
+    ...(declinedHint ? { declined: true as const } : {}),
+    hint: declinedHint
+      ? declinedHint
+      : observation
+        ? observation.responseTier
+          ? t("chat.modelControls.tierDowngrade", {
+              requested: label,
+              served: observation.responseTier,
+            })
+          : t("chat.modelControls.tierRejected", { requested: label })
+        : undefined,
     nextValue,
     supported,
     ultrafastSupported: ultrafastUnavailable ? false : ultrafastOffered || undefined,

@@ -161,3 +161,50 @@ it("ends each Claude compaction at its boundary and counts it with the reported 
     sessionId: "session",
   });
 });
+
+it("keeps Claude Code's reason when a requested Fast turn ran at standard speed", async () => {
+  const backend = await loadClaudeBackend();
+  const parse = (frame: Record<string, unknown>) => {
+    const parser = createCliJsonlStreamingParser({
+      backend: backend.config,
+      providerId: backend.id,
+      onAssistantDelta: () => {},
+    });
+    parser.push(JSON.stringify(frame));
+    parser.finish();
+    return parser.getOutput();
+  };
+  // Claude Code 2.1.340 result for `--fast-mode on` on an account without usage credits:
+  // the 429 retry ran at standard speed. Trimmed to the fields OpenClaw reads.
+  const declined = {
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    num_turns: 1,
+    session_id: "a36b948a-648b-49e4-bd28-9955603a600f",
+    result: "one\ntwo\nthree",
+    stop_reason: "end_turn",
+    terminal_reason: "completed",
+    usage: {
+      input_tokens: 2,
+      cache_creation_input_tokens: 58_383,
+      cache_read_input_tokens: 0,
+      output_tokens: 1_531,
+      service_tier: "standard",
+      speed: "standard",
+    },
+    fast_mode_state: "off",
+    fast_mode_disabled_reason: "extra_usage_disabled",
+  };
+
+  expect(parse(declined)).toMatchObject({
+    text: "one\ntwo\nthree",
+    fastModeDeclinedReason: "extra_usage_disabled",
+  });
+  // Not requesting Fast, or an availability check that has not settled, is no refusal.
+  for (const reason of ["sdk_opt_in_required", "pending", "network_error", "unknown"]) {
+    expect(parse({ ...declined, fast_mode_disabled_reason: reason })).not.toHaveProperty(
+      "fastModeDeclinedReason",
+    );
+  }
+});
