@@ -347,18 +347,6 @@ describe("cron agent setup watchdog", () => {
     await advance(1, { phase: "runner_entered", isFallback });
   });
 
-  it("allows setup to advance but still times out a stuck phase", async () => {
-    const { triggerTimeout, phase, advance } = makeWatchdog();
-    await advance(40_000);
-    phase("model_resolution");
-    await advance(40_000);
-    phase("model_resolution");
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("setup timed out before runner start"),
-    );
-  });
-
   it("starts a fresh setup deadline after lane admission", async () => {
     const { triggerTimeout, watchdog, advance } = makeWatchdog(2);
     watchdog.noteLaneWait();

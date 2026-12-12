@@ -264,7 +264,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         cronSession.sessionEntry.label = `Automation: ${labelSuffix}`;
       }
 
-      input.onExecutionPhase?.({ jobId: input.job.id, phase: "model_resolution" });
       const resolvedModelSelection = await resolveCronModelSelection({
         cfg: runtimeCfg,
         owner: modelOwner,
@@ -346,7 +345,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           });
       // A child run never runs looser than its parent.
       const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
-      input.onExecutionPhase?.({ jobId: input.job.id, phase: "workspace" });
       const selectedWorkspace = await prepareCronSessionWorkspace({
         cfg: runtimeCfg,
         agentId,
@@ -412,7 +410,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         );
       }
 
-      input.onExecutionPhase?.({ jobId: input.job.id, phase: "runtime_plugins" });
       preparedModelRuntimeLease = await acquireAgentRunPreparedModelRuntime(
         {
           // Admit the selected runtime before auth/session preparation can publish a replacement.
@@ -587,7 +584,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           job: input.job,
           cronSession,
         });
-        input.onExecutionPhase?.({ jobId: input.job.id, phase: "auth" });
         const selectedProfileId =
           provider === resolvedModelSelection.provider
             ? resolvedModelSelection.configuredProfileId
