@@ -13,8 +13,21 @@ export function markReplyRunStep(operation: ReplyOperation | undefined, name: st
   }
 }
 
+/** Why forced cleanup could not retire the owner; counts and phases only. */
+export type ReplyWatchdogCleanupFacts = {
+  operationPhase: string;
+  executionStarted: boolean;
+  producerFences: number;
+  cleanup?: "pending" | "returned" | "threw";
+  cleanupFailures: number;
+};
+
 /** Logs a watchdog stop, cleanup expiry or block with step names and ages only, never content. */
-export function logReplyWatchdog(operation: ReplyOperation, decision: SessionWatchdogDecision) {
+export function logReplyWatchdog(
+  operation: ReplyOperation,
+  decision: SessionWatchdogDecision,
+  cleanup?: ReplyWatchdogCleanupFacts,
+) {
   // Incognito sessions write no diagnostic warnings.
   if (isIncognitoDiagnosticSession({ sessionId: operation.sessionId, sessionKey: operation.key })) {
     return;
@@ -25,6 +38,11 @@ export function logReplyWatchdog(operation: ReplyOperation, decision: SessionWat
   diag.warn(
     `reply watchdog: sessionKey=${operation.key} action=${decision.action} reason=${decision.reason}` +
       ` step=${step ? `${step.name} stepMs=${at - step.atMs}` : "none"}` +
-      ` lastProgress=${lastProgressReason ?? "none"} sinceProgressMs=${at - semanticProgressAtMs}`,
+      ` lastProgress=${lastProgressReason ?? "none"} sinceProgressMs=${at - semanticProgressAtMs}` +
+      (decision.action === "blocked" && cleanup
+        ? ` operationPhase=${cleanup.operationPhase} executionStarted=${cleanup.executionStarted}` +
+          ` producerFences=${cleanup.producerFences} cleanup=${cleanup.cleanup ?? "none"}` +
+          ` cleanupFailures=${cleanup.cleanupFailures}`
+        : ""),
   );
 }

@@ -1,3 +1,7 @@
+import type {
+  SessionControllerEntry,
+  SessionControllerInput,
+} from "../sessions/session-controller.contracts.js";
 import {
   findSessionControllerEntries,
   resolveReplyRunForCurrentSessionId,
@@ -26,6 +30,46 @@ export function captureDiagnosticSessionOperation(params: {
     : keyed?.length === 1
       ? keyed[0]
       : undefined;
+}
+
+/** Names how long the oldest unselected input has waited and the selector's last refusal. */
+export function describeMailboxWait(
+  sessionKey: string | undefined,
+  minWaitMs: number,
+): string | undefined {
+  let oldest:
+    | { entry: SessionControllerEntry; input: SessionControllerInput; enqueuedAt: number }
+    | undefined;
+  for (const entry of sessionKey ? findSessionControllerEntries(sessionKey) : []) {
+    for (const input of entry.mailbox?.entries ?? []) {
+      const enqueuedAt = input.source?.enqueuedAt;
+      if (
+        input.phase === "waiting" &&
+        !input.claim &&
+        enqueuedAt !== undefined &&
+        (!oldest || enqueuedAt < oldest.enqueuedAt)
+      ) {
+        oldest = { entry, input, enqueuedAt };
+      }
+    }
+  }
+  const now = Date.now();
+  const waitMs = oldest ? now - oldest.enqueuedAt : 0;
+  if (!oldest || waitMs < minWaitMs) {
+    return undefined;
+  }
+  const { entry, input } = oldest;
+  const seconds = (ms: number) => `${Math.round(Math.max(0, ms) / 1000)}s`;
+  return [
+    `mailboxWait=${seconds(waitMs)}`,
+    `mailboxBlocker=${input.mailbox.selectionRefusal ?? "none"}`,
+    ...(entry.active
+      ? [
+          `activeOperationPhase=${entry.active.phase}`,
+          `activeOperationAge=${seconds(now - entry.active.startedAtMs)}`,
+        ]
+      : []),
+  ].join(" ");
 }
 
 /** Diagnostic events may be disabled, delayed or dropped; progress comes from the owner. */

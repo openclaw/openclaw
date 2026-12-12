@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import { testing } from "./session-controller.test-support.js";
@@ -8,6 +8,9 @@ import { markReplyRunStep } from "./session-controller.watchdog-step.js";
 const key = "agent:main:watchdog-step";
 const abortMs = 6 * 60_000;
 
+beforeAll(async () => {
+  await import("../agents/session-placement-admission.js");
+});
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
@@ -44,6 +47,47 @@ it("names the after-answer step a stalled run is in at its stop and cleanup expi
       `reply watchdog: sessionKey=${key} action=expire_cleanup reason=terminal_unreleased ` +
         `step=stream-settle stepMs=${expiry - 60_000} ` +
         `lastProgress=reply_operation:queued sinceProgressMs=${expiry}`,
+    );
+  } finally {
+    warn.mockRestore();
+    operation.complete();
+  }
+});
+
+it.each([
+  {
+    name: "has no producer fence",
+    fence: undefined,
+    fields: "executionStarted=false producerFences=0 cleanup=returned cleanupFailures=0",
+  },
+  {
+    name: "has a producer fence that throws",
+    fence: async () => {
+      throw new Error("revoke failed");
+    },
+    fields: "executionStarted=false producerFences=1 cleanup=threw cleanupFailures=1",
+  },
+])("names why cleanup stays blocked when a queued run $name", async ({ fence, fields }) => {
+  const operation = createReplyOperation({
+    sessionKey: key,
+    sessionId: "s",
+    resetTriggered: false,
+  });
+  if (fence) {
+    operation.registerTerminalProducerFence(fence);
+  }
+  operation.attachBackend({ kind: "embedded", runId: "run", cancel: vi.fn() });
+  const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  try {
+    const expiry = abortMs + SESSION_WATCHDOG_CLEANUP_MS;
+    for (const at of [abortMs, expiry, expiry + 1_000]) {
+      vi.setSystemTime(at);
+      await operation.watchdog.tick();
+    }
+    expect(warn).toHaveBeenLastCalledWith(
+      `reply watchdog: sessionKey=${key} action=blocked reason=cleanup_pending step=none ` +
+        `lastProgress=reply_operation:queued sinceProgressMs=${expiry + 1_000} ` +
+        `operationPhase=failed ${fields}`,
     );
   } finally {
     warn.mockRestore();
