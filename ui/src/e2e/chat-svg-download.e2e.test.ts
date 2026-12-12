@@ -7,6 +7,10 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Original SVG downloads" });
+const svgFilename = "parcel flow.svg";
+const svgBytes = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="660" height="120"><rect width="660" height="120" fill="#204858"/><text x="32" y="68" fill="white" font-size="30">Parcel flow → ready</text><script>window.svgExecuted=true</script></svg>\r\n',
+);
 
 suite.define(() => {
   it.each([false, true])(
@@ -22,11 +26,9 @@ suite.define(() => {
           ...(proof ? { recordVideo: { dir: proof, size: { width: 1440, height: 900 } } } : {}),
         },
         async ({ page }) => {
-          const filename = "parcel flow.svg";
+          const filename = svgFilename;
           const source = "/workspace/parcel flow.svg";
-          const bytes = Buffer.from(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="660" height="120"><rect width="660" height="120" fill="#204858"/><text x="32" y="68" fill="white" font-size="30">Parcel flow → ready</text><script>window.svgExecuted=true</script></svg>\r\n',
-          );
+          const bytes = svgBytes;
           await page.route("**/__openclaw__/assistant-media?**", async (route) => {
             const url = new URL(route.request().url());
             expect(url.searchParams.get("source")).toBe(source);
@@ -117,4 +119,54 @@ suite.define(() => {
       );
     },
   );
+
+  it("downloads inline managed SVG image as .svg without executing scripts", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const imageUrl = "/api/chat/media/outgoing/agent%3Amain%3Amain/svg-inline/full";
+      await page.route("**/api/chat/media/outgoing/**", async (route) => {
+        await route.fulfill({ contentType: "image/svg+xml", body: svgBytes });
+      });
+      await installMockGateway(page, {
+        historyMessages: [
+          {
+            role: "assistant",
+            timestamp: Date.now(),
+            __openclaw: { id: "svg-inline-reply", seq: 1 },
+            content: [
+              {
+                type: "image",
+                url: imageUrl,
+                alt: svgFilename,
+                mimeType: "image/svg+xml",
+                width: 660,
+                height: 120,
+              },
+            ],
+          },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const image = page.getByAltText(svgFilename);
+      await image.waitFor({ state: "visible" });
+      await expect
+        .poll(() =>
+          image.evaluate((node) =>
+            node instanceof HTMLImageElement && node.complete ? node.naturalWidth : 0,
+          ),
+        )
+        .toBe(660);
+      const imageFrame = page.locator(".chat-image-frame--managed").filter({ has: image });
+      await imageFrame.hover();
+      const downloadPromise = page.waitForEvent("download");
+      await imageFrame
+        .locator(".chat-image-actions")
+        .getByRole("button", { name: "Download image", exact: true })
+        .click();
+      const download = await downloadPromise;
+      expect(download.suggestedFilename()).toBe(svgFilename);
+      expect(await readControlUiE2eDownload(download)).toEqual(svgBytes);
+      expect(await page.evaluate(() => "svgExecuted" in window)).toBe(false);
+      expect(page.context().pages()).toHaveLength(1);
+    });
+  });
 });

@@ -1,5 +1,4 @@
 import { BROWSER_IMAGE_MIME_TYPES } from "../../../src/shared/browser-image-mime-types.js";
-import { downloadBlobFile } from "../lib/download.ts";
 import { downloadImageBlob } from "../lib/image-download.ts";
 import { resolveSafeExternalUrl } from "../lib/open-external-url.ts";
 
@@ -62,15 +61,11 @@ export async function downloadLightboxImage(
         return response.blob();
       });
   const mimeType = mimeTypeEssence(blob.type);
-  if (mimeType === "image/svg+xml") {
-    // Preserve the original file without creating an active SVG download URL.
-    downloadBlobFile(title, new Blob([blob], { type: "application/octet-stream" }), 30_000);
-    return;
-  }
   // A rendered JPEG preview can represent an original that the browser cannot open.
-  const heifOriginal = mimeType === "image/heic" || mimeType === "image/heif";
-  if (!heifOriginal && !BROWSER_IMAGE_MIME_TYPES.has(mimeType)) {
+  const attachmentOnly =
+    mimeType === "image/svg+xml" || mimeType === "image/heic" || mimeType === "image/heif";
+  if (!attachmentOnly && !BROWSER_IMAGE_MIME_TYPES.has(mimeType)) {
     throw new Error("Unsupported image download");
   }
-  downloadImageBlob(blob, title, { attachmentOnly: heifOriginal });
+  downloadImageBlob(blob, title, { attachmentOnly });
 }
