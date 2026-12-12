@@ -864,6 +864,27 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "request Stop ends a child after its launcher exits during the turn",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-child-");
+    const identity = { sessionKey: "agent:main:stop-child" };
+    await withEnvAsync(testEnv(cwd, "stop-child"), () =>
+      withExecRequestTurn({ identity }, async () => {
+        const result = await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+        });
+        const pid = firstPid(aggregated(result.details));
+        expect(isPidAlive(pid)).toBe(true);
+        const stop = captureExecRequestCancellation(identity);
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+        expect(isPidAlive(pid)).toBe(false);
+      }),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "access loss stops only the named person's adopted survivor",
   async () => {
     const cwd = tempDirs.make("exec-access-loss-survivor-");
