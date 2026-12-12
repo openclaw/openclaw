@@ -483,7 +483,8 @@ suite.define(() => {
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
           const offer = row.getByRole("button", { name: /^Try at / });
           await offer.waitFor();
-          await row.getByRole("button", { name: "Try again", exact: true }).waitFor();
+          expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
+          expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
           await offer.click();
           await row.getByText(/^Trying again at /).waitFor();
           await openPrivateChatDocument(page, entryUrl);
@@ -492,6 +493,8 @@ suite.define(() => {
           expect(await description.textContent()).toBe(originalDescription);
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
           await offer.waitFor();
+          expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
+          expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
           expect(await row.getByRole("button", { name: "Cancel", exact: true }).count()).toBe(0);
         },
       );

@@ -134,6 +134,8 @@ suite.define(() => {
       expect(await card.locator(".chat-run-failure__retry").allTextContents()).toEqual([
         "Try again",
       ]);
+      expect(await card.getByRole("button", { name: /^Try at / }).count()).toBe(0);
+      expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
       const [, sent] = await gateway.getRequests("chat.send");
@@ -145,7 +147,12 @@ suite.define(() => {
   it("keeps the described card while waiting and retires it when the timer sends", async () => {
     await suite.withPage({}, async ({ page }) => {
       await page.clock.install();
-      const { gateway, runId } = await openRun(page);
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        agentModel: "fixture/example",
+        models: [{ id: "example", name: "Example", provider: "fixture", available: true }],
+      });
+      const { runId } = await openRun(page, gateway);
       const now = await page.evaluate(() => Date.now());
       const resetAt = now + 120_000;
       const historyMessages = [
@@ -176,16 +183,24 @@ suite.define(() => {
       const offer = card.getByRole("button", { name: /^Try at / });
       const cancel = card.getByRole("button", { name: "Cancel", exact: true });
       const draft = page.locator(".agent-chat__input textarea");
-      await offer.waitFor();
-      expect(await offer.evaluate((button) => button.nextElementSibling?.matches(".primary"))).toBe(
-        true,
-      );
+      const expectOffer = async () => {
+        await offer.waitFor();
+        expect(await card.locator(".chat-run-failure__action").allTextContents()).toEqual([
+          "Choose another model",
+          expect.stringMatching(/^Try at /),
+        ]);
+        expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+      };
+      await expectOffer();
       await offer.click();
       await card.getByText(/^Trying again at /).waitFor();
       await description.waitFor();
+      await cancel.click();
+      await expectOffer();
+      await offer.click();
       await cancel.waitFor();
       await draft.fill("Keep this text as a draft.");
-      await offer.waitFor();
+      await expectOffer();
       expect(await cancel.count()).toBe(0);
       await description.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);

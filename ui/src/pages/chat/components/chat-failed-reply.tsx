@@ -190,8 +190,9 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           title: retryDate(),
           run: () => timer.schedule(initialRunId, deadline, retry),
         });
+      } else {
+        admitted.push({ id: "retry", run: retry });
       }
-      admitted.push({ id: "retry", run: retry });
     }
     return admitted;
   });
