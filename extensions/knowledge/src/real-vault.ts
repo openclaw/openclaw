@@ -3,6 +3,7 @@ import path from "node:path";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { readText } from "./files.js";
+import type { ScanDirectories } from "./scan-primitives.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { SampleVault, type ScanCache } from "./vault.js";
 
@@ -38,6 +39,7 @@ export class RealVault {
       evidence: import("./evidence-files.js").EvidenceInspector,
       manifest: Manifest,
       files: ScanCache["files"],
+      directories: ScanDirectories | undefined,
     ) => void,
   ) {}
   scanCache(scopedPath: string): ScanCache {
@@ -137,8 +139,8 @@ export class RealVault {
         access.scope,
         missing,
         this.observe
-          ? (records, _, evidence, files) =>
-              this.observe!(records, access, evidence, before.manifest, files)
+          ? (records, _, evidence, files, directories) =>
+              this.observe!(records, access, evidence, before.manifest, files, directories)
           : undefined,
         this.scanCache(scopedPath),
       ),
