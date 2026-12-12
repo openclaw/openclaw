@@ -123,7 +123,8 @@ export async function persistUpdatedJob(params: {
               schedule.kind === "cron" &&
               schedule.expr !== previousJob.schedule.expr &&
               schedule.tz === previousJob.schedule.tz &&
-              schedule.staggerMs === previousJob.schedule.staggerMs)) &&
+              (patch.schedule.staggerMs === undefined ||
+                schedule.staggerMs === previousJob.schedule.staggerMs))) &&
           patch.state === undefined &&
           previousJob.state.runningScheduleChangeId === undefined &&
           // A browser save can attach the first source or reseal the same device for the new schedule.

@@ -582,15 +582,20 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
-  it("disarms after a cron expression edit during the run", async () => {
-    const pending = await pendingWatcher({});
-    const schedule = { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 } as const;
-    await pending.h.cron.update(pending.jobId, { schedule });
-    await finishWatcherRun({ ...pending, recover: false });
-    const job = pending.h.cron.getJob(pending.jobId);
-    expect(job).toMatchObject({ schedule, enabled: false });
-    expect(job?.state.nextRunAtMs).toBeUndefined();
-  });
+  it.each([{ staggerMs: 0 }, {}])(
+    "disarms after a cron expression edit during the run (%j)",
+    async (timing) => {
+      const pending = await pendingWatcher({
+        schedule: { kind: "cron", expr: "0 * * * *", ...timing },
+      });
+      const schedule = { kind: "cron", expr: "15 * * * *", ...timing } as const;
+      await pending.h.cron.update(pending.jobId, { schedule });
+      await finishWatcherRun({ ...pending, recover: false });
+      const job = pending.h.cron.getJob(pending.jobId);
+      expect(job).toMatchObject({ schedule, enabled: false });
+      expect(job?.state.nextRunAtMs).toBeUndefined();
+    },
+  );
 
   it.each([{ tz: "Europe/Paris" }, { staggerMs: 500 }])(
     "preserves a replacement cron schedule after a run (%j)",
