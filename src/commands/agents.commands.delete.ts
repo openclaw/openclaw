@@ -48,7 +48,6 @@ import {
   purgeAgentSessionStoreEntries,
   resolveSessionTranscriptsDirForAgent,
 } from "../config/sessions.js";
-import { withLocalAgentCronJobsRemoved } from "../cron/local-service.js";
 import { resolveGatewayMutationFallback } from "../gateway/call-mutation-fallback.js";
 import {
   buildGatewayConnectionDetails,
@@ -371,6 +370,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           deletion,
         );
       if (gatewayAttempt === "unreachable") {
+        const { withLocalAgentCronJobsRemoved } = await import("../cron/local-service.js");
         await withLocalAgentCronJobsRemoved(agentId, () => cfg, commitRoster);
       } else {
         // Credential resolution fails before transport, so a live scheduler may still own the store.
