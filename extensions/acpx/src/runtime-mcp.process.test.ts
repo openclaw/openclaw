@@ -12,6 +12,7 @@ import {
   ownerAgentScript as peer,
   ownerRuntimeOptions,
   promptJson,
+  runPrompt,
   createTestGate,
   createHeldCall,
   fixtureSession,
@@ -111,9 +112,10 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
           const results = await Promise.all(
             handles.map((handle) => promptJson(runtime, handle, "show context", handle.agentId!)),
           );
-          for (const [index, result] of results.entries()) {
+          for (const result of results) {
+            // Classic sessions get OpenClaw tool servers only from a turn's own grant.
             expect(reconnected ? result.loadedMcpServers : result.mcpServers).toEqual(
-              bridge || catalog ? [] : mcpServers(["main", "work"][index]!),
+              bridge || catalog ? [] : mcpServers().filter(({ name }) => name === "user-server"),
             );
           }
         };
@@ -133,6 +135,107 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
         }
       }
     });
+  },
+);
+
+it.each([
+  ["stdio", []],
+  ["http", ["--http-mcp"]],
+  ["no reload", ["--no-session-load"]],
+  ["openclaw bridge", []],
+] as const)(
+  "attaches each classic turn's own OpenClaw tool servers (%s)",
+  async (transport, args) => {
+    await withProcessRuntime(
+      "acpx-turn-tools",
+      async ({ create, state, directory }) => {
+        const runtime = create({
+          pluginToolsMcpBridgeEnabled: true,
+          openclawToolsMcpBridgeEnabled: true,
+          mcpServers: mcpServers(),
+        });
+        const wrapper = path.join(state.root, "openclaw.mjs");
+        await fs.writeFile(
+          wrapper,
+          `process.argv.splice(2, 1); await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
+        );
+        // A launch-time override (such as a Codex model) lives only in the recorded command.
+        const agentCommand =
+          transport === "openclaw bridge"
+            ? [process.execPath, wrapper, "acp", directory, "--launch-override"]
+            : [process.execPath, peer, directory, ...args, "--launch-override"];
+        const handle = await runtime.ensureSession({
+          ...fixtureSession("turn-tools"),
+          agentId: "main",
+          agentCommand,
+        });
+        const requested: string[] = [];
+        const grant = (tools: string, turn: number) => `Bearer ${tools}-${turn}`;
+        const turn = async (text: string, index: number) => {
+          const { text: reply, result } = await runPrompt(runtime, {
+            handle,
+            text,
+            mode: "prompt",
+            requestId: text,
+            host: {
+              openToolLoopback: async ({ tools }) => {
+                requested.push(tools);
+                return {
+                  url: "http://127.0.0.1:9/mcp",
+                  headers: { Authorization: grant(tools, index) },
+                  stdio: {
+                    command: process.execPath,
+                    args: ["loopback-stdio-bridge.js"],
+                    env: { OPENCLAW_MCP_TOKEN: grant(tools, index) },
+                  },
+                  toolNames: [],
+                };
+              },
+            },
+          });
+          expect(result.status).toBe("completed");
+          return JSON.parse(reply);
+        };
+        const servers = (index: number) =>
+          [
+            ["openclaw-plugin-tools", "plugin"],
+            ["openclaw-tools", "openclaw"],
+          ].map(([name, tools]) =>
+            transport === "http"
+              ? {
+                  type: "http",
+                  name,
+                  url: "http://127.0.0.1:9/mcp",
+                  headers: [{ name: "Authorization", value: grant(tools!, index) }],
+                }
+              : {
+                  name,
+                  command: process.execPath,
+                  args: ["loopback-stdio-bridge.js"],
+                  env: [{ name: "OPENCLAW_MCP_TOKEN", value: grant(tools!, index) }],
+                },
+          );
+        const userServer = mcpServers().filter(({ name }) => name === "user-server");
+        try {
+          const first = await turn("one", 1);
+          const second = await turn("two", 2);
+          expect(first.mcpServers).toEqual(transport === "openclaw bridge" ? [] : userServer);
+          expect(second.history).toEqual(["one", "two"]);
+          expect(second.argv).toContain("--launch-override");
+          if (transport === "no reload" || transport === "openclaw bridge") {
+            expect(requested).toEqual([]);
+            expect(second.loadedMcpServers).toBeUndefined();
+            return;
+          }
+          expect(requested).toEqual(["plugin", "openclaw", "plugin", "openclaw"]);
+          expect(first.loadedMcpServers).toEqual([...userServer, ...servers(1)]);
+          expect(second.loadedMcpServers).toEqual([...userServer, ...servers(2)]);
+        } finally {
+          await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
+        }
+      },
+      { args: [...args] },
+    );
   },
 );
 

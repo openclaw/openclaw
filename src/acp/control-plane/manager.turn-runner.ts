@@ -24,6 +24,7 @@ import {
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
+import type { AcpTurnToolLoopbackBinder } from "../turn-tool-loopback.js";
 import { markAcpTurnActive } from "./active-turns.js";
 import {
   isFailoverWorthyBackendError,
@@ -351,6 +352,7 @@ export async function runManagerTurn(params: {
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
             const attemptHost = new AbortController();
+            let toolLoopback: ReturnType<AcpTurnToolLoopbackBinder["bind"]> | undefined;
             try {
               // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
@@ -496,6 +498,17 @@ export async function runManagerTurn(params: {
                         }),
                     })
                   : undefined;
+              toolLoopback = input.toolLoopback?.bind({
+                signal: AbortSignal.any([signal, attemptHost.signal]),
+                assertCurrent: () => {
+                  assertActorCurrent();
+                  modelExecution?.assertCurrent();
+                },
+              });
+              const host = {
+                ...(approvals ? { approvals } : {}),
+                ...(toolLoopback ? { openToolLoopback: toolLoopback.open } : {}),
+              };
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -512,7 +525,7 @@ export async function runManagerTurn(params: {
                   requestId: input.requestId,
                   signal,
                   onElicitation: input.onElicitation,
-                  ...(approvals ? { host: { approvals } } : {}),
+                  ...(approvals || toolLoopback ? { host } : {}),
                 },
                 eventGate,
                 onBeforePrompt: async () => {
@@ -706,6 +719,7 @@ export async function runManagerTurn(params: {
                 cached.eviction = undefined;
               }
               attemptHost.abort();
+              await toolLoopback?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }

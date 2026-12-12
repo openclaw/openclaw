@@ -174,3 +174,12 @@ export function withAcpxLeaseArgs(params: {
     params.gatewayInstanceId,
   ];
 }
+
+/** Remove the trailing arguments added by `withAcpxLeaseArgs`. */
+export function withoutAcpxLeaseArgs(command: AcpxAgentCommand): string[] {
+  const parts = splitCommandParts(command);
+  const tail = parts.slice(-4);
+  return tail[0] === OPENCLAW_ACPX_LEASE_ID_ARG && tail[2] === OPENCLAW_GATEWAY_INSTANCE_ID_ARG
+    ? parts.slice(0, -4)
+    : parts;
+}

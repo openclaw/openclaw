@@ -390,6 +390,8 @@ describe("production lint suppressions", () => {
         "src/infra/worker-cpu.ts|typescript/unbound-method|4",
         // Retained terminal QR output may color its setup-code delimiter with ANSI escapes.
         "src/logging/redact-pairing.ts|eslint/no-control-regex|1",
+        // The MCP SDK transports expose callback properties rather than EventTarget listeners.
+        "src/mcp/loopback-stdio-bridge.ts|unicorn/prefer-add-event-listener|6",
         // MCP owns callback properties; Node worker messages have no browser target origin.
         "src/mcp/tools-stdio-server.lifecycle.fixture.mjs|unicorn/prefer-add-event-listener|1",
         "src/mcp/tools-stdio-server.lifecycle.fixture.mjs|unicorn/require-post-message-target-origin|1",

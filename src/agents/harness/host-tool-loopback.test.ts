@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
   projectionThrows: false,
   grantDisabled: false,
+  extraTools: [] as Array<{ name: string; description: string; parameters: object }>,
 }));
 
 // mock-isolation: the real module starts a Gateway MCP loopback server.
@@ -72,6 +73,7 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
           parameters: { type: "object", properties: {} },
         },
         ...(scope.bundledTools ?? []),
+        ...state.extraTools,
       ]
         .filter((tool) => !context.excludedToolNames?.includes(tool.name))
         .map((tool) =>
@@ -158,6 +160,7 @@ const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
 const { resolveMcpLoopbackClientGrant } = await import("../../gateway/mcp-grant-store.js");
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
+const { setPluginToolMeta } = await import("../../plugins/tool-metadata.js");
 const { attachInternalToolResultContentSource } =
   await import("../../../packages/agent-core/src/internal-hooks.js");
 const { createAgentTurnTaintState } =
@@ -220,6 +223,7 @@ describe("openHarnessToolLoopback", () => {
     state.projectionRuntimeToolsAllow = undefined;
     state.projectionThrows = false;
     state.grantDisabled = false;
+    state.extraTools = [];
     admission = prepareAgentRunAdmission({
       cfg: {},
       operationalRunInstance: createOperationalRunInstanceRef("run-1"),
@@ -249,6 +253,55 @@ describe("openHarnessToolLoopback", () => {
     expect(state.grantToolsAllow).toEqual(["message", "exec", "web_fetch"]);
     expect(resolveGrant(next.loopback)).toBeDefined();
     expect(resolveGrant(first.loopback)).toBeUndefined();
+  });
+
+  it("serves each selection only its own tools and mints nothing for an empty one", async () => {
+    const tool = (name: string) => ({
+      name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+    });
+    const plugin = tool("skill_workshop");
+    setPluginToolMeta(plugin as never, { pluginId: "skill-workshop", optional: false });
+    const pluginMcp = tool("remote_search");
+    setPluginToolMeta(pluginMcp as never, {
+      pluginId: "bundle",
+      optional: false,
+      mcp: { serverName: "remote", toolName: "search" } as never,
+    });
+    state.extraTools = [tool("automations"), plugin, pluginMcp];
+    const openSelection = async (selection: "plugin" | "openclaw") => {
+      const loopback = await openHarnessToolLoopback({
+        attempt: {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          senderId: null,
+        } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+        config: {},
+        selection,
+        assertActive: () => {},
+        signal: undefined,
+      });
+      return { loopback, excluded: state.grantContext?.excludedToolNames };
+    };
+
+    const core = await openSelection("openclaw");
+    expect(core.loopback?.toolNames).toEqual(["automations"]);
+    expect(state.grantToolsAllow).toEqual(["automations"]);
+    expect(core.excluded).toEqual(
+      expect.arrayContaining(["message", "web_fetch", "skill_workshop", "remote_search"]),
+    );
+    expect(core.excluded).not.toContain("automations");
+    await core.loopback?.close();
+
+    const plugins = await openSelection("plugin");
+    expect(plugins.loopback?.toolNames).toEqual(["skill_workshop"]);
+    expect(plugins.excluded).toEqual(expect.arrayContaining(["automations", "message"]));
+    expect(plugins.excluded).not.toContain("skill_workshop");
+    await plugins.loopback?.close();
+
+    state.runPolicyDenied = ["automations"];
+    expect((await openSelection("openclaw")).loopback).toBeUndefined();
   });
 
   it("rejects a request held across close and replayed after the next turn opens", async () => {
