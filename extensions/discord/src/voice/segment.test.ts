@@ -95,11 +95,13 @@ defineDiscordVoiceTests((h) => {
       const fixture = await createBatchFixture();
       const voiceIngress = await import("./ingress.js");
       const resume = createDeferred<void>();
+      const entered = createDeferred<void>();
       const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
       const controlEffect = vi.fn();
       const fallback = vi.spyOn(voiceIngress, "runDiscordVoiceAgentTurn");
       if (phase === "control") {
         h.controlRealtimeVoiceAgentRunMock.mockImplementationOnce(async (params) => {
+          entered.resolve();
           await resume.promise;
           if (result === "error") {
             throw new Error("Control runtime unavailable");
@@ -125,7 +127,10 @@ defineDiscordVoiceTests((h) => {
         });
         h.agentCommandMock.mockResolvedValue({ payloads: [{ text: "Fallback answer" }] });
       } else {
-        h.agentCommandMock.mockReturnValueOnce(answer.promise);
+        h.agentCommandMock.mockImplementationOnce(() => {
+          entered.resolve();
+          return answer.promise;
+        });
       }
       const text = phase === "control" ? "stop using the slow path" : "Read the agenda";
       const processing = h.receiveRecordedSpeech(fixture.manager, text, fixture.entry, "333").then(
@@ -135,7 +140,15 @@ defineDiscordVoiceTests((h) => {
       try {
         const pending =
           phase === "control" ? h.controlRealtimeVoiceAgentRunMock : h.agentCommandMock;
-        await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
+        await Promise.race([
+          entered.promise,
+          processing.then((outcome) => {
+            throw new Error("Voice processing completed before entering the fixture", {
+              cause: outcome,
+            });
+          }),
+        ]);
+        expect(pending).toHaveBeenCalledOnce();
         if (transition === "stop") {
           await fixture.manager.leave({ guildId: "g1" });
         }
