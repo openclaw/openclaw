@@ -21,6 +21,7 @@ export type ProviderNoticeOptions = NonNullable<
   channel?: string;
   linkStyle?: "anchor" | "address";
   cfg?: OpenClawConfig;
+  askGatewayOwnerOnAuth?: true;
   /** The reply owner knows both the editable fallback policy and the recipient's access. */
   fallbackSetting?: { agentId?: string };
   /** Early queue filtering needs safe text, but the provider may still choose a different sink. */
@@ -91,7 +92,16 @@ export function prepareProviderFailurePayload(
   });
   const prepared = copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: renderProviderFailureChannelText(notice, preview ? "address" : linkStyle),
+    text: renderProviderFailureChannelText(
+      !preview && reason === "auth" && options?.askGatewayOwnerOnAuth && !notice.recovery
+        ? {
+            ...notice,
+            sentence:
+              notice.sentence + " Ask the Gateway owner to check the model provider connection.",
+          }
+        : notice,
+      preview ? "address" : linkStyle,
+    ),
   });
   return preview ? prepared : setReplyPayloadMetadata(prepared, { providerNoticeRendered: true });
 }

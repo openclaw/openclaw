@@ -259,6 +259,11 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        askGatewayOwnerOnAuth:
+          !sourceCanRecoverHere &&
+          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+            ? true
+            : undefined,
         allowedRecovery:
           sourceCanRecoverHere &&
           ctx.CommandAuthorized === true &&

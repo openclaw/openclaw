@@ -416,6 +416,7 @@ export function handleAgentEnd(
       // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
       providerErrorCode:
         observedCode === "cyber_policy" ||
+        observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
         observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
         observedCode === "item_conflict" ||
         observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||

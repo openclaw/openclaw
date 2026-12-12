@@ -333,7 +333,8 @@ it.for(completionRoutingCases)(
               testCase.providerAuthFailure ? 1 : 0,
             );
             if (testCase.providerAuthFailure) {
-              const safeFailure = "OpenClaw couldn’t sign in to the model provider.";
+              const safeFailure =
+                "OpenClaw couldn’t sign in to the model provider. Ask the Gateway owner to check the model provider connection.";
               expect(sendPrepared.mock.calls[0]?.[0].plan.payload).toMatchObject({
                 isError: true,
                 text: `> ${safeFailure}`,
