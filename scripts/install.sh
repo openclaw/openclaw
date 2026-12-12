@@ -4036,7 +4036,7 @@ async function classify(service, installRoot, method) {
   if (method === "git" && typeof service?.loaded !== "boolean") return "inconclusive";
   if (service?.targetRole === "diagnostic-only") return "unknown";
   const root = service?.layout?.packageRootReal;
-  if (method === "git" && !root && service?.command) return "inconclusive";
+  if (method === "git" && !root && service?.command) return "inconclusive missing-root";
   const direct = root === installRoot ? state : "unknown";
   if (!root || method !== "git" || state !== "stopped") return direct;
   const release = /\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/;
@@ -4141,10 +4141,14 @@ prepare_stopped_git_gateway() {
     if OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 bounded_probe_output "rebuilt openclaw daemon status" "$node" "$checkout/dist/entry.js" daemon status --no-probe --json > "$current"; then
         selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
     fi
-    if [[ "$selection" == inconclusive || ( -n "$gateway_before_install" && "$selection" != "$gateway_before_install" ) ]]; then
+    if [[ "${selection%% *}" == inconclusive || ( -n "$gateway_before_install" && "$selection" != "$gateway_before_install" ) ]]; then
         if [[ -z "$gateway_before_install" && "${git_gateway_release_seen:-false}" != true && ! -f "$checkout/.git/openclaw-launcher" && ! -f "$checkout/.openclaw-launcher" ]] &&
             ! grep -Fq '/git-install/openclaw-launcher.mjs "$@"' "$HOME/.local/bin/openclaw"; then return 0; fi
-        ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."
+        if [[ "$selection" == "inconclusive missing-root" ]]; then
+            ui_error "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying."
+        else
+            ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."
+        fi
         return 1
     fi
     [[ "${selection%% *}" == resident-unloaded ]] || return 0

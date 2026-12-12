@@ -3350,24 +3350,28 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
-  it("refuses to publish when both probes cannot determine the saved Gateway load state", () => {
+  it.each([
+    { service: { loaded: null }, message: "Could not check which release" },
+    { service: { loaded: false, command: {} }, message: "Could not find the release directory" },
+  ])("refuses to publish when both probes fail: $message", ({ service, message }) => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       checkout="$HOME/checkout"
       mkdir -p "$checkout/dist"
       gateway_status_before="$HOME/before.json"
-      echo '{"service":{"loaded":null}}' > "$gateway_status_before"
+      echo '${JSON.stringify({ service })}' > "$gateway_status_before"
       gateway_before_install=""
       git_gateway_release_seen=true
       cat > "$checkout/dist/entry.js" <<'PROBE'
 require("node:fs").writeFileSync(process.env.HOME + "/rebuilt-probed", "");
-console.log('{"service":{"loaded":null}}');
+console.log(require("node:fs").readFileSync(process.env.HOME + "/before.json", "utf8"));
 PROBE
       if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
       test -f "$HOME/rebuilt-probed" && echo probed
     `);
     expect(result.stdout).toContain("refused");
     expect(result.stdout).toContain("probed");
+    expect(result.stdout + result.stderr).toContain(message);
   });
 
   it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
