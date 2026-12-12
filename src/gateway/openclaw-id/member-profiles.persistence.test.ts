@@ -55,7 +55,13 @@ import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js"
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
-import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import {
+  acknowledgedInviteIssuer,
+  linkedClaw,
+  ownerInvite,
+  redemptionMail,
+  serviceFor,
+} from "./openclaw-id.test-support.js";
 import { publishClaw } from "./publisher.js";
 
 const it = stateTest("openclaw-id-member-profile-persistence");
@@ -230,7 +236,7 @@ it("registers only eligible local profiles through RPC, retains selection across
   await setCanonicalUserProfileDisplayName(person.id, "Existing Person");
   const owner = await ensureCanonicalGatewayOwnerProfile("Owner");
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
-  const { service } = serviceFor(claw.authority);
+  const { service } = serviceFor(claw.authority, acknowledgedInviteIssuer());
   const invite = await ownerInvite(claw, { email: "bob@example.test", expiresIn: 60 });
   const register = async (existingProfileId: unknown) => {
     const respond = vi.fn();
@@ -437,7 +443,7 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
 }) => {
   state.applyEnv();
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
-  const { service } = serviceFor(claw.authority);
+  const { service } = serviceFor(claw.authority, acknowledgedInviteIssuer());
   const register = async (
     invite: Awaited<ReturnType<typeof ownerInvite>>,
     placeholder: unknown,

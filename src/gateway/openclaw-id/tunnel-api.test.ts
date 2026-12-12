@@ -19,6 +19,7 @@ import {
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
+  acknowledgedInviteIssuer,
   linkedClaw,
   nowSeconds,
   ownerInvite,
@@ -43,7 +44,7 @@ afterEach(() => {
 // Serves the tunnel API the way the ingress listener does; the test names the
 // authenticated peer key in a header the real listener would take from QUIC.
 async function tunnelApi(claw: LinkedClaw) {
-  const { service, log, effects } = serviceFor(claw.authority);
+  const { service, log, effects } = serviceFor(claw.authority, acknowledgedInviteIssuer());
   server = http.createServer((req, res) => {
     void service.serveTunnelApi(req, res, String(req.headers["x-test-peer"]));
   });

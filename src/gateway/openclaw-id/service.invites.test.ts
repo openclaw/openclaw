@@ -1,5 +1,14 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bytesToBase64url } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  bytesToBase64url,
+  bytesToHex,
+  sha256,
+  verifyDiscoveryRequest,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { loadGatewaySigner } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import {
   linkedClaw,
@@ -8,6 +17,7 @@ import {
   serviceFor,
   type LinkedClaw,
 } from "./openclaw-id.test-support.js";
+import { createInviteRecipientPublisher } from "./publish-invite-recipients.js";
 
 // Delivers a redemption through the mailbox path the Gateway's reader uses.
 async function redeem(claw: LinkedClaw, invite: Awaited<ReturnType<typeof ownerInvite>>) {
@@ -32,7 +42,7 @@ async function invitedClaw() {
   const invite = await ownerInvite(claw, { email: "bob@example.com" });
   expect(
     await service.registerInvite("local_operator", { cap: invite.cap, proofKey: invite.proofKey }),
-  ).toMatchObject({ ok: true });
+  ).toMatchObject({ ok: false, code: "invite_publication_pending" });
   return { claw, service, invite, log };
 }
 
@@ -48,6 +58,147 @@ describe("Gateway invites (spec section 6.3)", () => {
       expect.objectContaining({ inviteId: invite.inviteId, status: "open", role: "operator" }),
     ]);
     expect(JSON.stringify(link)).not.toContain(bytesToBase64url(invite.proofKey));
+  });
+
+  it("waits for durable issuer acknowledgment of saved and newly committed invitations", async () => {
+    const { claw, invite: saved } = await invitedClaw();
+    const first = createDeferredCore<{ body: string; signature: string | null; path: string }>();
+    const requests: string[] = [];
+    let responseStatus = 202;
+    const issuer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const body = Buffer.concat(chunks).toString("utf8");
+        requests.push(body);
+        first.resolve({
+          body,
+          signature: request.headers["openclaw-signature"]?.toString() ?? null,
+          path: request.url ?? "",
+        });
+        response.writeHead(responseStatus).end();
+      })().catch((error: unknown) => {
+        first.reject(error);
+        response.destroy();
+      });
+    });
+    await new Promise<void>((resolve) => {
+      issuer.listen(0, "127.0.0.1", resolve);
+    });
+    const address = issuer.address();
+    assert(address && typeof address !== "string");
+    const { service } = serviceFor(claw.authority, {
+      enabled: true,
+      issuerUrl: "http://127.0.0.1:" + address.port + "/api/auth",
+    });
+    try {
+      await service.linkStatus();
+      const backfill = await first.promise;
+      expect(backfill.path).toBe("/invite-recipients/" + claw.clawId);
+      const digest = bytesToHex(await sha256(new TextEncoder().encode(backfill.body)));
+      expect(
+        await verifyDiscoveryRequest(
+          {
+            method: "GET",
+            path: "/v1/claws/" + claw.clawId + "/registration?invite_recipients=" + digest,
+            body: new Uint8Array(),
+          },
+          backfill.signature,
+          Math.floor(Date.now() / 1000),
+        ),
+      ).toEqual({ ok: true, keyid: claw.prep.k_gw });
+      expect(JSON.parse(backfill.body).recipients).toEqual({
+        [saved.inviteId + "." + saved.cap.body.secret_hash]: {
+          audience: { kind: "email", value: "bob@example.com" },
+          expires: saved.cap.body.expires_at,
+        },
+      });
+      const committed = [saved];
+      for (const status of [202, 503, 204]) {
+        responseStatus = status;
+        const invite = await ownerInvite(claw, { email: "person" + status + "@example.com" });
+        committed.push(invite);
+        expect(
+          await service.registerInvite("local_operator", {
+            cap: invite.cap,
+            proofKey: invite.proofKey,
+          }),
+        ).toMatchObject(
+          status === 204 ? { ok: true } : { ok: false, code: "invite_publication_pending" },
+        );
+        expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
+      }
+      expect(Object.keys(JSON.parse(requests.at(-1)!).recipients).toSorted()).toEqual(
+        committed.map((invite) => invite.inviteId + "." + invite.cap.body.secret_hash).toSorted(),
+      );
+      expect((await redeem(claw, saved)).result).toMatchObject({ ok: true });
+      const denied = await claw.sign({ op: "deny_invite", invite_id: saved.inviteId });
+      expect(await service.submitStatement("tunnel", denied)).toMatchObject({ ok: true });
+      await vi.waitFor(() => {
+        expect(
+          Object.hasOwn(
+            JSON.parse(requests.at(-1)!).recipients,
+            saved.inviteId + "." + saved.cap.body.secret_hash,
+          ),
+        ).toBe(false);
+      });
+    } finally {
+      await service.stop();
+      await new Promise<void>((resolve, reject) => {
+        issuer.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  it("automatically republishes a withdrawal after an unacknowledged issuer write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const claw = await linkedClaw();
+    const requests: Request[] = [];
+    let responseStatus = 204;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      requests.push(new Request(url, init));
+      return new Response(null, { status: responseStatus });
+    });
+    const lifecycle = new AbortController();
+    const publisher = createInviteRecipientPublisher({
+      current: () => claw.authority.current(),
+      issuer: () => "https://issuer.example.test/api/auth",
+      signer: () => loadGatewaySigner(claw.stateDir, claw.prep.k_gw),
+      signal: () => lifecycle.signal,
+      warn: () => {},
+    });
+    try {
+      expect(await publisher.sync()).toBe(true);
+      const invite = await ownerInvite(claw, { email: "bob@example.com" });
+      expect(
+        await claw.authority.registerInvite(
+          { cap: invite.cap, proofKey: invite.proofKey },
+          "local_operator",
+        ),
+      ).toMatchObject({ ok: true });
+      responseStatus = 503;
+      expect(await publisher.sync()).toBe(false);
+      expect(
+        Object.hasOwn(
+          (await requests.at(-1)!.clone().json()).recipients,
+          invite.inviteId + "." + invite.cap.body.secret_hash,
+        ),
+      ).toBe(true);
+      expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
+      const denied = await claw.sign({ op: "deny_invite", invite_id: invite.inviteId });
+      expect(await claw.authority.submit(denied, "local_operator")).toMatchObject({ ok: true });
+      responseStatus = 204;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(async () => {
+        expect((await requests.at(-1)!.clone().json()).recipients).toEqual({});
+      });
+    } finally {
+      lifecycle.abort();
+      publisher.stop();
+      send.mockRestore();
+    }
   });
 
   it.each(["mailbox", undefined] as const)(
@@ -127,7 +278,7 @@ describe("Gateway invites (spec section 6.3)", () => {
         cap: next.cap,
         proofKey: next.proofKey,
       }),
-    ).toMatchObject({ ok: true });
+    ).toMatchObject({ ok: false, code: "invite_publication_pending" });
     expect(claw.authority.current()?.invite_reports?.[invite.inviteId]).toBeUndefined();
     expect((await service.linkStatus()).members).toEqual([
       expect.objectContaining({
@@ -187,7 +338,7 @@ describe("Gateway invites (spec section 6.3)", () => {
     const proofKey = next.proofKey;
     await expect(
       service.registerInvite("local_operator", { cap: next.cap, proofKey }),
-    ).resolves.toMatchObject({ ok: true });
+    ).resolves.toMatchObject({ ok: false, code: "invite_publication_pending" });
     const stored = await claw.authority.load();
     expect(Object.keys(stored?.authority?.invites ?? {})).toEqual([next.inviteId]);
     expect(stored?.invite_reports?.[invite.inviteId]).toBeUndefined();

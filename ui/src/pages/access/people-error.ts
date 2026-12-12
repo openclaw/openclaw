@@ -36,6 +36,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_not_pending:
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
+  invite_publication_pending:
+    "The invitation was saved, but sign-in is not ready yet. Try creating another link in a moment.",
   invite_used:
     "This invitation is already in use or has been used. Refresh this page to see its status.",
   // This code covers both a changed request and access beyond the invitation's ceiling.

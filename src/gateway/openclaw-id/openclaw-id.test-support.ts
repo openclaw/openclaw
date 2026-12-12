@@ -236,6 +236,25 @@ export async function linkedClaw(
 
 export type LinkedClaw = Awaited<ReturnType<typeof linkedClaw>>;
 
+export function acknowledgedInviteIssuer(): GatewayOpenClawIdConfig {
+  const issuerUrl = "https://issuer.example.test/api/auth";
+  const originalFetch = globalThis.fetch;
+  const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (
+      request.method === "PUT" &&
+      url.origin === new URL(issuerUrl).origin &&
+      url.pathname.startsWith("/invite-recipients/")
+    ) {
+      return new Response(null, { status: 204 });
+    }
+    return await originalFetch(input, init);
+  });
+  onTestFinished(() => send.mockRestore());
+  return { enabled: true, issuerUrl };
+}
+
 /** An OpenClaw ID service over a linked claw with recorded side effects. */
 export function serviceFor(
   authority: LinkedClaw["authority"],

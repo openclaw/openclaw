@@ -84,7 +84,8 @@ it.each(["tunnel", "local_operator"] as const)(
       sandboxImage = "present";
       expect(
         await service.registerInvite(channel, { cap: invite.cap, proofKey: invite.proofKey }),
-      ).toMatchObject({ ok: true });
+      ).toMatchObject({ ok: false, code: "invite_publication_pending" });
+      expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
       expect(await service.submitStatement(channel, moveToGuest)).toMatchObject({ ok: true });
       expect(await claw.authority.resolvePeer(peer)).toMatchObject({ role: "guest" });
     } finally {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes as Codes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { registerControlUiReloadGuard } from "../app/document-reload-guard.ts";
 import { showToast } from "../lib/toast.ts";
+import "./login-gate-browser-pair.tsx";
 import { gatePart as part, mountFailure } from "./login-gate.test-support.ts";
 
 function expectText(root: ParentNode | null | undefined, selector: string, trim = false) {

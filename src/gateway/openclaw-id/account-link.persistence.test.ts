@@ -14,7 +14,13 @@ import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-wri
 import { preparePersonalProfileAction } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
-import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import {
+  acknowledgedInviteIssuer,
+  linkedClaw,
+  ownerInvite,
+  redemptionMail,
+  serviceFor,
+} from "./openclaw-id.test-support.js";
 
 const ISSUER = "https://issuer.example.test/api/auth";
 const PROFILE_EMAIL = "person@example.test";
@@ -141,7 +147,7 @@ it("links an admin's profile to the claw owner account through the owner browser
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   // After remote access setup the claw has an owner account; the invite links it like any other.
   await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
-  const { service } = serviceFor(claw.authority);
+  const { service } = serviceFor(claw.authority, acknowledgedInviteIssuer());
   const as = (
     client: Client,
     params: Record<string, unknown>,

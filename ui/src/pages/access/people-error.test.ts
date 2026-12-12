@@ -71,6 +71,12 @@ describe("People error copy", () => {
     );
   });
 
+  it("explains a committed invitation whose sign-in publication is pending", () => {
+    expect(peopleError(refusal("invite_publication_pending"), "update", unchanged).message).toBe(
+      "The invitation was saved, but sign-in is not ready yet. Try creating another link in a moment.",
+    );
+  });
+
   it("preserves invitation-duration details without prescribing removal", () => {
     const detail = "an invite lasts at most 7 days";
     const result = peopleError(refusal("limit_reached", detail), "update", unchanged);
