@@ -16,7 +16,7 @@ import type {
   ChatQueueItem,
   HumanMention,
 } from "./chat-types.ts";
-import { readChatGoalDraftMode } from "./goal-draft.ts";
+import { isChatGoalDraftMode, readGoalPreviousMentions } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
@@ -55,6 +55,7 @@ export type StoredComposerSession = {
   draft?: string;
   draftMentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
+  goalPreviousMentions?: readonly HumanMention[];
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
   draftAttachmentVersion?: string;
@@ -332,10 +333,11 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   const draft = typeof entry.draft === "string" ? entry.draft : undefined;
   const draftMentions = draft ? readHumanMentions(draft, entry.draftMentions) : undefined;
-  const goalMode = readChatGoalDraftMode(entry.goalMode);
-  if (entry.goalMode !== undefined && !goalMode) {
+  if (entry.goalMode !== undefined && !isChatGoalDraftMode(entry.goalMode)) {
     return null;
   }
+  const goalMode = entry.goalMode;
+  const goalPreviousMentions = readGoalPreviousMentions(goalMode, entry.goalPreviousMentions);
   if (entry.replyTarget !== undefined && !isChatReplyTarget(entry.replyTarget)) {
     return null;
   }
@@ -380,6 +382,7 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     ...(draft ? { draft } : {}),
     ...(draftMentions ? { draftMentions } : {}),
     ...(goalMode ? { goalMode } : {}),
+    ...(goalPreviousMentions ? { goalPreviousMentions } : {}),
     ...(replyTarget ? { replyTarget } : {}),
     ...(draftRevision !== undefined ? { draftRevision } : {}),
     ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion

@@ -71,6 +71,7 @@ export function notifyDraftPresence(
 export function clearStoredComposerDraftInput(session: {
   draft?: unknown;
   draftMentions?: unknown;
+  goalPreviousMentions?: unknown;
   draftAttachmentVersion?: unknown;
   goalMode?: unknown;
   replyTarget?: unknown;
@@ -78,6 +79,7 @@ export function clearStoredComposerDraftInput(session: {
   if (
     !session.draft &&
     !session.draftMentions &&
+    !session.goalPreviousMentions &&
     session.draftAttachmentVersion === undefined &&
     !session.goalMode &&
     !session.replyTarget
@@ -86,6 +88,7 @@ export function clearStoredComposerDraftInput(session: {
   }
   delete session.draft;
   delete session.draftMentions;
+  delete session.goalPreviousMentions;
   delete session.draftAttachmentVersion;
   delete session.goalMode;
   delete session.replyTarget;

@@ -1,37 +1,55 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ChatGoalDraftMode } from "./chat-types.ts";
+import type { ChatGoalDraftMode, HumanMention } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 
 /** Browser drafts keep their interpretation with their text, including after reload. */
-export function readChatGoalDraftMode(value: unknown): ChatGoalDraftMode | undefined {
+export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode {
   if (!isRecord(value) || (value.sessionId !== undefined && typeof value.sessionId !== "string")) {
-    return undefined;
+    return false;
   }
   const allowed =
     value.action === "start"
       ? ["action", "sessionId", "fromCommand"]
-      : ["action", "sessionId", "goalId", "previousDraft", "previousMentions"];
-  if (!Object.keys(value).every((key) => allowed.includes(key))) {
-    return undefined;
+      : ["action", "sessionId", "goalId", "previousDraft"];
+  return (
+    Object.keys(value).every((key) => allowed.includes(key)) &&
+    ((value.action === "start" &&
+      (value.fromCommand === undefined || value.fromCommand === true)) ||
+      (value.action === "edit" &&
+        typeof value.goalId === "string" &&
+        value.goalId.length > 0 &&
+        typeof value.previousDraft === "string"))
+  );
+}
+
+// Released readers reject the whole draft on unknown goalMode keys. Keep the
+// selection on the containing record, under the same draft revision.
+export function storedGoalDraftFields(mode: ChatGoalDraftMode) {
+  if (mode.action === "start") {
+    return { goalMode: mode };
   }
-  const session = value.sessionId === undefined ? {} : { sessionId: value.sessionId };
-  if (value.action === "start" && (value.fromCommand === undefined || value.fromCommand === true)) {
-    return { action: "start", ...session, ...(value.fromCommand ? { fromCommand: true } : {}) };
-  }
-  if (
-    value.action !== "edit" ||
-    typeof value.goalId !== "string" ||
-    !value.goalId ||
-    typeof value.previousDraft !== "string"
-  ) {
-    return undefined;
-  }
-  const previousMentions = readHumanMentions(value.previousDraft, value.previousMentions);
+  const { previousMentions, ...goalMode } = mode;
   return {
-    action: "edit",
-    ...session,
-    goalId: value.goalId,
-    previousDraft: value.previousDraft,
-    ...(previousMentions ? { previousMentions } : {}),
+    goalMode,
+    ...(previousMentions?.length ? { goalPreviousMentions: previousMentions } : {}),
   };
+}
+
+export function restoreGoalDraftMode(
+  record:
+    | {
+        goalMode?: ChatGoalDraftMode;
+        goalPreviousMentions?: readonly HumanMention[];
+      }
+    | null
+    | undefined,
+): ChatGoalDraftMode | undefined {
+  const { goalMode, goalPreviousMentions } = record ?? {};
+  return goalMode?.action === "edit" && goalPreviousMentions
+    ? { ...goalMode, previousMentions: goalPreviousMentions }
+    : goalMode;
+}
+
+export function readGoalPreviousMentions(mode: ChatGoalDraftMode | undefined, value: unknown) {
+  return mode?.action === "edit" ? readHumanMentions(mode.previousDraft, value) : undefined;
 }

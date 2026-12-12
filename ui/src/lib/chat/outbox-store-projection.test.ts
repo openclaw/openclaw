@@ -354,6 +354,28 @@ async function readStoredRecord(recordKey: string) {
 describe("durable draft records", () => {
   beforeEach(() => vi.spyOn(Date, "now").mockReturnValue(now));
 
+  it("keeps the released goal shape in IndexedDB and restores only saved selections", async () => {
+    const goalMode = { action: "edit", goalId: "goal", previousDraft: "Ask @Alex" } as const;
+    const previousMentions = [{ profileId: "alex", start: 4, end: 9 }];
+    const target = scope("edit");
+    await writeDraft("edit", {
+      text: "New objective",
+      goalMode: { ...goalMode, previousMentions },
+    });
+    const row = await readStoredRecord(storedRecord(target.scopeKey).key);
+    expect(row.goalMode).toEqual(goalMode);
+    expect(row.goalPreviousMentions).toEqual(previousMentions);
+    await expect(drafts.readDurableComposerDraft(target)).resolves.toMatchObject({
+      status: "found",
+      draft: { text: "New objective", goalMode: { ...goalMode, previousMentions } },
+    });
+
+    await seedRecords(storedRecord(target.scopeKey, { goalMode }));
+    const legacy = await drafts.readDurableComposerDraft(target);
+    assert(legacy.status === "found");
+    expect(legacy.draft.goalMode).toEqual(goalMode);
+  });
+
   describe("durable recovery", () => {
     const legacyRecord = (overrides: Record<string, unknown> = {}) =>
       storedRecord(legacyScope.scopeKey, overrides);

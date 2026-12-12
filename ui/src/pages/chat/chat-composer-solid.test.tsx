@@ -4,8 +4,10 @@ import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.t
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
-import { normalizeStoredSession } from "../../lib/chat/outbox-store-codec.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  storageTargetForComposer,
+} from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
@@ -30,7 +32,7 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
-import { persistChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 
 afterEach(() => resetComposerFixture());
@@ -278,7 +280,19 @@ it.each(["mention", "recall", "reopen", "reload", "recall-reload"])(
       expect(state.chatMessage).toBe(goal.objective + pasted);
     }
     if (scenario.endsWith("reload")) {
-      const saved = normalizeStoredSession(structuredClone({ goalMode: state.chatGoalDraftMode }));
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      const persisted = persistChatComposerState(state);
+      const raw = sessionStorage.getItem(storageTargetForComposer(state).key);
+      const [row] = Object.values<{ goalMode: unknown }>(JSON.parse(raw!).sessions);
+      // Released clients reject the entire draft on any unknown goal-mode key.
+      expect(row?.goalMode).toEqual({
+        action: "edit",
+        sessionId: "session",
+        goalId: goal.id,
+        previousDraft: draft,
+      });
+      expect(persisted).toBe(true);
+      const { snapshot: saved } = loadChatComposerState(state, state.sessionKey);
       expect(saved?.goalMode?.action).toBe("edit");
       state.chatGoalDraftMode = saved?.goalMode ?? null;
     }

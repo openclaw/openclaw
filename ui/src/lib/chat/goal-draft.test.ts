@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { readChatGoalDraftMode } from "./goal-draft.ts";
+import {
+  isChatGoalDraftMode,
+  readGoalPreviousMentions,
+  storedGoalDraftFields,
+  restoreGoalDraftMode,
+} from "./goal-draft.ts";
 
 it("retains existing saved manual Goal modes alongside command-origin creation", () => {
   for (const mode of [
@@ -13,26 +18,32 @@ it("retains existing saved manual Goal modes alongside command-origin creation",
     },
     { action: "start", fromCommand: true },
   ]) {
-    expect(readChatGoalDraftMode(mode)).toEqual(mode);
+    expect(isChatGoalDraftMode(mode)).toBe(true);
   }
-  expect(readChatGoalDraftMode({ action: "start", fromCommand: "true" })).toBeUndefined();
+  expect(isChatGoalDraftMode({ action: "start", fromCommand: "true" })).toBe(false);
   expect(
-    readChatGoalDraftMode({
+    isChatGoalDraftMode({
       action: "edit",
       goalId: "saved-goal",
       previousDraft: "draft",
       fromCommand: true,
     }),
-  ).toBeUndefined();
+  ).toBe(false);
 });
 
-it("keeps the previous draft without binding stale or malformed recipients", () => {
-  const mode = { action: "edit", goalId: "goal", previousDraft: "Ask @Alex" };
-  for (const previousMentions of [
+it("keeps the released goal envelope and only binds valid selections to the suspended text", () => {
+  const mode = { action: "edit", goalId: "goal", previousDraft: "Ask @Alex" } as const;
+  const previousMentions = [{ profileId: "alex", start: 4, end: 9 }];
+  const stored = storedGoalDraftFields({ ...mode, previousMentions });
+  expect(stored).toEqual({ goalMode: mode, goalPreviousMentions: previousMentions });
+  expect(isChatGoalDraftMode(stored.goalMode)).toBe(true);
+  expect(restoreGoalDraftMode(stored)).toEqual({ ...mode, previousMentions });
+  expect(restoreGoalDraftMode({ goalMode: mode })).toEqual(mode);
+  for (const invalid of [
     [{ profileId: "alex", start: 0, end: 5 }],
     [{ profileId: "alex", start: 4, end: 10 }],
     [{ profileId: "", start: 4, end: 9 }],
   ]) {
-    expect(readChatGoalDraftMode({ ...mode, previousMentions })).toEqual(mode);
+    expect(readGoalPreviousMentions(mode, invalid)).toBeUndefined();
   }
 });

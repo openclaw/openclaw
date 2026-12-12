@@ -5,14 +5,16 @@ import type {
   DurableComposerDraftAttachment,
   DurableComposerDraftScope,
   DurableQuestionDraft,
+  HumanMention,
 } from "./chat-types.ts";
-import { readChatGoalDraftMode } from "./goal-draft.ts";
+import { isChatGoalDraftMode, readGoalPreviousMentions } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
 export type StoredDurableComposerDraft = DurableComposerDraft &
   DurableComposerDraftScope & {
+    goalPreviousMentions?: readonly HumanMention[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -65,7 +67,6 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   }
   // SAFETY: IDB data is untrusted; every required record field is validated below.
   const record = value as Partial<StoredDurableComposerDraft>;
-  const goalMode = readChatGoalDraftMode(record.goalMode);
   if (
     typeof record.key !== "string" ||
     typeof record.ownerKey !== "string" ||
@@ -75,7 +76,7 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     typeof record.updatedAt !== "number" ||
     typeof record.writeId !== "string" ||
     typeof record.text !== "string" ||
-    (record.goalMode !== undefined && !goalMode) ||
+    (record.goalMode !== undefined && !isChatGoalDraftMode(record.goalMode)) ||
     (record.replyTarget !== undefined && !isChatReplyTarget(record.replyTarget)) ||
     typeof record.revision !== "number" ||
     !Number.isSafeInteger(record.revision) ||
@@ -128,7 +129,10 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
       cyberAccessProgram: selection.cyberAccessProgram,
     };
   }
-  record.goalMode = goalMode;
+  record.goalPreviousMentions = readGoalPreviousMentions(
+    record.goalMode,
+    record.goalPreviousMentions,
+  );
   record.mentions = readHumanMentions(record.text, record.mentions);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;
