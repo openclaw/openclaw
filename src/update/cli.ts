@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import { isFullGitObjectId, type DevUpdateTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -52,7 +52,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -322,12 +322,6 @@ export async function tryRunSystemServicePackageUpdate(
   }
   await updateSystemServicePackage(opts, root, unit);
   return true;
-}
-
-function localGitCommit(opts: ReleaseUpdateOptions) {
-  return !opts.restart && opts.channel === undefined && opts.sha && isFullGitObjectId(opts.sha)
-    ? opts.sha
-    : undefined;
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
