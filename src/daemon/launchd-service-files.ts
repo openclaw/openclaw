@@ -28,6 +28,7 @@ import {
   readLaunchAgentProgramArgumentsFromFile,
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
+import { resolveMacosAppServicePath } from "./macos-app-cli.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
@@ -642,11 +643,10 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
+  const activeRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   const entry = resident
     ? oldEntry
-    : await resolveGatewayInstallEntrypoint(
-        (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
-      );
+    : await resolveGatewayInstallEntrypoint(activeRoot ?? undefined);
   const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");
@@ -679,18 +679,41 @@ export async function stageLaunchAgentBunRuntime({
   const expected = readDaemonRuntimePinForInstall(scope, command, true);
   const sources = command.environmentValueSources;
   const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
+  const servicePath = await resolveMacosAppServicePath({
+    root: activeRoot,
+    env: effectiveEnv,
+    servicePath: command.environment?.PATH,
+    platform: "darwin",
+  });
+  const pathUpdate = servicePath !== command.environment?.PATH ? servicePath : undefined;
+  const pathInFile =
+    hasEnvironmentFileSource(sources?.PATH) || (sources?.PATH === undefined && prefix.length > 0);
+  const inlineEnvironment = {
+    ...(sqliteLibrary && hasInlineEnvironmentSource(librarySource)
+      ? { OPENCLAW_SQLITE_LIBRARY: sqliteLibrary }
+      : {}),
+    ...(pathUpdate && (hasInlineEnvironmentSource(sources?.PATH) || !pathInFile)
+      ? { PATH: pathUpdate }
+      : {}),
+  };
   const contents = await retargetLaunchAgentPlist(
     saved.contents,
     [...prefix, ...programArguments],
-    hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
+    inlineEnvironment,
   );
   await withGatewayServiceInstallationRecovery(
     async () => {
-      if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
+      if (
+        (sqliteLibrary && hasEnvironmentFileSource(librarySource)) ||
+        (pathUpdate && pathInFile)
+      ) {
         const fileEntries = Object.entries({
           ...command.environment,
-          OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
-        }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
+          ...(sqliteLibrary ? { OPENCLAW_SQLITE_LIBRARY: sqliteLibrary } : {}),
+          ...(pathUpdate ? { PATH: pathUpdate } : {}),
+        }).filter(
+          ([key]) => hasEnvironmentFileSource(sources?.[key]) || (key === "PATH" && pathInFile),
+        );
         await publishServiceFile({
           filePath: resolveLaunchAgentEnvFilePath(env, label),
           contents: buildLaunchAgentEnvironmentFile(fileEntries),
@@ -821,10 +844,28 @@ export async function rewriteLaunchAgentPlistForRestart({
     });
     // Restart rewrites must retire install provenance from legacy plists instead
     // of copying it into the next canonical definition.
-    const canonicalEnvironment = {
+    const canonicalEnvironment: GatewayServiceEnv = {
       ...existing.environment,
       OPENCLAW_SERVICE_VERSION: undefined,
     };
+    if (
+      !existing.program &&
+      !existing.environment?.OPENCLAW_WRAPPER &&
+      isGatewayServiceEnv(existing.environment ?? {})
+    ) {
+      const { summarizeGatewayServiceLayout } = await import("./service-layout.js");
+      const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+      const layout = await summarizeGatewayServiceLayout(existing);
+      const servicePath = await resolveMacosAppServicePath({
+        root: layout?.packageRootReal ?? null,
+        env: mergeGatewayServiceEnv(env, existing),
+        servicePath: existing.environment?.PATH,
+        platform: "darwin",
+      });
+      if (servicePath !== undefined) {
+        canonicalEnvironment.PATH = servicePath;
+      }
+    }
     const plist = await prepareLaunchAgentPlist({
       env,
       label,

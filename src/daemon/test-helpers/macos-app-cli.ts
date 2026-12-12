@@ -1,0 +1,36 @@
+import fs from "node:fs";
+import path from "node:path";
+import { quoteCliArg } from "../../cli/quote-cli-arg.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "../../commands/test-runtime-config-helpers.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+
+export function createMacosAppCliFixture(state: string, profile = "default") {
+  const runtime = path.join(state, "runtime/build");
+  const packageRoot = path.join(runtime, "lib/node_modules/openclaw");
+  const active = path.join(packageRoot, "openclaw.mjs");
+  fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+  fs.writeFileSync(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
+  fs.writeFileSync(active, 'process.stdout.write(process.env.OPENCLAW_PROFILE ?? "missing");');
+  fs.copyFileSync(active, path.join(packageRoot, "dist/index.js"));
+  fs.writeFileSync(
+    path.join(packageRoot, "openclaw-install-owner.json"),
+    MACOS_APP_INSTALL_OWNER_MARKER,
+  );
+  fs.mkdirSync(path.join(runtime, "bin"));
+  fs.symlinkSync(resolveTestNodeExecPath(), path.join(runtime, "bin/bun"));
+  fs.symlinkSync("build", path.join(state, "runtime/current"));
+  const current = path.join(state, "runtime/current");
+  const bin = path.join(state, "bin");
+  fs.mkdirSync(bin);
+  const shim = [
+    "#!/bin/sh",
+    "# OpenClaw.app managed CLI (bundled runtime)",
+    `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"`,
+    `export OPENCLAW_SQLITE_LIBRARY=${quoteCliArg(path.join(current, "lib/libsqlite3.dylib"))}`,
+    `exec ${quoteCliArg(path.join(current, "bin/bun"))} ${quoteCliArg(path.join(current, "lib/node_modules/openclaw/openclaw.mjs"))} "$@"`,
+    "",
+  ].join("\n");
+  const launcher = path.join(bin, "openclaw");
+  fs.writeFileSync(launcher, shim, { mode: 0o755 });
+  return { packageRoot, active, bin, launcher, shim };
+}

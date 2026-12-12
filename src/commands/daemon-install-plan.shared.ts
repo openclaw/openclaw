@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import {
   isDisposableInstallPath,
@@ -8,7 +7,7 @@ import {
   resolveDurableServiceCli,
   type DurableServiceCliReplacement,
 } from "../daemon/durable-service-entrypoint.js";
-import { resolveGatewayStateDir } from "../daemon/paths.js";
+import { resolveMacosAppCliBinDir } from "../daemon/macos-app-cli.js";
 import type { PlannedCliEntrypoint } from "../daemon/program-args.js";
 import {
   resolveBunRuntimeInfo,
@@ -17,10 +16,7 @@ import {
   resolvePreferredNodePath,
 } from "../daemon/runtime-paths.js";
 import type { GatewayServiceEnvironmentValueSource } from "../daemon/service-types.js";
-import { isExecutableFile } from "../infra/executable-path.js";
-import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { splitShellArgs } from "../utils/shell-argv.js";
 import type { DaemonInstallWarnFn } from "./daemon-install-runtime-warning.js";
 import type { GatewayDaemonRuntime } from "./daemon-runtime.js";
 
@@ -179,44 +175,6 @@ function safeRealpathSync(inputPath: string): string | undefined {
   }
 }
 
-async function resolveMacosAppCliBinDir(
-  activeRoot: string | null,
-  env: Record<string, string | undefined>,
-): Promise<string | undefined> {
-  if (!activeRoot || (await readInstallOwner(activeRoot))?.owner !== "macos-app") {
-    return undefined;
-  }
-  try {
-    const state = resolveGatewayStateDir(env);
-    const current = path.join(state, "runtime/current");
-    const packageRoot = path.join(current, "lib/node_modules/openclaw");
-    const launcher = path.join(state, "bin/openclaw");
-    if (
-      safeRealpathSync(packageRoot) !== safeRealpathSync(activeRoot) ||
-      !isExecutableFile(launcher)
-    ) {
-      return undefined;
-    }
-    const text = (await readRegularFile({ filePath: launcher, maxBytes: 16_384 })).buffer.toString(
-      "utf8",
-    );
-    const command = text.trimEnd().split("\n").at(-1);
-    const suffix = ' "$@"';
-    const args = command?.endsWith(suffix)
-      ? splitShellArgs(command.slice(0, -suffix.length), { rejectShellSyntax: true })
-      : null;
-    return text.startsWith("#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n") &&
-      args?.length === 3 &&
-      args[0] === "exec" &&
-      args[1] === path.join(current, "bin/bun") &&
-      args[2] === path.join(packageRoot, "openclaw.mjs")
-      ? path.dirname(launcher)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function resolveDaemonServicePathDirs(params: {
   runtimePath?: string;
   argv?: string[];
@@ -258,8 +216,7 @@ export async function resolveDaemonServicePathDirs(params: {
 
   const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
   const activeRoot = argvRealpath ? resolveOpenClawPackageRootSync({ argv1: argvRealpath }) : null;
-  const appBinDir =
-    platform === "darwin" ? await resolveMacosAppCliBinDir(activeRoot, env) : undefined;
+  const appBinDir = await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
   if (appBinDir) {
     addDurable(appBinDir);
   }

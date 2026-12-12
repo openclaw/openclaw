@@ -7,6 +7,7 @@ import {
   resolveGatewayProgramArguments,
   resolveNodeProgramArguments,
 } from "../daemon/program-args.js";
+import { createMacosAppCliFixture } from "../daemon/test-helpers/macos-app-cli.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
@@ -16,7 +17,6 @@ import {
   resolveDaemonServicePathDirs,
 } from "./daemon-install-plan.shared.js";
 import { buildExpectedGatewayServicePlan } from "./doctor-gateway-runtime-plan.js";
-import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 let root: string;
 let originalArgv: string[];
@@ -207,37 +207,8 @@ describe("resolveDaemonServicePathDirs", () => {
     "lets an app-managed %s Gateway child run its own CLI",
     async (profile) => {
       const state = path.join(root, `.openclaw${profile === "default" ? "" : `-${profile}`}`);
-      const runtime = path.join(state, "runtime/build");
-      const active = entrypoint(
-        path.relative(root, path.join(runtime, "lib/node_modules/openclaw")),
-        true,
-      );
-      const packageRoot = path.dirname(active);
-      fs.writeFileSync(active, 'process.stdout.write(process.env.OPENCLAW_PROFILE ?? "missing");');
-      fs.mkdirSync(path.join(packageRoot, "dist"));
-      fs.copyFileSync(active, path.join(packageRoot, "dist/index.js"));
-      fs.writeFileSync(
-        path.join(packageRoot, "openclaw-install-owner.json"),
-        MACOS_APP_INSTALL_OWNER_MARKER,
-      );
-      fs.mkdirSync(path.join(runtime, "bin"));
-      fs.symlinkSync(resolveTestNodeExecPath(), path.join(runtime, "bin/bun"));
-      fs.symlinkSync("build", path.join(state, "runtime/current"));
-      const current = path.join(state, "runtime/current");
-      const bin = path.join(state, "bin");
-      fs.mkdirSync(bin);
-      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-      const shim = [
-        "#!/bin/sh",
-        "# OpenClaw.app managed CLI (bundled runtime)",
-        `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"`,
-        `export OPENCLAW_SQLITE_LIBRARY=${quote(path.join(current, "lib/libsqlite3.dylib"))}`,
-        `exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(current, "lib/node_modules/openclaw/openclaw.mjs"))} "$@"`,
-        "",
-      ].join("\n");
-      const launcher = path.join(bin, "openclaw");
-      fs.writeFileSync(launcher, shim, { mode: 0o755 });
-      const plan = (selectedProfile = profile) =>
+      const { packageRoot, active, bin, launcher, shim } = createMacosAppCliFixture(state, profile);
+      const plan = (selectedProfile = profile, selectedEntry = active) =>
         buildGatewayInstallPlan({
           env: { HOME: root, PATH: "/usr/bin:/bin", OPENCLAW_PROFILE: selectedProfile },
           port: 18789,
@@ -245,7 +216,7 @@ describe("resolveDaemonServicePathDirs", () => {
           runtimePath: resolveTestNodeExecPath(),
           devMode: false,
           platform: "darwin",
-          serviceCli: { executable: resolveTestNodeExecPath(), entrypoint: active },
+          serviceCli: { executable: resolveTestNodeExecPath(), entrypoint: selectedEntry },
         });
       const { environment } = await plan();
       const child = spawnSync("openclaw", [], { env: environment, encoding: "utf8" });
@@ -254,6 +225,12 @@ describe("resolveDaemonServicePathDirs", () => {
         status: 0,
         stdout: profile,
       });
+      const release = path.join(state, "git-install/releases/build/openclaw");
+      fs.cpSync(packageRoot, release, { recursive: true });
+      fs.symlinkSync("releases/build/openclaw", path.join(state, "git-install/openclaw"));
+      expect(
+        (await plan(profile, path.join(release, "openclaw.mjs"))).environment.PATH?.split(":"),
+      ).toContain(bin);
       expect((await plan("other")).environment.PATH?.split(":")).not.toContain(bin);
       fs.writeFileSync(
         launcher,
