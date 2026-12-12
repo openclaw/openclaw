@@ -283,13 +283,13 @@ describe("visible session placement and authority", () => {
     "refuses a paired-device placement %j from a sandboxed requester before creating a child",
     async (placement) => {
       const callGateway = vi.fn();
-      const config = withSpawnTestModel({
+      const config: OpenClawConfig = {
         session: { store: path.join(sessionDirs.make(), "sessions.json") },
         agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
         cloudWorkers: {
           profiles: { office: { provider: "device", settings: { device: "office-mac" } } },
         },
-      });
+      };
       setRuntimeConfigSnapshot(config);
       const tool = createSessionsSpawnTool({
         config,

@@ -70,7 +70,7 @@ const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness(async (
 });
 const execFileAsync = promisify(execFile);
 const parentKey = "agent:main:dashboard:project-parent";
-const parentCreateParams = {
+const parentReq = {
   key: parentKey,
   agentId: "main",
   worktree: true,
@@ -186,12 +186,12 @@ async function createDirectProjectParent() {
   return { ...created, project };
 }
 
-async function createManagedProjectParent(required = false, projectId?: string) {
-  const created = await createSession({ ...parentCreateParams, cwd: repository, projectId });
+async function createManagedProjectParent(required = false, id?: string) {
+  const r = await createSession({ ...parentReq, cwd: id ? undefined : repository, projectId: id });
   if (required) {
-    writeEntry(parentKey, { ...created.entry, sandbox: "required" });
+    writeEntry(parentKey, { ...r.entry, sandbox: "required" });
   }
-  return created;
+  return r;
 }
 
 async function createVisibleSpawnTool() {
@@ -713,7 +713,7 @@ test.each(["empty metadata", "missing worktree target", "partial metadata"])(
 test("keyed worktree creation reuses its recorded base after reopening the registry", async () => {
   await git("branch", "selected-base");
   const params = {
-    ...parentCreateParams,
+    ...parentReq,
     worktreeName: undefined,
     worktreeBaseRef: "selected-base",
     label: "Release planning",
