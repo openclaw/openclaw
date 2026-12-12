@@ -788,9 +788,14 @@ export function getImplicitGitDowngrade(params: {
   ) {
     return undefined;
   }
+  const nextAction =
+    params.target.sha.length === 40
+      ? `To select it explicitly, run: openclaw update --sha ${params.target.sha}`
+      : "This build supports explicit pins only in a SHA-1 checkout. Use a SHA-1 checkout or a package installation to select an older release.";
   return new UpdatePreMutationError(
     "downgrade-confirmation-required",
-    `The advertised Git release ${params.target.version} is older than the ${params.currentVersion == null ? "selected release" : "running"} ${version}. Nothing was prepared. To select it explicitly, run: openclaw update --sha ${params.target.sha}`,
+    `The advertised Git release ${params.target.version} is older than the ${params.currentVersion == null ? "selected release" : "running"} ${version}. Nothing was prepared. ${nextAction}`,
+    { nextAction },
   );
 }
 

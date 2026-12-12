@@ -107,7 +107,7 @@ export async function writeUpdateChannel(
       const previousChannel = next.update?.channel;
       if (expected && previousChannel !== expected.value) {
         throw new UpdatePreMutationError(
-          "cancelled",
+          "update-failed",
           "The saved update channel changed during Gateway fallback. No release was prepared. Retry openclaw update with the intended channel.",
         );
       }
@@ -118,19 +118,31 @@ export async function writeUpdateChannel(
   return { previous: result, written: channel };
 }
 
-/** Undo only this attempt's channel value; a later writer keeps its choice. */
-export function restoreUpdateChannel(change: UpdateChannelChange) {
-  return mutateConfigFileWithRetry({
-    base: "source",
-    afterWrite: { mode: "auto" },
-    mutate: (next) => {
-      if (next.update?.channel !== change.written) {
-        return false;
-      }
-      next.update = { ...next.update, channel: change.previous };
-      return true;
-    },
-  });
+class SupersededUpdateChannel extends Error {}
+
+/** Undo only this attempt's channel value; a later writer keeps its choice and bytes. */
+export async function restoreUpdateChannel(
+  change: UpdateChannelChange,
+): Promise<{ result: boolean }> {
+  try {
+    await mutateConfigFileWithRetry({
+      base: "source",
+      afterWrite: { mode: "auto" },
+      mutate: (next) => {
+        if (next.update?.channel !== change.written) {
+          // Returning a value still commits the draft; abort before the config writer runs.
+          throw new SupersededUpdateChannel();
+        }
+        next.update = { ...next.update, channel: change.previous };
+      },
+    });
+    return { result: true };
+  } catch (error) {
+    if (!(error instanceof SupersededUpdateChannel)) {
+      throw error;
+    }
+    return { result: false };
+  }
 }
 
 export type UpdateRunOutcome =
@@ -187,10 +199,26 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoChannel: UpdateChannelChange | undefined;
   const fail = async (
-    reason: string,
-    message: string,
-    output?: string,
+    initialReason: string,
+    initialMessage: string,
+    initialOutput?: string,
   ): Promise<UpdateRunOutcome> => {
+    let reason = initialReason;
+    let message = initialMessage;
+    let output = initialOutput;
+    // Settle this attempt's preference before its one terminal record; a later finish is ignored.
+    if (undoChannel) {
+      const change = undoChannel;
+      undoChannel = undefined;
+      try {
+        await restoreUpdateChannel(change);
+      } catch (error) {
+        output = `${output ?? message}\nChannel restoration failed: ${formatErrorMessage(error)}`;
+        reason = "update-failed";
+        message =
+          "The update failed and the saved update channel could not be restored. Check the saved update channel and run openclaw update status before retrying.";
+      }
+    }
     // The ledger bounds detail from the head; preserve the command's final error first.
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
@@ -803,7 +831,11 @@ export async function prepareUpdate(params: {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
-      throw error;
+      return await fail(
+        "update-failed",
+        "The update failed before anything changed. The current version is still running.",
+        sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
+      );
     } finally {
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
       // Trial publication can succeed before its directory sync reports an error.
@@ -823,13 +855,7 @@ export async function prepareUpdate(params: {
           .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
-      try {
-        if (undoChannel) {
-          await restoreUpdateChannel(undoChannel);
-        }
-      } finally {
-        await lock.release().catch(() => undefined);
-      }
+      await lock.release().catch(() => undefined);
     }
   } catch (error) {
     return await fail(

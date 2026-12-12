@@ -46,6 +46,9 @@ import { failTrialPublication } from "./trial-publication.test-support.js";
 const exec = promisify(execFile);
 
 it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => true }),
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
@@ -76,6 +79,9 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
 });
 
 it("removes a published package when staging its service fails", async () => {
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => true }),
+  );
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { source } = await repository(false, ">=1", true);
   const runningRoot = path.join(root, "global-package");

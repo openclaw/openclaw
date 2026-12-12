@@ -21,6 +21,7 @@ import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-read
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import * as updateWrites from "../infra/update-run-write.async.js";
 import {
   isolateGitIdentity,
   writeFixtureFiles,
@@ -155,17 +156,12 @@ it.each(["current", "failed", "failed-after-edit"] as const)(
     const configPath = path.join(root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    const competingConfig = '{\n  // operator edit\n  update: { channel: "beta", },\n}\n';
     vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async () => {
       expect((await readUpdateLock())?.runId).toBe(runId);
       expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("dev");
       if (result === "failed-after-edit") {
-        await configMutation.mutateConfigFileWithRetry({
-          base: "source",
-          afterWrite: { mode: "auto" },
-          mutate: (next) => {
-            next.update = { ...next.update, channel: "beta" };
-          },
-        });
+        await fs.writeFile(configPath, competingConfig);
       }
       return { ok: false, reason: "fixture-build-stopped", stderrTail: "expected stop" };
     });
@@ -184,9 +180,72 @@ it.each(["current", "failed", "failed-after-edit"] as const)(
         ? { status: "current" }
         : { status: "failed", reason: "fixture-build-stopped" },
     );
-    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
-      result === "current" ? "dev" : result === "failed-after-edit" ? "beta" : "stable",
-    );
+    const saved = await fs.readFile(configPath, "utf8");
+    if (result === "failed-after-edit") {
+      expect(saved).toBe(competingConfig);
+    } else {
+      expect(JSON.parse(saved).update.channel).toBe(result === "current" ? "dev" : "stable");
+    }
+  },
+);
+
+it.each([false, true])(
+  "records preparation and channel restoration failures (throw=%s)",
+  async (throws) => {
+    const fixture = await selectedRelease();
+    const configPath = path.join(root, "state", "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async () => {
+      if (throws) {
+        throw new Error("fixture preparation failure");
+      }
+      return {
+        ok: false,
+        reason: "fixture-build-stopped",
+        stderrTail: "fixture preparation failure",
+      };
+    });
+    const mutate = configMutation.mutateConfigFileWithRetry;
+    let writes = 0;
+    let statusBeforeRestore: string | undefined;
+    vi.spyOn(configMutation, "mutateConfigFileWithRetry").mockImplementation(async (params) => {
+      if (++writes === 2) {
+        statusBeforeRestore = (await listUpdateRunsAsync())[0]?.status;
+        throw new Error("fixture channel restoration failure");
+      }
+      return mutate(params);
+    });
+    const finish = vi.spyOn(updateWrites, "finishUpdateRunAsync");
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const exitCode = process.exitCode;
+    await runReleaseUpdateCli({
+      json: true,
+      restart: false,
+      runningRoot: fixture.serving,
+      channel: "dev",
+      sha: fixture.targetSha,
+    })
+      .then(() => {
+        expect(process.exitCode).toBe(1);
+      })
+      .finally(() => {
+        process.exitCode = exitCode;
+      });
+    const [record] = await listUpdateRunsAsync();
+    expect(statusBeforeRestore).toBe("running");
+    expect(finish).toHaveBeenCalledOnce();
+    expect(record).toMatchObject({ status: "failed", reason: "update-failed" });
+    expect(output).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+    for (const rendered of [JSON.stringify(record), renderUpdateRunSummary(record!)]) {
+      expect(rendered).toContain("fixture preparation failure");
+      expect(rendered).toContain("fixture channel restoration failure");
+      expect(rendered).toContain("saved update channel");
+      expect(rendered).not.toContain("before anything changed");
+    }
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("dev");
+    expect(await readUpdateLock()).toBeNull();
+    expect(await readTrial()).toBeNull();
   },
 );
 
@@ -230,11 +289,15 @@ it.each([undefined, "stable"] as const)(
       runningRoot: fixture.updater,
       channel: "dev",
       storedChannel: previous,
-    }).finally(() => {
-      process.exitCode = exitCode;
-    });
+    })
+      .then(() => {
+        expect(process.exitCode).toBe(1);
+      })
+      .finally(() => {
+        process.exitCode = exitCode;
+      });
     const [run] = await listUpdateRunsAsync();
-    expect(run).toMatchObject({ status: "skipped", reason: "cancelled" });
+    expect(run).toMatchObject({ status: "failed", reason: "update-failed" });
     expect(run?.origin.nextAction).toContain("channel changed");
     expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("beta");
     expect(build).not.toHaveBeenCalled();

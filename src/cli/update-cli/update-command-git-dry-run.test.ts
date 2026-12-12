@@ -35,14 +35,24 @@ function commitFile(root: string, file: string, content: string) {
   git(root, "commit", "-m", file);
 }
 
-function createGitFixture(base: string, options: { partial?: boolean } = {}) {
+function createGitFixture(
+  base: string,
+  options: { partial?: boolean; objectFormat?: "sha1" | "sha256" } = {},
+) {
   const remote = path.join(base, "remote.git");
   const source = path.join(base, "source");
   const checkout = path.join(base, "checkout");
   fs.mkdirSync(source);
-  git(base, "init", "--bare", "--initial-branch=main", remote);
+  git(
+    base,
+    "init",
+    "--bare",
+    "--initial-branch=main",
+    `--object-format=${options.objectFormat ?? "sha1"}`,
+    remote,
+  );
   git(remote, "config", "uploadpack.allowFilter", "true");
-  git(source, "init", "--initial-branch=main");
+  git(source, "init", "--initial-branch=main", `--object-format=${options.objectFormat ?? "sha1"}`);
   git(source, "config", "user.name", "OpenClaw Test");
   git(source, "config", "user.email", "openclaw@example.com");
   commitFile(source, "package.json", JSON.stringify({ name: "openclaw", version: "2026.9.1" }));
@@ -275,6 +285,7 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
+  { channel: "stable", target: "implicit", tracked: true, selected: true, objectFormat: "sha256" },
   { channel: "beta", target: "implicit", tracked: true, selected: true },
   {
     channel: "stable",
@@ -322,7 +333,10 @@ it.each([
   async (scenario) => {
     const { channel, target: intent, tracked, selected } = scenario;
     const base = tempDirs.make("git-selected-preview-");
-    const { checkout, source } = createGitFixture(base);
+    const sha256 = "objectFormat" in scenario;
+    const { checkout, source } = createGitFixture(base, {
+      objectFormat: sha256 ? "sha256" : "sha1",
+    });
     const legacy = "legacy" in scenario;
     const releasedVersion =
       "version" in scenario ? scenario.version : legacy ? "2026.9.1-2" : "2026.9.1";
@@ -478,7 +492,9 @@ it.each([
               failures: [
                 expect.objectContaining({
                   reason: "downgrade-confirmation-required",
-                  message: expect.stringContaining(`openclaw update --sha ${releasedSha}`),
+                  message: expect.stringContaining(
+                    sha256 ? "SHA-1 checkout" : `openclaw update --sha ${releasedSha}`,
+                  ),
                 }),
               ],
             }
@@ -487,6 +503,13 @@ it.each([
     );
     if (!refused) {
       expect(output.mock.calls[0]?.[0]).not.toHaveProperty("failures");
+    }
+    if (sha256) {
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+      await previewUpdateCommand({ ...preview, opts: { ...opts, json: false } });
+      const printed = log.mock.calls.map(([line]) => line).join("\n");
+      expect(printed).toContain("SHA-1 checkout");
+      expect(printed).not.toContain(`--sha ${releasedSha}`);
     }
     if (opts.sha || channel === "dev") {
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
