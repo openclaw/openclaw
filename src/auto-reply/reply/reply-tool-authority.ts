@@ -4,7 +4,6 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   resolveConversationCapabilityPolicy,
@@ -56,7 +55,6 @@ import {
   captureReplyMessageJoinObservation,
   type ReplyMessageJoinObservation,
 } from "../../sessions/session-controller.message-join-observation.js";
-import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
@@ -76,6 +74,7 @@ import {
   captureMemoryReplyToolAuthoritySession,
   prepareMemoryReplyToolAuthorityCaller,
 } from "./reply-tool-authority-memory.js";
+import { resolveReplyOperatorAuthorityKey } from "./reply-tool-authority-operator.js";
 import { captureReplyToolAuthorityInput } from "./reply-tool-authority-snapshot.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 
@@ -155,36 +154,6 @@ export function resolveReplyPersonalToolTargets(
         : undefined,
     themeProfileId: target?.profileId && isAllowed("theme") ? target.profileId : undefined,
   };
-}
-
-const operatorAuthorityIdentities = resolveGlobalSingleton(
-  Symbol.for("openclaw.replyOperatorAuthorityIdentities"),
-  () => ({ keys: new WeakMap<object, number>(), nextId: 1 }),
-);
-
-/** Compare original live owners without treating profile labels as authority. */
-export function resolveReplyOperatorAuthorityKey(
-  authority: AdmittedRunOperatorAuthority | undefined,
-): string {
-  if (!authority) {
-    return "";
-  }
-  const identities = [authority.source ?? authority, authority.invocation].map((owner) => {
-    if (!owner) {
-      return null;
-    }
-    let identity = operatorAuthorityIdentities.keys.get(owner);
-    if (identity === undefined) {
-      identity = operatorAuthorityIdentities.nextId++;
-      operatorAuthorityIdentities.keys.set(owner, identity);
-    }
-    return identity;
-  });
-  return JSON.stringify([
-    authority.profileId,
-    [...new Set(authority.scopes.map((scope) => scope.trim()).filter(Boolean))].toSorted(),
-    ...identities,
-  ]);
 }
 
 /** Fingerprints the complete model-facing tool authority owned by one queued turn. */
@@ -270,14 +239,14 @@ export async function prepareFollowupRunToolAuthorityFingerprint(
   route?: ReplyToolAuthorityRoute,
   assertCurrent: () => void = () => {},
 ) {
-  const owner = prepareReplyToolAuthority(snapshot);
+  const { authority: owner, readPreparedFingerprint } = createReplyToolAuthority(snapshot);
   try {
     await owner.fingerprintAsync(route);
     assertCurrent();
     return {
       read: () => {
         assertCurrent();
-        return owner.fingerprint(route);
+        return readPreparedFingerprint(route);
       },
       release: owner.close,
     };
@@ -342,6 +311,16 @@ export function prepareReplyToolAuthority(
       "fingerprintAsync" | "projectAsync" | "projectRequester" | "projectRequesterAsync" | "close"
     >
   > {
+  return createReplyToolAuthority(run, narrow, resolveReader, joinObservation).authority;
+}
+
+/** Builds the snapshot plus a core reader that skips the deprecated sync fingerprint method. */
+function createReplyToolAuthority(
+  run: ReplyToolAuthorityInput,
+  narrow?: ReplyToolAuthorityNarrow,
+  resolveReader?: () => SessionEntryCohortReader | undefined,
+  joinObservation?: ReplyMessageJoinObservation,
+) {
   const capturedJoinObservation = joinObservation ? structuredClone(joinObservation) : undefined;
   const channelOwner = getCommandOwnerAuthority(run.run);
   const inputChannel = readReplyInputChannel(run.run);
@@ -549,6 +528,12 @@ export function prepareReplyToolAuthority(
     }
     return prepared.evaluate(projectInput(caller), route);
   };
+  const readPreparedFingerprint = (route?: ReplyToolAuthorityRoute) => {
+    if (!fingerprintRead) {
+      throw new Error("Reply tool authority requires asynchronous preparation");
+    }
+    return fingerprintRead.evaluate(snapshot, route);
+  };
   const result = {
     close,
     requesterPrincipalKey,
@@ -578,10 +563,7 @@ export function prepareReplyToolAuthority(
         method: "ReplyToolAuthoritySnapshot.fingerprint",
         replacement: "await fingerprintAsync()",
       });
-      if (!fingerprintRead) {
-        throw new Error("Reply tool authority requires asynchronous preparation");
-      }
-      return fingerprintRead.evaluate(snapshot, route);
+      return readPreparedFingerprint(route);
     },
     fingerprintAsync: async (route?: ReplyToolAuthorityRoute) => {
       const prepared = await prepare(snapshot, route);
@@ -754,5 +736,5 @@ export function prepareReplyToolAuthority(
       },
     };
   });
-  return result;
+  return { authority: result, readPreparedFingerprint };
 }
