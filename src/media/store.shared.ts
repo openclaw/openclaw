@@ -13,6 +13,13 @@ export function formatMediaSize(bytes: number): string {
   });
 }
 
+/** Adds the byte count when the rounded size would hide how close it is to a limit. */
+export function formatExactMediaSize(bytes: number): string {
+  const unit = bytes >= 1024 * 1024 ? 1024 * 1024 : bytes >= 1024 ? 1024 : 1;
+  const text = formatMediaSize(bytes);
+  return Number.isInteger((bytes / unit) * 100) ? text : `${text} (${bytes} bytes)`;
+}
+
 /** Stable error categories for unsafe or failed source-file ingestion. */
 type SaveMediaSourceErrorCode =
   | "invalid-path"
