@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import crypto, { randomUUID } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -23,6 +25,7 @@ const pdf = "application/pdf";
 const inboundPdfArgs = [pdf, "inbound", undefined, undefined, undefined] as const;
 const execFileAsync = promisify(execFile);
 afterEach(() => {
+  __setFsSafeTestHooksForTest(undefined);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -85,6 +88,23 @@ describe("read-owned media publication", () => {
       await runTest();
     }),
   );
+  it("publishes guarded inbound bytes without moving files on the caller thread", async () => {
+    __setFsSafeTestHooksForTest({
+      beforeRootFallbackMutation(operation) {
+        if (operation === "move") {
+          throw new Error("Unexpected media move on the caller thread");
+        }
+      },
+    });
+    const admission = new AsyncLocalStorage<string>();
+    const saved = await admission.run("upload", () =>
+      saveMediaBuffer(bytes, ...inboundPdfArgs, {
+        assertCommitAllowed: () => expect(admission.getStore()).toBe("upload"),
+      }),
+    );
+    expect(await fs.readFile(saved.path)).toEqual(bytes);
+  });
+
   it.each(["buffer", "stream"] as const)(
     "checks client authority after writing %s",
     async (kind: "buffer" | "stream") => {
