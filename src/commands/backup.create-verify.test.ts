@@ -136,10 +136,10 @@ describe("backupCreateCommand verification", () => {
     const runtime = createTestRuntime();
     await backupCreateCommand(runtime, { json: true });
 
-    expect(runtime.error).toHaveBeenCalledWith(
+    expect(runtime.log).toHaveBeenCalledWith(
       "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096",
     );
-    expect(runtime.log).not.toHaveBeenCalled();
+    expect(runtime.error).not.toHaveBeenCalled();
     expect(writeRuntimeJsonMock).toHaveBeenCalledOnce();
   });
 
