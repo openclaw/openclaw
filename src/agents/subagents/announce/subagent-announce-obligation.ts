@@ -255,6 +255,7 @@ export type SubagentAnnounceFlowOutcome =
   | "delivered"
   | "session_queued"
   | "requester_waiting"
+  | "election_unresolved"
   | "undelivered";
 
 /** A queued handoff is not a durable receipt for a detached completion. */
@@ -282,6 +283,9 @@ export function resolveAnnounceCleanupOutcome(
   outcome: SubagentAnnounceFlowOutcome,
   facts: { delivered: boolean; handedOff: boolean },
 ): SubagentAnnounceFlowOutcome {
+  if (outcome === "election_unresolved") {
+    return "election_unresolved";
+  }
   return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
 }
 
@@ -290,6 +294,7 @@ type AnnounceCleanupAction =
   | "delivered"
   | "requester_waiting"
   | "session_queued"
+  | "retry_election"
   | "inspect_descendants"
   | "history"
   | "wait_for_descendants";
@@ -303,6 +308,9 @@ export function planAnnounceCleanup(params: {
   expired?: boolean;
   activeDescendants?: number;
 }): AnnounceCleanupAction {
+  if (params.outcome === "election_unresolved") {
+    return "retry_election";
+  }
   if (params.expectsCompletionMessage === false || params.skipRequesterDelivery) {
     return "not_required";
   }

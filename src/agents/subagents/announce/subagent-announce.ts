@@ -406,8 +406,11 @@ async function runSubagentAnnounceFlowBound(
       invalidateSessionEntry,
     });
     findings = continuation.findings;
+    if (continuation.bracketElectionUnresolved) {
+      shouldDeleteChildSession = false;
+      return "election_unresolved";
+    }
     if (
-      continuation.bracketElectionUnresolved ||
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||
       ((await prepareChildSessionEffects()) &&

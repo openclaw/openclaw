@@ -229,6 +229,26 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
+  if (action === "retry_election") {
+    // A bracket election whose custody commit failed must be retried by the
+    // registry rather than settled into requester history.
+    await commit(
+      (draft) => {
+        ensureDeliveryState(draft).lastAttemptAt = Date.now();
+        draft.cleanupHandled = false;
+      },
+      () => params.resumedRuns.delete(runtimeKey),
+    );
+    scheduleResumeSubagentRun(
+      context,
+      entry,
+      MIN_ANNOUNCE_RETRY_DELAY_MS,
+      cleanupGeneration,
+      stateContext,
+    );
+    return;
+  }
+
   // Expiry settles delivery regardless of descendants; failed preparation must not block it.
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
   // Settled descendant delivery cannot hold this completion for unfinished cleanup.
