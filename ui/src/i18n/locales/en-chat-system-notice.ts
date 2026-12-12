@@ -15,6 +15,9 @@ const reason = {
 const catalog = {
   chat: {
     recovery: {
+      noticeLoadFailed: "Couldn’t load this notice.",
+      noticeReload: "Check your connection, then reload.",
+      noticeRetry: "Retry loading notice",
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",
       limitResetsAt: "limit resets at {time}",

@@ -9,8 +9,9 @@ import { cancelStaleChunkRecovery } from "../../app/stale-chunk-reload.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
@@ -20,6 +21,8 @@ import type { ParticipantApprovalNotice } from "./session-approval-projection.ts
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 import "../../styles/chat/conversation-notices.css";
+
+registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx"), {
   export: "SessionApprovalNotice",
@@ -86,18 +89,25 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
       <InlineAlert
         tone={stale() ? "warning" : "danger"}
         role="alert"
-        title={summary() || (stale() ? t("chat.noticeLoadFailed") : undefined)}
+        title={summary() || (stale() ? t("chat.recovery.noticeLoadFailed") : undefined)}
         onDismiss={dismissal.onDismiss}
         dismissLabel={t("chat.actions.dismissError")}
         tabindex={dismissal.onDismiss ? -1 : undefined}
         {...createToastDismissHandlers(dismissal)}
         action={
-          <button class="btn btn--sm" type="button" onClick={retry}>
+          <button
+            class="btn btn--sm"
+            type="button"
+            aria-label={stale() ? undefined : t("chat.recovery.noticeRetry")}
+            onClick={retry}
+          >
             {stale() ? t("common.reload") : t("common.retry")}
           </button>
         }
       >
-        <span>{stale() ? t("chat.noticeReload") : t("chat.noticeLoadFailed")}</span>
+        <span>
+          {stale() ? t("chat.recovery.noticeReload") : t("chat.recovery.noticeLoadFailed")}
+        </span>
         <ErrorDetails
           error={error()}
           label={t("chat.errorDetails")}

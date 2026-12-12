@@ -71,7 +71,7 @@ it("keeps request guidance visible and loading diagnostics separate during recov
   view.getByRole("button", { name: "Copy error" }).click();
   await waitForSolid(() => expect(writeText).toHaveBeenCalledWith(expected));
 
-  view.getByRole("button", { name: "Retry" }).click();
+  view.getByRole("button", { name: "Retry loading notice" }).click();
   await waitForSolid(() =>
     expect(view.getByText("Check your connection, then reload.")).not.toBeNull(),
   );
@@ -130,7 +130,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
     onDismissError: first,
   });
   const card = await waitForSolid(() => view.getByRole("alert"));
-  const action = view.getByRole("button", { name: "Retry" });
+  const action = view.getByRole("button", { name: "Retry loading notice" });
   action.focus();
   const next: ChatViewNoticesProps = {
     error: "Second request failed.",
@@ -142,7 +142,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   flush();
   expect(view.getByLabelText("Error details").textContent).toBe("Independent renderer failure");
   expect(view.getByRole("alert")).toBe(card);
-  expect(view.getByRole("button", { name: "Retry" })).toBe(action);
+  expect(view.getByRole("button", { name: "Retry loading notice" })).toBe(action);
   expect(document.activeElement).toBe(action);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const details = view.container.querySelector<HTMLDetailsElement>(
