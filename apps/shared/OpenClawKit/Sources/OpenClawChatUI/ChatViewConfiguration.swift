@@ -176,8 +176,6 @@ func chatErrorToastText(_ errorText: String?, transcriptHasContent: Bool) -> Str
     return text
 }
 
-/// The one width rule of the chat pane: a margin and a centred reading column derived from the
-/// measured pane width, shared by transcript rows, cards and the composer.
 struct ChatColumnLayout: Equatable {
     static let maxColumnWidth: CGFloat = 768
     private static let compactMargin: CGFloat = 16
@@ -195,6 +193,13 @@ struct ChatColumnLayout: Equatable {
 
     let margin: CGFloat
     let columnWidth: CGFloat
+
+    @MainActor var composerMargin: CGFloat {
+        #if os(iOS)
+        if self.margin == Self.compactMargin, UIDevice.current.userInterfaceIdiom == .phone { return 8 }
+        #endif
+        return self.margin
+    }
 
     /// An unmeasured pane (width 0, before its first layout) assumes the widest column.
     init(paneWidth: CGFloat) {
@@ -214,13 +219,13 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Centres content on the reading column. `inset` widens the frame for chrome that draws its
-    /// visible surface that far inside it (the composer), so the surface itself spans the column.
-    /// Padding by the margin, rather than framing to the measured column, never collapses the
-    /// column while the pane is still unmeasured.
-    func chatColumn(_ layout: ChatColumnLayout, inset: CGFloat = 0) -> some View {
+    func chatColumn(_ layout: ChatColumnLayout) -> some View {
+        self.chatColumn(margin: layout.margin)
+    }
+
+    func chatColumn(margin: CGFloat, inset: CGFloat = 0) -> some View {
         self.frame(maxWidth: ChatColumnLayout.maxColumnWidth + 2 * inset)
-            .padding(.horizontal, layout.margin - inset)
+            .padding(.horizontal, margin - inset)
             .frame(maxWidth: .infinity)
     }
 }

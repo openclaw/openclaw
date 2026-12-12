@@ -135,7 +135,7 @@ struct ChatActivityDock: View {
                     case .approvalWaiting: break
                     }
                 })
-                .chatColumn(self.column)
+                .chatColumn(margin: self.column.composerMargin)
                 .padding(.top, ChatActivityPillMetrics.dockTop)
                 // The card has no top inset; only the composer supplies its own spacing.
                 .padding(
