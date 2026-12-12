@@ -10,7 +10,9 @@ import {
 import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
 import { logVerbose } from "../../globals.js";
 import {
+  ACP_METADATA_PERSIST_FAILED,
   AcpRuntimeError,
+  isAcpMetadataPersistError,
   toAcpRuntimeError,
   withAcpRuntimeErrorBoundary,
 } from "../runtime/errors.js";
@@ -306,22 +308,33 @@ export async function ensureManagerRuntimeHandle(
     lastActivityAt: now,
     ...(previousMeta.lastError ? { lastError: previousMeta.lastError } : {}),
   };
+  const identityChanged = !identityEquals(persistedIdentity, nextIdentity);
   const shouldPersistMeta =
     previousMeta.backend !== nextMeta.backend ||
     previousMeta.runtimeSessionName !== nextMeta.runtimeSessionName ||
-    !identityEquals(persistedIdentity, nextIdentity) ||
+    identityChanged ||
     previousMeta.agent !== nextMeta.agent ||
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
+  const persistError = (cause?: unknown) =>
+    new AcpRuntimeError(
+      "ACP_SESSION_INIT_FAILED",
+      "OpenClaw couldn't save the conversation change.",
+      { ...(cause !== undefined ? { cause } : {}), detailCode: ACP_METADATA_PERSIST_FAILED },
+    );
+  const missingPersisted = new Error("ACP metadata was not persisted.");
+  let persistingIdentity = false;
+  let acpControl: ReturnType<NonNullable<typeof params.readAcpControl>>;
+  let assertPublicationCurrent: (() => void) | undefined;
+  const publication: { refusal?: { error: unknown } } = {};
   try {
     assertCurrent();
     if (shouldPersistMeta) {
       const control = params.readAcpControl?.();
       const writeLocator = control?.runtimeLocator ?? setupLocator;
-      const acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
-      const publication: { refusal?: { error: unknown } } = {};
-      const assertPublicationCurrent = () => {
+      acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
+      assertPublicationCurrent = () => {
         try {
           assertCurrent();
           params.assertMetadataCommitAllowed?.(writeLocator);
@@ -337,8 +350,10 @@ export async function ensureManagerRuntimeHandle(
         }
       };
       assertPublicationCurrent();
-      await params.writeSessionMeta({
+      persistingIdentity = identityChanged;
+      const persisted = await params.writeSessionMeta({
         assertCommitAllowed: assertPublicationCurrent,
+        ...(identityChanged ? { failOnError: true } : {}),
         ...(expectedControlBinding ? { expectedControlBinding, failOnError: true } : {}),
         ...(acpControl ? { acpControl, failOnError: true } : {}),
         cfg: params.cfg,
@@ -346,7 +361,7 @@ export async function ensureManagerRuntimeHandle(
         agentId: params.agentId,
         isCurrentActor,
         mutate: (_current, entry) => {
-          assertCurrent();
+          assertPublicationCurrent?.();
           return entry ? nextMeta : null;
         },
       });
@@ -354,6 +369,10 @@ export async function ensureManagerRuntimeHandle(
       if (publication.refusal) {
         throw publication.refusal.error;
       }
+      if (identityChanged && !persisted?.acp) {
+        throw missingPersisted;
+      }
+      persistingIdentity = false;
     }
     assertCurrent();
     params.runtimeHandles.set(params, {
@@ -380,8 +399,38 @@ export async function ensureManagerRuntimeHandle(
         handle: nextHandle,
         sessionKey: params.sessionKey,
       });
+    } else if (persistingIdentity && !publication.refusal && !isSupersededActorError(error)) {
+      try {
+        const locator = acpControl?.runtimeLocator ?? setupLocator;
+        if (params.revalidateControl) {
+          const revalidation = params.revalidateControl(locator);
+          if (revalidation) {
+            await revalidation;
+          }
+        } else if (expectedControlBinding || acpControl || params.readAcpControl?.()) {
+          await assertControlBindingCurrent();
+        }
+        assertCurrent();
+        params.assertMetadataCommitAllowed?.(locator);
+      } catch (authorityError) {
+        if (!isCurrentActor()) {
+          const { sessionKey } = params;
+          await closeSupersededRuntimeHandle({ runtime, handle: nextHandle, sessionKey });
+        }
+        throw error === missingPersisted ? authorityError : error;
+      }
+      await runtime
+        .close({ handle: nextHandle, reason: "ensure-meta-failed" })
+        .catch((closeError: unknown) =>
+          logVerbose(
+            `acp-manager: failed closing runtime handle after metadata persistence failure (${params.sessionKey}): ${String(closeError)}`,
+          ),
+        );
+      if (error === missingPersisted || !isAcpMetadataPersistError(error)) {
+        throw persistError(error === missingPersisted ? undefined : error);
+      }
     }
-    throw error;
+    throw error === missingPersisted ? createSupersededActorError(params.sessionKey) : error;
   }
 }
 

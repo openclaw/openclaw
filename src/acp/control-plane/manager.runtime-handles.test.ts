@@ -482,4 +482,42 @@ describe("AcpSessionManager backend failover", () => {
     expect(lifecycleEvents).toEqual(["prompt_submitted"]);
     expect(f.fallback.runTurn).toHaveBeenCalledOnce();
   });
+
+  it.each(["rejected", "null"] as const)(
+    "fails closed without failover when identity persistence returns %s",
+    async (mode) => {
+      const f = failoverFixture();
+      const { primary, fallback } = f;
+      const cause = new Error("persist failed");
+      const meta = primary.persisted.currentMeta;
+      meta.identity = resolvedIdentity({ acpxSessionId: "acpx-sid-stale" });
+      const fresh = runtimeHandle(primary.target.sessionKey, "fresh", { backend: "primary" });
+      fresh.backendSessionId = "acpx-sid-fresh";
+      const stale = new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume");
+      primary.ensureSession.mockImplementation(async ({ resumeSessionId }) =>
+        resumeSessionId ? Promise.reject(stale) : fresh,
+      );
+      hoisted.upsertAcpSessionMetaMock.mockImplementation(() =>
+        mode === "rejected" ? Promise.reject(cause) : Promise.resolve(null),
+      );
+      const msg = "OpenClaw couldn't save the conversation change";
+      const base = { code: "ACP_SESSION_INIT_FAILED", ...(mode === "rejected" ? { cause } : {}) };
+      const turnErr = { ...base, message: `${msg} and did not send the message.` };
+      const reason = "ensure-meta-failed";
+      await expect(f.turn(`persist-${mode}`)).rejects.toMatchObject(turnErr);
+      const pHandle = expect.objectContaining(fresh);
+      expect(primary.close).toHaveBeenCalledExactlyOnceWith({ handle: pHandle, reason });
+      expect([primary.runTurn.mock.calls, fallback.ensureSession.mock.calls]).toEqual([[], []]);
+      expect(primary.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+      expect(meta.identity?.acpxSessionId).toBe("acpx-sid-stale");
+      const status = primary.manager.getSessionStatus(primary.target);
+      await expect(status).rejects.toMatchObject({ ...base, message: `${msg}.` });
+      const down = new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "primary unavailable");
+      primary.ensureSession.mockRejectedValueOnce(down);
+      await expect(f.turn(`failover-${mode}`)).rejects.toMatchObject(turnErr);
+      const fbHandle = expect.objectContaining({ backend: "fallback" });
+      expect(fallback.close).toHaveBeenCalledExactlyOnceWith({ handle: fbHandle, reason });
+      expect(fallback.runTurn).not.toHaveBeenCalled();
+    },
+  );
 });
