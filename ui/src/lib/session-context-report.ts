@@ -142,10 +142,17 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const row = response.sessions.find((item) =>
           areUiSessionKeysEquivalent(item.key, sessionKey),
         );
-        const sameInstance = !target.sessionId || row?.sessionId === target.sessionId;
+        const inconclusive = !row && Boolean(response.partial);
+        const sameInstance =
+          inconclusive || !target.sessionId || row?.sessionId === target.sessionId;
         const usage = sameInstance ? row?.usage : undefined;
+        const settling = Boolean(
+          response.partial ||
+          row?.computing ||
+          (response.cacheStatus?.status ?? "fresh") !== "fresh",
+        );
         const pendingCost =
-          !usage && sameInstance && row?.computing && entry.snapshot.cost
+          !usage && sameInstance && (row?.computing || inconclusive) && entry.snapshot.cost
             ? { ...entry.snapshot.cost, partial: true, cacheHitRate: null }
             : null;
         const report = row?.contextWeight;
@@ -155,16 +162,16 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
           (!report.model || !target.model || report.model === target.model) &&
           (!report.provider || !target.provider || report.provider === target.provider);
-        const unhydrated = row && sameInstance && row.contextWeight === undefined;
+        const unhydrated = inconclusive || (row && sameInstance && row.contextWeight === undefined);
         entry.snapshot = {
           report: matches ? report : unhydrated ? entry.snapshot.report : null,
           cost: usage
             ? {
                 usd: usage.totalCost,
-                partial: Boolean(response.partial || row?.computing || usage.missingCostEntries),
+                partial: settling || usage.missingCostEntries > 0,
                 unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
                 // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
-                cacheHitRate: response.partial || row?.computing ? null : promptCacheHitRate(usage),
+                cacheHitRate: settling ? null : promptCacheHitRate(usage),
                 input: usage.input,
                 output: usage.output,
               }
@@ -179,9 +186,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           known.delete(known.keys().next().value!);
         }
         entry.resolved = entry.target.used === target.used;
-        entry.incomplete = Boolean(
-          sameInstance && (row?.computing || unhydrated) && entry.resolved,
-        );
+        entry.incomplete = Boolean(sameInstance && (settling || unhydrated) && entry.resolved);
         if (entry.incomplete) {
           entry.retry.schedule(() => {
             if (entries.get(key) === entry && demanded(key) && visible()) {

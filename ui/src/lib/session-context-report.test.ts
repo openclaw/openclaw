@@ -466,6 +466,62 @@ it("recovers a breakdown after a time-budget row without another token change", 
   expect(request).toHaveBeenCalledTimes(5);
 });
 
+it("keeps a refreshing summary provisional and recovers it without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const { request, store } = setup();
+  const cacheStatus = (status: "fresh" | "refreshing") => ({
+    status,
+    cachedFiles: 1,
+    pendingFiles: status === "fresh" ? 0 : 1,
+    staleFiles: 0,
+  });
+  request
+    .mockResolvedValueOnce({ ...computingRow(1.5, false), cacheStatus: cacheStatus("refreshing") })
+    .mockResolvedValueOnce({ ...computingRow(2.5, false), cacheStatus: cacheStatus("fresh") });
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, partial: true, cacheHitRate: null });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("keeps known values through a budget-expired empty response and clears on an authoritative one", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const { request, store } = setup();
+  const expired = {
+    sessions: [],
+    partial: { reason: "time-budget" as const, message: "budget" },
+  };
+  request
+    .mockResolvedValueOnce(computingRow(1.5, false))
+    .mockResolvedValueOnce(expired)
+    .mockResolvedValueOnce(computingRow(2.5, false))
+    .mockResolvedValueOnce({ sessions: [] });
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await store.refresh(target);
+  expect(store.get(target)).toMatchObject({ report: null, cost: null });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
 it("lets a token change replace a pending still-computing poll", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   onTestFinished(() => vi.useRealTimers());
