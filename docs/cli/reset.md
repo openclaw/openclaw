@@ -36,6 +36,12 @@ openclaw reset --scope full --yes --non-interactive
 
 `config+creds+sessions` and `full` stop a running managed gateway service before deleting state.
 
+`full` removes the state directory but leaves update-recovery captures beside it
+(`<stateDir>.update-captures/`, `~/.openclaw.update-captures/` by default). Those
+captures can contain copies of config and database contents, including secrets.
+Review or retire them with [`openclaw update cleanup`](/cli/update/repair-and-recovery#update-cleanup)
+when you no longer need recovery. See [Secrets on disk](/gateway/security/secrets-and-storage#secrets-on-disk).
+
 The sessions scope removes current and archived sessions, retained transcript generations,
 cold history, and session-owned artifacts from configured and discovered agent stores,
 including agents no longer in config. It keeps the per-agent database files because they
