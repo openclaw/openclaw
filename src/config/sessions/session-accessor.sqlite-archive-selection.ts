@@ -12,8 +12,7 @@ import {
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import { retireSqliteDatabaseAdmissionForPath } from "../../infra/sqlite-database-admission.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   getTranscriptControlParent,
@@ -44,7 +43,7 @@ export async function withTranscriptSelectionScratch<T>(
   let database: DatabaseSync | undefined;
   try {
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
+    database = openPrivateNodeSqliteDatabase(filename);
     // This private, disposable spool has no durability contract. Bound the page cache
     // and spill sort work to disk instead of moving unbounded JS objects to native heap.
     // sqlite-allow-raw: fixed scratch schema and connection pragmas; ordinary queries use Kysely.
@@ -57,7 +56,6 @@ export async function withTranscriptSelectionScratch<T>(
     return await run(database);
   } finally {
     database?.close();
-    retireSqliteDatabaseAdmissionForPath(filename);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }

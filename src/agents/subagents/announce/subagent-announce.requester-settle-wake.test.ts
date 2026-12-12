@@ -222,6 +222,35 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     expect(result).toContain("worker-hydrated child findings");
   });
 
+  it.each([
+    [false, true],
+    [true, false],
+  ] as const)(
+    "offers a quiet ending on a partial wake (requester is a subagent: %s)",
+    async (requesterIsSubagent, offersQuietEnding) => {
+      const { buildRequesterSettleWakeMessage } =
+        await import("./subagent-announce.requester-settle-message.js");
+      const message = buildRequesterSettleWakeMessage({
+        children: [makeSettledChild({ runId: "run-done", completion: completion("A done") })],
+        pendingMembers: [
+          makeSettledChild({ runId: "run-slow", execution: { status: "running", startedAt: 2 } }),
+        ],
+        requesterIsSubagent,
+        findings: "A done",
+        requireVisibleReply: false,
+        requesterOrigin: { channel: "slack", to: "user:U1" },
+      });
+      expect(message).toContain("1 other subagent(s) from this batch are still working: run-slow");
+      const quietEnding =
+        "[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly NO_REPLY: this turn ends quietly and each remaining result wakes this session again.";
+      if (offersQuietEnding) {
+        expect(message).toContain(quietEnding);
+      } else {
+        expect(message).not.toContain("NO_REPLY");
+      }
+    },
+  );
+
   it.each(["public", "private", "yielded-private"] as const)(
     "replays the same raw %s input when a pending sibling settles during restart",
     async (kind) => {
