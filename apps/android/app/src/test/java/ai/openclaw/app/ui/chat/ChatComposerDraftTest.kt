@@ -144,7 +144,8 @@ class ChatComposerDraftTest {
 
     state.seedForkDraft(owner, "Review", listOf(pdf(6), pdf(3)))
 
-    assertEquals("6.pdf", state.attachments.value[owner]?.single()?.fileName)
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("6.pdf", restored.fileName)
     assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
   }
 
