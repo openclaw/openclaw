@@ -109,8 +109,9 @@ describe("secret store mutation lifecycle", () => {
       }
       const name = "PARTNER_KEY";
       const value = "synthetic-partner-key\nsecond-line";
+      const currentOwnerId = vi.fn(owner.currentOwnerId);
       handlers = createSecretsHandlers({
-        getSecretsStoreOwnerId: owner.currentOwnerId,
+        getSecretsStoreOwnerId: currentOwnerId,
         reloadSecrets,
         resolveSecrets,
         storeWriteService,
@@ -124,10 +125,11 @@ describe("secret store mutation lifecycle", () => {
           allowedHosts: ["old.example.test"],
           updatedBy: "test",
         });
-        const [listed, inventory] = await invoke("secrets.store.list", {});
+        const [listed, inventory] = await invoke("secrets.store.list", { includeOwnerId: true });
         expect(listed).toBe(true);
         expect(inventory).toMatchObject({ ownerId });
         const { entries } = inventory as SecretsStoreListResult;
+        expect(await invoke("secrets.store.list", {})).toEqual([true, { entries }]);
         const entry = entries.find((item) => item.name === name);
         if (entry?.kind !== "secret") {
           throw new Error("Test secret was missing from the inventory");
@@ -147,6 +149,13 @@ describe("secret store mutation lifecycle", () => {
         expect(
           await invoke("secrets.store.allowedHosts", { ...edit, expectedOwnerId: "retired-owner" }),
         ).toMatchObject([false, undefined, { details: { reason: "STATE_OWNER_CHANGED" } }]);
+
+        currentOwnerId.mockReturnValueOnce(undefined);
+        expect(await invoke("secrets.store.allowedHosts", edit)).toMatchObject([
+          false,
+          undefined,
+          { details: { reason: "STATE_OWNER_CHANGED", mutationAccepted: false } },
+        ]);
 
         // A different policy with identical timestamps is still stale.
         expect(

@@ -35,6 +35,7 @@ import { isKnownCoreSecretTargetId, isKnownSecretTargetId } from "../../secrets/
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import {
   captureLocalStateMutationGuard,
+  captureRetainedStateMutationGuard,
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
@@ -193,9 +194,17 @@ export function createSecretsHandlers(params: {
     const requestAuthority = readGatewayRequestMutationAuthority(options);
     let assertOwner: (() => void) | undefined;
     try {
-      assertOwner = requestParams.expectedOwnerId
-        ? captureLocalStateMutationGuard(requestParams.expectedOwnerId, options)
-        : undefined;
+      const { expectedOwnerId } = requestParams;
+      if (expectedOwnerId) {
+        assertOwner =
+          action === "allowedHosts"
+            ? captureRetainedStateMutationGuard(
+                expectedOwnerId,
+                options,
+                params.getSecretsStoreOwnerId,
+              )
+            : captureLocalStateMutationGuard(expectedOwnerId, options);
+      }
     } catch (error) {
       respond(false, undefined, localStateOwnerChangedError(error));
       return Promise.resolve();
@@ -352,7 +361,9 @@ export function createSecretsHandlers(params: {
           const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
             toProtocolStoreEntry,
           );
-          const ownerId = params.getSecretsStoreOwnerId?.();
+          const ownerId = options.params.includeOwnerId
+            ? params.getSecretsStoreOwnerId?.()
+            : undefined;
           const result = { entries, ...(ownerId ? { ownerId } : {}) };
           assertCurrent();
           if (!validateSecretsStoreListResult(result)) {

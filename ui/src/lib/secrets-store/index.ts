@@ -53,7 +53,9 @@ async function refreshSnapshot(
   state: SecretsStoreState,
   client: GatewayBrowserClient,
 ): Promise<boolean> {
-  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {});
+  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {
+    includeOwnerId: true,
+  });
   if (state.client !== client || !state.connected) {
     return false;
   }

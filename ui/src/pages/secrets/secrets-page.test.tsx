@@ -321,7 +321,7 @@ it("requires owner inventory and recovers a failed host edit without sending a s
   expect(saveCalls).toBe(1);
   ui.submit().click();
   await ui.waitText("Saved allowed hosts for PARTNER_TOKEN.");
-  expect(request).toHaveBeenLastCalledWith("secrets.store.list", {});
+  expect(request).toHaveBeenLastCalledWith("secrets.store.list", { includeOwnerId: true });
   expect(request.mock.calls.filter(([method]) => method === "secrets.store.allowedHosts")).toEqual(
     Array.from({ length: 2 }, () => [
       "secrets.store.allowedHosts",

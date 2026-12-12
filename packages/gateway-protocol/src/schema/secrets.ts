@@ -61,7 +61,9 @@ export const SecretStoreEntrySchema = Type.Union([
   SecretStoreEnvEntrySchema,
 ]);
 
-export const SecretsStoreListParamsSchema = closedObject({});
+export const SecretsStoreListParamsSchema = closedObject({
+  includeOwnerId: Type.Optional(withSince("2026.12", Type.Boolean())),
+});
 
 export const SecretsStoreListResultSchema = closedObject({
   entries: Type.Array(SecretStoreEntrySchema),

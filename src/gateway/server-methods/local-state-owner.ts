@@ -17,26 +17,40 @@ export function captureLocalStateMutationGuard(
 ): () => void {
   const { stateDir } = resolveGatewayLockPaths(process.env);
   const owner = captureGatewayStateOwner(path.join(stateDir, "state", "openclaw.sqlite"));
+  return captureRetainedStateMutationGuard(
+    expectedOwnerId,
+    options,
+    owner?.role === "gateway" ? owner.currentOwnerId : undefined,
+    () => {
+      owner?.assertCurrent();
+      if (target) {
+        const current = statSync(target.path, { bigint: true });
+        if (`${current.dev}:${current.ino}` !== target.identity) {
+          throw new Error("Source repository changed; rerun worktrees create.");
+        }
+      }
+    },
+  );
+}
+
+export function captureRetainedStateMutationGuard(
+  expectedOwnerId: string,
+  options: GatewayRequestHandlerOptions,
+  currentOwnerId: (() => string | undefined) | undefined,
+  assertTargetCurrent?: () => void,
+): () => void {
   const cfg = options.context.getRuntimeConfig();
   const assertCurrent = () => {
     options.signal?.throwIfAborted();
     options.sessionMutationCommitGuard?.();
     if (
-      !owner ||
-      owner.role !== "gateway" ||
-      owner.ownerId !== expectedOwnerId ||
+      currentOwnerId?.() !== expectedOwnerId ||
       options.hasCurrentClientAuthority?.() === false ||
       options.context.getRuntimeConfig() !== cfg
     ) {
       throw new Error("Gateway state owner or requester changed; rerun against the current owner.");
     }
-    owner.assertCurrent();
-    if (target) {
-      const current = statSync(target.path, { bigint: true });
-      if (`${current.dev}:${current.ino}` !== target.identity) {
-        throw new Error("Source repository changed; rerun worktrees create.");
-      }
-    }
+    assertTargetCurrent?.();
   };
   assertCurrent();
   return assertCurrent;
