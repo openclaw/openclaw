@@ -221,24 +221,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       const groupName = configuredGroupName || groupContext?.name?.trim() || "";
       const groupMembers = groupContext?.members?.slice(0, 20).join(", ") || undefined;
 
-      if (message.eventMessage) {
-        try {
-          const ack = {
-            profile: account.profile,
-            isGroup,
-            message: message.eventMessage,
-          };
-          await sendZaloDeliveredEvent(ack);
-          await sendZaloSeenEvent(ack);
-        } catch (err) {
-          logVerbose(
-            core,
-            runtime,
-            `zalouser: delivery/seen ack failed for ${chatId}: ${String(err)}`,
-          );
-        }
-      }
-
       const defaultGroupPolicy = resolveDefaultGroupPolicy(config);
       const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy(
         {
@@ -515,6 +497,26 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           hint: `Mention patterns can be derived from the agent identity name. Set ${groupsConfigPath}[${JSON.stringify(chatId)}].requireMention=false to process messages without a mention. Preserve existing groups entries; when adding the first groups map, include "*": {} to keep other chats admitted.`,
         });
         return;
+      }
+
+      // The account is the owner's personal Zalo: acknowledge only messages the agent
+      // will handle, so chats dropped by policy or mention gating stay unread for the owner.
+      if (message.eventMessage) {
+        try {
+          const ack = {
+            profile: account.profile,
+            isGroup,
+            message: message.eventMessage,
+          };
+          await sendZaloDeliveredEvent(ack);
+          await sendZaloSeenEvent(ack);
+        } catch (err) {
+          logVerbose(
+            core,
+            runtime,
+            `zalouser: delivery/seen ack failed for ${chatId}: ${String(err)}`,
+          );
+        }
       }
 
       const fromLabel = isGroup ? groupName || `group:${chatId}` : senderName || `user:${senderId}`;
