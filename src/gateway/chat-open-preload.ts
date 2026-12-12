@@ -268,8 +268,8 @@ async function preload({
           )
         : undefined;
     const readRouter = prepareAppRouterCall
-      ? async (): Promise<RouterRequests> => {
-          const prepared = await prepareAppRouterCall();
+      ? async (preparation?: AbortSignal): Promise<RouterRequests> => {
+          const prepared = await prepareAppRouterCall(preparation);
           if ("skip" in prepared) {
             throw new Error(prepared.skip);
           }
@@ -356,9 +356,9 @@ type RouterRequests = {
 };
 
 function appRouterCalls(getConfig: () => OpenClawConfig, localAi: LocalAiModel, agentId: string) {
-  return () => {
+  return (signal?: AbortSignal) => {
     const now = getConfig();
-    return prepareLocalAiRouterCall(now, localAi, resolveAgentDir(now, agentId));
+    return prepareLocalAiRouterCall(now, localAi, resolveAgentDir(now, agentId), signal);
   };
 }
 
@@ -383,11 +383,11 @@ function managedRouterRequests(baseUrl: string, timeoutMs: number): RouterReques
 }
 
 async function loadRouterModel(
-  readRouter: () => Promise<RouterRequests>,
+  readRouter: (signal?: AbortSignal) => Promise<RouterRequests>,
   modelId: string,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  const router = await readRouter();
+  const router = await readRouter(signal);
   const budgetMs = router.timeoutMs;
   const deadline = new AbortController();
   const timer = setTimeout(() => {
@@ -417,7 +417,7 @@ async function loadRouterModel(
         `the router answered HTTP ${load.status} to load ${modelId}`,
       );
     }
-    const ready = await call(await readRouter(), `/props?model=${encodeURIComponent(modelId)}`);
+    const ready = await call(await readRouter(stop), `/props?model=${encodeURIComponent(modelId)}`);
     if (!ready.ok) {
       throw new Error(`the router answered HTTP ${ready.status} while ${modelId} loaded`);
     }

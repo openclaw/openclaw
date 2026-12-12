@@ -5,6 +5,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import {
+  getRuntimeConfigSnapshot,
   getRuntimeConfigSnapshotMetadata,
   type RuntimeConfigSnapshotMetadata,
 } from "../config/runtime-snapshot.js";
@@ -20,6 +21,13 @@ import {
   isNonSecretApiKeyMarker,
   resolveExplicitProviderNoAuth,
 } from "./model-auth-markers.js";
+import {
+  assertInlineProviderApiKeyUsable,
+  getCustomProviderApiKey,
+  resolveUsableCustomProviderApiKey,
+} from "./model-auth-provider-config.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
+import { waitForAbort } from "./provider-local-service-process.js";
 import { resolveProviderTransportSsrFPolicy } from "./provider-network-policy.js";
 import {
   resolveProviderRequestPolicyConfig,
@@ -70,7 +78,12 @@ function resolveLocalAiCallRoute(
     : undefined;
   const keyless =
     resolveExplicitProviderNoAuth({ provider, providerConfig: config, modelApi: ROUTER_API }) !==
-    null;
+      null ||
+    applyLocalNoAuthHeaders(
+      ROUTER_API,
+      resolveUsableCustomProviderApiKey({ cfg, provider })?.apiKey,
+      {},
+    )?.Authorization === null;
   return policy && { model: { provider, id: modelId, baseUrl }, policy, keyless };
 }
 
@@ -158,6 +171,7 @@ export async function prepareLocalAiRouterCall(
   cfg: OpenClawConfig,
   used: LocalAiModel,
   agentDir: string | undefined,
+  signal?: AbortSignal,
 ): Promise<LocalAiRouterCallResult> {
   const generation = getRuntimeConfigSnapshotMetadata();
   try {
@@ -166,21 +180,17 @@ export async function prepareLocalAiRouterCall(
       return { skip: "the provider's settings changed" };
     }
     const { model } = route;
-    const { resolveApiKeyForProviderCore } = await import("./model-auth-provider.js");
-    const auth = await resolveApiKeyForProviderCore({
-      provider: model.provider,
-      cfg,
-      agentDir,
-      modelId: model.id,
-      modelApi: ROUTER_API,
-      modelBaseUrl: model.baseUrl,
-    });
+    const providerConfig = resolveMergedModelProviderConfig(cfg, model.provider);
     const timeoutMs =
-      finiteSecondsToTimerSafeMilliseconds(
-        resolveMergedModelProviderConfig(cfg, model.provider)?.timeoutSeconds,
-        { floorSeconds: true },
-      ) ?? DEFAULT_LOAD_TIMEOUT_MS;
-    const apiKey = auth.apiKey?.trim();
+      finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
+        floorSeconds: true,
+      }) ?? DEFAULT_LOAD_TIMEOUT_MS;
+    if (route.keyless || getCustomProviderApiKey(cfg, model.provider) === undefined) {
+      return { call: { ...route, timeoutMs, generation } };
+    }
+    const apiKey = (
+      await waitForAbort(resolveProviderEntryApiKey(cfg, model, agentDir, signal), signal)
+    )?.trim();
     if (applyLocalNoAuthHeaders(ROUTER_API, apiKey, {})?.Authorization === null) {
       return { call: { ...route, timeoutMs, generation } };
     }
@@ -189,8 +199,37 @@ export async function prepareLocalAiRouterCall(
     }
     return { call: { ...route, authorization: `Bearer ${apiKey}`, timeoutMs, generation } };
   } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
     return { skip: `the provider's credential did not resolve: ${formatErrorMessage(error)}` };
   }
+}
+
+async function resolveProviderEntryApiKey(
+  cfg: OpenClawConfig,
+  model: LocalAiModel,
+  agentDir: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  const { resolveScopedAuthProfileStoreAsync, resolveProviderEntryApiKeyAuth } =
+    await import("./model-auth-provider.js");
+  const params = {
+    provider: model.provider,
+    cfg,
+    agentDir,
+    modelApi: ROUTER_API,
+    modelBaseUrl: model.baseUrl,
+  };
+  const store = await resolveScopedAuthProfileStoreAsync(params);
+  const bound = await resolveProviderEntryApiKeyAuth({ ...params, store, signal });
+  if (bound) {
+    return bound.apiKey;
+  }
+  assertInlineProviderApiKeyUsable({ store, provider: model.provider });
+  return (
+    resolveManagedSecretRefRuntimeProviderAuth(params) ?? resolveUsableCustomProviderApiKey(params)
+  )?.apiKey;
 }
 
 export async function sendLocalAiRouterCall(
@@ -325,6 +364,7 @@ export async function unloadIdleLocalAiModel(
 export type LocalAiStopUnload = {
   model: LocalAiModel;
   route?: LocalAiRoute;
+  generation?: RuntimeConfigSnapshotMetadata | null;
   authorization?: string;
   unloading?: Promise<boolean>;
 };
@@ -333,21 +373,30 @@ export async function unloadLocalAiModelsAtStop(
   unloads: readonly LocalAiStopUnload[],
 ): Promise<void> {
   await Promise.all(
-    unloads.map(async ({ model, route, authorization, unloading }) => {
+    unloads.map(async ({ model, route, generation, authorization, unloading }) => {
       const label = `${model.provider}/${model.id}`;
       const deadline = performance.now() + STOP_UNLOAD_TIMEOUT_MS;
       const remainingMs = () => Math.floor(deadline - performance.now());
       if (unloading && (await within(unloading, remainingMs())) !== false) {
         return;
       }
-      if (!route || remainingMs() <= 0) {
-        const reason = route ? "no time was left" : "the provider's settings changed";
+      const current = getRuntimeConfigSnapshotMetadata();
+      const published =
+        generation !== undefined && current !== generation ? getRuntimeConfigSnapshot() : null;
+      const sendRoute = published ? resolvePublishedLocalAiRoute(published, model) : route;
+      if (!sendRoute || remainingMs() <= 0) {
+        const reason = sendRoute ? "no time was left" : "the provider's settings changed";
         log.debug(`Unloading local model ${label} at stop skipped: ${reason}`);
         return;
       }
       log.info(`Unloading local model ${label}: the Gateway is stopping`);
       try {
-        const status = await sendUnload({ ...route, authorization, timeoutMs: remainingMs() });
+        const status = await sendUnload({
+          ...sendRoute,
+          authorization,
+          timeoutMs: remainingMs(),
+          generation: published ? current : generation,
+        });
         if (!isSuccessStatus(status) && status !== 400) {
           log.debug(`Unloading local model ${label} at stop failed: HTTP ${status}`);
         }
