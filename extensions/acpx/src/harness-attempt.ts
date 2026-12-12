@@ -81,7 +81,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
-const MAX_REPLAY_BYTES = 64 * 1024;
+const MAX_REPLAY_PROMPT_BYTES = 56 * 1024;
 const REPLAY_OMITTED = "[Earlier context omitted to fit the replay budget]";
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
@@ -545,15 +545,12 @@ export async function runAcpHarnessAttempt(params: {
     const images = [...(input.images ?? [])];
     const contextBudget =
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4;
-    let textRoom = Math.min(
-      MAX_REPLAY_BYTES,
-      Math.max(
-        0,
-        contextBudget -
-          Buffer.byteLength(promptParts.join("\n\n")) -
-          images.length * IMAGE_BLOCK_TOKENS * 4 -
-          41,
-      ),
+    const baseBytes = Buffer.byteLength(promptParts.join("\n\n"));
+    let textRoom = Math.max(
+      0,
+      Math.min(MAX_REPLAY_PROMPT_BYTES, contextBudget - images.length * IMAGE_BLOCK_TOKENS * 4) -
+        baseBytes -
+        41,
     );
     const replayRaw = previous.length ? serializeConversation(convertToLlm(previous)).trim() : "";
     const replayMarker = `${REPLAY_OMITTED}\n\n`;

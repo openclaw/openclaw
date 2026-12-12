@@ -1909,10 +1909,10 @@ it("bounds replay context, strips thinking blocks, and protects Current turn", a
     .split("Conversation context before this turn:\n")[1]
     ?.split("\n\nCurrent turn:\n")[0];
   assert(replaySection);
-  expect(Buffer.byteLength(replaySection)).toBeLessThanOrEqual(64 * 1024);
+  expect(Buffer.byteLength(sentText)).toBeLessThanOrEqual(56 * 1024);
 });
 
-it("bounds oversized single replay turn and restored attachment text within 64 KB", async () => {
+it("bounds oversized single replay turn and restored attachment text within 56 KB total prompt", async () => {
   const escapeHeavy = `${'{"k":"v\\n"}\n'.repeat(6_000)}TAIL-KEEP-MARKER`;
   const entries = [
     {
@@ -1958,7 +1958,5 @@ it("bounds oversized single replay turn and restored attachment text within 64 K
   expect(sentText).toContain("TAIL-KEEP-MARKER");
   expect(sentText).toContain("Earlier attachment contents omitted");
   expect(sentText).toContain("Current turn:\nLive user prompt");
-  const beforeCurrentTurn = sentText.split("\n\nCurrent turn:\n")[0];
-  assert(beforeCurrentTurn);
-  expect(Buffer.byteLength(beforeCurrentTurn)).toBeLessThanOrEqual(64 * 1024 + 512);
+  expect(Buffer.byteLength(sentText)).toBeLessThanOrEqual(56 * 1024 + 128);
 });
