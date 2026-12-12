@@ -70,32 +70,30 @@ const fingerprintObject = memoizeFrozenPlainDataProjection((value: object) =>
 export function prepareSessionRowDeltaFields(
   row: Record<string, unknown>,
   publicationIdentity?: object,
+  immutableSource?: Record<string, unknown>,
 ): SessionRowDeltaFields {
   const cached = preparedRows.get(row);
   if (cached) {
     return cached;
   }
-  // Compare immutable samples across published revisions without retaining their rows or text.
-  const sample = publicationIdentity && publicationSamples.get(publicationIdentity)?.deref();
-  const sampleFields = sample && preparedRows.get(sample);
+  const sample =
+    immutableSource ??
+    (publicationIdentity && publicationSamples.get(publicationIdentity)?.deref());
+  const sampleFields =
+    (sample && preparedRows.get(sample)) ??
+    (immutableSource && prepareSessionRowDeltaFields(immutableSource));
   const fingerprints = new Map<string, number | boolean | null | bigint>();
   for (const field of Object.keys(row)) {
     const value = row[field];
-    if (sampleFields && value === sample[field]) {
-      const fingerprint = sampleFields.fingerprints.get(field);
-      if (fingerprint !== undefined) {
-        fingerprints.set(field, fingerprint);
-      }
-      continue;
-    }
-    if (value === null || typeof value === "boolean") {
-      fingerprints.set(field, value);
-    } else if (typeof value === "number") {
-      // JSON treats nonfinite numbers as null and both zero signs identically.
-      fingerprints.set(field, Number.isFinite(value) ? value : null);
-    } else {
+    if (value === null || typeof value === "boolean" || typeof value === "number") {
+      fingerprints.set(field, typeof value === "number" && !Number.isFinite(value) ? null : value);
+    } else if (value !== undefined) {
       const valueFingerprint =
-        typeof value === "object" ? fingerprintObject(value) : hashJson(JSON.stringify(value));
+        sampleFields && value === sample?.[field]
+          ? sampleFields.fingerprints.get(field)
+          : typeof value === "object"
+            ? fingerprintObject(value)
+            : hashJson(JSON.stringify(value));
       if (valueFingerprint !== undefined) {
         fingerprints.set(field, valueFingerprint);
       }
@@ -103,8 +101,7 @@ export function prepareSessionRowDeltaFields(
   }
   const prepared = { fingerprints, fieldCount: fingerprints.size };
   preparedRows.set(row, prepared);
-  // Keep one weak sample per row lineage; collected samples recompute normally.
-  if (publicationIdentity && !sample) {
+  if (publicationIdentity) {
     publicationSamples.set(publicationIdentity, new WeakRef(row));
   }
   return prepared;

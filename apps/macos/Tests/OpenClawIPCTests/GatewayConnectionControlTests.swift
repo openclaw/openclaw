@@ -1,9 +1,9 @@
 import ConcurrencyExtras
 import Foundation
-import OpenClawChatUI
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
+@testable import OpenClawChatUI
 @testable import OpenClawKit
 @testable import OpenClawMacCLI
 
@@ -257,7 +257,7 @@ private func assertConfigLookupCannotRecreateRoute(
         var dropCounts: [Int] = []
         for _ in 0..<250 {
             dropCounts = await connection._test_handlePush(
-                .event(EventFrame(type: "event", event: "presence")), socketGeneration: 1)
+                .event(EventFrame(type: "event", event: "cron")), socketGeneration: 1)
         }
         // The chat queue lost its initial snapshot, the lifecycle queue lost nothing,
         // and the unfiltered queue lost one buffered delivery for every server event.
@@ -274,7 +274,7 @@ private func assertConfigLookupCannotRecreateRoute(
         #expect(gatewayGenerationSnapshotVersion(lifecycleDelivery) == "filtered")
         let allDelivery = await allIterator.next()
         if case let .event(frame) = allDelivery?.push {
-            #expect(frame.event == "presence")
+            #expect(frame.event == "cron")
         } else {
             Issue.record("The unfiltered subscriber must still receive unrelated events")
         }
@@ -1488,6 +1488,33 @@ extension GatewayConnectionControlTests {
         #expect(chatRequests.count == 2)
     }
 
+    @Test func `a chat reply is sent linked to the original`() async throws {
+        let (connection, recorder) = makeRecordingGatewayConnection(
+            capabilities: [GatewayServerCapability.chatSendRoutingContract.rawValue])
+        { Self.chatSendOkResponseData(id: $0) }
+        var target = OpenClawChatSendTarget(
+            agentID: nil,
+            expectedSessionRoutingContract: nil,
+            expectedSessionSettings: nil)
+        target.replyToId = "msg-1"
+        _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+        _ = try await MacGatewayChatTransport(connection: connection).sendMessage(
+            sessionKey: "agent:main:main",
+            target: target,
+            message: "On it",
+            thinking: "off",
+            idempotencyKey: "reply-1",
+            attachments: [])
+        await connection.shutdown()
+        let request = try #require(recorder.snapshot().first {
+            GatewayWebSocketTestSupport.requestMethod(from: $0) == "chat.send"
+        })
+        let data = try #require(Self.messageData(request))
+        let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let params = try #require(frame["params"] as? [String: Any])
+        #expect(params["replyToId"] as? String == "msg-1")
+    }
+
     @Test(arguments: [false, true], [
         (audio: true, requestTimeoutMs: nil, expectsDeadline: false),
         (audio: true, requestTimeoutMs: 60000, expectsDeadline: true),
@@ -1878,6 +1905,41 @@ extension GatewayConnectionControlTests {
         }
         Issue.record("expected connect request")
         return nil
+    }
+
+    @Test func `a queued chat reply is sent linked to the original`() async throws {
+        let (connection, recorder) = makeRecordingGatewayConnection(
+            capabilities: [GatewayServerCapability.chatSendRoutingContract.rawValue])
+        { id in
+            Data(#"""
+            {"type":"res","id":"\#(id)","ok":true,"payload":{"runId":"chat-1","status":"ok",
+            "defaultId":"main","mainKey":"main","scope":"per-sender","agents":[{"id":"main"}]}}
+            """#.utf8)
+        }
+        _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+        let transport = MacGatewayChatTransport(connection: connection, outboxGatewayID: "gw-a")
+        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else {
+            Issue.record("outbox route lease unavailable")
+            return
+        }
+        var target = OpenClawChatSendTarget(
+            agentID: nil, expectedSessionRoutingContract: lease.sessionRoutingContract, expectedSessionSettings: nil)
+        target.replyToId = "msg-1"
+        _ = try await lease.sendMessage(
+            sessionKey: "agent:main:main",
+            target: target,
+            message: "On it",
+            thinking: "off",
+            idempotencyKey: "queued-reply-1",
+            attachments: [])
+        await connection.shutdown()
+        let request = try #require(recorder.snapshot().first {
+            GatewayWebSocketTestSupport.requestMethod(from: $0) == "chat.send"
+        })
+        let data = try #require(Self.messageData(request))
+        let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let params = try #require(frame["params"] as? [String: Any])
+        #expect(params["replyToId"] as? String == "msg-1")
     }
 
     private static func chatSendOkResponseData(id: String) -> Data {

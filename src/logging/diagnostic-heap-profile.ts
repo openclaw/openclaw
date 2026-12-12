@@ -375,7 +375,7 @@ export async function captureDiagnosticHeapProfile(
     collectionOptions.includeObjectsCollectedByMajorGC ||
     collectionOptions.includeObjectsCollectedByMinorGC
       ? 30_000
-      : 900_000;
+      : 7_200_000;
   const requestedDurationMs = options.durationMs ?? 5_000;
   const durationMs = Math.min(maxDurationMs, Math.max(1, requestedDurationMs));
   let artifact: Awaited<ReturnType<typeof reserveDiagnosticProfileFile>> | undefined;

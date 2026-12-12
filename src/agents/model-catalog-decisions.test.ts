@@ -725,14 +725,14 @@ describe("catalog decisions with prepared CLI auth directories", () => {
           },
         ],
       });
-      const menu = (pinned: boolean) =>
+      const menu = (pinned: boolean, googleRuntime = "google-gemini-cli") =>
         createModelCatalogDecisions({
           cfg: runtimeConfig({
             "anthropic/*": "claude-cli",
             "anthropic/claude-pinned": "claude-cli",
             "anthropic/claude-http": "openclaw",
             "anthropic/claude-typed": undefined,
-            "google/*": "google-gemini-cli",
+            "google/*": googleRuntime,
           }),
           agentId: "main",
           workspaceDir: state.workspaceDir,
@@ -776,7 +776,23 @@ describe("catalog decisions with prepared CLI auth directories", () => {
         "runtime",
       );
       // User-authored wildcards to other CLI backends are unchanged.
-      expect(availability("google", "gemini-unlisted")).toBe(true);
+      const google = { provider: "google", id: "gemini-unlisted" };
+      expect(owner.evaluateEntry(google)).toMatchObject({
+        ...runtimeAvailable,
+        runtimeAuth: { id: "google-gemini-cli", source: "native" },
+      });
+      expect(menu(false, "auto").evaluateEntry(google).availability).toBe(false);
+      const apiAccount = decisions({
+        cfg: runtimeConfig({ "google/*": "google-gemini-cli" }),
+        workspaceDir: state.workspaceDir,
+        snapshot: catalogSnapshot([]),
+        metadataSnapshot: cliMetadata,
+        preparedAuthStore: authStore({ "google:api": apiKey("google") }),
+        preparedRuntimeAuthModes: { "google-gemini-cli": "oauth" },
+        preparedSyntheticAuthComplete: true,
+      }).evaluateEntry(google);
+      expectAvailable(apiAccount, "google:api");
+      expect(apiAccount.runtimeAuth).toBeUndefined();
       // A pinned API-key account, not the Claude CLI login, answers for its own models.
       const account = menu(true);
       const mythos = { provider: "anthropic", id: "claude-mythos-5" };

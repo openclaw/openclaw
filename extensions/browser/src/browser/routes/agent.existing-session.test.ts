@@ -147,6 +147,7 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Route screenshots through the synthetic MCP target used by this suite.
 vi.mock("../chrome-mcp-actions.js", () => ({
   takeChromeMcpScreenshotOnTarget: async (params: unknown) => await screenshotMock(params),
+  takeChromeMcpSnapshotOnTarget: async () => await snapshotMock(),
 }));
 
 vi.mock("../chrome-mcp-routing.js", async (importOriginal) => ({
@@ -478,6 +479,7 @@ describe("existing-session browser routes", () => {
     } else {
       expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
         url,
+        signal: expect.any(AbortSignal),
         ssrfPolicy: policy,
       });
     }
@@ -571,26 +573,6 @@ describe("existing-session browser routes", () => {
     const reason = new Error("caller cancelled");
     ctrl.abort(reason);
     expect(clickParams.signal).toMatchObject({ aborted: true, reason });
-  });
-
-  it("supports coordinate clicks for existing-session profiles", async () => {
-    const response = await invoke("act", {
-      kind: "clickCoords",
-      x: 25,
-      y: "32",
-      doubleClick: true,
-    });
-
-    expectResponseContaining(response, { ok: true, targetId: "7", url: "https://example.com" });
-    const coords = requireRecord(mcp.clickChromeMcpCoords.mock.calls[0]?.[0], "click params");
-    expect(coords).toMatchObject({
-      ...existingTarget,
-      x: 25,
-      y: 32,
-      doubleClick: true,
-    });
-    expect(coords.button).toBeUndefined();
-    expect(coords.delayMs).toBeUndefined();
   });
 
   it.each([{ button: "right" }, { delayMs: 5 }])(
@@ -988,24 +970,6 @@ describe("existing-session interaction navigation guard", () => {
 
     await expect(pending).rejects.toThrow(/aborted|cancelled/i);
     expect(evaluate).not.toHaveBeenCalled();
-  });
-
-  it("normalizes ref-scoped statement-body evaluate sources before Chrome MCP execution", async () => {
-    evaluate.mockResolvedValueOnce("Ada");
-
-    const response = await runAction(
-      { kind: "evaluate", ref: "7", fn: "const text = el.textContent; return text;" },
-      null,
-    );
-
-    expect(response.statusCode).toBe(200);
-    expect(evaluate).toHaveBeenCalledOnce();
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: ["7"],
-        fn: "async (el) => {\nconst text = el.textContent; return text;\n}",
-      }),
-    );
   });
 
   it("blocks evaluate before execution when the current tab URL is disallowed", async () => {

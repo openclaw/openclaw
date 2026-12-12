@@ -26,6 +26,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -559,8 +560,11 @@ describe("Workshop through the OpenClaw tool set", () => {
         tools(overrides)
           .map((tool) => tool.name)
           .filter((name) => name === "skill_workshop" || name === "skill_library");
-      expect(skillToolNames({ sandboxed: true })).toEqual([]);
-      expect(skillToolNames({})).toEqual(["skill_workshop"]);
+      // A session lists skill_library on every turn; without the host's grant the call is refused.
+      expect(skillToolNames({ sandboxed: true })).toEqual(["skill_library"]);
+      expect(skillToolNames({}).toSorted()).toEqual(["skill_library", "skill_workshop"]);
+      const ungranted = tools({}).find((tool) => tool.name === "skill_library")!;
+      expect(isAgentToolExecutionAvailable(ungranted)).toBe(false);
       const alice = ensureProfileForEmail("alice@example.test");
       if (multiple) {
         ensureProfileForEmail("bob@example.test");
@@ -594,7 +598,7 @@ describe("Workshop through the OpenClaw tool set", () => {
         "agent:main:contract",
         decideTurnGrant(["operator.admin"]),
       );
-      expect(capability?.defaultTarget).toBe(multiple ? "personal" : "workspace");
+      expect(capability?.defaultTarget).toBe("workspace");
       const admission = prepareSystemAgentRunAdmission(
         config,
         randomUUID(),
@@ -609,9 +613,7 @@ describe("Workshop through the OpenClaw tool set", () => {
         const run = { sandboxed: false, skillLibraryAuthoring: capability };
         // Plugin tools follow core tools; provider requests sort tools by name, so only the set
         // of skill tools is model-visible behavior.
-        expect(skillToolNames(run).toSorted()).toEqual(
-          multiple ? ["skill_library"] : ["skill_library", "skill_workshop"],
-        );
+        expect(skillToolNames(run).toSorted()).toEqual(["skill_library", "skill_workshop"]);
         const surface = tools(run);
         const invoke = (name: string, args: Record<string, unknown>) =>
           withGatewayToolCallerIdentity(
@@ -623,16 +625,15 @@ describe("Workshop through the OpenClaw tool set", () => {
             },
             () => surface.find((tool) => tool.name === name)!.execute("personal", args),
           );
-        if (!multiple) {
-          await invoke("skill_workshop", {
-            action: "create",
-            name: "workspace",
-            content: skill("workspace"),
-          });
-          expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
-            skill("workspace"),
-          );
-        }
+        // An administrator authors the agent's shared skills however many profiles exist.
+        await invoke("skill_workshop", {
+          action: "create",
+          name: "workspace",
+          content: skill("workspace"),
+        });
+        expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
+          skill("workspace"),
+        );
         const personal = multiple ? {} : { target: "personal" };
         const receipt = await invoke("skill_library", {
           ...personal,

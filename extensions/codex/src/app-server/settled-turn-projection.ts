@@ -8,6 +8,7 @@ import {
   hasPersistedMedia,
   MEDIA_ONLY_USER_TEXT,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
@@ -35,6 +36,10 @@ function requireCallId(value: unknown): string {
     throw new CodexHistoryRejection("invalid_content");
   }
   return callId;
+}
+
+function responsesCallId(callId: string): string {
+  return callId.length <= 64 ? callId : `call_${sha256Hex(callId).slice(0, 59)}`;
 }
 
 function requireToolName(value: unknown): string {
@@ -175,7 +180,7 @@ class HistoryProjection {
         this.recordCall(id, name);
         this.appendItem({
           type: "function_call",
-          call_id: id,
+          call_id: responsesCallId(id),
           name,
           arguments: args,
         });
@@ -251,7 +256,7 @@ class HistoryProjection {
         : MAX_TEXT_BYTES,
     );
     this.recordResult(id, name);
-    this.appendItem({ type: "function_call_output", call_id: id, output });
+    this.appendItem({ type: "function_call_output", call_id: responsesCallId(id), output });
   }
 
   append(message: AgentMessage): void {

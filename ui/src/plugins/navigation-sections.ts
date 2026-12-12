@@ -34,32 +34,39 @@ export function navigationSectionForPage(
   registrations: readonly NavigationRegistration[],
   pluginKey: string | undefined,
 ): NavigationRegistration | undefined {
-  const slash = pluginKey?.indexOf("/") ?? -1;
-  if (!pluginKey || slash < 0) {
+  if (!pluginKey) {
     return undefined;
   }
-  const pluginId = pluginKey.slice(0, slash);
-  const pageId = pluginKey.slice(slash + 1);
   const onPage = registrations.filter(
-    (entry) => entry.pluginId === pluginId && entry.value.page.id === pageId,
+    (entry) => `${entry.pluginId}/${entry.value.page.id}` === pluginKey,
   );
-  const parentId =
-    onPage.find((entry) => !entry.value.parent && hasChildren(registrations, entry))?.value.id ??
-    onPage.find((entry) => entry.value.parent)?.value.parent;
-  return registrations.find(
-    (entry) =>
-      entry.pluginId === pluginId &&
-      entry.value.id === parentId &&
-      !entry.value.parent &&
-      hasChildren(registrations, entry),
-  );
+  const parent = onPage.find((entry) => !entry.value.parent && hasChildren(registrations, entry));
+  if (parent) {
+    return parent;
+  }
+  const child = onPage.find((entry) => entry.value.parent);
+  return child && registrations.find((entry) => !entry.value.parent && sameParent(child, entry));
+}
+
+export type NavigationDestination = { key: string; href: string; parentKey?: string };
+
+export function navigationDestination(entry: NavigationRegistration) {
+  return {
+    key: entry.key,
+    pluginId: entry.pluginId,
+    id: entry.value.page.id,
+    label: entry.value.label,
+    icon: entry.value.icon,
+    href: entry.host.navigation.pageHref(entry.value.page),
+    parentKey: entry.value.parent ? `${entry.pluginId}/${entry.value.parent}` : undefined,
+  };
 }
 
 type OpenLocation = Pick<Location, "href" | "pathname" | "search">;
 
 /** Whether an item's page is the one open: the same path, with every query value it names. */
-function pageOpen(entry: NavigationRegistration, location: OpenLocation): boolean {
-  const target = new URL(entry.host.navigation.pageHref(entry.value.page), location.href);
+function pageOpen(entry: NavigationDestination, location: OpenLocation): boolean {
+  const target = new URL(entry.href, location.href);
   const search = new URLSearchParams(location.search);
   return (
     target.pathname === location.pathname &&
@@ -72,31 +79,18 @@ function pageOpen(entry: NavigationRegistration, location: OpenLocation): boolea
  * rail and in the pages menu where its children are not listed, a child's open page counts too.
  */
 export function navigationItemCurrent(
-  registrations: readonly NavigationRegistration[],
-  entry: NavigationRegistration,
+  destinations: readonly NavigationDestination[],
+  entry: NavigationDestination,
   location: OpenLocation,
   section: boolean,
 ): boolean {
   const childOpen = () =>
-    registrations.some((child) => sameParent(child, entry) && pageOpen(child, location));
+    destinations.some((child) => child.parentKey === entry.key && pageOpen(child, location));
   // A child can share its parent's path and select its page through query parameters.
   // Only an item representing the whole section also marks its children's pages.
   return section
     ? pageOpen(entry, location) || childOpen()
     : pageOpen(entry, location) && !childOpen();
-}
-
-/** A child shown in its parent's section; one whose parent is not registered stands alone. */
-export function isNavigationSectionChild(
-  registrations: readonly NavigationRegistration[],
-  entry: NavigationRegistration,
-): boolean {
-  return Boolean(
-    entry.value.parent &&
-    registrations.some(
-      (parent) => parent.pluginId === entry.pluginId && parent.value.id === entry.value.parent,
-    ),
-  );
 }
 
 /** A section's children in the plugin's order, then by label. */

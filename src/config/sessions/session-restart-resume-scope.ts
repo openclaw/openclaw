@@ -2,9 +2,43 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+export function restartResumeMarkerMatchesRun(
+  marker: RestartResumeMarker,
+  runId: string | undefined,
+): boolean {
+  return marker.sourceRunId === undefined || marker.sourceRunId === runId;
+}
+
+export function hasAdmittedRestartSource(
+  marker: RestartResumeMarker | undefined,
+  runId: string | undefined,
+) {
+  return Boolean(
+    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
+  );
+}
+
+/**
+ * Whether a live shutdown selection already owns the session's retained requester run
+ * (for example, a yielded child carrying its own exact run identity).
+ */
+export function restartResumeSelectionOwnsRetainedRun(
+  selection: { liveChild?: boolean; sourceRunId?: string },
+  retainedRequesterRunId: string | undefined,
+): boolean {
+  return (
+    selection.liveChild === true &&
+    selection.sourceRunId !== undefined &&
+    selection.sourceRunId === retainedRequesterRunId
+  );
+}
+
 export type PendingSessionShellCalls = {
   runId: string;
-  calls: { callId: string; key: string }[];
+  calls: ({ key: string } & (
+    | { callId: string; callIdDigest?: never }
+    | { callId?: never; callIdDigest: string }
+  ))[];
   notice?: {
     channel: string;
     to: string;
@@ -49,17 +83,35 @@ export function createLiveRestartResumeMarker(
   { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
+  const previous =
+    !isRestartResumeEntryOutOfScope(entry, scope) &&
+    (!entry.lifecycleRunId || entry.resumeAfterRestart?.sourceRunId === entry.lifecycleRunId)
+      ? entry.resumeAfterRestart
+      : undefined;
   let sourceRunId = liveRunId;
   if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
   }
+  const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const captured = exact?.admittedSource ?? exact?.operatorSource;
+
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
-      operatorSource: marker.operatorSource ?? entry.resumeAfterRestart?.operatorSource,
+      directChat:
+        marker.directChat ??
+        (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
+      // A later cancellation callback can arrive after its input custody closed. An
+      // exact saved requester survives that loss; a newly captured source otherwise wins.
+      operatorSource:
+        (exact?.memoryImport ? captured : undefined) ??
+        (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
+          ? (captured ?? marker.operatorSource)
+          : (marker.operatorSource ?? previous?.operatorSource)),
     },
     scope,
   );
@@ -84,7 +136,23 @@ export function selectPendingRestartShellCalls(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,
 ) {
-  return marker.sourceRunId && marker.sourceRunId === entry.pendingShellCalls?.runId
+  return !marker.admittedSource &&
+    marker.sourceRunId &&
+    marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
+}
+
+/** Recover only the marker's source or its exact backend's accepted shell-call receipt. */
+export function selectRestartResumeOperatorSource(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+): NonNullable<RestartResumeMarker["operatorSource"]> {
+  return (
+    marker.operatorSource ??
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
+      kind: "unavailable",
+      reason: "no-source",
+    }
+  );
 }

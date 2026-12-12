@@ -39,7 +39,7 @@ import {
   sendMSTeamsMessages,
 } from "./messenger.js";
 import type { MSTeamsMonitorLogger } from "./monitor-types.js";
-import { MSTEAMS_PRESENTATION_CAPABILITIES } from "./presentation.js";
+import { hasOnlyFallbackMSTeamsCharts, MSTEAMS_PRESENTATION_CAPABILITIES } from "./presentation.js";
 import { createTeamsReplyStreamController } from "./reply-stream-controller.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -76,7 +76,7 @@ export function createMSTeamsReplyDispatcher(params: {
 
   const TYPING_KEEPALIVE_INTERVAL_MS = 8_000;
 
-  // Teams tool chains can exceed the shared typing callback's 60s default (#59731).
+  // Teams tool chains can exceed the shared typing callback's 60s default.
   const TYPING_KEEPALIVE_MAX_DURATION_MS = 10 * 60_000;
 
   const sendTypingIndicator = async () => {
@@ -353,7 +353,13 @@ export function createMSTeamsReplyDispatcher(params: {
         const fallbackPayload = await renderPresentationForDelivery(
           {
             presentationCapabilities: MSTEAMS_PRESENTATION_CAPABILITIES,
-            renderPresentation: (adapted) => {
+            renderPresentation: (adapted, sourcePresentation) => {
+              if (
+                adapted.presentationTextMode === "fallback" &&
+                hasOnlyFallbackMSTeamsCharts(sourcePresentation ?? adapted.presentation)
+              ) {
+                return null;
+              }
               nativePayload = adapted;
               return adapted;
             },

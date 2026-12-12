@@ -4,6 +4,7 @@ import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.ty
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type {
+  SessionPendingInputCustodyRow,
   SessionPendingInputRow,
   SessionInputCompletion,
 } from "./session-pending-input.types.js";
@@ -24,7 +25,6 @@ type PendingInputStageRead = PendingInputIdentity & {
 export type PendingInputSourceRead = PendingInputIdentity & {
   kind: "source";
   pendingOnly: boolean;
-  /** Only active-only retries need the durable delivery outcome. */
   includeCompletion?: boolean;
 };
 
@@ -72,6 +72,8 @@ export type PendingInputMutation =
       inputId: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
+      /** Recovery-only: preserve an authority-less owed result as display-only output. */
+      legacyOwedOutput?: { expectedLifecycleRevision: string | null };
     });
 
 export type PendingInputMutationReceipt = PendingInputIdentity & {
@@ -83,11 +85,12 @@ export type PendingInputMutationReceipt = PendingInputIdentity & {
   outcome?: AgentRunTerminalOutcome;
   withdrawnInputId?: string;
   stagedInput?: SessionPendingInputRow;
+  legacyOwedOutputAppended?: boolean;
 };
 
 export type PendingInputCustodyGrant = {
   kind: "pending-input-settlement-custody";
-  candidate?: SessionPendingInputRow;
+  candidate?: SessionPendingInputCustodyRow;
   receipt: PendingInputMutationReceipt;
   authority?: SessionPendingInputAuthorityFacts;
 };

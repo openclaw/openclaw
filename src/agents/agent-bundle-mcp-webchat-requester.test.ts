@@ -147,6 +147,7 @@ it("creates separate personal OAuth links for two people in the same Webchat ses
     await withTurn(profileId, async ({ turn }) => {
       const requester = readWebchatMcpRequester(turn)!;
       expect(requester?.requesterSenderId).toBe(profileId);
+      expect(requester?.initiatingProfile).toEqual({ id: profileId });
       expect(turn.senderId).toBeUndefined();
       const acquisition = await manager.acquire({
         sessionId: turn.sessionId,
@@ -212,8 +213,10 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
       throw new Error("turn ended");
     }
   };
+  let pendingFetch: (() => void) | undefined;
   const request = vi.fn(async () => {
     const check = captureGuardedFetchRequestAuthority();
+    pendingFetch = check;
     expect(check).toEqual(expect.any(Function));
     await Promise.resolve();
     check!();
@@ -238,7 +241,11 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
     const view = createMcpRunView(runtime, assertion);
     const args = name === "getCatalog" ? [] : ["calendar"];
     await Reflect.apply(view[name]!, view, args);
+    if (name === "getCatalog") {
+      expect(() => pendingFetch!()).not.toThrow();
+    }
     current = false;
+    expect(() => pendingFetch!()).toThrow();
     await expect(Reflect.apply(view[name]!, view, args)).rejects.toThrow("turn ended");
     expect(runtime[name]).toBe(request);
     current = true;
@@ -260,6 +267,7 @@ it("settles an admitted personal write even if someone else steers before its re
     const pending = view.callTool("calendar", "write", {});
     expect(callTool).toHaveBeenCalledOnce();
     steerAsGrace(turn.replyOperation);
+    expect(owner.initiatingProfile).toEqual({ id: "ada-profile" });
     const receipt = { content: [{ type: "text", text: "write committed" }] } as const;
     respond.resolve({ content: [...receipt.content] });
     await expect(pending).resolves.toEqual(receipt);

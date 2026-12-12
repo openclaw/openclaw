@@ -1,6 +1,7 @@
-/* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+/* @vitest-environment jsdom */
+import { createRouter } from "@openclaw/uirouter";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   validateConfigPatchParams,
@@ -47,13 +48,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountProfiles(client: GatewayBrowserClient) {
+function mountProfiles(
+  client: GatewayBrowserClient,
+  hello = gatewayHelloForMethods(["config.patch", "environments.list"]),
+) {
   const gatewayHarness = createGatewayHarness(client);
-  gatewayHarness.publish(
-    true,
-    client,
-    gatewayHelloForMethods(["config.patch", "environments.list"]),
-  );
+  gatewayHarness.publish(true, client, hello);
   const gateway = Object.assign(gatewayHarness.gateway, {
     connection: { gatewayUrl: "ws://gateway.example.test", token: "", password: "" },
   });
@@ -61,7 +61,7 @@ function mountProfiles(client: GatewayBrowserClient) {
   const context = {
     gateway,
     runtimeConfig,
-    router: { subscribe: () => () => {} },
+    router: createRouter({ routes: [] }),
     navigate: vi.fn(),
   } as unknown as ApplicationContext;
   const view = mountSolid(() => (
@@ -99,6 +99,46 @@ const operatingSystems = [
 function osSelect(page: Element) {
   return page.querySelector<HTMLSelectElement>('select[aria-label="Operating system"]');
 }
+
+it.each([
+  {
+    hello: gatewayHelloForMethods(["config.get", "environments.list"]),
+    message: "This connection doesn’t support changing cloud device settings.",
+  },
+  {
+    hello: gatewayHelloForMethods(
+      ["config.get", "environments.list", "config.patch"],
+      ["operator.read"],
+    ),
+    message: "You need admin access to manage cloud device profiles.",
+  },
+])("shows the specific Cloud devices management note: $message", async ({ hello, message }) => {
+  const config = { cloudWorkers: { profiles: { worker: machineProfile() } } };
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot(config, "fixture");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    throw new Error("Unexpected request " + method);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request), hello);
+  try {
+    const advanced = await waitForSolid(() =>
+      expectDefined(page.querySelector("details.settings-disclosure"), "Advanced"),
+    );
+    await waitForSolid(() => expect(profileRow(advanced, "worker")).toBeTruthy());
+    expect(advanced.querySelector('[role="note"]')?.textContent).toBe(message);
+    expect(actionButton(profileRow(advanced, "worker"), "Edit").disabled).toBe(true);
+    expect(actionButton(profileRow(advanced, "worker"), "Delete").disabled).toBe(true);
+    expect(advanced.textContent).not.toContain("Add profile");
+    expect(request).not.toHaveBeenCalledWith("config.patch", expect.anything());
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
 
 it("selects advertised classes for the draft OS and retains custom values across backend changes", async () => {
   let config: Record<string, unknown> = {
@@ -171,6 +211,15 @@ it("selects advertised classes for the draft OS and retains custom values across
     });
     await waitText(() => page, "Profile saved");
     click(profileRow(page, "worker"), "Edit");
+    // The saved revision is not applied yet, so the old catalog cannot describe it.
+    await waitForSolid(() =>
+      expect(page.querySelector('input[aria-label="Max lifetime"]')).not.toBeNull(),
+    );
+    expect(page.querySelector("#cloud-worker-machine-class")).toBeNull();
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Device class"]')?.value).toBe(
+      "windows-build",
+    );
+    await runtimeConfig.refresh();
     await waitForSolid(() =>
       expect(page.querySelector("#cloud-worker-machine-class")?.textContent).toContain(
         "Windows build",
@@ -197,62 +246,6 @@ it("selects advertised classes for the draft OS and retains custom values across
     expect(custom.value).toBe("provider-special");
     expect(page.querySelector("#cloud-worker-machine-class")).toBeNull();
     expect(document.activeElement).toBe(custom);
-  } finally {
-    view.unmount();
-    runtimeConfig.dispose();
-  }
-});
-
-it("offers Linux machine classes when the applied target is unset and the catalog omits its single OS", async () => {
-  const config = {
-    cloudWorkers: { profiles: { worker: machineProfile("standard", { target: undefined }) } },
-  };
-  const request = createGatewayRequestMock(async (method) => {
-    if (method === "config.get") {
-      return configSnapshot(config, "initial");
-    }
-    if (method === "environments.list") {
-      return {
-        environments: [],
-        profiles: [
-          {
-            id: "worker",
-            providerId: "crabbox",
-            machines: [
-              { id: "standard", label: "Standard", os: "linux", default: true },
-              { id: "large", label: "Large", os: "linux" },
-            ],
-          },
-        ],
-      };
-    }
-    throw new Error(`Unexpected request ${method}`);
-  });
-  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request));
-  try {
-    await waitForSolid(() =>
-      expect(profileRow(page, "worker").textContent).toContain("Advertised"),
-    );
-    const edit = await waitForSolid(() =>
-      expectDefined(
-        profileRow(page, "worker").querySelector<HTMLButtonElement>(
-          'button[aria-label="Edit: worker"]:enabled',
-        ),
-        "enabled Edit action",
-      ),
-    );
-    edit.click();
-    const picker = await waitForSolid(() =>
-      expectDefined(
-        page.querySelector<HTMLButtonElement>("#cloud-worker-machine-class"),
-        "device class picker for applied default OS",
-      ),
-    );
-    expect(osSelect(page)).toBeNull();
-    picker.click();
-    await waitForSolid(() =>
-      expect(page.querySelector('[role="option"][data-value="large"]')).not.toBeNull(),
-    );
   } finally {
     view.unmount();
     runtimeConfig.dispose();

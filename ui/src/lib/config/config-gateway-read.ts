@@ -19,6 +19,7 @@ import {
 export type ConfigSnapshotLoadOptions = LoadConfigOptions & {
   background?: boolean;
   beforeApplySnapshot?: () => void;
+  onReadFailure?: () => boolean;
   snapshotOwner: {
     hasUnacknowledgedDraftWrite: () => boolean;
     applySnapshot: (snapshot: ConfigSnapshot, options?: LoadConfigOptions) => void;
@@ -64,15 +65,19 @@ function startConfigLoad(
   }
   const read = beginConfigRead(state, client);
   void readConfig(state, read, options, isCurrentLoad).then((result) => {
-    if (!options.background && currentConfigRead(state) === read) {
-      if (result.ok) {
-        failedReads.delete(state);
-      } else {
-        failedReads.set(state, {
-          connectionEpoch: read.connectionEpoch,
-          at: Date.now(),
-          denied: result.denied === true,
-        });
+    if (currentConfigRead(state) === read) {
+      // Keep last-good editor data, but don't present it as verified after a failed read.
+      state.configReadFailed = !result.ok;
+      if (!options.background) {
+        if (result.ok) {
+          failedReads.delete(state);
+        } else {
+          failedReads.set(state, {
+            connectionEpoch: read.connectionEpoch,
+            at: Date.now(),
+            denied: result.denied === true,
+          });
+        }
       }
     }
     read.completion.resolve(result);
@@ -149,6 +154,7 @@ async function readConfig(
       const outcome = configMutationFailure(state, new GatewayRequestError(res.writeError));
       state.lastError = outcome.message;
       state.configAutoSaveStatus = "error";
+      options.onReadFailure?.();
       return failure(outcome.message);
     }
     if (state.configRecoveryError !== null && (!res.exists || !res.valid)) {
@@ -183,12 +189,14 @@ async function readConfig(
       return failure("The configuration refresh was superseded.");
     }
     const outcome = configMutationFailure(state, error);
-    state.lastError = outcome.message;
-    if (
-      state.configAutoSaveStatus === "rejected" ||
-      options.snapshotOwner.hasUnacknowledgedDraftWrite()
-    ) {
-      state.configAutoSaveStatus = "error";
+    if (!options.onReadFailure?.()) {
+      state.lastError = outcome.message;
+      if (
+        state.configAutoSaveStatus === "rejected" ||
+        options.snapshotOwner.hasUnacknowledgedDraftWrite()
+      ) {
+        state.configAutoSaveStatus = "error";
+      }
     }
     return {
       ...failure(outcome.message),

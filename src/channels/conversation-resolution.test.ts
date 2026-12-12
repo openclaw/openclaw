@@ -169,6 +169,18 @@ it.each([
     undefined,
   ],
   [
+    "explicit send thread naming the encoded forum topic",
+    { to: "-100:topic:462", threadId: "462", transport: true },
+    { to: "-100", threadId: 462, transport: true },
+    true,
+  ],
+  [
+    "same-numbered explicit thread with Direct Messages topic is left to the caller",
+    { to: "-100123:direct-topic:77", threadId: "77", transport: true },
+    { to: "-100123:topic:77", transport: true },
+    undefined,
+  ],
+  [
     "send thread on a bare chat",
     { to: "-100", threadId: "462", transport: true },
     { to: "-100:topic:462" },

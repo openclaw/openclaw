@@ -16,6 +16,10 @@ import {
   createLazyRuntimeMethodBinder,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { listSlackReadableConversations } from "./action-channel-list.js";
@@ -37,8 +41,7 @@ import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
-import { mergeSlackSendResults } from "./send-results.js";
-import type { SlackSendResult } from "./send.js";
+import * as slackResults from "./send-results.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
 
@@ -59,6 +62,8 @@ const messagingActions = new Set([
 const reactionsActions = new Set(["react", "reactions"]);
 const pinActions = new Set(["pinMessage", "unpinMessage", "listPins"]);
 const SLACK_REACTION_RESULT_LIMIT = 100;
+// Images above this stay on disk: inline image results load the whole file and its base64 copy.
+const SLACK_INLINE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 function readSlackResultLimit(params: Record<string, unknown>) {
   return Math.min(
@@ -80,8 +85,7 @@ export const slackActionRuntime = {
   createSlackChannel: bindSlackAction((runtime) => runtime.createSlackChannel),
   deleteSlackMessage: bindSlackAction((runtime) => runtime.deleteSlackMessage),
   downloadSlackFile: bindSlackAction((runtime) => runtime.downloadSlackFile),
-  editSlackMessage: bindSlackAction((runtime) => runtime.editSlackMessage),
-  editSlackRenderedMessage: bindSlackAction((runtime) => runtime.editSlackRenderedMessage),
+  applySlackMessageEdit: bindSlackAction((runtime) => runtime.applySlackMessageEdit),
   getSlackMemberInfo: bindSlackAction((runtime) => runtime.getSlackMemberInfo),
   listSlackConversations: bindSlackAction((runtime) => runtime.listSlackConversations),
   resolveSlackTokenWorkspace: bindSlackAction((runtime) => runtime.resolveSlackTokenWorkspace),
@@ -391,7 +395,7 @@ export async function handleSlackAction(
     if (!isActionEnabled("messages")) {
       throw new Error("Slack messages are disabled.");
     }
-    const sentResults: SlackSendResult[] = [];
+    const sentResults: slackResults.SlackSendResult[] = [];
     const buildSendOpts = (destination: string, forceDocument: boolean) => {
       const threadTs = resolveSlackThreadTsFromContext(
         readStringParam(params, "threadTs"),
@@ -533,7 +537,7 @@ export async function handleSlackAction(
           });
         }
 
-        return jsonResult({ ok: true, result: mergeSlackSendResults(sentResults) });
+        return slackResults.slackActionSendResult(sentResults);
       }
       case "uploadFile": {
         const to = readStringParam(params, "to", { required: true });
@@ -555,50 +559,46 @@ export async function handleSlackAction(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const result = await sendSlackMessage(destination, initialComment ?? "", {
+        await sendSlackMessage(destination, initialComment ?? "", {
           ...buildSendOpts(destination, forceDocument),
           mediaUrl: filePath,
           ...(filename ? { uploadFileName: filename } : {}),
           ...(title ? { uploadTitle: title } : {}),
         });
 
-        return jsonResult({ ok: true, result });
+        return slackResults.slackActionSendResult(sentResults);
       }
-      case "editMessage": {
+      case "editMessage":
+      case "deleteMessage": {
         const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        const content = readStringParam(params, "content", {
-          allowEmpty: true,
-        });
+        const { channelId, teamId } = target;
+        const messageId = readStringParam(params, "messageId", { required: true });
+        if (action === "deleteMessage") {
+          await assertReadTargetAllowed(target);
+          await slackActionRuntime.deleteSlackMessage(
+            channelId,
+            messageId,
+            buildActionOpts("write", teamId),
+          );
+          return slackResults.slackPostMutationResult(target, account.accountId, messageId);
+        }
+        const content = readStringParam(params, "content", { allowEmpty: true });
         const blocks = slackActionRuntime.parseSlackBlocksInput(params.blocks);
         if (!content && !blocks) {
           throw new Error("Slack editMessage requires content or blocks.");
         }
         await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        const edit =
-          context?.preparedEditText === undefined
-            ? slackActionRuntime.editSlackMessage
-            : slackActionRuntime.editSlackRenderedMessage;
-        await edit(channelId, messageId, context?.preparedEditText ?? content ?? "", {
-          ...writeOpts,
-          blocks,
-        });
-        return jsonResult({ ok: true });
-      }
-      case "deleteMessage": {
-        const target = resolveChannelTarget();
-        const { channelId } = target;
-        const messageId = readStringParam(params, "messageId", {
-          required: true,
-        });
-        await assertReadTargetAllowed(target);
-        const writeOpts = buildActionOpts("write", target.teamId);
-        await slackActionRuntime.deleteSlackMessage(channelId, messageId, writeOpts);
-        return jsonResult({ ok: true });
+        const text = await slackActionRuntime.applySlackMessageEdit(
+          channelId,
+          messageId,
+          content ?? "",
+          {
+            ...buildActionOpts("write", teamId),
+            blocks,
+            preparedEditText: context?.preparedEditText,
+          },
+        );
+        return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
       }
       case "readMessages": {
         const target = resolveChannelTarget();
@@ -655,29 +655,40 @@ export async function handleSlackAction(
         const { channelId } = target;
         await assertReadTargetAllowed(target);
         const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
-        const maxBytes = account.config?.mediaMaxMb
-          ? account.config.mediaMaxMb * 1024 * 1024
-          : 20 * 1024 * 1024;
+        const mediaLimit = resolveChannelMediaLimit({
+          cfg,
+          channel: "slack",
+          accountId: account.accountId,
+        });
+        const overLimitReason = formatChannelMediaLimitExceeded(mediaLimit);
+        let overLimit = false;
         const readOpts = buildActionOpts("read", target.teamId);
         const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
           ...readOpts,
-          maxBytes,
+          maxBytes: mediaLimit.maxBytes,
+          overLimitReason,
+          onOverLimit: () => {
+            overLimit = true;
+          },
           channelId,
           threadId,
         });
         if (!downloaded) {
           return jsonResult({
             ok: false,
-            error:
-              "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible and within the size limit.",
+            error: overLimit
+              ? `File could not be downloaded: ${overLimitReason}.`
+              : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
-        if (!downloaded.contentType?.trim().toLowerCase().startsWith("image/")) {
+        const isImage = downloaded.contentType?.trim().toLowerCase().startsWith("image/");
+        if (!isImage || downloaded.size > SLACK_INLINE_IMAGE_MAX_BYTES) {
           return jsonResult({
             ok: true,
             fileId,
             path: downloaded.path,
             contentType: downloaded.contentType,
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             placeholder: downloaded.placeholder,
             media: {
               mediaUrl: downloaded.path,
@@ -694,6 +705,7 @@ export async function handleSlackAction(
             fileId,
             path: downloaded.path,
             ...(downloaded.contentType ? { contentType: downloaded.contentType } : {}),
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             media: { outbound: false },
           },
           imageSanitization: { maxDimensionPx: cfg.agents?.defaults?.imageMaxDimensionPx },
@@ -795,4 +807,3 @@ export async function handleSlackAction(
 
   throw new Error(`Unknown action: ${action}`);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

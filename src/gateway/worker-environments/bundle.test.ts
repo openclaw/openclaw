@@ -34,9 +34,11 @@ type WorkerBundleArtifact = Extract<WorkerInstallationArtifact, { install: "bund
 const ARTIFACTS = {
   "client-credential.worker.mjs": "export const clientCredentials = true;\n",
   "code-mode-node.worker.mjs": "export const codeModeNode = true;\n",
+  "code-mode-quickjs.worker.mjs": "export const codeModeQuickJs = true;\n",
   "file-log.worker.mjs": "export const fileLog = true;\n",
   "file-tool-planning.worker.mjs": "export const fileToolPlanning = true;\n",
   "file-tool-read.worker.mjs": "export const fileToolRead = true;\n",
+  "fs-safe-copy.worker.mjs": "export const fsSafeCopy = true;\n",
   "fs-safe-darwin-arm64.node": "arm64-native-fixture",
   "fs-safe-darwin-x64.node": "x64-native-fixture",
   "gateway-state-owner-heartbeat.worker.mjs": "export const heartbeat = true;\n",
@@ -45,6 +47,7 @@ const ARTIFACTS = {
   "openclaw-state-read.worker.mjs": "export const stateRead = true;\n",
   "service-child-group-anchor.mjs": "export const anchor = true;\n",
   "service-child-relay.mjs": "export const relay = true;\n",
+  "session-transcript.worker.mjs": "export const transcript = true;\n",
   "sqlite-source-revision.worker.mjs": "export const sqliteSourceRevision = true;\n",
   "sqlite-store.worker.mjs": "export const sqliteStore = true;\n",
   "windows-security-helper.exe": "MZ\0worker-permission-helper",
@@ -157,6 +160,13 @@ function bundleArtifact(overrides: Partial<WorkerBundleArtifact> = {}): WorkerBu
 describe("worker bundle producer", () => {
   it("stages many chunks deterministically", async () => {
     await withBundleFixture(async ({ root, packageRoot, cacheDir }) => {
+      const remove = fs.rm;
+      using _ = vi.spyOn(fs, "rm").mockImplementation((target, options) => {
+        if (options?.recursive && path.basename(String(target)).startsWith(".staging-")) {
+          throw new Error("Bulk bundle cleanup entered the Gateway libuv pool");
+        }
+        return remove(target, options);
+      });
       await writeFixture(packageRoot, 'export { value } from "./worker-chunk-0.mjs";', 48);
       const chunk = path.join(packageRoot, "dist/worker/worker-chunk-0.mjs");
       const first = await producer(packageRoot, cacheDir).prepare();
@@ -454,6 +464,13 @@ describe("worker bundle producer", () => {
         await writeFixture(packageRoot);
         const owner = producer(packageRoot, cacheDir);
         const current = await owner.prepare();
+        const remove = fs.rm;
+        using _ = vi.spyOn(fs, "rm").mockImplementation((target, options) => {
+          if (options?.recursive && path.basename(String(target)).startsWith(".staging-")) {
+            throw new Error("Bulk bundle cleanup entered the Gateway libuv pool");
+          }
+          return remove(target, options);
+        });
         const unknown = path.join(cacheDir, "keep-me.txt");
         await fs.writeFile(unknown, "operator-owned");
         const candidates = [

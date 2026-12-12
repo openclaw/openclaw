@@ -1,24 +1,40 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading, Repeat, Reveal } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  latest,
+  Loading,
+  onSettled,
+  Repeat,
+  Reveal,
+  Show,
+} from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
   CatalogDiscoverySearch,
   CatalogDiscoverySection,
 } from "../../components/solid/catalog-discovery.tsx";
+import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import type { PageReadResult } from "../../lib/page-request.ts";
-import type {
-  PluginCatalogItem,
-  PluginDiscoveryEntry,
-  PluginInstallRequest,
+import {
+  loadPluginDiscoveryDetail,
+  type PluginDiscoveryDetailResult,
+  type PluginCatalogItem,
+  type PluginDiscoveryEntry,
+  type PluginInstallRequest,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { observeIntersection } from "../../lib/reactive/observers.ts";
 import { categoryIcon } from "./catalog-category-icon.tsx";
 import { PluginCatalogGrid } from "./catalog-grid.tsx";
 import {
@@ -38,10 +54,11 @@ import type { PluginDiscoveryIntent, PluginDiscoveryState } from "./plugin-disco
 import {
   indexInstalledCatalog,
   installedState,
+  isPinnedInCategory,
   PLUGIN_PREVIEW_SIZE,
 } from "./plugin-overview-previews.ts";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
-import type { PluginMutationAction } from "./plugins-page-model.ts";
+import { dictationInstall, type PluginMutationAction } from "./plugins-page-model.ts";
 import { PluginArtTile, resolvePluginCatalogIconUrl } from "./presentation.tsx";
 
 export type PluginCatalogResultsProps = PluginDiscoveryState & {
@@ -66,7 +83,12 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   onCategoryChange: (category: string | null) => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
-  onInstall: (id: string) => void;
+  client?: GatewayBrowserClient | null;
+  onInstall: (id: string, disclosed?: PluginDiscoveryDetailResult) => void;
+  onRetryInstall: (id: string) => void;
+  /** Present only while this operator can sign plugin accounts in. */
+  onSignIn?: (pluginId: string, serverName: string) => void;
+  signInBusy?: boolean;
   onLoadMore: () => void;
   onRetry: () => void;
 };
@@ -108,7 +130,6 @@ function CatalogIcon(props: {
     <PluginArtTile
       class="plugin-catalog-card__art"
       neutralFallback
-      registerIcon={props.state.registerIcon}
       slug={props.plugin.local.pluginId ?? props.plugin.id}
       name={props.plugin.catalog.name}
       iconUrl={iconUrl() ?? undefined}
@@ -137,18 +158,100 @@ function CatalogCard(props: {
   state: CatalogResultsState;
   contentRef?: (element: HTMLDivElement) => void;
 }): JSX.Element {
+  let card!: HTMLElement;
+  onSettled(() => {
+    const register = props.state.registerIcon;
+    if (!register) {
+      return undefined;
+    }
+    // Shelves stay in the document for search and keyboard navigation. Only nearby
+    // artwork should compete for the Gateway proxy; retain it once admitted.
+    let unregister: (() => void) | undefined;
+    const stop = observeIntersection(
+      [card],
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          unregister = register(() => props.plugin.local.pluginId ?? props.plugin.id);
+          stop();
+        }
+      },
+      { root: card.closest(".content"), rootMargin: "400px 0px" },
+    );
+    return () => {
+      stop();
+      unregister?.();
+    };
+  });
   const state = createMemo(() => installedState(props.plugin, props.state.installedByCatalogId));
   const progress = () => props.state.installProgress?.get(`install:${props.plugin.id}`);
   const installing = () => Boolean(progress() && progress()?.finishedAt === undefined);
-  const installed = () => state() !== null && !installing();
+  const retry = () => progress()?.retry;
+  const installed = () =>
+    state() !== null &&
+    !installing() &&
+    retry()?.kind !== "reload" &&
+    progress()?.operation !== "reload";
   const busy = () => Boolean(props.state.busy?.[`install:${props.plugin.id}`]);
+  // A slow disclosure must not suspend the catalog or enable an undisclosed install.
+  const voiceRead = createMemo(() => {
+    const client = props.state.client;
+    if (
+      !client ||
+      props.plugin.local.action !== "install" ||
+      !props.plugin.catalog.categories.includes("voice")
+    ) {
+      return undefined;
+    }
+    const id = props.plugin.id;
+    const [detail, setDetail] = createSignal<PluginDiscoveryDetailResult>();
+    onSettled(() => {
+      const controller = new AbortController();
+      const stop = observeIntersection(
+        [card],
+        ([entry]) => {
+          if (!entry?.isIntersecting) {
+            return;
+          }
+          stop();
+          void loadPluginDiscoveryDetail(client, id, controller.signal).then(
+            (result) => {
+              if (!controller.signal.aborted && result.plugin.id === id) {
+                setDetail(result);
+              }
+            },
+            () => undefined,
+          );
+        },
+        { root: card.closest(".content"), rootMargin: "400px 0px" },
+      );
+      return () => {
+        stop();
+        controller.abort();
+      };
+    });
+    return detail;
+  });
+  const voiceDetail = () => voiceRead()?.();
   const canInstall = () =>
     props.state.canInstall &&
-    props.plugin.local.action === "install" &&
+    (!voiceRead() || Boolean(voiceDetail())) &&
     !busy() &&
-    !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall;
+    (Boolean(retry()) ||
+      (props.plugin.local.action === "install" &&
+        !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
+  // An enabled plugin that still needs its account is not ready: Sign in stands in for its status.
+  // A plugin that needs attention keeps that status, which sign-in would not resolve.
+  const signIn = createMemo(() => {
+    const entry = props.state.installedByCatalogId.get(props.plugin.id);
+    const serverName =
+      props.state.onSignIn && state() === "enabled"
+        ? entry?.mcpAuth?.find((account) => account.state !== "authorized")?.serverName
+        : undefined;
+    return entry && serverName ? { pluginId: entry.id, serverName } : undefined;
+  });
   return (
     <article
+      ref={(element) => (card = element)}
       class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
       data-plugin-id={props.plugin.id}
     >
@@ -178,7 +281,17 @@ function CatalogCard(props: {
             />
           </div>
           <div class="plugin-catalog-card__action">
-            {installed() ? (
+            {installed() && signIn() ? (
+              <button
+                type="button"
+                class="btn btn--sm plugin-catalog-card__install oc-action oc-action-secondary"
+                aria-label={t("pluginsPage.auth.connectAccount", { name: signIn()!.serverName })}
+                disabled={props.state.signInBusy}
+                onClick={() => props.state.onSignIn?.(signIn()!.pluginId, signIn()!.serverName)}
+              >
+                {t("pluginsPage.auth.connect")}
+              </button>
+            ) : installed() ? (
               renderPluginStateStatus(state()!, props.showInstalledLabel)
             ) : (
               <PluginInstallAction
@@ -191,18 +304,21 @@ function CatalogCard(props: {
                 title={props.state.installTitle}
                 disabled={!canInstall()}
                 progress={progress()}
-                onInstall={() => props.state.onInstall(props.plugin.id)}
+                onInstall={() => props.state.onInstall(props.plugin.id, voiceDetail())}
+                onRetry={() => props.state.onRetryInstall(props.plugin.id)}
               />
             )}
           </div>
         </div>
-        {renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
-          busy: busy(),
-          onContinue:
-            props.state.canInstall && props.state.onContinueInstall
-              ? (request) => props.state.onContinueInstall?.(props.plugin.id, request)
-              : undefined,
-        })}
+        {!installed() && dictationInstall(voiceDetail())?.notice}
+        {!retry() &&
+          renderPluginRowMessage(props.state.messages?.[`install:${props.plugin.id}`], {
+            busy: busy(),
+            onContinue:
+              props.state.canInstall && props.state.onContinueInstall
+                ? (request) => props.state.onContinueInstall?.(props.plugin.id, request)
+                : undefined,
+          })}
       </div>
     </article>
   );
@@ -285,7 +401,9 @@ function CatalogSection(params: {
                   <CatalogCard
                     plugin={plugin()}
                     state={params.state}
-                    showInstalledLabel={params.id === "featured"}
+                    showInstalledLabel={
+                      params.id === "featured" || isPinnedInCategory(plugin(), params.id)
+                    }
                   />
                 )}
               </For>
@@ -323,12 +441,6 @@ function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
 function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   const recordedError = createMemo(() => props.categoriesError);
   const { ready, receipt } = createCatalogRead(() => props.reads.categories, recordedError);
-  const sourceCategories = createMemo(() => props.categories);
-  const categories = createMemo(() =>
-    sourceCategories()
-      .filter((category) => category.slug !== "other")
-      .toSorted((left, right) => left.order - right.order),
-  );
   return (
     <Loading
       on={[recordedError(), receipt().promise]}
@@ -359,11 +471,11 @@ function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
       >
         <CatalogDiscoveryChips
           label={t("pluginsPage.categoriesLabel")}
-          revision={ready() ? categories() : undefined}
+          revision={ready() ? props.categories : undefined}
         >
           <BuiltinCategoryChips {...props} />
           {ready() && (
-            <For each={categories()} keyed={(item) => item.slug}>
+            <For each={props.categories} keyed={(item) => item.slug}>
               {(item) => (
                 <CatalogDiscoveryChip
                   active={props.category === item().slug}
@@ -381,46 +493,36 @@ function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   );
 }
 
-function LoadMoreButton(props: PluginCatalogResultsProps & { pending: boolean }): JSX.Element {
-  return (
-    <>
-      {props.result?.nextCursor ? (
-        <div class="plugin-catalog-load-more">
-          <button
-            type="button"
-            class="btn btn--sm oc-action oc-action-secondary"
-            disabled={props.pending}
-            onClick={() => props.onLoadMore()}
-          >
-            {t(props.pending ? "pluginsPage.loadingMore" : "pluginsPage.loadMore")}
-          </button>
-        </div>
-      ) : undefined}
-    </>
+function CatalogContinuation(props: CatalogResultsState): JSX.Element {
+  const { ready, receipt } = createCatalogRead(
+    () => props.reads.more,
+    () => props.loadMoreError,
   );
-}
-
-function LoadMore(props: PluginCatalogResultsProps): JSX.Element {
-  const { ready, receipt } = createCatalogRead(() => props.reads.more);
   return (
-    <Loading on={receipt().promise} fallback={<LoadMoreButton {...props} pending={true} />}>
+    <Loading on={receipt().promise} fallback={null}>
       <Errored
-        fallback={(error, reset) => (
-          <>
-            {renderError(formatUiError(error()), () => {
-              props.onLoadMore();
-              reset();
-            })}
-            <LoadMoreButton {...props} pending={false} />
-          </>
-        )}
+        fallback={(error, reset) =>
+          renderError(formatUiError(error()), () => {
+            props.onLoadMore();
+            reset();
+          })
+        }
       >
-        {ready() && (
-          <>
-            {props.loadMoreError ? renderError(props.loadMoreError, props.onLoadMore) : undefined}
-            <LoadMoreButton {...props} pending={false} />
-          </>
-        )}
+        <Show
+          when={ready() && props.hasCurrentResult && !props.remoteError && props.result?.nextCursor}
+          keyed
+        >
+          {(cursor) => (
+            <CatalogPageSentinel
+              initialCount={props.reads.more ? undefined : props.listed.length}
+              onLoadMore={() => {
+                if (cursor === props.result?.nextCursor) {
+                  props.onLoadMore();
+                }
+              }}
+            />
+          )}
+        </Show>
       </Errored>
     </Loading>
   );
@@ -473,31 +575,56 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   plugin={plugin()}
                   state={props}
                   contentRef={contentRef}
-                  showInstalledLabel={props.intent === "featured"}
+                  showInstalledLabel={
+                    props.intent === "featured" || isPinnedInCategory(plugin(), props.category)
+                  }
                 />
               )}
             </PluginCatalogGrid>
           )}
-          <LoadMore {...props} />
+          <CatalogContinuation {...props} />
         </>
       )}
     </>
   );
 }
 
-function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX.Element {
-  const items = createMemo(() => props.listed);
-  const sourceCategories = createMemo(() => props.categories);
-  const categories = createMemo(() =>
-    sourceCategories()
-      .filter((category) => category.slug !== "other")
-      .toSorted((left, right) => left.order - right.order),
-  );
-  const hasCategoryItems = createMemo(() =>
-    items().some((plugin) =>
-      categories().some((category) => plugin.catalog.categories.includes(category.slug)),
-    ),
-  );
+function GroupedCatalog(
+  props: CatalogResultsState & {
+    loading?: boolean;
+    available: (item: PluginDiscoveryEntry) => boolean;
+  },
+): JSX.Element {
+  const sourceItems = createMemo(() => props.result?.items ?? NO_ENTRIES);
+  const itemsByCategory = createMemo<Map<string, PluginDiscoveryEntry[]>>((previous) => {
+    const shelves = new Map<string, PluginDiscoveryEntry[]>();
+    for (const item of sourceItems()) {
+      const available = props.available(item);
+      for (const slug of item.catalog.categories) {
+        if (!available && !isPinnedInCategory(item, slug)) {
+          continue;
+        }
+        const shelf = shelves.get(slug);
+        if (shelf) {
+          shelf.push(item);
+        } else {
+          shelves.set(slug, [item]);
+        }
+      }
+    }
+    for (const [slug, shelf] of shelves) {
+      shelf.sort((left, right) => comparePluginCatalogEntries(left, right, slug));
+      const shown = previous?.get(slug)?.slice(0, PLUGIN_PREVIEW_SIZE);
+      if (shown?.length) {
+        const current = new Map(shelf.map((item) => [item.id, item]));
+        const arrivals = shelf.filter((item) => !shown.some(({ id }) => id === item.id));
+        const slots = shown.map(({ id }) => current.get(id) ?? arrivals.shift());
+        shelves.set(slug, [...slots.filter((item) => item !== undefined), ...arrivals]);
+      }
+    }
+    return shelves;
+  });
+  const hasCategoryItems = () => props.categories.some(({ slug }) => itemsByCategory().has(slug));
   const hasAnySection = () =>
     props.featured.length > 0 ||
     props.trending.length > 0 ||
@@ -506,7 +633,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
   return (
     <>
       {!hasAnySection() && !props.loading && !props.error && !props.remoteError ? (
-        renderCatalogEmptyState(items().length < (props.result?.items.length ?? 0))
+        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0))
       ) : (
         <>
           <For each={PROMOTED_SECTIONS}>
@@ -521,17 +648,13 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
               />
             )}
           </For>
-          <For each={categories()} keyed={(category) => category.slug}>
+          <For each={props.categories} keyed={(category) => category.slug}>
             {(category) => (
               <CatalogSection
                 id={category().slug}
                 title={category().label}
                 hasPreviewCursor={Boolean(category().previewCursor)}
-                items={items()
-                  .filter((plugin) => plugin.catalog.categories.includes(category().slug))
-                  .toSorted((left, right) =>
-                    comparePluginCatalogEntries(left, right, category().slug),
-                  )}
+                items={itemsByCategory().get(category().slug) ?? NO_ENTRIES}
                 onViewAll={() => props.onCategoryChange(category().slug)}
                 state={props}
               />
@@ -544,6 +667,12 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
 }
 
 export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JSX.Element {
+  const sourceCategories = createMemo(() => props.categories);
+  const visibleCategories = createMemo(() =>
+    sourceCategories()
+      .filter((category) => category.slug !== "other")
+      .toSorted((left, right) => left.order - right.order),
+  );
   const inventory = createMemo(() => props.inventory);
   const installedByCatalogId = createMemo(() => indexInstalledCatalog(inventory()));
   const recordedError = createMemo(() => props.error);
@@ -575,17 +704,23 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         left.selection === right.selection && left.ids.size === right.ids.size,
     },
   );
-  const listable = (plugin: PluginDiscoveryEntry) =>
-    installedState(plugin, installedByCatalogId()) === null || installedHere().ids.has(plugin.id);
+  const listable = (plugin: PluginDiscoveryEntry, shelf: string | null) =>
+    isPinnedInCategory(plugin, shelf) ||
+    installedState(plugin, installedByCatalogId()) === null ||
+    installedHere().ids.has(plugin.id);
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || intent() === "featured" ? items : items.filter(listable);
+      return query() || intent() === "featured"
+        ? items
+        : items.filter((plugin) => listable(plugin, category()));
     },
     { equals: sameEntries },
   );
   // Featured always keeps its curated lineup; Trending fills its preview with plugins to add.
-  const trending = createMemo(() => props.trending.filter(listable), { equals: sameEntries });
+  const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
+    equals: sameEntries,
+  });
   const grouped = () => !query() && intent() === "all" && category() === null;
   // Publisher headers must not repeat the virtualizer's scroll compensation.
   const windowed = () => !grouped() && listed().length > 60;
@@ -615,7 +750,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
       </CatalogDiscoverySearch>
       {/* First results enter below the settled categories; later reads keep their own boundaries. */}
       <Reveal collapsed>
-        <CategoryChips {...props} />
+        <CategoryChips {...props} categories={visibleCategories()} />
         {connected() && props.remoteError
           ? renderError(props.remoteError, props.onRetry, true)
           : undefined}
@@ -636,8 +771,10 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
               {grouped() ? (
                 <GroupedCatalog
                   {...props}
+                  categories={visibleCategories()}
                   installedByCatalogId={installedByCatalogId()}
                   listed={listed()}
+                  available={(item) => listable(item, null)}
                   trending={trending()}
                   loading={true}
                 />
@@ -672,8 +809,10 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
             ) : grouped() ? (
               <GroupedCatalog
                 {...props}
+                categories={visibleCategories()}
                 installedByCatalogId={installedByCatalogId()}
                 listed={listed()}
+                available={(item) => listable(item, null)}
                 trending={trending()}
               />
             ) : props.hasCurrentResult || !recordedError() ? (

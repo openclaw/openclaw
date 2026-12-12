@@ -36,6 +36,7 @@ import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sour
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
+import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import {
   abortContext,
   expectAbortFailure,
@@ -248,6 +249,74 @@ it("leaves an ownerless session without yielded work unchanged", async () => {
   expect(loadSessionEntry(target)).toEqual(before);
 });
 
+it("Stop on an idle parent stops a child paused on sessions_yield", async () => {
+  await seedYieldedParent();
+  emitAgentEvent({
+    runId: childRunId,
+    stream: "lifecycle",
+    data: { phase: "end", yielded: true, endedAt: Date.now() },
+  });
+  await vi.waitFor(() =>
+    expect(subagentRuns.get(childRunId)).toMatchObject({
+      pauseReason: "sessions_yield",
+      execution: { status: "terminal" },
+    }),
+  );
+  const publications = observeChildPublications();
+  const respond = vi.fn();
+  try {
+    await stopSession(parentKey, respond, abortContext());
+    await fixture.settle();
+  } finally {
+    publications.stop();
+  }
+  expectStopResult(respond);
+  const stopped = publications.entries.findLast((entry) => entry !== undefined);
+  expect(stopped).toMatchObject({
+    endedReason: "subagent-killed",
+    execution: { outcome: { status: "error", error: "killed" } },
+  });
+  expect(stopped?.pauseReason).toBeUndefined();
+});
+
+it.each([
+  ["yielded parent", parentKey],
+  ["dormant child", childKey],
+] as const)(
+  "a run-less chat.abort on the %s stops no turn and leaves the paused child whole",
+  async (_target, sessionKey) => {
+    await seedYieldedParent();
+    emitAgentEvent({
+      runId: childRunId,
+      stream: "lifecycle",
+      data: { phase: "end", yielded: true, endedAt: Date.now() },
+    });
+    await vi.waitFor(() =>
+      expect(subagentRuns.get(childRunId)).toMatchObject({ pauseReason: "sessions_yield" }),
+    );
+    const before = structuredClone(subagentRuns.get(childRunId));
+    const respond = vi.fn();
+    // Esc stops the runs that are running; a yielded turn already ended. sessions.abort
+    // (above) is the Stop that also ends paused work.
+    await handleChatAbortRequest({
+      req: { type: "req", id: "esc", method: "chat.abort" },
+      params: { sessionKey },
+      respond,
+      context: abortContext() as never,
+      client: {
+        connId: "operator",
+        connect: { scopes: ["operator.read", "operator.write"] },
+      } as never,
+      isWebchatConnect: () => false,
+    });
+    expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      { ok: true, aborted: false, runIds: [] },
+    ]);
+    expect(subagentRuns.get(childRunId)).toEqual(before);
+  },
+);
+
 it.each([false, true])(
   "cancels a yielded parent only when queue clearing retires a child wake (pending=%s)",
   async (pendingWake) => {
@@ -305,7 +374,7 @@ it.each([false, true])(
       expect(retiredChild).toBeNull();
     } finally {
       publications.stop();
-      clearSessionQueues([parentKey, parentId], followup?.controllerInput?.target);
+      clearSessionQueues([parentKey, parentId], "reset", followup?.controllerInput?.target);
       if (followup?.controllerInput) {
         await followup.controllerInput.settlement.promise;
       }

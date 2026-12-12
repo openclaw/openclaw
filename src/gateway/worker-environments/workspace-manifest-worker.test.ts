@@ -23,8 +23,6 @@ import {
   captureWorkspaceSnapshot,
   parseWorkspaceManifestPair,
   prepareWorkspaceBaseRefresh,
-  workspaceManifestPaths,
-  workspaceSnapshotsEqual,
 } from "./workspace-manifest-worker.js";
 import type { WorkerWorkspaceManifestEntry } from "./workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "./workspace-process-runtime.test-support.js";
@@ -331,12 +329,14 @@ it("authenticates both manifests before selecting changed transfer payloads", as
   const compared = await parseWorkspaceManifestPair(input);
   expect(compared).toMatchObject({
     changed: true,
-    paths: ["input.txt"],
     entries: [{ ...entry, sha256: "b".repeat(64) }],
   });
   await expect(
     parseWorkspaceManifestPair({ ...input, currentRaw: current.raw + " " }),
   ).rejects.toThrow("digest");
+  await expect(parseWorkspaceManifestPair({ ...input, currentRaw: base.raw })).rejects.toThrow(
+    "digest",
+  );
 });
 
 async function refreshTrees(beforeRoot: string, afterRoot: string, temporaryRoot: string) {
@@ -439,7 +439,7 @@ it("prepares byte-exact base refresh contents while retaining saved workspace da
     currentRef: refreshed.manifestRef,
   });
   expect(compared.current.baseCommit).toBe(baseCommit);
-  expect(compared.paths).toEqual([
+  expect(compared.entries.map((entry) => entry.path)).toEqual([
     ".artifacts/build-cache-inputs/upstream.json",
     "added.txt",
     "alias",
@@ -550,44 +550,6 @@ it.each(["content", "symlink"])(
   },
 );
 
-it("compares pristine workspace contents with the admitted build-cache policy", async () => {
-  const canonicalRoot = tempDirs.make("workspace-pristine-canonical-");
-  const projectionRoot = tempDirs.make("workspace-pristine-projection-");
-  const input = ".artifacts/build-cache-inputs/source.txt";
-  for (const root of [canonicalRoot, projectionRoot]) {
-    await fs.mkdir(path.dirname(path.join(root, input)), { recursive: true });
-    await fs.writeFile(path.join(root, input), "source");
-    await fs.writeFile(path.join(root, "file.txt"), "same");
-  }
-  await fs.writeFile(path.join(canonicalRoot, "unadmitted.txt"), "host only");
-  await fs.writeFile(
-    path.join(projectionRoot, ".artifacts/build-cache-inputs/generated.txt"),
-    "generated",
-  );
-  const canonical = {
-    root: canonicalRoot,
-    baseCommit: "a".repeat(40),
-    includePaths: new Set([".artifacts", ".artifacts/build-cache-inputs", input, "file.txt"]),
-    buildCacheInputs: new Set([input]),
-  };
-  const projection = {
-    root: projectionRoot,
-    baseCommit: "b".repeat(40),
-    buildCacheInputs: new Set([input]),
-  };
-  const canonicalDocument = await captureWorkspaceManifestDocument(canonical);
-  expect(await workspaceManifestPaths(canonicalDocument, [input])).toEqual(
-    new Set([".artifacts", ".artifacts/build-cache-inputs", input, "file.txt"]),
-  );
-  const compare = async () =>
-    workspaceSnapshotsEqual(canonicalDocument, await captureWorkspaceManifestDocument(projection), [
-      input,
-    ]);
-  expect(await compare()).toBe(true);
-  await fs.writeFile(path.join(projectionRoot, input), "changed source");
-  expect(await compare()).toBe(false);
-});
-
 it("admits a large rebase against its original synchronization manifest", async () => {
   const entries = (prefix: string, count: number, hash: string) =>
     Array.from({ length: count }, (_, index) => ({
@@ -608,7 +570,7 @@ it("admits a large rebase against its original synchronization manifest", async 
   );
   const result = await parseWorkspaceManifestPair(pair(base, current));
   expect(result.changed).toBe(true);
-  expect(result.paths).toHaveLength(35_802);
+  expect(result.entries).toHaveLength(35_802);
   expect(
     result.entries.reduce((bytes, entry) => bytes + (entry.type === "file" ? entry.size : 0), 0),
   ).toBe(586_579_968);
@@ -624,9 +586,9 @@ it("admits a pair of manifests at the exact supported byte limit", async () => {
       const raw = body + " ".repeat(MAX_WORKSPACE_MANIFEST_BYTES - Buffer.byteLength(body));
       const ref = "sha256:" + createHash("sha256").update(raw).digest("hex");
       const result = await parseWorkspaceManifestPair({ baseRaw: raw, baseRef: ref, currentRaw: raw, currentRef: ref });
-      process.stdout.write(JSON.stringify({ changed: result.changed, paths: result.paths, entries: result.entries }));
+      process.stdout.write(JSON.stringify({ changed: result.changed, entries: result.entries }));
     `);
-  expect(result).toEqual({ changed: false, paths: [], entries: [] });
+  expect(result).toEqual({ changed: false, entries: [] });
 }, 60_000);
 
 it("admits maximum legal path sets with a populated caller-owned hash memo", async () => {

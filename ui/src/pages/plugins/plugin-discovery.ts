@@ -9,9 +9,10 @@ import type {
   PluginDiscoveryEntry,
   PluginDiscoveryResult,
 } from "../../lib/plugins/index.ts";
+import type { PluginDiscoveryIntent, PluginDiscoverySelection } from "./discovery-selection.ts";
 import { createOverviewPreviews } from "./plugin-overview-previews.ts";
 
-export type PluginDiscoveryIntent = "all" | "bundled" | "trending" | "official" | "featured";
+export type { PluginDiscoveryIntent };
 export type PluginDiscoveryState = {
   result: PluginDiscoveryResult | null;
   readonly hasCurrentResult: boolean;
@@ -167,7 +168,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
                 comparePluginCatalogEntries(left, right, state.category),
               )
             : items,
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        ...(page.nextCursor && (page.nextCursor !== page.requestedCursor || page.remoteError)
+          ? { nextCursor: page.nextCursor }
+          : {}),
       };
       state.loadMoreError = page.remoteError ?? null;
     },
@@ -304,6 +307,15 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     await browseTask.run([client, state.intent, state.category, committedQuery, manual]);
   }
 
+  function setSelection(selection: PluginDiscoverySelection): boolean {
+    if (state.intent === selection.intent && state.category === selection.category) {
+      return false;
+    }
+    state.intent = selection.intent;
+    state.category = selection.category;
+    return true;
+  }
+
   onCleanup(cancelSearch);
   onCleanup(() => {
     retireOverview();
@@ -346,7 +358,16 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     async loadMore(): Promise<void> {
       const client = gateway.getClient();
       const cursor = state.result?.nextCursor;
-      if (!client || !gateway.isConnected() || !cursor || committedQuery || isGroupedOverview()) {
+      if (
+        !client ||
+        !gateway.isConnected() ||
+        !state.hasCurrentResult ||
+        browseTask.pending ||
+        loadMoreTask.pending ||
+        !cursor ||
+        committedQuery ||
+        isGroupedOverview()
+      ) {
         return;
       }
       state.loadMoreError = null;
@@ -366,15 +387,11 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       categoriesStarted = true;
       await categoriesTask.run([client]);
     },
-    selectIntent(intent: PluginDiscoveryIntent): Promise<void> {
-      state.intent = intent;
-      state.category = null;
-      return loadSelection();
-    },
-    selectCategory(category: string | null): Promise<void> {
-      state.intent = "all";
-      state.category = category;
-      return loadSelection();
+    setSelection,
+    async select(selection: PluginDiscoverySelection): Promise<void> {
+      if (setSelection(selection)) {
+        await loadSelection();
+      }
     },
     updateQuery(query: string): void {
       const previousQuery = state.query.trim();

@@ -243,6 +243,9 @@ describe("discoverOpenClawPlugins", () => {
       "a.backup-20260222",
       "b.disabled.20260222",
       "c.bak",
+      // A killed install leaves its staged copy beside installed plugins.
+      ".openclaw-install-stage-AbC123",
+      ".openclaw-install-rollback-AbC123",
     ]) {
       writeEntry(path.join(workspaceRoot, name, "index.ts"));
     }

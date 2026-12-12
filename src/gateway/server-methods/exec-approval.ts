@@ -47,7 +47,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   handleApprovalWaitDecision,
@@ -150,6 +153,7 @@ export function createExecApprovalHandlers(
           return;
         }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         const approvalContext = resolveSystemRunApprovalRequestContext({
           host,
           command: p.command,
@@ -372,6 +376,11 @@ export function createExecApprovalHandlers(
         bindApprovalRequesterMetadata({ record, client });
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "exec",
+            toolName: "exec",
+            toolCallId: request.toolCallId,
+          });
         }
         const trustedExecutionIdentity = trustedAgentRuntime?.executionIdentity;
         if (trustedExecutionIdentity && requestRunId === trustedExecutionIdentity.runId) {
@@ -578,6 +587,7 @@ export function createExecApprovalHandlers(
           decision: decisionLocal,
           resolvedBy,
           resolver,
+          operatorReview,
           guard,
         }) => {
           if (autoReviewResolution) {
@@ -585,6 +595,7 @@ export function createExecApprovalHandlers(
           }
           const grantOptions = {
             guard,
+            operatorReview,
             ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
           };
           return resolver

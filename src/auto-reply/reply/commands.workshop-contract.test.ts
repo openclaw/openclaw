@@ -106,6 +106,7 @@ function paramsFor(body: string): CommandDispatchParams {
     agentId: "main",
     agentDir: state.agentDir(),
     sessionKey: "agent:main:webchat:workshop-contract",
+    runtimePolicySessionKey: "agent:main:webchat:workshop-contract",
     workspaceDir: state.workspaceDir,
     provider: "openai",
     model: "gpt-5.5",
@@ -221,7 +222,7 @@ async function readChanges() {
 
 describe("/learn through the command registry", () => {
   it.each([
-    ["/learn", "Save the reusable workflow from what we just did as a skill."],
+    ["/learn", "From what we just did, learn what would help you handle similar work next time."],
     [
       '/learn Read notes/incident.md and save the "deploy" workflow.',
       'Read notes/incident.md and save the "deploy" workflow.',

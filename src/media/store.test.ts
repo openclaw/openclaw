@@ -1,7 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import JSZip from "jszip";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
@@ -177,6 +177,22 @@ describe("media store", () => {
     },
   );
 
+  it("keeps hardlink failures opaque for both media-store SDK readers", async () => {
+    const sdk = await import("openclaw/plugin-sdk/media-store");
+    const subdir = "sdk-hardlinks";
+    const saved = await store.saveMediaBuffer(Buffer.from("source bytes"), "text/plain", subdir);
+    await fs.link(saved.path, `${saved.path}.link`);
+
+    for (const method of ["resolveMediaBufferPath", "readMediaBuffer"] as const) {
+      const failure = sdk[method](saved.id, subdir);
+      await expect(failure).rejects.toMatchObject({
+        constructor: Error,
+        message: `${method}: media ID does not resolve to a file: ${JSON.stringify(saved.id)}`,
+      });
+      await expect(failure).rejects.not.toHaveProperty("code");
+    }
+  });
+
   it.each([
     { contents: "source bytes", maxBytes: undefined },
     { contents: "too large", maxBytes: 3 },
@@ -225,20 +241,39 @@ describe("media store", () => {
     expect(result.size).toBe(content.length);
   });
 
-  it("does not let a mixed-case image header disguise a stored ZIP", async () => {
-    const zip = new JSZip();
-    zip.file("hello.txt", "hi");
-    const buffer = await zip.generateAsync({ type: "nodebuffer" });
-    const saved = await store.saveMediaBuffer(
-      buffer,
-      "IMAGE/PNG",
-      "inbound",
-      5 * 1024 * 1024,
-      "fake.png",
-    );
-    expect(saved.contentType).toBe("application/zip");
-    expect(path.basename(saved.path)).toMatch(/^fake---[a-f0-9-]{36}\.zip$/);
-  });
+  it.each([
+    { name: "fake.png", header: "IMAGE/PNG", mime: "application/zip", ext: "zip" },
+    { name: "data.bin", header: undefined, mime: "application/zip", ext: "zip" },
+    { name: "archive.zip", header: "application/zip", mime: "application/zip", ext: "zip" },
+    { name: "document.hwpx", header: undefined, mime: "application/hwp+zip", ext: "hwpx" },
+    {
+      name: "document.hwpx",
+      header: binaryMime,
+      mime: "application/hwp+zip",
+      ext: "hwpx",
+    },
+    { name: "addon.xpi", header: undefined, mime: "application/x-xpinstall", ext: "xpi" },
+    { name: "lib.jar", header: "image/png", mime: "application/java-archive", ext: "jar" },
+    {
+      name: "app.apk",
+      header: undefined,
+      mime: "application/vnd.android.package-archive",
+      ext: "apk",
+    },
+  ])(
+    "stores generic ZIP bytes named $name ($header) as .$ext",
+    async ({ name, header, mime, ext }) => {
+      const zip = new JSZip();
+      zip.file("hello.txt", "hi");
+      const buffer = await zip.generateAsync({ type: "nodebuffer" });
+      const saved = await store.saveMediaBuffer(buffer, header, "inbound", 5 * 1024 * 1024, name);
+      expect(saved.contentType).toBe(mime);
+      expect(path.basename(saved.path)).toMatch(
+        new RegExp(`^${path.parse(name).name}---[a-f0-9-]{36}\\.${ext}$`),
+      );
+      expect((await fs.readFile(saved.path)).equals(buffer)).toBe(true);
+    },
+  );
 
   it.each([
     {
@@ -570,13 +605,15 @@ describe("media store filesystem faults", () => {
     },
   );
 
-  it("rejects missing stream staging without consuming the source", async () => {
+  it("closes the source when stream staging fails", async () => {
     const subdir = "stream-before-open";
-    const input = Buffer.from("media stream must not be consumed before staging");
-    let consumptionStarted = false;
+    let sourceClosed = false;
     const stream = (async function* () {
-      consumptionStarted = true;
-      yield input;
+      try {
+        yield Buffer.from("media stream staged into a missing directory");
+      } finally {
+        sourceClosed = true;
+      }
     })();
     const originalOpen = fs.open.bind(fs);
     let directoryPruned = false;
@@ -599,7 +636,19 @@ describe("media store filesystem faults", () => {
     });
 
     expect(directoryPruned).toBe(true);
-    expect(consumptionStarted).toBe(false);
+    expect(sourceClosed).toBe(true);
+  });
+
+  it("rejects a source that fails before staging starts reading it", async () => {
+    // Baileys returns a live decrypt stream; a small undecryptable file fails before staging opens.
+    const subdir = "stream-early-error";
+    const stream = new PassThrough();
+    const store = await freshStore(subdir);
+    const saving = store.saveMediaStream(stream, "image/jpeg", subdir, 1024);
+    stream.destroy(new Error("bad decrypt"));
+
+    await expect(saving).rejects.toThrow("bad decrypt");
+    await expect(fs.readdir(path.join(store.getMediaDir(), subdir))).resolves.toEqual([]);
   });
 
   it("rejects publication failure without replaying a consumed stream", async () => {

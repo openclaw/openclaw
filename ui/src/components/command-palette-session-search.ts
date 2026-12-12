@@ -18,9 +18,15 @@ const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 
+export type PaletteSessionListSource = "live" | "archived";
+type SessionList = ApplicationContext["sessions"]["list"];
+
 /** Start both reads; the optional archive lookup must not delay live results. */
 export function listCommandPaletteSessions(
-  sessions: Pick<ApplicationContext["sessions"], "list">,
+  list: (
+    source: PaletteSessionListSource,
+    options: Parameters<SessionList>[0],
+  ) => ReturnType<SessionList>,
   search: string,
 ) {
   const options = {
@@ -30,11 +36,13 @@ export function listCommandPaletteSessions(
     limit: SESSION_SEARCH_LIMIT,
   } as const;
   return {
-    live: sessions.list(options),
+    live: list("live", options),
     // Best effort: a failed lookup only omits archived rows until the next search.
-    archived: sessions
-      .list({ ...options, archivedFilter: "archived", searchTitlesOnly: true })
-      .catch(() => null),
+    archived: list("archived", {
+      ...options,
+      archivedFilter: "archived",
+      searchTitlesOnly: true,
+    }).catch(() => null),
   };
 }
 
@@ -73,9 +81,17 @@ export function buildCommandPaletteSessionItems(params: {
     (hit) => hit.sessionKey,
   );
   const rowsByKey = new Map(visibleRows.map((row) => [row.key, row] as const));
-  for (const row of transcriptResult?.sessions ?? []) {
-    if (!rowsByKey.has(row.key)) {
+  const transcriptTitles = new Map<string, string>();
+  for (const { derivedTitle, ...row } of transcriptResult?.sessions ?? []) {
+    const listed = rowsByKey.get(row.key);
+    if (!listed) {
       rowsByKey.set(row.key, row);
+    }
+    if (
+      derivedTitle &&
+      (!listed || (listed.sessionId === row.sessionId && row.sessionId && !listed.derivedTitle))
+    ) {
+      transcriptTitles.set(row.key, derivedTitle);
     }
   }
   const live = [...rowsByKey.values()]
@@ -117,21 +133,28 @@ export function buildCommandPaletteSessionItems(params: {
         exactThenRecent(left, right),
     )
     .slice(0, SESSION_SEARCH_LIMIT)
-    .map<CommandPaletteItem>(({ row, label, inMessages, transcriptHit }) => ({
-      id: `session-${row.key}`,
-      label,
-      icon: "messageSquare",
-      category: inMessages ? "messages" : "chats",
-      action: `${SESSION_ACTION_PREFIX}${row.key}`,
-      session: row,
-      description:
-        inMessages && transcriptHit
-          ? clampText(
-              transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
-              SESSION_SEARCH_SNIPPET_MAX_CHARS,
-            )
-          : undefined,
-    }));
+    .map<CommandPaletteItem>(({ row, label, inMessages, transcriptHit }) => {
+      // A name learned from message search must not reclassify a message hit
+      // as a metadata match or make its snippet disappear.
+      const derivedTitle = transcriptTitles.get(row.key);
+      const session = derivedTitle ? { ...row, derivedTitle } : row;
+      return {
+        id: `session-${row.key}`,
+        label: derivedTitle ? resolveSessionDisplayName(row.key, session) : label,
+        icon: "messageSquare",
+        category: inMessages ? "messages" : "chats",
+        messageHit: inMessages ? transcriptHit : undefined,
+        action: `${SESSION_ACTION_PREFIX}${row.key}`,
+        session,
+        description:
+          inMessages && transcriptHit
+            ? clampText(
+                transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
+                SESSION_SEARCH_SNIPPET_MAX_CHARS,
+              )
+            : undefined,
+      };
+    });
   const archived = (params.archivedRows ?? [])
     .filter((row) => !rowsByKey.has(row.key))
     .map((row) => {

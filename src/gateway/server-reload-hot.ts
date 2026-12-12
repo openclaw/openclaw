@@ -104,8 +104,7 @@ export function createGatewayReloadHandlers(
       withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
         mrReload.refreshModelRuntimeAfterHotReload({
           config,
-          agentIds: modelRuntime.agentIds,
-          preservePluginGenerations: modelRuntime.scope.preservePluginGenerations,
+          ...modelRuntime.scope,
           pluginMetadataSnapshot: params.getPluginMetadataSnapshot?.(),
           ...(isPublicationCurrent ? { isPublicationCurrent } : {}),
         }),
@@ -597,8 +596,10 @@ export function createGatewayReloadHandlers(
           modelRuntime.complete();
         }
       } catch (err) {
-        if (err instanceof PreparedModelRuntimePublicationSupersededError) {
-          // The successor rebuilds stale owners even when its own edit is model-neutral.
+        if (
+          err instanceof PreparedModelRuntimePublicationSupersededError &&
+          (publication?.isCurrent() === false || publication?.hasNewerSourceObservation?.())
+        ) {
           modelRuntime.defer();
           params.logReload.warn(
             `prepared model runtime reload superseded: ${formatErrorMessage(err)}; rebuilding with the newer config`,

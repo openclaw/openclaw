@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { decodeClaudeCliNodeRunParams } from "../node-host/invoke-agent-cli-claude-params.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -85,26 +84,30 @@ describe("invokeNodeClaudeCliRun", () => {
       expectedPairingGeneration: "generation-1",
       params: credentials,
     });
+    expect(mocks.invoke.mock.calls[0]?.[0].params.env).toMatchObject({
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+    });
   });
 
-  it.each([false, true])(
-    "negotiates native-only auth with node support (%s)",
-    async (supported) => {
-      mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
-      mocks.get.mockReturnValue({
-        ...mocks.get(),
-        caps: supported ? ["claude-cli-native-auth-v1"] : [],
-      });
-      mocks.invoke.mockImplementation(async ({ params }) => {
-        if (!supported && Object.hasOwn(params, "nativeAuthOnly")) {
-          throw new Error("INVALID_REQUEST: unknown param nativeAuthOnly");
-        }
-        const decoded = await decodeClaudeCliNodeRunParams(JSON.stringify(params));
-        expect(decoded.nativeAuthOnly).toBe(supported ? true : undefined);
-        return { ok: true };
-      });
-
-      await expect(invoke({ nativeAuthOnly: true })).resolves.toEqual({ ok: true });
-    },
-  );
+  it("requires a node upgrade when the old request validator rejects managed input", async () => {
+    mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
+    mocks.invoke.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message:
+          "INVALID_REQUEST: environment key is not allowed: CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+      },
+    });
+    await expect(invoke({ env: { CLAUDE_CODE_DISABLE_FILE_MENTIONS: "0" } })).resolves.toEqual({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Upgrade and restart this node host for managed Claude input.",
+      },
+    });
+    expect(mocks.invoke.mock.calls[0]?.[0].params.env).toEqual({
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+    });
+  });
 });

@@ -1,3 +1,4 @@
+import type { APIThreadChannel, APIThreadMetadata } from "discord-api-types/v10";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateSyncKeyedStoreForTests,
@@ -15,6 +16,9 @@ import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
 type DiscordRuntime = Parameters<typeof setDiscordRuntime>[0];
+type ThreadBindingChannelFixture = Required<Pick<APIThreadChannel, "id" | "type" | "parent_id">> & {
+  thread_metadata?: Pick<APIThreadMetadata, "archived">;
+};
 
 const realAcpSessionReader = vi.hoisted<{
   read?: typeof import("openclaw/plugin-sdk/acp-runtime").readAcpSessionEntryAsync;
@@ -25,7 +29,7 @@ const realBindingClassifier = vi.hoisted<{
 }>(() => ({}));
 
 const hoisted = vi.hoisted(() => {
-  const restGet = vi.fn(async (..._args: unknown[]) => ({
+  const restGet = vi.fn(async (..._args: unknown[]): Promise<ThreadBindingChannelFixture> => ({
     id: "thread-1",
     type: 11,
     parent_id: "parent-1",

@@ -918,6 +918,8 @@ describe("buildGatewayConnectionDetails", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).not.toContain("user:pass");
       expect((error as Error).message).not.toContain("secret-token");
+      expect((error as Error).message).toContain("Tailscale Serve for HTTPS remote access");
+      expect((error as Error).message).not.toContain("Funnel");
     }
   });
 });
@@ -1151,7 +1153,7 @@ describe("callGateway error details", () => {
     },
   );
 
-  registerGatewayCallDeadlineTests(() => {
+  registerGatewayCallDeadlineTests(makeStubGatewayHello, () => {
     startMode = "silent";
     setLocalLoopbackGatewayConfig();
     return {
@@ -1164,7 +1166,7 @@ describe("callGateway error details", () => {
         gatewayClientStopAndWait = stop;
       },
       startCalls: () => startCalls,
-      hello: () => lastClientOptions?.onHelloOk?.(makeStubGatewayHello()),
+      client: () => lastClientOptions,
     };
   });
 
@@ -1601,4 +1603,3 @@ describe("callGateway password resolution", () => {
     expect(lastClientOptions).toMatchObject({ token, password });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

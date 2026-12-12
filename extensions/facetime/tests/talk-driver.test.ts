@@ -420,15 +420,7 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(mocks.sessionParams?.instructions).toContain("Speak warmly and keep answers short.");
     expect(mocks.sessionParams?.instructions?.match(/Agent context:/g)).toHaveLength(1);
     expect(mocks.sessionParams?.instructions).toContain("Name: Tide");
-    expect(mocks.sessionParams?.instructions).toContain("same configured OpenClaw agent");
-    expect(mocks.sessionParams?.instructions).toContain(
-      "usually the owner/user described by the loaded workspace profile context",
-    );
-    expect(mocks.sessionParams?.instructions).toContain(
-      "Answer greetings, acknowledgements, and questions about your own identity or persona directly",
-    );
     expect(mocks.sessionParams?.instructions).toContain("Consult behavior: substantive.");
-    expect(mocks.sessionParams?.instructions).toContain("Never claim you retried");
     expect(mocks.sessionParams?.instructions).not.toContain("Lobster");
     expect(mocks.sessionParams?.instructions).not.toContain("Omar");
   });

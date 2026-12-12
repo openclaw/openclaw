@@ -647,11 +647,11 @@ export async function collectDoctorPreviewNotes(params: {
 
   const { collectStaleConfiguredAuthOrderWarnings } = await import("./stale-auth-order.js");
   warnings.push(
-    ...collectStaleConfiguredAuthOrderWarnings({
+    ...(await collectStaleConfiguredAuthOrderWarnings({
       cfg: params.cfg,
       doctorFixCommand: params.doctorFixCommand,
       env,
-    }),
+    })),
   );
 
   const { repairMergedGatewayOwnerProfile } =

@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON } from "../infra/gateway-supervision.js";
 import { runWriteConfigHealth } from "./doctor-health-contribution-runners.config.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
-import { resolveDoctorMode } from "./doctor-health-contribution-utils.js";
+import { isUpdateDoctorRun, resolveDoctorMode } from "./doctor-health-contribution-utils.js";
 import {
   renderStructuredHealthFindings,
   recordDoctorHealthWarnings,
@@ -44,8 +44,8 @@ export async function writeDoctorGatewayConfig(
 }
 
 /**
- * Read-only. Under Gateway maintenance only the stray launchd job removal runs here; the
- * managed service is repaired when Doctor restores it.
+ * Under maintenance Doctor can repair stray jobs and the separate node service.
+ * The managed Gateway itself is repaired only when Doctor restores it.
  */
 export async function checkGatewayServicesRepairPending(
   ctx: DoctorHealthFlowContext,
@@ -55,26 +55,46 @@ export async function checkGatewayServicesRepairPending(
   }
   const { checkMacForeignLaunchdJobRepairPending } =
     await import("../commands/doctor-foreign-launchd-jobs.js");
-  return checkMacForeignLaunchdJobRepairPending(ctx.options, ctx.env ?? process.env);
+  const env = ctx.env ?? process.env;
+  const strayJobs = await checkMacForeignLaunchdJobRepairPending(ctx.options, env);
+  if (strayJobs !== "none" || !(ctx.prompter.shouldRepair || ctx.prompter.repairMode.canPrompt)) {
+    return strayJobs;
+  }
+  const { checkNodeServiceRepairPending } = await import("../commands/doctor-node-services.js");
+  const { pending, warning } = await checkNodeServiceRepairPending(env);
+  if (warning) {
+    recordDoctorHealthWarnings(ctx, [], [warning]);
+  }
+  return pending;
 }
 
 export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  // Stray jobs can disrupt admitted maintenance; managed-service repair stays below the fence.
-  const { noteMacForeignLaunchdJobs } = await import("../commands/doctor-foreign-launchd-jobs.js");
-  await noteMacForeignLaunchdJobs(ctx.options, ctx.runtime, ctx.env ?? process.env);
+  const updateDoctorRun = isUpdateDoctorRun(ctx.env ?? process.env);
+  if (!updateDoctorRun) {
+    // Stray jobs can disrupt admitted maintenance; the Gateway launcher stays fenced.
+    const { noteMacForeignLaunchdJobs } =
+      await import("../commands/doctor-foreign-launchd-jobs.js");
+    await noteMacForeignLaunchdJobs(ctx.options, ctx.runtime, ctx.env ?? process.env);
+  }
   if (!isDefaultInstallIdentity(ctx.env ?? process.env)) {
     note(NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON, "Gateway");
     return;
   }
-  const { noteMacGatewayPlatformWarnings } = await import("../commands/doctor-platform-notes.js");
-  // Maintenance pins the launcher fingerprint; inspection here must remain read-only.
-  await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
-  if (ctx.gatewayMaintenanceActive) {
-    return;
+  if (!updateDoctorRun) {
+    const { noteMacGatewayPlatformWarnings } = await import("../commands/doctor-platform-notes.js");
+    // Maintenance pins the Gateway launcher fingerprint; its platform check stays read-only.
+    await noteMacGatewayPlatformWarnings(ctx.cfg, undefined, ctx.env ?? process.env);
   }
   const { maybeRepairNodeServiceConfig } = await import("../commands/doctor-node-services.js");
-  await maybeRepairNodeServiceConfig(ctx.runtime, ctx.prompter, ctx.env ?? process.env);
-  if (!(await shouldManageGatewayService(ctx.env ?? process.env))) {
+  const nodeWarning = await maybeRepairNodeServiceConfig(
+    ctx.runtime,
+    ctx.prompter,
+    ctx.env ?? process.env,
+  );
+  if (nodeWarning) {
+    recordDoctorHealthWarnings(ctx, [], [nodeWarning]);
+  }
+  if (ctx.gatewayMaintenanceActive || !(await shouldManageGatewayService(ctx.env ?? process.env))) {
     return;
   }
   const {

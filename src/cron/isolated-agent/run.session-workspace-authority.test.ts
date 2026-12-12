@@ -32,6 +32,9 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
   createAuthorityCronService,
@@ -58,7 +61,10 @@ await Promise.all([
     runtime.prewarmConfigDrivenReplyRuntime(),
   ),
 ]);
-installRequesterCronAuthorityTestHooks();
+function workspaceOwner() {
+  return { ...CREATOR, id: ensureProfileForEmail("workspace-owner@example.test").id };
+}
+installRequesterCronAuthorityTestHooks(workspaceOwner);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const createRepo = useManagedWorktreeTestRepository();
 
@@ -74,6 +80,7 @@ it.each([
   "own",
   "foreign",
   "foreign-same-owner",
+  "foreign-managed",
   "foreign-unbound",
   "operator",
   "archived",
@@ -90,12 +97,27 @@ it.each([
   const isolatedChild = scenario.startsWith("isolated-child");
   const foreignWorkspace = tempDirs.make("cron-foreign-workspace-");
   const foreignKey = "agent:main:dashboard:another-person";
-  const foreign = scenario === "foreign" || scenario === "foreign-same-owner";
+  const foreignManaged = scenario === "foreign-managed";
+  const foreign = scenario === "foreign" || scenario === "foreign-same-owner" || foreignManaged;
   const targetKey =
     foreign || scenario === "foreign-unbound" || scenario === "operator" ? foreignKey : SESSION;
   const config = await prepareAuthorityConfig({
     tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"], fs: { workspaceOnly: true } },
+    gateway: {
+      roles: {
+        default: "workspace-operator",
+        definitions: {
+          "workspace-operator": {
+            scopes: ["operator.admin"],
+            agents: "*",
+            sessions: { others: "write" },
+          },
+        },
+      },
+    },
   });
+  await setCanonicalUserProfileRole(workspaceOwner().id, "workspace-operator");
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const managedRoot = scenario.includes("managed")
     ? tempDirs.make("cron-managed-workspace-")
     : undefined;
@@ -106,12 +128,12 @@ it.each([
         stateDir: managedRoot,
         name: "scheduled-workspace",
         ownerKind: scenario === "managed-manual-owner" ? "manual" : "session",
-        ownerId: scenario === "managed-foreign-owner" ? foreignKey : SESSION,
+        ownerId: scenario === "managed-foreign-owner" || foreignManaged ? foreignKey : SESSION,
         now: Date.now(),
       })
     : undefined;
   const ownWorkspace =
-    worktree?.path ??
+    (foreignManaged ? undefined : worktree?.path) ??
     (scenario === "isolated-child" || scenario === "isolated-child-reset"
       ? tempDirs.make("cron-parent-workspace-")
       : stateDir);
@@ -135,11 +157,12 @@ it.each([
     sessionStartedAt: Date.now(),
     lastInteractionAt: Date.now(),
     lifecycleRevision: "original",
-    createdActor: CREATOR,
+    createdActor: workspaceOwner(),
     spawnedCwd: boundWorkspace,
-    worktree: worktree
-      ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
-      : undefined,
+    worktree:
+      worktree && !foreignManaged
+        ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
+        : undefined,
   };
   replaceSessionEntrySync({ sessionKey: SESSION }, creatorEntry);
   replaceSessionEntrySync(
@@ -148,12 +171,19 @@ it.each([
       ...creatorEntry,
       sessionId: "foreign-conversation",
       lifecycleRevision: "foreign",
-      spawnedCwd: scenario === "foreign-unbound" ? undefined : foreignWorkspace,
+      spawnedCwd: foreignManaged
+        ? worktree?.path
+        : scenario === "foreign-unbound"
+          ? undefined
+          : foreignWorkspace,
       createdActor:
-        scenario === "foreign-same-owner"
-          ? CREATOR
+        scenario === "foreign-same-owner" || foreignManaged
+          ? creatorEntry.createdActor
           : { type: "human", source: "profile", id: "another-person" },
-      worktree: undefined,
+      worktree:
+        foreignManaged && worktree
+          ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
+          : undefined,
     },
   );
   const fixture = createCronFixture(undefined, config);
@@ -195,7 +225,7 @@ it.each([
         if (foreign) {
           await expect(
             tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition }),
-          ).rejects.toThrow(/Create the automation from the target conversation/);
+          ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           expect(await fixture.read()).toHaveLength(0);
           // Persist an old definition through the scheduler owner to preserve the runtime backstop proof.
           const legacy = await fixture.context.cron.add({
@@ -213,7 +243,7 @@ it.each([
                 jobId: legacy.id,
                 job: patch,
               }),
-            ).rejects.toThrow(/Create the automation from the target conversation/);
+            ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           }
           // Recovery controls must remain usable for invalid legacy jobs.
           await tools.invoke(AUTOMATIONS_TOOL_NAME, {
@@ -310,7 +340,7 @@ it.each([
       expect(result?.lastRunStatus).toBe("error");
       expect(result?.lastError).toMatch(
         foreign
-          ? /only use its owning conversation’s workspace/
+          ? /can only use the workspace of the conversation that created it/
           : scenario === "managed-escape"
             ? /workspace does not match its managed worktree/
             : /worktree is missing, retired, or mismatched/,

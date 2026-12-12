@@ -1,8 +1,10 @@
 import { responsesServiceTierObserver } from "@openclaw/ai/internal/openai";
 import { createAssistantMessageEventStream, type StreamFn } from "@openclaw/llm-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { makeProviderModelFixture } from "../../../agents/test-helpers/provider-model-fixture.js";
+import type { ProviderPlugin } from "../../../plugins/types.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { createOpenAIServiceTierObservationWrapper } from "./openai-service-tier-observation.js";
 import { createOpenAIFastModeWrapper } from "./openai.js";
 
@@ -18,6 +20,7 @@ vi.mock("../../../logging/subsystem.js", () => ({ createSubsystemLogger: () => l
 const provider = vi.hoisted(() => ({
   tiers: [] as unknown[],
   rejectUltrafast: true,
+  responseTier: undefined as string | undefined,
 }));
 // Fake provider I/O; request assembly, recovery, parsing, and observations stay real.
 vi.mock("openai", () => {
@@ -41,7 +44,7 @@ vi.mock("openai", () => {
                     : {
                         id: "resp_fixture",
                         status: "completed",
-                        service_tier: request.service_tier,
+                        service_tier: provider.responseTier ?? request.service_tier,
                         usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 },
                       }),
                 },
@@ -59,6 +62,7 @@ beforeEach(() => {
   log.debug.mockClear();
   provider.tiers.length = 0;
   provider.rejectUltrafast = true;
+  provider.responseTier = undefined;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -132,16 +136,39 @@ async function providerTurn(
   scope: Partial<typeof attribution>,
   options: Parameters<StreamFn>[2] = {},
   record: Parameters<typeof createOpenAIServiceTierObservationWrapper>[1] = () => true,
+  fastMode: true | "ultrafast" = "ultrafast",
 ) {
   // Worker inference recreates the wrapper for each model call in the same run.
   const stream = createOpenAIServiceTierObservationWrapper(
-    createOpenAIFastModeWrapper(createOpenAIResponsesTransportStreamFn(), "ultrafast"),
+    createOpenAIFastModeWrapper(createOpenAIResponsesTransportStreamFn(), fastMode),
     record,
     { ...attribution, ...scope },
   );
   const result = await stream(model, { messages: [] }, { apiKey: "synthetic-key", ...options });
   expect((await result.result()).stopReason).toBe("stop");
 }
+
+it("accepts a Fast response for priority but reports it as a downgrade for Ultrafast", async () => {
+  provider.rejectUltrafast = false;
+  provider.responseTier = "fast";
+  const record = vi.fn(() => true);
+  await providerTurn({}, {}, record, true);
+  expect(provider.tiers).toEqual(["priority"]);
+  expect(record).not.toHaveBeenCalledWith(model, {
+    requestedTier: "priority",
+    responseTier: "fast",
+  });
+  for (const logger of [log.info, log.debug]) {
+    expect(logger).not.toHaveBeenCalledWith(
+      expect.stringContaining("OpenAI priority requested; served as fast"),
+      expect.anything(),
+    );
+  }
+
+  await providerTurn({}, {}, record);
+  expect(provider.tiers).toEqual(["priority", "ultrafast"]);
+  expect(record).toHaveBeenLastCalledWith(model, observation("fast"));
+});
 
 it("bounds persistent rejections across 30 model calls and probes after 20 cooldown calls", async () => {
   const record = vi.fn(() => true);
@@ -159,6 +186,92 @@ it("bounds persistent rejections across 30 model calls and probes after 20 coold
     ...retry,
     ...Array(7).fill("priority"),
   ]);
+});
+
+it("does not hide a withdrawn tier from the provider guard during an active cooldown", async () => {
+  const scope = { ...attribution, accountRoute: "profile:openai:withdrawn" };
+  await providerTurn(scope);
+  await providerTurn(scope);
+  let tier: unknown;
+  const base: StreamFn = async (selected, _ctx, options) => {
+    const body = { service_tier: "ultrafast" };
+    await options?.onPayload?.(body, selected);
+    tier = body.service_tier;
+    return createAssistantMessageEventStream();
+  };
+  await createOpenAIServiceTierObservationWrapper(base, () => true, scope, ["priority"])(model, {
+    messages: [],
+  });
+  expect(tier).toBe("ultrafast");
+});
+
+it.each([
+  { tiers: ["default"], fastMode: true, expected: ["default"] },
+  { tiers: [], fastMode: true, expected: ["default"] },
+  { tiers: ["default"], fastMode: () => true, expected: ["default"] },
+  { tiers: ["default", "ultrafast"], fastMode: "ultrafast", expected: ["ultrafast", "default"] },
+  { tiers: ["default", "priority", "ultrafast"], fastMode: "ultrafast", expected: retry },
+])(
+  "respects the selected account's $tiers with saved $fastMode",
+  async ({ tiers, fastMode, expected }) => {
+    const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+      buildOpenAIProvider: () => ProviderPlugin;
+    }>({ pluginId: "openai", artifactBasename: "api.js" });
+    const selected = { ...model, compat: { supportedServiceTiers: tiers } };
+    const send = buildOpenAIProvider().wrapStreamFn?.({
+      provider: "openai",
+      modelId: model.id,
+      model: selected,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      nativeWebSearchAllowedByToolPolicy: false,
+      extraParams: { fastMode },
+    });
+    assert(send);
+    const result = await send(model, { messages: [] }, { apiKey: "synthetic-key" });
+    expect((await result.result()).stopReason).toBe("stop");
+    expect(provider.tiers).toEqual(expected);
+  },
+);
+
+it("does not turn a blocked alias tier into paid Fast during a previous cooldown", async () => {
+  const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+    buildOpenAIProvider: () => ProviderPlugin;
+  }>({ pluginId: "openai", artifactBasename: "api.js" });
+  const selected = {
+    ...model,
+    id: "gpt-daybreak-blue-latest",
+    compat: { supportedServiceTiers: ["default", "priority", "ultrafast"] },
+  };
+  const scope = { ...attribution, accountRoute: "profile:openai:alias-cooldown" };
+  const transport = createOpenAIResponsesTransportStreamFn();
+  const observe = (base: StreamFn) =>
+    createOpenAIServiceTierObservationWrapper(
+      base,
+      () => true,
+      scope,
+      selected.compat.supportedServiceTiers,
+    );
+  for (let turn = 0; turn < 2; turn++) {
+    const result = await observe(createOpenAIFastModeWrapper(transport, "ultrafast"))(
+      selected,
+      { messages: [] },
+      { apiKey: "synthetic-key" },
+    );
+    expect((await result.result()).stopReason).toBe("stop");
+  }
+  expect(provider.tiers).toEqual([...retry, ...retry]);
+  const send = buildOpenAIProvider().wrapStreamFn?.({
+    provider: "openai",
+    modelId: selected.id,
+    model: selected,
+    streamFn: observe(transport),
+    nativeWebSearchAllowedByToolPolicy: false,
+    extraParams: { fastMode: "ultrafast" },
+  });
+  assert(send, "OpenAI must provide its Responses wrapper");
+  const result = await send(selected, { messages: [] }, { apiKey: "synthetic-key" });
+  expect((await result.result()).errorMessage).toContain("does not support Ultrafast");
+  expect(provider.tiers).toEqual([...retry, ...retry]);
 });
 
 it("probes after ten minutes, resets on success, and keeps the cooldown for later runs", async () => {

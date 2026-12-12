@@ -108,17 +108,10 @@ export function resolveModelCatalogState(
   };
 }
 
-export function modelCatalogRefreshError(
-  result: ModelCatalogResult,
-  failureMessage?: string,
-): string | null {
-  return result.refreshFailed
-    ? (failureMessage ??
-        t(
-          result.models.length
-            ? "chat.modelControls.modelsRefreshFailed"
-            : "chat.modelControls.modelsUnavailable",
-        ))
+/** A failed listing with no last-good rows leaves pickers without a choice. */
+export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
+  return result.refreshFailed && !result.models.length
+    ? t("chat.modelControls.modelsUnavailable")
     : null;
 }
 

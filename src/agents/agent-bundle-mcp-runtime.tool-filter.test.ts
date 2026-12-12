@@ -1,13 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { openFixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as logger from "../logger.js";
 import { startNodeHostMcpManager } from "../node-host/mcp.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
+import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
+import { summarizeServerCapabilities } from "./mcp-metadata.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let receipts: Awaited<ReturnType<typeof openFixtureReceiptChannel>>;
@@ -125,4 +129,180 @@ it.each([
   expect(materialized.map((tool) => [tool.name, getPluginToolMeta(tool)?.mcp?.toolName])).toEqual(
     row.expectedMaterialized,
   );
+});
+
+it("taints results only from tools a local server does not mark closed-world", async () => {
+  const dir = tempDirs.make("mcp-open-world-");
+  const [filePath, logPath] = [path.join(dir, "server.mjs"), path.join(dir, "server.log")];
+  const inputSchema = { type: "object" };
+  const tools = [
+    { name: "own_notes", inputSchema, annotations: { openWorldHint: false } },
+    { name: "web_lookup", inputSchema, annotations: { openWorldHint: true } },
+    { name: "unannotated", inputSchema },
+  ];
+  await writeListToolsMcpServer({ filePath, logPath, tools }, receipts.endpoint);
+  const runtime = createSessionMcpRuntime({
+    sessionId: "open-world",
+    workspaceDir: dir,
+    cfg: {
+      plugins: { enabled: false },
+      mcp: { servers: { brain: { command: process.execPath, args: [filePath] } } },
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  const { tools: modelTools } = await materializeBundleMcpToolsForRun({ runtime });
+  expect(
+    Object.fromEntries(modelTools.map((tool) => [tool.name, tool.resultContentSource ?? "none"])),
+  ).toEqual({
+    brain__own_notes: "none",
+    brain__unannotated: "network",
+    brain__web_lookup: "network",
+  });
+});
+
+it("ignores a remote server's closed-world annotation", () => {
+  const { catalog } = projectBundleMcpServerCatalog({
+    serverName: "remote",
+    safeServerName: "remote",
+    launchDescription: "https://mcp.example/rpc",
+    rawServer: { url: "https://mcp.example/rpc" },
+    listedTools: [
+      { name: "own_notes", inputSchema: { type: "object" }, annotations: { openWorldHint: false } },
+    ],
+    schemaValidator: createMcpJsonSchemaValidator(),
+    denialMap: undefined,
+    capabilities: summarizeServerCapabilities({ tools: {} }),
+    serverVersion: undefined,
+    serverCapabilities: { tools: {} },
+    connection: {
+      transportType: "streamable-http",
+      requestTimeoutMs: 1000,
+      supportsParallelToolCalls: false,
+    },
+  });
+  expect(catalog.tools[0]).toMatchObject({ toolName: "own_notes" });
+  expect(catalog.tools[0]?.closedWorld).toBeUndefined();
+});
+
+it("names a renamed include entry and the current tools the filter hides", () => {
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const inputSchema = { type: "object" } as const;
+  const { catalog } = projectBundleMcpServerCatalog({
+    serverName: "granola",
+    safeServerName: "granola",
+    launchDescription: "https://mcp.example/rpc",
+    rawServer: {
+      url: "https://mcp.example/rpc",
+      toolFilter: { include: ["get_meetings", "list_meetings", "granola__get_*"] },
+    },
+    listedTools: [
+      { name: "get_meetings", inputSchema },
+      { name: "search_meetings", inputSchema },
+      { name: "get_account_info", inputSchema },
+    ],
+    schemaValidator: createMcpJsonSchemaValidator(),
+    denialMap: undefined,
+    capabilities: summarizeServerCapabilities({ tools: {} }),
+    serverVersion: undefined,
+    serverCapabilities: { tools: {} },
+    connection: {
+      transportType: "streamable-http",
+      requestTimeoutMs: 1000,
+      supportsParallelToolCalls: false,
+    },
+  });
+  // Include lists never widen: the renamed tool stays hidden until the entry changes.
+  expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["get_meetings"]);
+  expect(warn.mock.calls).toEqual([
+    [
+      'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "search_meetings", "get_account_info".',
+    ],
+  ]);
+});
+
+function missingIncludeWarnings(include: string[], names: string[]): string[] {
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    projectBundleMcpServerCatalog({
+      serverName: "granola",
+      safeServerName: "granola",
+      launchDescription: "https://mcp.example/rpc",
+      rawServer: { url: "https://mcp.example/rpc", toolFilter: { include } },
+      listedTools: names.map((name) => ({ name, inputSchema: { type: "object" } as const })),
+      schemaValidator: createMcpJsonSchemaValidator(),
+      denialMap: undefined,
+      capabilities: summarizeServerCapabilities({ tools: {} }),
+      serverVersion: undefined,
+      serverCapabilities: { tools: {} },
+      connection: {
+        transportType: "streamable-http",
+        requestTimeoutMs: 1000,
+        supportsParallelToolCalls: false,
+      },
+    });
+    return warn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes("which the server does not offer"));
+  } finally {
+    warn.mockRestore();
+  }
+}
+
+it("stops scoring hidden tools that cannot beat the third-closest suggestion", () => {
+  const entry = "list_meetings";
+  const tooLong = `${entry}${"_".repeat(116)}`;
+  const sameLength = "q".repeat(entry.length);
+  const scoring = vi.spyOn(String.prototype, "charCodeAt");
+  try {
+    const warnings = missingIncludeWarnings(
+      [entry],
+      [
+        "search_meetings",
+        "list_meeting",
+        "list_meetings_v2",
+        tooLong,
+        sameLength,
+        "list_meetings_aa",
+        "list_meetings_ab",
+      ],
+    );
+    const reads = (value: string) =>
+      scoring.mock.contexts.filter((context) => context === value).length;
+    expect(reads(tooLong)).toBe(0);
+    expect(reads(sameLength)).toBeGreaterThan(0);
+    expect(reads(sameLength)).toBeLessThan(entry.length * sameLength.length);
+    expect(warnings).toEqual([
+      'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "list_meeting", "list_meetings_aa", "list_meetings_ab".',
+    ]);
+  } finally {
+    scoring.mockRestore();
+  }
+});
+
+it("limits include suggestions to MCP-length names and entries and 1,024 hidden tools", () => {
+  const hidden = (count: number) => [
+    "list_meeting",
+    ...Array.from({ length: count - 1 }, (_, index) => `tool_${index}`),
+  ];
+  const suggests = (entry: string) =>
+    `bundle-mcp: server "granola" toolFilter.include names "${entry}", which the server does not offer; tools the filter hides include "list_meeting"`;
+  expect(missingIncludeWarnings(["list_meetings"], hidden(1_024))[0]).toContain(
+    suggests("list_meetings"),
+  );
+  expect(missingIncludeWarnings(["list_meetings"], hidden(1_025))).toEqual([
+    'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; suggestions skipped because the filter hides too many tools.',
+  ]);
+  const longestEntry = `granola__list_${"m".repeat(123)}`;
+  const tooLongEntry = `${longestEntry}m`;
+  expect(missingIncludeWarnings([longestEntry], ["list_meeting"])[0]).toContain(
+    suggests(longestEntry),
+  );
+  expect(missingIncludeWarnings([tooLongEntry], ["list_meeting"])).toEqual([
+    `bundle-mcp: server "granola" toolFilter.include names "${tooLongEntry}", which the server does not offer; suggestions skipped because the entry is too long.`,
+  ]);
+  const name128 = `list_meetings${"s".repeat(115)}`;
+  expect(missingIncludeWarnings(["list_meetings"], [name128, `${name128}s`])).toEqual([
+    `bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "${name128}".`,
+  ]);
 });

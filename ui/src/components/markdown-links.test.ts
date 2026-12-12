@@ -559,6 +559,35 @@ describe("session navigation", () => {
     },
   );
 
+  it("preserves literal session identity across mounted query and path links", () => {
+    const basePath = "/control";
+    const parts = ["c++", "c%2B", "café", "a&b", "room=2"];
+    let seed = 203947;
+    const next = () => (seed = (seed * 48_271) % 2_147_483_647);
+    for (let i = 0; i < 24; i++) {
+      const agentId = `worker-${next() % 5}`;
+      const segments = Array.from(
+        { length: 2 + (next() % 3) },
+        () => parts[next() % parts.length]!,
+      );
+      const sessionKey = ["agent", agentId, ...segments].join(":");
+      const namespace = i % 2 ? "dashboard" : "chat";
+      const query = new URLSearchParams({ session: sessionKey });
+      if (namespace === "dashboard") {
+        query.set("face", namespace);
+      }
+      const canonical = `${basePath}/${namespace}/${agentId}/${segments.map(encodeURIComponent).join("/")}`;
+      for (const href of [canonical, `${basePath}/chat?${query}`]) {
+        expect(parseLocalMarkdownSessionUrl(href, { basePath })?.target, href).toEqual({
+          kind: "literal",
+          namespace,
+          agentId,
+          sessionKey,
+        });
+      }
+    }
+  });
+
   it("navigates through the canonical chat session route", () => {
     const navigate = vi.fn();
     navigateMarkdownSession(makeContext(undefined, navigate), {

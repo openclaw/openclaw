@@ -24,6 +24,7 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
@@ -192,6 +193,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -229,8 +231,9 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       })),
     }),
   );
-  const subscribeMessages = vi.fn((key: string, options?: { agentId?: string | null }) =>
-    Promise.resolve({ key, agentId: options?.agentId ?? null }),
+  const subscribeMessages = vi.fn(
+    (key: string, options?: Parameters<SessionCapability["subscribeMessages"]>[1]) =>
+      Promise.resolve({ key, agentId: options?.agentId ?? null }),
   );
   const unsubscribeMessages = vi.fn(
     (_subscription: Parameters<SessionCapability["unsubscribeMessages"]>[0]) => Promise.resolve(),
@@ -305,6 +308,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -449,6 +453,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       );
     },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -499,17 +504,10 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
   const router = createApplicationRouter();

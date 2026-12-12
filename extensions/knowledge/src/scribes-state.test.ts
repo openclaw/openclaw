@@ -55,16 +55,18 @@ describe("scribes catalog", () => {
     expect(runMessage, "no JSON in the run message").not.toMatch(/[{}]|```json|SCRIBE_RESULT/);
   });
 
-  it("writes a once prompt that does the work in this turn, and defaults the review to weekly", () => {
+  it("keeps the default conversation scope and selected Memory sources", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain("- Runs once, now, in this turn. Nothing is scheduled.");
-    expect(memory).toContain("- Memory files: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
-    expect(memory).not.toMatch(/Run message|automations tool/);
+    expect(memory).toContain(
+      '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
+    );
+    expect(memory).not.toMatch(/knowledge_status|Run message|automations tool/);
   });
 
   it("moves a generated consolidation run message to the new schedule's run amounts", () => {
@@ -138,6 +140,87 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("slack", `${optedRun}\nSkip #random.`)).toEqual({ state: "custom" });
   });
 
+  it("writes a Mail prompt that names the account, sent mail, run amounts and the read-only reader", () => {
+    const runMessage = runPrompt(
+      scribeSetup("mail", "ongoing", defaultOptions("mail"), "America/Los_Angeles"),
+    );
+    expect(runMessage).toContain(
+      [
+        "- Gmail threads: the Gmail account linked in Composio, from the last 7 days, leaving out promotions, social and forums mail.",
+        "- Sent mail: also list threads with mail the owner sent, so their own requests and promises are read.",
+        "- Each run: ingest 10 threads, triaging at most 80.",
+      ].join("\n"),
+    );
+    expect(runMessage).toContain(
+      'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill',
+    );
+    expect(runMessage).toContain("Read Gmail only through the skill's gmail-read.mjs script");
+    expect(runMessage).toContain("never send, draft, label, archive or delete mail.");
+    expect(checkRunMessage("mail", runMessage)).toEqual({
+      state: "current",
+      options: { since: "7d", sent: true },
+    });
+    const once = setupPrompt(scribeSetup("mail", "once", { since: "today", sent: false }, "UTC"));
+    expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain("from today on (new mail only)");
+    expect(once).toContain("- Sent mail: list only threads with mail the owner received;");
+    expect(once).not.toContain("Each run:");
+    expect(scribeById("mail")!.plugin).toMatchObject({
+      id: "composio",
+      catalogPath: "composio/composio",
+    });
+  });
+
+  it("writes a Notion prompt that names the coverage, the plan rule, run amounts and the read-only tools", () => {
+    const runMessage = runPrompt(
+      scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
+    );
+    expect(runMessage).toContain(
+      [
+        "- Notion connection: the MCP server named notion (the Notion plugin's account).",
+        "- Notion pages: pages the owner edited (needs a Notion Business or Enterprise plan; on another plan, stop and say so), from the last 7 days.",
+        "- Each run: ingest 8 pages, fetching at most 40.",
+      ].join("\n"),
+    );
+    expect(runMessage).toContain(
+      'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill',
+    );
+    expect(runMessage).toContain("Read Notion only with that connection's notion-get-self");
+    expect(runMessage).toContain(
+      "never create, edit, move, comment on or delete anything in Notion.",
+    );
+    expect(checkRunMessage("notion", runMessage)).toEqual({
+      state: "current",
+      options: { coverage: "edited", since: "7d" },
+    });
+    const once = setupPrompt(
+      scribeSetup("notion", "once", { coverage: "created", since: "today" }, "UTC"),
+    );
+    expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain(
+      "- Notion connection: the MCP server named notion (the Notion plugin's account).",
+    );
+    expect(once).toContain("pages the owner created, chosen by the owner");
+    expect(once).toContain("from today on");
+    expect(once).not.toContain("Each run:");
+  });
+
+  it("keeps a Notion run message whose connection line was edited", () => {
+    const generated = runPrompt(
+      scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
+    );
+    const named = "the MCP server named notion (the Notion plugin's account)";
+    expect(generated).toContain(named);
+    for (const replacement of [
+      "the MCP server named notion-work",
+      "the MCP server named notion-work (the Notion plugin's account)",
+    ]) {
+      const edited = generated.replace(named, replacement);
+      expect(edited).not.toBe(generated);
+      expect(checkRunMessage("notion", edited)).toEqual({ state: "custom" });
+    }
+  });
+
   // Every choice of each scribe with editable settings, as the start dialog offers them.
   const editableChoices = [
     ...(["active", "all"] as const).flatMap((scope) =>
@@ -150,6 +233,15 @@ describe("scribes catalog", () => {
       (["7d", "30d", "today"] as const).map((since) => ({
         id: "granola" as const,
         options: { meetings, since },
+      })),
+    ),
+    ...(["7d", "30d", "today"] as const).flatMap((since) =>
+      [true, false].map((sent) => ({ id: "mail" as const, options: { since, sent } })),
+    ),
+    ...(["edited", "created"] as const).flatMap((coverage) =>
+      (["7d", "30d", "today"] as const).map((since) => ({
+        id: "notion" as const,
+        options: { coverage, since },
       })),
     ),
     ...(["7d", "30d", "today"] as const).flatMap((since) =>
@@ -179,7 +271,7 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("ecad3dcede50e762d8af051d8d11df744dc742c535b8cb0aaf809f27f185ae59");
+    expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -336,6 +428,12 @@ describe("scribes catalog", () => {
   it("reads a status line tolerantly", () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
+      [
+        "All sources processed. Scribe status: done — 3 files read. No duplicates.",
+        "done",
+        "3 files read. No duplicates.",
+      ],
+      ["Waiting for Scribe status: done."],
       ["**Scribe status:** Done – 12 saved", "done", "12 saved"],
       ["`Scribe status: failed - not writable`", "failed", "not writable"],
       ["_Scribe status: on — next run America/Los_Angeles_", "on", "next run America/Los_Angeles"],
@@ -476,10 +574,15 @@ describe("scribes state", () => {
       ["claim-consolidation", "on", "s-review", "job-review"],
       ["conversations", "available", undefined, undefined],
       ["granola", "available", undefined, undefined],
+      ["mail", "available", undefined, undefined],
       ["memory", "done", "s-memory", undefined],
+      ["notion", "available", undefined, undefined],
       ["slack", "available", undefined, undefined],
     ]);
-    expect(snapshots[3]!.result).toEqual({ state: "done", summary: "Saved 4" });
+    expect(snapshots.find((s) => s.scribe.id === "memory")!.result).toEqual({
+      state: "done",
+      summary: "Saved 4",
+    });
     expect(request).toHaveBeenCalledWith("sessions.list", {
       agentId: "main",
       search: scribeLabel(memory),
@@ -594,7 +697,8 @@ describe("scribes state", () => {
     expect(await detectSources({ request } as never, "main")).toEqual({
       activeConversations: 148,
       memoryFile: { size: 4096 },
-      plugins: { granola: "ready" },
+      // Composio declares no sign-in the page can read: installed and on is ready.
+      plugins: { composio: "ready", granola: "ready", notion: "ready" },
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
@@ -604,11 +708,14 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, so only Granola's readiness is known.
+  // Slack is installed with no readable account state, and Composio is installed and on (its
+  // sign-in is checked by runs), so only Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {
-        return params?.pluginId === "slack"
+        return params?.pluginId === "slack" ||
+          params?.pluginId === "composio" ||
+          params?.pluginId === "notion"
           ? { plugin: { installed: true, enabled: true } }
           : answer();
       }
@@ -624,7 +731,10 @@ describe("plugin readiness", () => {
     expect(request).toHaveBeenCalledWith("plugins.inspect", {
       pluginId: scribeById("granola")!.plugin!.id,
     });
-    return detection.plugins;
+    const { composio, notion, ...others } = detection.plugins ?? {};
+    expect(composio).toBe("ready");
+    expect(notion).toBe("ready");
+    return Object.keys(others).length ? others : undefined;
   };
 
   it("maps plugins.inspect to missing, disabled, needs sign-in and ready", async () => {

@@ -126,8 +126,8 @@ function hasQueuedInput(
         mailbox.entries.some(
           (input) =>
             input.phase !== "consumed" &&
-            counts(input) &&
-            !isCurrentSessionControllerTurnInput(input),
+            !isCurrentSessionControllerTurnInput(input) &&
+            counts(input),
         )),
     );
   });
@@ -150,12 +150,13 @@ export function hasSessionControllerQueuedTurn(
   scope: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
+  isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
   return hasQueuedInput(
     scope,
     identities,
     agentId,
-    (input) => input.source !== undefined || input.task === undefined,
+    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
   );
 }
 export function isCompetingSessionControllerWorkActive(

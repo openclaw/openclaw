@@ -14,7 +14,7 @@ import {
   filterNativeModelCatalogScopes,
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
-import { preparedModelInventoryKey } from "./prepared-model-runtime.facts.js";
+import { preparedModelInventoryKeys } from "./prepared-model-runtime.facts.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import type {
   PreparedModelCatalogInventory,
@@ -98,12 +98,14 @@ export function preparedProviderCatalogCredentials(
 
 /** Reuse only catalog rows whose provider identity and credentials survived publication. */
 export function prepareRetainedProviderCatalog(
-  params: PreparedModelRuntimeCatalogAccessParams,
+  params: Omit<PreparedModelRuntimeCatalogAccessParams, "seedInventory">,
   normalizeProvider: (provider: string) => string,
   eligibleProviders: readonly string[],
+  // Read once here so persistent catalog callbacks never retain another owner's inventory.
+  seed?: PreparedModelCatalogInventory,
 ) {
   const facts = params.agentFacts;
-  const inventoryKey = preparedModelInventoryKey(facts.input);
+  const { inventoryKey, attemptKey } = preparedModelInventoryKeys(facts.input);
   const nativeSource = fingerprintPreparedRuntimeFacts({
     runtimePluginSelections: facts.input.runtimePluginSelections,
     config: params.nativeConfigFingerprint,
@@ -112,7 +114,11 @@ export function prepareRetainedProviderCatalog(
   const pluginFingerprint = resolveInstalledManifestRegistryIndexFingerprint(
     params.pluginGeneration.pluginMetadataSnapshot.index,
   );
-  const inventory = params.inventoryOwner.catalogInventory;
+  // A seed proves rows only for the same plugin set; another workspace's plugins could provide
+  // the same provider id with different code, so a different set starts cold.
+  const inventory =
+    params.inventoryOwner.catalogInventory ??
+    (seed?.pluginFingerprint === pluginFingerprint ? seed : undefined);
   // Full acquisition also discovers providers outside eligibleProviders; only a full refresh
   // reacquires them, so every provider whose own identity is unchanged keeps its rows.
   const providerSources = new Map(
@@ -138,8 +144,15 @@ export function prepareRetainedProviderCatalog(
   );
   const provenProviders =
     inventory?.pluginFingerprint === pluginFingerprint ? keptProviders : new Set<string>();
-  const retainedInventory: PreparedModelCatalogInventory | undefined =
-    inventory && keptProviders.size
+  const sameInventory =
+    params.retainNativeInventory &&
+    inventory?.key === inventoryKey &&
+    inventory.pluginFingerprint === pluginFingerprint &&
+    provenProviders.size === inventory.providers.size &&
+    hasSamePreparedModelCatalogAuth(previousAuth, facts);
+  const retainedInventory: PreparedModelCatalogInventory | undefined = sameInventory
+    ? { ...inventory, nativeSource, catalog: { ...inventory.catalog } }
+    : inventory && keptProviders.size
       ? {
           ...selectPreparedModelCatalogInventory(inventory, (provider) =>
             keptProviders.has(normalizeProvider(provider)),
@@ -154,6 +167,8 @@ export function prepareRetainedProviderCatalog(
         provenProviders.has(provider) ? providerFacts : { ...providerFacts, provisional: true },
       ]),
     );
+  }
+  if (retainedInventory && !sameInventory) {
     // A harness may list models from any agent or plugin setting, so native rows survive only an
     // unchanged native source. Native presence markers and empty credentials do not identify
     // an account.
@@ -188,9 +203,13 @@ export function prepareRetainedProviderCatalog(
   // Only prepared facts escape; callbacks here would retain the previous inventory.
   return {
     retainedInventory,
+    retainedOAuthRefreshProviders: previousAuth?.oauthRefreshProviders?.filter((provider) =>
+      provenProviders.has(normalizeProvider(provider)),
+    ),
     providerSources,
     unretainedProviders,
     inventoryKey,
+    attemptKey,
     nativeSource,
     pluginFingerprint,
   };

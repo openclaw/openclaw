@@ -27,7 +27,12 @@ async function snapshotCandidateState(): Promise<void> {
   try {
     const value = await inspectCandidateState(input);
     const { writeUpdateStateResult } = await import("./update-candidate-state.result.js");
-    await writeUpdateStateResult(value, input.resultPath);
+    const verifiedDatabases =
+      input.mode === "sqlite-generations" ||
+      (input.mode === "database-generations" && input.generationFormat === "paired")
+        ? input.verifiedDatabases
+        : undefined;
+    await writeUpdateStateResult(value, input.resultPath, verifiedDatabases);
   } finally {
     release?.();
   }
@@ -61,13 +66,19 @@ type UpdateStateInspectionInput = { resultPath?: string; stagingTokenDirectory?:
   | (Parameters<
       typeof import("./update-database-restore-source.js").prepareUpdateDatabaseRestoreSourceInProcess
     >[0] & { mode: "database-restore-preparation" })
-  | { mode: "sqlite-generations"; paths: string[]; stateDir: string }
+  | {
+      mode: "sqlite-generations";
+      paths: string[];
+      stateDir: string;
+      verifiedDatabases?: Record<string, string>;
+    }
   | { mode: "migration-filesystem-backup"; output: string; userPathBaseDirectory: string }
   | {
       mode: "database-generations";
       paths: string[];
       stateDir: string;
       generationFormat?: "committed" | "paired";
+      verifiedDatabases?: Record<string, string>;
       pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
     }
 );
@@ -75,7 +86,7 @@ type UpdateStateInspectionInput = { resultPath?: string; stagingTokenDirectory?:
 async function inspectCandidateState(input: UpdateStateInspectionInput): Promise<unknown> {
   if (input.mode === "sqlite-generations") {
     const { readUpdateDatabaseGenerationPair } = await import("./update-database-generations.js");
-    return readUpdateDatabaseGenerationPair(input.paths);
+    return readUpdateDatabaseGenerationPair(input.paths, undefined, input.verifiedDatabases);
   }
   if (input.mode === "runtime-retention") {
     const { prepareRetainedRuntimeFiles } = await import("./update-retained-runtime-files.js");
@@ -111,7 +122,23 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       OPENCLAW_STATE_DIR: input.stateDir,
     });
   }
-  // Runtime retention needs no database/config inspection graph.
+  if (input.mode === "database-generations") {
+    const {
+      readUpdatePhysicalDatabaseGenerationPair,
+      readUnmarkedUpdatePhysicalDatabaseGenerations,
+    } = await import("./update-physical-database-generations.js");
+    if (input.generationFormat === undefined) {
+      return readUnmarkedUpdatePhysicalDatabaseGenerations(input);
+    }
+    const pair = await readUpdatePhysicalDatabaseGenerationPair(
+      input.paths,
+      input.pluginOwners,
+      undefined,
+      input.generationFormat === "paired" ? input.verifiedDatabases : undefined,
+    );
+    return input.generationFormat === "paired" ? pair : pair.committed;
+  }
+  // Narrow inspection modes above do not need the schema/snapshot graph.
   const { createUpdateStateInspectionReporter } =
     await import("./update-candidate-state.diagnostics.js");
   const {
@@ -125,17 +152,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       const { prepareUpdateDatabaseRestoreSourceInProcess } =
         await import("./update-database-restore-source.js");
       return prepareUpdateDatabaseRestoreSourceInProcess(input);
-    }
-    case "database-generations": {
-      const {
-        readUpdatePhysicalDatabaseGenerationPair,
-        readUnmarkedUpdatePhysicalDatabaseGenerations,
-      } = await import("./update-physical-database-generations.js");
-      if (input.generationFormat === undefined) {
-        return readUnmarkedUpdatePhysicalDatabaseGenerations(input);
-      }
-      const pair = await readUpdatePhysicalDatabaseGenerationPair(input.paths, input.pluginOwners);
-      return input.generationFormat === "paired" ? pair : pair.committed;
     }
     case "inventory": {
       const { resolveDatabaseFamilyEngines } = await import("./database-engine/registry.js");

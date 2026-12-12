@@ -229,6 +229,16 @@ it("warms New Session after presentation and leaves other routes for intent", as
   expect(hints()).toHaveLength(0);
 });
 
+it("does not preload New Session on Skills after leaving it before the first idle callback", async () => {
+  const fixture = setup("new-session");
+  fixture.outlet.presentationSettled = true;
+  fixture.transcript.ready = true;
+  fixture.state.matches = [{ ...fixture.state.matches[0]!, routeId: "skill-settings" }];
+  fixture.notify();
+  await idle();
+  expect(hints()).toHaveLength(0);
+});
+
 it("keeps declared next interactions as the route's only automatic idle work", async () => {
   const fixture = setup("advanced");
   await idle();

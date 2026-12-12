@@ -7,7 +7,6 @@ import {
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
-import { createMockTypingController } from "../auto-reply/reply/test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   readLatestSessionTranscriptReport,
@@ -48,7 +47,7 @@ import {
 
 const transports = vi.hoisted(() => ({
   deliverOutboundPayloads:
-    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloads>(),
+    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
 }));
 
 vi.mock("./isolated-agent/delivery-target.js", () => ({
@@ -88,14 +87,15 @@ it.for([
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
-      received.push(text);
+      received.push(text.replace(/^\[[^\]]+\]\n/, ""));
       if (interrupted !== "before-delivery" && received.length === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
       }
     };
-    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads }) => {
+    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads, onDeliveryBatch }) => {
       await receive(payloads.map((payload) => payload.text).join("\n"));
+      onDeliveryBatch?.(true);
       return [{ channel: "telegram", messageId: `completion-${received.length}` }];
     });
     vi.stubGlobal(
@@ -368,7 +368,6 @@ it("records a retired cron follow-up without replay", () =>
     clearCronJobActive(job.id, marker);
 
     await createFollowupRunner({
-      typing: createMockTypingController(),
       typingMode: "never",
       defaultModel: "gpt-test",
     })(queued);

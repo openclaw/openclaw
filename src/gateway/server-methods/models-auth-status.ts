@@ -22,13 +22,20 @@ import {
   resolveAuthProfileMetadata,
   resolveExplicitAuthOrderSelection,
 } from "../../agents/auth-profiles.js";
+import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
+import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
+import {
+  isActiveUnusableWindow,
+  readAuthProfileUsageStats,
+} from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { providerUsageLabel, resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -61,6 +68,18 @@ import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
+// Known presentation labels only. Never project arbitrary provider or token metadata.
+const PROFILE_PLAN_LABELS = new Map([
+  ["free", "Free"],
+  ["plus", "Plus"],
+  ["pro", "Pro"],
+  ["team", "Business"],
+  ["business", "Business"],
+  ["enterprise", "Enterprise"],
+  ["edu", "Edu"],
+  ["google-ai-ultra", "Google AI Ultra plan"],
+]);
+
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
 
 /**
@@ -158,11 +177,6 @@ function buildExpiry(
     return undefined;
   }
   return { at: normalizedExpiresAt, remainingMs, label: formatRemainingShort(remainingMs) };
-}
-
-function providerDisplayName(provider: string): string {
-  const usageId = resolveUsageProviderId(provider);
-  return (usageId && providerUsageLabel(usageId)) || provider;
 }
 
 type ModelAuthStatusRollup = Pick<AuthProviderHealth, "status" | "expiresAt" | "remainingMs">;
@@ -280,14 +294,20 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const requestedProfileId =
+        typeof params.profileId === "string" && params.profileId.trim()
+          ? params.profileId.trim()
+          : undefined;
       const {
         profileId,
         warning: configWarning,
+        billingRouteWarnings,
         modelAccess,
       } = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
+        ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         assertCurrent,
@@ -301,6 +321,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         provider,
         profileId,
         ...(warning ? { warning } : {}),
+        ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
       };
       respond(true, result, undefined);
     });
@@ -476,11 +497,13 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       cfg = preparedSnapshot.config;
+      const nameSources = { config: cfg, owners: preparedSnapshot.metadataSnapshot.owners };
       const { agentId, agentDir } = preparedSnapshot;
       const store: RuntimeAuthProfileStore = preparedSnapshot.authStore;
       const {
         authAliasLookupParams,
         apiKeys,
+        explicitConfigApiKeyProviders,
         expectsOAuth,
         authHealth,
         usageProviderIds,
@@ -546,14 +569,23 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           Date.now(),
           expectsOAuth.has(prov.provider),
         );
-        const apiKey = apiKeys.get(normalizeProviderId(prov.provider));
+        const rawApiKey = apiKeys.get(providerKey);
+        const effectiveProfileOrder = (prov.effectiveProfiles ?? prov.profiles).map(
+          (profile) => profile.profileId,
+        );
+        const apiKey =
+          rawApiKey?.source === "env" &&
+          effectiveProfileOrder.length > 0 &&
+          !explicitConfigApiKeyProviders.has(providerKey)
+            ? { ...rawApiKey, shadowedByProfiles: true as const }
+            : rawApiKey;
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
         providers.push({
           provider: prov.provider,
           authProvider: authProviderKey,
-          displayName: providerDisplayName(prov.provider),
+          displayName: resolveProviderDisplayName(prov.provider, nameSources),
           status:
             apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
@@ -561,7 +593,33 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),
           profiles: prov.profiles.map((prof) => {
             const metadata = resolveAuthProfileMetadata({ cfg, store, profileId: prof.profileId });
-            const lastUsedAt = store.usageStats?.[prof.profileId]?.lastUsed;
+            const usageStats = readAuthProfileUsageStats(store, prof.profileId);
+            const lastUsedAt = usageStats?.lastUsed;
+            const blockedActive = isActiveUnusableWindow(usageStats?.blockedUntil, now);
+            const blockedUntil = blockedActive ? usageStats?.blockedUntil : undefined;
+            const blockedModel =
+              usageStats?.blockedScope === "model" ? usageStats.blockedModel : undefined;
+            const cooldownUntil = isActiveUnusableWindow(usageStats?.cooldownUntil, now)
+              ? usageStats?.cooldownUntil
+              : undefined;
+            const disabledUntil = isActiveUnusableWindow(usageStats?.disabledUntil, now)
+              ? usageStats?.disabledUntil
+              : undefined;
+            const disabledActive = disabledUntil !== undefined;
+            const unusableReason = disabledActive
+              ? usageStats?.disabledReason
+              : cooldownUntil !== undefined
+                ? usageStats?.cooldownReason
+                : undefined;
+            const recoveryHint =
+              disabledUntil !== undefined || cooldownUntil !== undefined
+                ? buildAuthProfileUnusableHint({
+                    kind: disabledActive ? "disabled" : "cooldown",
+                    reason: unusableReason,
+                    provider: prof.provider,
+                    profileId: prof.profileId,
+                  })
+                : undefined;
             const profile: ModelAuthStatusProvider["profiles"][number] = {
               profileId: prof.profileId,
               type: prof.type,
@@ -578,9 +636,70 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 prof.expiresAt === undefined ? prof.remainingMs : prof.expiresAt - Date.now(),
                 prof.expiresAt,
               ),
+              ...(blockedUntil !== undefined
+                ? {
+                    blockedUntil,
+                    ...(usageStats?.blockedReason
+                      ? { blockedReason: usageStats.blockedReason }
+                      : {}),
+                    ...(usageStats?.blockedSource
+                      ? { blockedSource: usageStats.blockedSource }
+                      : {}),
+                    blockedScope: blockedModel ? ("model" as const) : ("profile" as const),
+                    ...(blockedModel ? { blockedModel } : {}),
+                  }
+                : {}),
+              ...(cooldownUntil !== undefined
+                ? {
+                    cooldownUntil,
+                    ...(usageStats?.cooldownReason
+                      ? { cooldownReason: usageStats.cooldownReason }
+                      : {}),
+                    ...(usageStats?.cooldownClassification
+                      ? { cooldownClassification: usageStats.cooldownClassification }
+                      : {}),
+                  }
+                : {}),
+              ...(disabledUntil !== undefined
+                ? {
+                    disabledUntil,
+                    ...(usageStats?.disabledReason
+                      ? { disabledReason: usageStats.disabledReason }
+                      : {}),
+                  }
+                : {}),
+              ...(recoveryHint ? { recoveryHint } : {}),
             };
-            if (includeProfileIdentity && metadata.displayName) {
-              profile.displayName = metadata.displayName;
+            if (includeProfileIdentity) {
+              const credential = store.profiles[prof.profileId];
+              profile.refreshExpiresAt =
+                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
+              const planLabel =
+                credential?.type === "oauth"
+                  ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
+                    PROFILE_PLAN_LABELS.get(credential.subscriptionType?.toLowerCase() ?? ""))
+                  : undefined;
+              const renameTarget = resolveAuthProfileDisplayNameTarget({
+                cfg,
+                store,
+                agentDir,
+                profileId: prof.profileId,
+                configBound: configBoundProfileIds.has(prof.profileId),
+              });
+              if (metadata.displayName) {
+                profile.displayName = metadata.displayName;
+              }
+              if (planLabel) {
+                profile.planLabel = planLabel;
+              }
+              if (renameTarget === "local" || renameTarget === "shared") {
+                profile.renameSupported = true;
+                profile.source = "saved";
+              } else if (renameTarget === "config") {
+                profile.nameManagedByConfig = true;
+              } else if (renameTarget === "external") {
+                profile.source = "external";
+              }
             }
             if (prof.reasonCode === "setup_inactive") {
               profile.displayName = "Saved sign-in (inactive)";
@@ -596,6 +715,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             }
             return profile;
           }),
+          effectiveProfileOrder,
           ...(profileOrder.order !== undefined ? { profileOrder: profileOrder.order } : {}),
           ...(profileOrder.fromStore && localOrderStored ? { profileOrderStored: true } : {}),
           ...(providerOrderLocked
@@ -642,7 +762,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         } else {
           providers.push({
             provider,
-            displayName: providerDisplayName(provider),
+            displayName: resolveProviderDisplayName(provider, nameSources),
             status: "ok",
             profiles: [],
             nativeAuth: mode.display,

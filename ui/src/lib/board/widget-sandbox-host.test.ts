@@ -275,6 +275,37 @@ describe("BoardWidgetSandboxHost", () => {
     await vi.waitFor(() => expect(f.onLoadFailed).toHaveBeenCalledWith(widget()));
     expect(f.onError).not.toHaveBeenCalled();
   });
+  it("does not refetch a terminally rejected document URL until the ticket changes", async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return url.endsWith("?bt=ticket") ? await stale.promise : new Response("<p>weather</p>");
+    });
+    const f = createHost(
+      { client: client(), resolveFrameUrl: () => "/widget?bt=ticket" },
+      fetchMock,
+    );
+    f.ready();
+    await called(fetchMock);
+    // A late rejection must blacklist its own URL, not the in-flight renewal.
+    const renewed = {
+      widget: widget({ viewTicket: "renewed-ticket" }),
+      resolveFrameUrl: () => "/widget?bt=renewed-ticket",
+    };
+    f.update(renewed);
+    stale.resolve(new Response("unauthorized", { status: 401 }));
+    await vi.waitFor(() => expect(f.onUnauthorized).toHaveBeenCalledOnce());
+    f.update({});
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    f.update(renewed);
+    await called(f.onLoaded);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith("https://gateway.example/widget?bt=renewed-ticket", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+  });
   it("scopes prompt limits by board source and view generation", async () => {
     const prefix = "session-" + crypto.randomUUID();
     let activeFrame: HTMLIFrameElement | null = null;

@@ -12,7 +12,7 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
 import { navigateToModelProvider } from "../../model-providers/navigation.ts";
-import { isChatRunWorking } from "../chat-run-working.ts";
+import { readComposerRunProgress } from "../chat-run-working.ts";
 import { ComposerDictationOwner } from "../composer-dictation.ts";
 import { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { navigateToSpeechSettings } from "../voice-api-key-navigation.ts";
@@ -106,6 +106,8 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   );
   const dictation = projectOwner(voice.dictation, (owner) => owner);
   const microphone = projectOwner(voice.picker, (owner) => owner);
+  // Draft edits do not change queue membership or the run it describes.
+  const progress = createMemo(() => readComposerRunProgress(props));
   const readPredictionSource = () => {
     const options = currentProps.composerPredictions;
     const client = currentProps.gatewayClient;
@@ -134,7 +136,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         !(currentProps.getAttachments?.() ?? currentProps.attachments)?.length &&
         !(currentProps.getPendingAttachmentReads?.() ?? currentProps.pendingAttachmentReads) &&
         document.visibilityState !== "hidden",
-      idle: !isChatRunWorking(currentProps) && !currentProps.sending && !currentProps.queue.length,
+      idle: !progress().runWorking && !currentProps.sending && !currentProps.queue.length,
     };
   };
   const prediction = createComposerPrediction(readPredictionSource);
@@ -155,12 +157,32 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       prediction,
       questionPanel(),
       streaming(),
+      progress(),
     );
   });
   createEffect(
-    () => ({ context: context(), predictions: readPredictionSource() }),
-    ({ context: current, predictions }, previous) => {
+    () => ({
+      context: context(),
+      predictions: readPredictionSource(),
+      commands: currentProps.getSkillCommands?.(),
+    }),
+    ({ context: current, predictions, commands }, previous) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
+      // An open menu follows its pane's republished catalog without another keystroke.
+      const before = previous?.commands;
+      if (
+        previous &&
+        (commands?.length !== before?.length ||
+          commands?.some((command, index) => command !== before?.[index]))
+      ) {
+        const textarea = state.composerTextarea;
+        if (textarea && state.slashMenu.state.slashMenuOpen) {
+          state.slashMenu.update(textarea.value, current.slashMenuHost);
+        }
+        if (textarea && state.skillMenu.state.skillMenuTarget) {
+          state.skillMenu.update(textarea.value, textarea.selectionStart, current.skillMenuHost);
+        }
+      }
       if (current.clearSlashMenu) {
         state.slashMenu.reset();
       }

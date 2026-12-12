@@ -8,15 +8,27 @@ describe("isolated Vitest build selection", () => {
       "src/plugins/source-checkout-runtime.test.ts",
     ].map((file) => ({
       args: ["--config", "test/vitest/vitest.unit-fast.config.ts", file],
-      expected: { profile: "qaRuntime", privateQa: false },
+      expected: undefined,
     })),
+    {
+      args: [
+        "--config",
+        "test/vitest/vitest.extensions.config.ts",
+        "extensions/google-meet/src/transports/chrome-startup.test.ts",
+      ],
+      expected: undefined,
+    },
+    {
+      args: ["--config", "test/vitest/vitest.bundled.config.ts", "src/plugins/loader.test.ts"],
+      expected: { profile: "qaRuntime", privateQa: false },
+    },
     {
       args: ["--config", "test/vitest/vitest.unit-fast.config.ts", "src/polls.test.ts"],
       expected: undefined,
     },
     {
       args: ["src/channels/plugins/contracts/plugin-shape.contract.test.ts"],
-      expected: { profile: "qaRuntime", privateQa: true },
+      expected: undefined,
     },
     {
       args: [

@@ -65,7 +65,12 @@ export function readSessionActorMemoryHistoryQuery(
   switch (query.type) {
     case "session.history.replay-groups":
       // Resolve the full active path before clipping by admission; clipping first can revive a branch.
-      return readSessionActorMemoryReplayGroups(selected, query.input.selection, admission?.rawSeq);
+      return readSessionActorMemoryReplayGroups(
+        selected,
+        query.input.selection,
+        admission?.rawSeq,
+        admission?.entryId,
+      );
     case "session.history.hydrate": {
       const max = query.input.maxEventBytes;
       if (!query.input.limits && max !== undefined && Number.isFinite(max) && max >= 0) {

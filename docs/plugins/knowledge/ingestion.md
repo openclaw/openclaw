@@ -149,6 +149,11 @@ mutation:
 - Reference another item with `@key`; link to it in a body with `[[@key|label]]`.
 - Creates get server-assigned IDs. Edits supply the existing ID, revision, and
   hash.
+- Each item's `input` is the `knowledge_save_page`, `knowledge_create_claim`, or
+  `knowledge_create_relationship` input for its `kind`, without `requestId`,
+  `expectedVaultId`, `expectedOntologyFingerprint`, or `source`. The tool schema
+  names these shapes instead of repeating them; an invalid item is rejected with
+  its path, such as `/items/0/input/evidence`.
 - Upload originals first; batches take no inline source text.
 - Duplicate keys or targets and missing references reject before anything is
   saved. Required fields and evidence stay required.

@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
@@ -211,6 +212,22 @@ describe("cli session history", () => {
       ...cliMeta("image-b"),
       media: [{ kind: "image", contentType: "image/png", path: "/media/inbound/b.png" }],
     });
+  });
+
+  it("merges a path-referenced image turn whose local row has no media facts", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-image-path";
+    // A prompt that names a local image by path is stored as plain text: no
+    // persisted media fact, yet the CLI runner still tags the turn with a
+    // correlation block. The imported row must fold into this local turn rather
+    // than duplicate it (media prompts skip the text fallback).
+    const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("image-path"),
+    );
+    expectDeduped(localMessage, importedMessage);
   });
 
   it.each([
@@ -629,6 +646,58 @@ describe("cli session history", () => {
       }
     },
   );
+
+  it("keeps command activity on an anchored page when only the canonical run records delivery", () => {
+    const local = [
+      user("Check status", 1, { idempotencyKey: "run-1:user" }),
+      {
+        role: "assistant",
+        timestamp: 4,
+        content: "Delivered answer",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        __openclaw: { id: "delivery", runId: "run-1" },
+      },
+    ];
+    const native = [
+      user("Check status", 1, cliMeta("prompt")),
+      {
+        role: "assistant",
+        timestamp: 2,
+        stopReason: "toolUse",
+        content: [
+          { type: "toolcall", id: "cmd", name: "exec", arguments: { command: "git status" } },
+        ],
+        __openclaw: { ...cliMeta("cmd"), turnExternalId: "prompt" },
+      },
+      {
+        role: "assistant",
+        timestamp: 3,
+        stopReason: "end_turn",
+        content: "NO_REPLY",
+        __openclaw: { ...cliMeta("end"), turnExternalId: "prompt" },
+      },
+    ];
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      const merged = mergeImportedChatHistoryMessages(
+        { localMessages: local, importedMessages: native },
+        new Index(),
+      );
+      const command = merged.find(
+        (row) => asOptionalRecord(readRecord(row)["__openclaw"])?.externalId === "cmd",
+      );
+      expect(command).not.toHaveProperty("__openclaw.silentTurnActivity");
+      for (const page of [[command], merged]) {
+        expect(projectChatDisplayMessages(page)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              __openclaw: expect.objectContaining({ externalId: "cmd", runId: "run-1" }),
+            }),
+          ]),
+        );
+      }
+    }
+  });
 
   it("gives native rows the run of the local turn whose prompt they answer", async () => {
     const toolTurn = (id: string) => [

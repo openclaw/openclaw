@@ -59,6 +59,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const content =
   "---\nname: guide\ndescription: A pinned node procedure\n---\n# Guide\nRun scripts/check.sh and read references/data.bin.\n";
+const remoteNote = "Remote macOS node available. ".repeat(160).trim();
 const nodeConnection = { nodeId: "node-1", connId: "connection-1" };
 
 async function fixture(
@@ -76,7 +77,11 @@ async function fixture(
   const workspace = path.join(root, "project");
   await fs.mkdir(workspace);
   const executable = path.join(root, "claude.cjs");
-  await fs.writeFile(executable, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    executable,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   const profile = ensureProfileForEmail("requester@example.test");
   const registry = new NodeRegistry({
     resolveCurrentPairingState: options.resolveCurrentPairingState,
@@ -143,7 +148,18 @@ async function fixture(
   capability?.bind(admitted);
   const snapshot = options.managed
     ? {
-        ...(await buildSkillSnapshot(workspace, { entries: loadSkillLibrarySelection(pins) })),
+        ...(await buildSkillSnapshot(workspace, {
+          entries: loadSkillLibrarySelection(pins),
+          config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+          eligibility: {
+            remote: {
+              platforms: ["darwin"],
+              hasBin: () => false,
+              hasAnyBin: () => false,
+              note: remoteNote,
+            },
+          },
+        })),
         librarySelections: pins,
       }
     : undefined;
@@ -387,7 +403,9 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
         mode: 0o500,
         hash: createHash("sha256").update(Buffer.alloc(150_000, 129)).digest("hex"),
       });
+      expect(actual.prompt.match(/<available_skills>/g)).toHaveLength(1);
       expect(actual.prompt).toContain(f.pins[0]!.name);
+      expect(actual.prompt).toContain(remoteNote);
       expect(actual.input).toContain(actual.skillPath);
       expect(actual.input).not.toContain(selected.baseDir);
       expect(actual.skillPath.startsWith(f.workspace)).toBe(false);

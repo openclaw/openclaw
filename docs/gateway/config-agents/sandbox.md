@@ -22,6 +22,7 @@ Optional sandboxing for the embedded agent. See [Sandboxing](/gateway/sandboxing
       sandbox: {
         mode: "non-main", // off (default) | non-main | all
         backend: "docker", // docker (default) | openshell | podman | ssh
+        dangerous_network_mode: false,
         scope: "agent", // session | agent (default) | shared
         workspaceAccess: "none", // none (default) | ro | rw
         workspaceRoot: "~/.openclaw/sandboxes",

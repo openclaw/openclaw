@@ -37,6 +37,7 @@ vi.mock("../../media/read-capability.js", () => ({
   resolveAgentScopedHostOutboundMediaAccess,
 }));
 
+import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
@@ -313,6 +314,8 @@ it("keeps surviving media and appends a named receipt for each dropped item", as
   await fs.mkdir(outbound);
   const linkedOutput = path.join(outbound, "outbound.pdf");
   await fs.link(originalFile, linkedOutput);
+  const standalone = path.join(outbound, "standalone.pdf");
+  await fs.writeFile(standalone, "%PDF-standalone");
   const localSource = "./out/clip.mp4";
   const stagedSource = "/tmp/outbound-media/clip.mp4";
   const remoteSource = "https://example.com/ok.png";
@@ -337,6 +340,7 @@ it("keeps surviving media and appends a named receipt for each dropped item", as
     mediaUrls: [
       "media://inbound/linked.pdf",
       linkedOutput,
+      standalone,
       "./out/missing.png",
       remoteSource,
       localSource,
@@ -355,8 +359,9 @@ it("keeps surviving media and appends a named receipt for each dropped item", as
       "⚠️ missing.png: File not found. Check the path and try again.",
     ].join("\n"),
   );
-  expectMedia(result, remoteSource, [remoteSource, stagedSource]);
+  expectMedia(result, standalone, [standalone, remoteSource, stagedSource]);
   expect(result.attachments).toEqual([
+    { name: "standalone.pdf", mimeType: "application/pdf", trustedLocalMedia: true },
     remoteAttachment,
     {
       ...localAttachment,
@@ -366,6 +371,11 @@ it("keeps surviving media and appends a named receipt for each dropped item", as
       filePath: stagedSource,
       trustedLocalMedia: true,
     },
+  ]);
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "delivery-failed", reason: "hardlink", label: "linked.pdf" },
+    { code: "delivery-failed", reason: "hardlink", label: "outbound.pdf" },
+    { code: "file-not-found", label: "missing.png" },
   ]);
   expect(payload).toEqual(original);
 });
@@ -377,9 +387,12 @@ it("threads requester context into shared outbound media access", async () => {
     workspaceDir: "/tmp/agent-workspace",
     messageProvider: "whatsapp",
     accountId: "source-account",
-    groupId: "ops",
-    groupChannel: "whatsapp",
-    groupSpace: "team",
+    requesterOrigin: {
+      sessionKey: "agent:main:main",
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: "ops",
+    },
     requesterSenderId: "sender-1",
     requesterSenderName: "Sender Name",
     requesterSenderUsername: "sender-user",
@@ -394,4 +407,34 @@ it("threads requester context into shared outbound media access", async () => {
   expect(resolveAgentScopedHostOutboundMediaAccess).toHaveBeenCalledExactlyOnceWith(
     expectedRequest,
   );
+});
+
+it("maps a Markdown file link through the sandbox reader without trusting the file URL", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const result = await createTestReplyMediaNormalizer()(
+    parseReplyDirectives("[Download ZIP](file:///workspace/output/final.zip)"),
+  );
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/final.zip"));
+  expect(result.mediaUrl).toBeDefined();
+  expect(result.text).not.toContain("file://");
+});
+
+it("does not promote a Markdown file link outside the sandbox into a host read", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const result = await createTestReplyMediaNormalizer()(
+    parseReplyDirectives("[Download ZIP](file:///private/other-session/final.zip)"),
+  );
+  expectNoMedia(result);
+  expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
+});
+
+it("delivers a sandbox: path link from an auto-parsed reply through the sandbox reader", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "[orders.csv](sandbox:/workspace/output/orders.csv)" },
+    parseMode: "auto",
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/orders.csv"));
+  expect(result.text ?? "").not.toContain("sandbox:");
 });

@@ -13,6 +13,7 @@ import { getPluginInstance } from "./plugin-instance-scope.js";
 import { drainTimeout } from "./plugin-instance.test-support.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 import { clearActivePluginRegistry } from "./runtime.js";
+import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -57,7 +58,8 @@ module.exports = { id: "search-fixture", register(api) {
       tools: { web: { search: { provider: "fixture-search" } } },
     };
     const cache = createPluginCache();
-    const { plugins } = withPluginCache(cache, () => loadOpenClawPlugins({ config }));
+    const registry = withPluginCache(cache, () => loadOpenClawPlugins({ config }));
+    const { plugins } = registry;
     const record = expectDefined(
       plugins.find((entry) => entry.id === "search-fixture"),
       "search plugin",
@@ -80,7 +82,12 @@ module.exports = { id: "search-fixture", register(api) {
     const cancellation = vi.fn();
     instance.lifecycle.onDispose(cancellation);
     const queries = Array.from({ length: 50 }, (_, index) => `query-${index}`);
-    const calls = Promise.allSettled(queries.map((query) => tool.execute(query, { query })));
+    // Gateway turns execute inside the generation that registered the provider.
+    const calls = Promise.allSettled(
+      queries.map((query) =>
+        withPluginRuntimeGenerationRegistryScope(registry, () => tool.execute(query, { query })),
+      ),
+    );
     let retirement: ReturnType<typeof instance.dispose> | undefined;
     let physical: Promise<void> | undefined;
     try {

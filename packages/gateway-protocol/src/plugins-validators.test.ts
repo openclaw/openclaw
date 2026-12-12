@@ -7,6 +7,7 @@ import {
   PluginsInspectResultSchema,
 } from "./schema/plugins.js";
 import { validation } from "./schema/protocol-validation.test-support.js";
+import { CHAT_SEND_SESSION_KEY_MAX_LENGTH } from "./session-limits.js";
 
 const install = validation(p.validatePluginsInstallParams);
 const reload = validation(p.validatePluginsReloadParams);
@@ -59,14 +60,13 @@ describe("plugin lifecycle protocol validators", () => {
     }
     expect(catalogEntry.Check({ ...plugin, hasToolBrandIcon: "true" })).toBe(false);
   });
-  it("accepts bounded activation report batches while retaining per-plugin receipts", () => {
+  it("accepts complete activation reports while retaining per-plugin receipt validation", () => {
     const receipt = { pluginId: "review", revision: "one", status: "activated" };
     const batch = (length: number) => Array.from({ length }, () => ({ ...receipt }));
-    report.accepts({ reports: [receipt] }, { reports: batch(64) });
+    report.accepts({ reports: [receipt] }, { reports: batch(65) });
     report.rejects(
       receipt,
       { reports: [] },
-      { reports: batch(65) },
       { reports: [{ ...receipt, status: "pending" }] },
       { reports: [{ ...receipt, error: "x".repeat(513) }] },
       { reports: [{ ...receipt, extra: true }] },
@@ -151,10 +151,13 @@ describe("plugin lifecycle protocol validators", () => {
       acknowledgeCapabilities: consent,
     };
     install.accepts(
-      { ...clawhub, version: "2.1.0", ...acknowledgments },
-      { ...official, ...acknowledgments },
+      { ...clawhub, version: "2.1.0", sessionKey: "agent:main:chat", ...acknowledgments },
+      { ...official, sessionKey: "global", agentId: "research", ...acknowledgments },
     );
     install.rejects(
+      { ...clawhub, sessionKey: "" },
+      { ...official, sessionKey: "global", agentId: "" },
+      { ...clawhub, sessionKey: "a".repeat(CHAT_SEND_SESSION_KEY_MAX_LENGTH + 1) },
       { ...official, acknowledgeInstallPolicyWarning: false },
       { ...official, packageName: "memory-plus" },
       { ...clawhub, acknowledgeCapabilities: true },

@@ -82,6 +82,17 @@ it("does not collect log-only failure labels when warnings are disabled", () => 
   expect(logWarn).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["before any response", {}, undefined],
+  ["after a response id", { responseId: "resp_fixture" }, { state: "unavailable" }],
+  ["after output", { content: [{ type: "text", text: "partial" }] }, { state: "unavailable" }],
+] as const)("marks failed-call usage %s", (_, response, report) => {
+  const output = Object.assign(createOpenAIResponsesAssistantOutput(model), response);
+  assignTransportErrorDetails(output, Object.assign(new Error("unavailable"), { status: 503 }));
+  expect(output.usage.usageReport).toEqual(report);
+  expect(output.usage.contextUsage).toEqual(report);
+});
+
 function captureError(run: () => unknown): Error & { errorCode?: string; errorBody?: string } {
   try {
     run();

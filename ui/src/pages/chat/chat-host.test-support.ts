@@ -37,11 +37,11 @@ export function registerChatHostCleanup(host: ChatHost, disposeEffects?: () => v
   });
 }
 
-export const historyBudget = {
-  limit: 80,
+export const historyBudget = (limit: 8 | 80) => ({
+  limit,
   maxBytes: 256 * 1024,
-  toolResultMaxChars: 2_000,
-};
+  toolResultMaxChars: limit === 8 ? 512 : 2_000,
+});
 
 export function makeRequestMock(handlers: RequestHandlers = {}): GatewayRequestMock {
   return createGatewayRequestMock((method: string, params?: unknown) => {
@@ -150,10 +150,6 @@ function composerDefaults(chatMessage = "", chatAttachments: ChatAttachment[] = 
     chatMessages: [],
     chatMessagesBySession,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatAttachments,
     chatQueue: [],
     chatRunId: null,
@@ -321,7 +317,6 @@ export function makeChatHost(
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
   validateSessionsDescribeParams,
@@ -251,6 +252,7 @@ describe("GatewayChatClient", () => {
         expect(options).toMatchObject({
           clientName: "openclaw-tui",
           mode: "ui",
+          caps: expect.arrayContaining([GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT]),
           scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
           ...remote,
           notifyOnStartupRetry: true,
@@ -482,6 +484,53 @@ describe("GatewayChatClient", () => {
       ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
       ["chat.abort", { sessionKey: "main" }],
     );
+  });
+
+  it("sends /stop as the whole-session Stop", async () => {
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ ok: true, abortedRunId: "run-main", status: "aborted" });
+
+    await expect(client.abortSession({ sessionKey: "main", agentId: "work" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-main"],
+    });
+    expectRequests(request, [
+      "sessions.abort",
+      { key: "main", agentId: "work", clearQueued: true },
+    ]);
+  });
+
+  it("falls back to the turn Stop when the caller may not stop the whole session", async () => {
+    const { client, request } = mockClient();
+    const forbidden = new GatewayClientRequestError({
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can manage this session.",
+    });
+    request
+      .mockRejectedValueOnce(forbidden)
+      .mockResolvedValueOnce({ ok: true, aborted: true, runIds: ["run-mine"] });
+
+    await expect(client.abortSession({ sessionKey: "main" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-mine"],
+      turnOnly: true,
+    });
+    expectRequests(
+      request,
+      ["sessions.abort", { key: "main", clearQueued: true }],
+      ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
+    );
+  });
+
+  it("does not hide other whole-session Stop failures", async () => {
+    const { client, request } = mockClient();
+    request.mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "busy" }),
+    );
+    await expect(client.abortSession({ sessionKey: "main" })).rejects.toThrow("busy");
+    expectRequests(request, ["sessions.abort", { key: "main", clearQueued: true }]);
   });
 
   it.each([true, false])(

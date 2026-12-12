@@ -22,6 +22,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  configuredModels?: readonly { id: string }[];
 }) {
   const endpoint = resolveLlamaServerEndpoint(params.baseUrl, params.server ?? LLAMA_CPP_SERVER);
   const preset =
@@ -62,11 +63,17 @@ export async function discoverLlamaServer(params: {
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },
   );
   const catalogById = new Map(catalog.map((model) => [model.id, model]));
+  const configuredModelIds = new Set(params.configuredModels?.map(({ id }) => id));
   return {
     kind: "success" as const,
     endpoint,
     models: result.rows.flatMap(({ model, props }) => {
-      const mapped = mapLlamaServerModel(model, props, params.useRuntimeDefaults);
+      const mapped = mapLlamaServerModel(
+        model,
+        props,
+        params.useRuntimeDefaults,
+        configuredModelIds,
+      );
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];

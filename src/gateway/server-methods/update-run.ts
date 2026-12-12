@@ -4,11 +4,7 @@
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
-import {
-  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-  isGatewayExternallySupervised,
-} from "../../infra/gateway-supervision.js";
-import { resolveGatewayRestartDecision } from "../../infra/process-respawn.js";
+import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
   normalizeUpdateChannel,
@@ -36,7 +32,9 @@ import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { admitGatewayUpdateRequest } from "./update-admission.js";
 import { appUpdateNoticePublisher } from "./update-app-notice.js";
-import { updateHandlers as legacyUpdateHandlers } from "./update.js";
+import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
+import { updateReportHandler } from "./update-report.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
@@ -45,14 +43,14 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   if (!params) {
     return;
   }
-  if (isGatewayExternallySupervised()) {
+  const refusal = resolveGatewayUpdateRefusal();
+  if (refusal) {
     respond(true, {
       runId: null,
       ok: false,
-      code: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-      message:
-        "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
-      result: { status: "skipped", reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON },
+      code: refusal.reason,
+      message: refusal.message,
+      result: { status: "skipped", reason: refusal.reason },
     });
     return;
   }
@@ -84,7 +82,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     if (reason) {
       const message =
         reason === "owner_required"
-          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, id: requester.senderId })}`
+          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, accountId: requester.accountId, id: requester.senderId })}`
           : "Updates from chat are disabled (commands.restart=false). Use the OpenClaw app or ask the Gateway operator to update OpenClaw.";
       respond(true, {
         runId: null,
@@ -95,19 +93,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       });
       return;
     }
-  }
-  // The prepared release starts only in a new process; refuse before anything changes.
-  const restart = resolveGatewayRestartDecision();
-  if (restart.mode === "disabled" && restart.reason === "no-respawn") {
-    respond(true, {
-      runId: null,
-      ok: false,
-      code: "restart-unavailable",
-      message:
-        "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
-      result: { status: "skipped", reason: "restart-unavailable" },
-    });
-    return;
   }
   // A scheduled campaign pins its commit; a manual request applies that commit, as package installs do.
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
@@ -176,7 +161,14 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ackQueued: ack.owned,
     ...(publishAppUpdate
       ? { noticeInApp: true }
-      : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
+      : ack.skipped
+        ? {
+            acknowledgement:
+              "⬆️ Updating OpenClaw… Automatic completion notices aren’t available for this conversation. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+            message:
+              "Reply with the update acknowledgement. Do not wait for a completion notice, run shell commands, or restart anything.",
+          }
+        : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
     result: { status: "ok", mode: "unknown", steps: [], durationMs: 0 },
   });
   wakeUpdateRunWatcher(run.runId);
@@ -232,6 +224,7 @@ async function runUpdateInBackground(
   });
   const restart = {
     reason: "update.run",
+    updateRunId: runId,
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
@@ -254,6 +247,8 @@ async function readInstallStatus() {
 
 /** All owned installs update through prepared releases. */
 export const routedUpdateHandlers: GatewayRequestHandlers = {
-  ...legacyUpdateHandlers,
+  ...updateStatusHandlers,
+  "update.report": updateReportHandler,
+  "update.recovery.cleanup": updateRecoveryCleanupHandler,
   "update.run": updateRunHandler,
 };

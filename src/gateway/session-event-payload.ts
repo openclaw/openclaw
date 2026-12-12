@@ -11,6 +11,7 @@ export function buildGatewaySessionSnapshot(params: {
   /** Only for single-recipient history replies to a legacy client. */
   includeLegacyPins?: boolean;
   event?: AgentEventRuntimePayload;
+  withholdEventFailure?: boolean;
   lifecycleRunId?: string;
   label?: string;
   displayName?: string;
@@ -37,6 +38,12 @@ export function buildGatewaySessionSnapshot(params: {
     })
       ? deriveGatewaySessionLifecycleProjectionPatch({ entry: lifecycleRow, event })
       : {};
+  if (event?.preserveSessionActivity) {
+    delete patch.updatedAt;
+  }
+  if (patch.lastRunError && params.withholdEventFailure) {
+    patch.lastRunError = undefined;
+  }
   const sessionRow = { ...storedRow, ...patch };
   // Session events are shared; a metadata update must not overwrite a recipient’s personal pins.
   if (!params.includeLegacyPins) {
@@ -170,6 +177,7 @@ export function buildGatewaySessionSnapshot(params: {
     contextTokens: sessionRow.contextTokens,
     contextBudgetStatus: sessionRow.contextBudgetStatus ?? null,
     estimatedCostUsd: sessionRow.estimatedCostUsd,
+    promptCacheExpiresAt: sessionRow.promptCacheExpiresAt ?? null,
     responseUsage: sessionRow.responseUsage,
     effectiveResponseUsage: sessionRow.effectiveResponseUsage,
     modelProvider: sessionRow.modelProvider,
@@ -187,6 +195,8 @@ export function buildGatewaySessionSnapshot(params: {
     lastRunId: sessionRow.lastRunId ?? null,
     hasAutomation: sessionRow.hasAutomation ?? false,
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
+    waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
+    yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
     ...(params.activeRunState == null
       ? {}
       : {

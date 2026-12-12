@@ -26,7 +26,10 @@ import type {
   DispatchCronDeliveryParams,
   DispatchCronDeliveryState,
 } from "./delivery-dispatch-types.js";
-import { normalizeDirectCronDeliveryPayloads } from "./delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "./delivery-payload-normalization.js";
 import { requiresExternalCronDelivery } from "./delivery-target.js";
 import { pickSummaryFromOutput } from "./helpers.js";
 import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
@@ -181,10 +184,11 @@ export async function dispatchCronDelivery(
         adoptChild(child.reply);
       }
     }
-    // Persistent executions keep their raw transcript audit-only. A disabled
-    // notification does not discard the settled reply in that same conversation.
+    // Scheduled execution output may be audit-only. A visible hook reply needs
+    // no mirror, but the result of a child handoff is a separate reply.
     if (
       params.job.sessionTarget.startsWith("session:") &&
+      (!params.executionReplyAlreadyVisible || params.spawnOnlyHandoff) &&
       params.undeliveredRunStatus === "ok" &&
       !params.skipDelivery &&
       !sentByTool &&
@@ -197,7 +201,9 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
-        const error = await commitExecutionResult(normalized.payload);
+        const error = await commitExecutionResult(
+          labelCronDeliveryPayloads(normalized.payload, params.job),
+        );
         if (error) {
           return finish({ kind: "error", error });
         }
@@ -344,6 +350,7 @@ export async function dispatchCronDelivery(
         cfg: params.cfgWithAgentDefaults,
         agentId: params.agentId,
         jobId: params.job.id,
+        jobName: params.job.name,
         target: {
           ...params.resolvedDelivery,
           sessionKey: params.runSessionKey,
@@ -380,12 +387,13 @@ export async function dispatchCronDelivery(
           deliveryAttemptFence: params.deliveryAttemptFence,
         },
         onDeliveryReceipt: (receipt) => deliveryReceipts.push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
+        diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);
       }
       record(
         sent.status === "sent"
@@ -471,7 +479,7 @@ export async function dispatchCronDelivery(
         jobId: params.job.id,
         runStartedAt: params.runStartedAt,
         conversation,
-        payloads: deliveryPayloads,
+        payloads: labelCronDeliveryPayloads(deliveryPayloads, params.job),
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

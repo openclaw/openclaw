@@ -13,6 +13,7 @@ import {
 } from "../worker/worker-process-protocol.js";
 import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import {
   observeNodeWorkerChild,
   type NodeWorkerTerminalOutcome,
@@ -56,6 +57,7 @@ import {
 } from "./node-worker-supervisor-ownership.js";
 import { createNodeWorkerTerminalReconciliation } from "./node-worker-supervisor-recovery.js";
 import { stopOwnedNodeWorkerTree } from "./node-worker-tree-control.js";
+import { nodeWorkerWorkspaceLaunchGenerationKey } from "./node-worker-workspace-identity.js";
 
 /** Owns physical children and their observed exit, turn settlement, and retained idle lifetime. */
 export class NodeWorkerChildLifecycle {
@@ -142,8 +144,9 @@ export class NodeWorkerChildLifecycle {
     for (const value of sensitiveValues) {
       registerSecretValueForRedaction(value);
     }
-    const finishFailed = (errorText: string) =>
-      this.options.capacity.finish({
+    const finishFailed = (errorText: string) => {
+      params.turn.gatewayProxy?.close();
+      return this.options.capacity.finish({
         launchId: params.input.launchId,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
@@ -151,12 +154,15 @@ export class NodeWorkerChildLifecycle {
         state: "failed",
         errorText,
       });
+    };
     const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
+    let descriptor = params.descriptor;
     try {
       params.assertWorkspaceCurrent?.();
+      descriptor = await this.routeTurn(params.turn, descriptor, scrubber, sensitiveValues);
       const prepared = await prepareNodeWorkerLaunchTransport({
         bundleRoot: this.options.bundleRoot,
         workerEnv: params.workerEnv,
@@ -177,6 +183,7 @@ export class NodeWorkerChildLifecycle {
         filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
+        params.turn.gatewayProxy?.close();
         return prepared.receipt;
       }
       adapter = prepared.adapter;
@@ -245,6 +252,7 @@ export class NodeWorkerChildLifecycle {
         ...(container ? { container } : {}),
       });
     } catch (error) {
+      params.turn.gatewayProxy?.close();
       releaseJournal();
       if (container) {
         await this.stopChild(active, "interrupted");
@@ -267,6 +275,7 @@ export class NodeWorkerChildLifecycle {
       return (await this.options.store.get(active.launchId)) ?? running;
     }
     if (running.state !== "running") {
+      params.turn.gatewayProxy?.close();
       if (container) {
         await this.stopChild(active, "interrupted");
       } else {
@@ -298,8 +307,8 @@ export class NodeWorkerChildLifecycle {
       await sendNodeWorkerInput(
         adapter,
         buildWorkerProcessTurn(
-          params.descriptor,
-          params.idleRetention === true,
+          descriptor,
+          active.idleRetention,
           Boolean(params.assertWorkspaceCurrent),
           true,
         ),
@@ -386,11 +395,13 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const routedDescriptor = await this.routeTurn(turn, descriptor, active.scrubber, secrets);
+      signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
         buildWorkerProcessTurn(
-          descriptor,
+          routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
           true,
@@ -410,6 +421,35 @@ export class NodeWorkerChildLifecycle {
       signal.removeEventListener("abort", onAbort);
     }
     return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
+  }
+
+  private async routeTurn(
+    turn: NodeWorkerActiveTurn,
+    descriptor: WorkerLaunchDescriptor,
+    scrubber: NodeWorkerRunningChild["scrubber"],
+    secrets: string[],
+  ): Promise<WorkerLaunchDescriptor> {
+    const env = this.options.gatewayProxyEnv;
+    const proxy =
+      env &&
+      (await openNodeWorkerGatewayProxy(
+        descriptor.connectionEndpoint,
+        env,
+        this.options.gatewayUpstreams.take(
+          nodeWorkerWorkspaceLaunchGenerationKey(turn.claim),
+          descriptor.connectionEndpoint,
+        ),
+      ));
+    if (!proxy) {
+      return descriptor;
+    }
+    turn.gatewayProxy = proxy;
+    void turn.done.then(proxy.close);
+    Object.assign(
+      scrubber,
+      createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
+    );
+    return { ...descriptor, connectionEndpoint: proxy.endpoint };
   }
 
   async statusOwner(launchId: string): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -528,7 +568,13 @@ export class NodeWorkerChildLifecycle {
       return;
     }
     active.adapter.dispose();
-    await this.observeTerminalOutcome(active, observation.outcome);
+    const pinError = active.turn?.gatewayProxy?.pinError;
+    await this.observeTerminalOutcome(
+      active,
+      pinError && observation.outcome.state === "failed"
+        ? { ...observation.outcome, errorText: pinError.message }
+        : observation.outcome,
+    );
   }
 
   private async settleTurn(

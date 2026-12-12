@@ -17,7 +17,11 @@ List sandbox runtimes with status, backend, config match, age, idle time, and as
 
 For configured plugin-provided backends such as OpenShell, the CLI loads the
 owning backend plugin before checking live runtime status. Browser-only
-operations do not require backend plugin activation.
+operations do not require backend plugin activation. If the Docker command is missing,
+registered Docker runtimes and browsers are still listed with unknown status.
+Their recorded image is shown; `running` and `imageMatch` are `null` in JSON.
+Age and idle time show `unknown` when the registry has no corresponding timestamp.
+Listing does not remove entries awaiting cleanup.
 
 ```bash
 openclaw sandbox list
@@ -135,7 +139,9 @@ exist, recovery refuses further mutation so you can inspect both copies.
 
 Inspect the effective sandbox mode/scope/workspace access, sandbox tool policy, and elevated-tool gates (with fix-it config key paths).
 
-The report keeps `workspaceRoot` as the configured sandbox root and separately shows the effective host workspace, backend runtime workdir, and Docker mount table. For `workspaceAccess: "rw"`, the effective host workspace is the agent workspace rather than a directory below `workspaceRoot`.
+The report keeps `workspaceRoot` as the configured sandbox root and separately shows the effective host workspace, backend runtime workdir, and Docker/Podman mount table. For `workspaceAccess: "rw"`, the effective host workspace is the agent workspace rather than a directory below `workspaceRoot`.
+
+For sandboxed Docker and Podman sessions, binds that container creation would refuse are listed separately under **Refused bind mounts** (`sandbox.refusedBinds` in JSON). If an override applies, the refusal names its config key. `openclaw security audit` also warns about out-of-root sources and reserved targets against each agent's configured main-session workspace layout, without loading session-specific workspace overrides. Both commands report Podman bind targets that conflict with `/run/podman-init`.
 
 ```bash
 openclaw sandbox explain

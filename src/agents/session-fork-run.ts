@@ -1,21 +1,26 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { SessionModelContextLimits } from "../config/sessions/session-history-read.types.js";
 import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import type { SessionTranscriptAnchorEntry } from "../config/sessions/session-transcript-anchor-read.types.js";
+import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import {
@@ -25,6 +30,7 @@ import {
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import { getBackgroundOwnerLane } from "../process/background-work.js";
 import { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
@@ -39,20 +45,29 @@ import {
   prepareAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import { resolveContextTokensForModel } from "./context.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import {
   readLiveSessionForkRequest,
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
   readSessionForkRequesterFromTurn,
   type SessionForkRequester,
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { resolveSessionModelRef } from "./session-model-ref.js";
+import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
+import {
+  compactionEstimateLimit,
+  estimateCompactionHistoryTokens,
+} from "./sessions/context-token-pressure.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 
@@ -61,8 +76,8 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.
  * transcript entry. The fork sends the session's own request (system prompt, tool definitions,
  * prompt-cache key and history) and appends its prompt, so the provider serves the session's
  * cached prefix. Every session tool stays listed; only the listed `tools` may execute. It never
- * writes the source transcript, and stops when the source session is reset, replaced or
- * rewritten. Tools see the source through `inputProvenance` (`sourceTool: "session_fork"`).
+ * writes the source transcript. A reset, replacement, or rewrite of the reviewed history stops it.
+ * Tools see the source through `inputProvenance` (`sourceTool: "session_fork"`).
  */
 type SessionForkRunParams = {
   config: OpenClawConfig;
@@ -91,9 +106,17 @@ type SessionForkRunParams = {
    * session's pinned prompt, since a rebuilt prompt would write a new prefix instead.
    */
   cachePrewarm?: true;
+  /**
+   * Answer the prompt in one tool-free request on the session's cached prefix (an idle summary):
+   * the same pin, embedded route and no-compaction rules as a prewarm, but with output. The
+   * prompt takes no cache checkpoint, since no later request reads it.
+   */
+  cachedReply?: true;
   abortSignal?: AbortSignal;
   /** The caller's own liveness, rechecked with the source fences (for example, a feature switch). */
   assertCallerCurrent?: () => void;
+  /** The run's execution phases, as the embedded runner reports them. */
+  onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   /** The exact source generation the fork read, reported before the model runs. */
   onSourceAdmitted?: (entry: { sessionId: string; lifecycleRevision?: string | null }) => void;
 };
@@ -173,10 +196,20 @@ export function resolveSessionForkModel(params: {
 }) {
   const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
   const turnModel = params.turnModel ?? sessionModel;
+  const pinnedCliBackend =
+    resolveCollapsedSessionAuthPinSource(params.entry) === "user" &&
+    turnModel &&
+    resolveBundledCliBackendAuthPolicy(turnModel.provider)?.strictSelectedProfile
+      ? resolveRuntimeCliBackends("metadata").find((backend) => backend.id === turnModel.provider)
+      : undefined;
   const sessionProfile =
     turnModel && sessionModel && turnModel.provider === sessionModel.provider
       ? params.entry.authProfileOverride?.trim()
-      : undefined;
+      : sessionModel &&
+          pinnedCliBackend?.subscriptionAuthDispatch &&
+          pinnedCliBackend.modelProvider === sessionModel.provider
+        ? params.entry.authProfileOverride?.trim()
+        : undefined;
   return {
     sessionModel,
     turnModel,
@@ -190,6 +223,7 @@ export function resolveSessionForkModel(params: {
 /**
  * Admits a fork before any model call: every fork tool must pass the source session's policy.
  * Returns the session's durable workspace (never a throwaway worktree), or undefined to refuse.
+ * Throws for a model the fork's built-in runtime cannot call.
  */
 export async function prepareSessionFork(params: {
   config: OpenClawConfig;
@@ -197,19 +231,37 @@ export async function prepareSessionFork(params: {
   tools: readonly string[];
   model: { provider: string; model: string };
   workspaceDir: string;
+  /** The anchored turn's conversation facts, with the fork caller's owner flag. */
   requester?: SessionForkRequester;
-  /** The authenticated person who asked for the fork through the session, when known. */
-  caller?: string;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
 }): Promise<{ workspaceDir: string } | undefined> {
-  // exec is not on the owner-only list: a fork runs it only on the owner's own turn and, when an
-  // authenticated person asked through the session, only when that person sent the turn.
-  if (
-    params.tools.includes("exec") &&
-    (params.requester?.senderIsOwner !== true ||
-      (params.caller !== undefined && params.requester.senderId !== params.caller))
-  ) {
+  // exec is not on the owner-only list: a fork runs it only for a caller with owner authority.
+  if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
+  }
+  // A fork always runs on OpenClaw's built-in runtime. A model that only a plugin agent runtime
+  // serves (an ACP agent's own models) has no provider there, so name that instead of failing
+  // the run with "Unknown model".
+  const { provider, model: modelId } = params.model;
+  if (!findNormalizedProviderValue(params.config.models?.providers, provider)) {
+    const [{ resolveProviderRefOwnership }, { resolveAgentHarnessSelectionDecision }] =
+      await Promise.all([
+        import("../plugins/providers.js"),
+        import("./harness/selection-decision.js"),
+      ]);
+    if (resolveProviderRefOwnership({ provider, config: params.config }).status === "unowned") {
+      const selection = resolveAgentHarnessSelectionDecision({
+        provider,
+        modelId,
+        config: params.config,
+        agentId: params.source.agentId,
+      });
+      if (!selection.builtIn) {
+        throw new Error(
+          `${provider}/${modelId} runs only in the ${selection.harness.label} agent runtime, so background work on this chat cannot use it. Switch the chat to a model from a configured provider and try again.`,
+        );
+      }
+    }
   }
   const { prepareConversationCapabilityProfile } =
     await import("./conversation-capability-profile.js");
@@ -267,7 +319,7 @@ function sessionConversationFacts(entry: SessionEntry | undefined) {
  * The session's last system prompt checkpoint on this model and history. The model view keeps
  * only checkpoint navigation, so the entry is hydrated from the transcript.
  */
-async function readSessionForkPin(
+export async function readSessionForkPin(
   manager: SessionManager,
   scope: TranscriptEntryAnchor,
   model: { provider: string; model: string },
@@ -304,7 +356,14 @@ async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  return {
+    prefix: data.prefix,
+    tools,
+    ...(typeof route.personalProfile === "string"
+      ? { personalProfile: route.personalProfile }
+      : {}),
+    sessionId: scope.sessionId,
+  };
 }
 
 /**
@@ -401,8 +460,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   let validatedWriteToken: string | undefined;
   using sourceLifetime: Disposable & {
     entry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
+    transcript?: ReturnType<typeof retainCompletedTurnTranscriptAnchor>;
   } = {
     [Symbol.dispose]() {
+      this.transcript?.release();
       this.entry?.release();
     },
   };
@@ -411,18 +472,60 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     scoped: TranscriptEntryAnchor,
     assertPhysicalCurrent: () => void,
     assertPreparationCurrent: () => void,
-    databaseIdentity?: string,
+    fileIdentityKey?: string,
   ) => {
-    const sessionManager = await SessionManager.openModelContextAsync(scoped, {
-      cwd: workspaceDir,
-      through: source,
-      signal: abortSignal,
-    });
+    const open = (limits?: SessionModelContextLimits) =>
+      SessionManager.openModelContextAsync(scoped, {
+        cwd: workspaceDir,
+        through: source,
+        ...(limits ? { limits } : {}),
+        signal: abortSignal,
+      });
+    const full = await open();
     assertPreparationCurrent();
+    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    let sessionManager = full;
+    const contextTokens = resolveContextTokensForModel({
+      cfg: config,
+      provider: params.model.provider,
+      model: params.model.model,
+      allowAsyncLoad: false,
+    });
+    const history = full.buildSessionContext().messages;
+    if (
+      !params.cachePrewarm &&
+      !params.cachedReply &&
+      contextTokens &&
+      estimateCompactionHistoryTokens(history) > compactionEstimateLimit(contextTokens) &&
+      !full
+        .getBranch()
+        .some((entry) => entry.type === "custom" && entry.customType === "openclaw.cache-ttl")
+    ) {
+      const bounded = await open({
+        maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
+        maxEvents: FORK_TURN_SEARCH_LIMITS.maxEvents,
+        toolResultOverflow: "omit",
+      }).catch((error: unknown) => {
+        if (error instanceof RangeError) {
+          return undefined;
+        }
+        throw error;
+      });
+      assertPreparationCurrent();
+      const view = bounded?.buildSessionContext().messages;
+      const turns = (messages: typeof history) =>
+        messages.filter((message) => message.role !== "toolResult").length;
+      if (
+        bounded &&
+        view &&
+        turns(view) === turns(history) &&
+        estimateCompactionHistoryTokens(view) <= compactionEstimateLimit(contextTokens)
+      ) {
+        sessionManager = bounded;
+      }
+    }
     // Deleting, replacing, or resetting the source session must not revive its captured evidence.
-    let sourceEntry:
-      | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "permissionMode">
-      | undefined;
+    let sourceEntry: SessionTranscriptAnchorEntry | undefined;
     await readSessionTranscriptAnchorsAsync(
       scoped,
       { entryIds: [], contextAuthority: true, contextValidation: { through: source } },
@@ -435,9 +538,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }
         if (facts.contextValidated) {
           sourceEntry = current;
-          if (databaseIdentity) {
+          if (fileIdentityKey) {
+            sourceLifetime.transcript = retainCompletedTurnTranscriptAnchor(
+              source,
+              fileIdentityKey.slice("file:".length),
+            );
             sourceLifetime.entry = retainPreparedSessionEntryPredicate({
-              databaseIdentity,
+              databaseIdentity: fileIdentityKey,
               sessionKey,
               entry: current,
               matches: (_before, after) =>
@@ -453,9 +560,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     if (!sourceEntry) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    return { scoped, sourceEntry, sessionManager, assertPhysicalCurrent };
+    return { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent };
   };
-  const { scoped, sourceEntry, sessionManager, assertPhysicalCurrent } =
+  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent } =
     await withSessionTranscriptReadSource(
       source,
       ({ scope, expectedIdentity, assertCurrent }) => {
@@ -512,7 +619,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           scoped,
           {
             entryIds: [],
-            contextValidation: { through: source, expectedAuthority: sourceEntry },
+            contextValidation: {
+              through: sourceLifetime.transcript?.through ?? source,
+              expectedAuthority: sourceEntry,
+            },
           },
           abortSignal,
           (facts) => {
@@ -581,13 +691,20 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         }) ?? workspaceDir)
       : workspaceDir;
 
+  const fastModeState = resolveFastModeState({
+    cfg: config,
+    provider: params.model.provider,
+    model: params.model.model,
+    agentId,
+    sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
+  });
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
-  const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
-  if (params.cachePrewarm && (live || !pin || params.tools.length > 0)) {
-    // A live run keeps its own cache warm; without the pin the rebuilt prompt is a new prefix.
-    throw new Error("Cache prewarm needs a settled session with its pinned prompt and no tools.");
+  const cacheRead = params.cachePrewarm ?? params.cachedReply;
+  if (cacheRead && (live || !pin || params.tools.length > 0)) {
+    throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
   }
   await markRunningToolCalls(sessionManager);
   // Background runs stay out of the Control UI and never project into a user session.
@@ -645,26 +762,34 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
       // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
-      // A prewarm reads the cache the session's own embedded turns wrote, so it stays embedded.
-      ...(params.cachePrewarm ? {} : { cliBackendDispatch: "subscription-auth" as const }),
+      // A prewarm or cached reply reads the cache the session's own embedded turns wrote, so it
+      // stays embedded.
+      ...(cacheRead ? {} : { cliBackendDispatch: "subscription-auth" as const }),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
       // The source's prewarms count on the cache-TTL clock, so the copy prunes as the source would.
       ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
-      // A prewarm is one request; it never compacts the copy it reads.
-      ...(params.cachePrewarm ? { disableCompactionRecovery: true } : {}),
+      // A cache read is one request; it never compacts the copy it reads.
+      ...(cacheRead ? { disableCompactionRecovery: true } : {}),
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
+        cliHistorySource: {
+          sessionId: sourceEntry.sessionId,
+          cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
+        },
         ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
+        ...(params.cachedReply ? { cachedReply: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
+      // Thinking and fast-mode service tier affect prompt-cache routing; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
+      fastMode: fastModeState.requestMode,
+      fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
       silentExpected: true,
@@ -672,6 +797,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       terminalReplyExpectation: "optional",
       cleanupBundleMcpOnRunEnd: true,
       verboseLevel: "off",
+      ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
     });
     await emitInternalRunUsageDiagnostic(result, {
       config,

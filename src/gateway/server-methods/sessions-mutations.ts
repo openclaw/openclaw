@@ -631,13 +631,12 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsResetParams, "sessions.reset", respond)) {
       return;
     }
-    const p = params;
-    const key = requireSessionKey(p.key, respond);
+    const key = requireSessionKey(params.key, respond);
     if (!key) {
       return;
     }
 
-    const reason = p.reason === "new" ? "new" : "reset";
+    const reason = params.reason === "new" ? "new" : "reset";
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
     const captured = await prepareGatewayOperatorRunAuthority({
       client,
@@ -654,7 +653,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
         getCurrentSessionAccessCap: () => operatorSessionCap(client, context.getRuntimeConfig()),
         key,
-        ...(p.agentId ? { agentId: p.agentId } : {}),
+        ...(params.agentId ? { agentId: params.agentId } : {}),
         reason,
         commandSource: "gateway:sessions.reset",
         creation: resolveOperatorSessionCreation(client),
@@ -668,7 +667,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         armSessionDiffBaselineCapture: true,
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
-        expectedSessionId: p.expectedSessionId,
+        expectedSessionId: params.expectedSessionId,
       });
       if (!result.ok) {
         respond(false, undefined, result.error);

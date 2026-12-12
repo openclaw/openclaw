@@ -116,18 +116,21 @@ async function readFixture(invitation = false) {
       updateMode: "none",
     });
   } else {
-    await appendTranscriptMessage(scope, { message: { role: "user", content, timestamp: 1 } });
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content, timestamp: 1, idempotencyKey: "invited-run:user" },
+    });
     await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
   }
   const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
   return {
+    scope,
     context,
     client,
     nonmember,
     async revoke() {
       expect(await removeSessionMember(scope, member.id)).not.toBeNull();
     },
-    dispatch(method: Method, viewer = client, signal?: AbortSignal) {
+    dispatch(method: Method, viewer = client, signal?: AbortSignal, inputRunIds?: string[]) {
       const respond = vi.fn<RespondFn>();
       const handler =
         method === "chat.history" ? chatHistoryHandlers[method] : sessionReadHandlers[method];
@@ -142,7 +145,7 @@ async function readFixture(invitation = false) {
         "session read handler",
       )({
         req: { type: "req", id: "invited-read", method },
-        params,
+        params: { ...params, ...(inputRunIds ? { inputRunIds } : {}) },
         client: viewer,
         context,
         respond,
@@ -153,6 +156,28 @@ async function readFixture(invitation = false) {
     },
   };
 }
+
+it("keeps exact input receipts inside the existing session read boundary", async () => {
+  await withInvitedRead(async (fixture) => {
+    const { client, nonmember } = fixture;
+    for (const viewer of [client, nonmember]) {
+      const { pending, respond } = fixture.dispatch("sessions.get", viewer, undefined, [
+        "invited-run",
+      ]);
+      await pending;
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({
+        inputReceipts:
+          viewer === client
+            ? [{ runId: "invited-run", state: "consumed", consumedByEventId: expect.any(String) }]
+            : [],
+      });
+    }
+    await upsertSessionEntryCore(fixture.scope, { sessionId: "replacement", updatedAt: 2 });
+    const replaced = fixture.dispatch("sessions.get", client, undefined, ["invited-run"]);
+    await replaced.pending;
+    expect(replaced.respond.mock.calls[0]?.[1]).toMatchObject({ inputReceipts: [] });
+  });
+});
 
 function expectVisible(method: Method, respond: ReturnType<typeof vi.fn<RespondFn>>) {
   expect(respond).toHaveBeenCalledOnce();
@@ -274,9 +299,7 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
     }),
 );
 
-it("progressCard.get retains invited access and rechecks it before publishing a prepared card", async ({
-  signal,
-}) =>
+it("progressCard.get finishes an admitted invited read after revocation", async ({ signal }) =>
   withInvitedRead(async (fixture) => {
     await progressCardStore.put(sessionKey, { markdown: "Synthetic member-only plan" }, "main");
     const dispatch = (viewer = fixture.client) => {
@@ -321,7 +344,6 @@ it("progressCard.get retains invited access and rechecks it before publishing a 
       return card;
     });
     const request = dispatch();
-    const rejected = expect(request.pending).rejects.toMatchObject(hidden);
     try {
       await withinTest(
         awaitGateBeforeSettlement(
@@ -334,7 +356,14 @@ it("progressCard.get retains invited access and rechecks it before publishing a 
       await fixture.revoke();
     } finally {
       release.resolve();
-      await rejected;
+      await request.pending;
     }
-    expect(request.respond).not.toHaveBeenCalled();
+    expect(request.respond).toHaveBeenCalledWith(
+      true,
+      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
+      undefined,
+    );
+    const next = dispatch();
+    await expect(next.pending).rejects.toMatchObject(hidden);
+    expect(next.respond).not.toHaveBeenCalled();
   }));

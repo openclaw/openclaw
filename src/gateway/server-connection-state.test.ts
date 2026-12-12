@@ -219,7 +219,7 @@ describe("gateway connection state", () => {
         state.clients.add(peer.client);
       }
       first.send.mockImplementationOnce(() => {
-        requestRpcSourceCancellation(source);
+        requestRpcSourceCancellation(source, undefined);
       });
       for (const hasActiveRun of [true, false]) {
         state.broadcast(

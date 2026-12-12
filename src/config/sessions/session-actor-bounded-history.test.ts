@@ -149,3 +149,86 @@ it.each([false, true])(
     expect(snapshot.activeLeafEntryId).toBe(placed ? "placement" : "newest");
   },
 );
+
+it.each(["none", "fits", "crowds"] as const)(
+  "reserves the latest compaction ahead of newer rows but not required payloads (background=%s)",
+  (background) => {
+    const header = { type: "session", id: "session", version: 3 };
+    const boundary = {
+      type: "compaction",
+      id: "boundary",
+      parentId: "old",
+      firstKeptEntryId: "old",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    };
+    const checkpoint = (id: string, parentId: string) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp,
+      customType: "openclaw.system-prompt",
+      data: { prefix: "p".repeat(4096), restart: false },
+    });
+    const bytes = (event: unknown) => Buffer.byteLength(JSON.stringify(event)) + 1;
+    const middle = message(
+      "middle",
+      background === "none" ? "superseded" : "pending",
+      "middle".repeat(400),
+    );
+    const newest = message("newest", "middle", "newest".repeat(400));
+    const reply = message("reply", "newest");
+    const latest = checkpoint("latest", "reply");
+    // Without reservation, newer rows leave less room than the boundary needs.
+    const maxBytes =
+      bytes(header) + bytes(boundary) + bytes(newest) + bytes(reply) + bytes(latest) - 1;
+    // A required background payload is charged first. Sized just over `newest`, it still
+    // leaves room for the boundary; sized to crowd it out, the boundary yields to the payload.
+    const pending = {
+      type: "message",
+      id: "pending",
+      parentId: "superseded",
+      timestamp,
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "automation-result",
+        content: [{ type: "text", text: "" }],
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      },
+    };
+    const pendingBytes =
+      background === "crowds" ? maxBytes - bytes(header) - bytes(boundary) + 1 : bytes(newest) + 10;
+    pending.message.content[0]!.text = "b".repeat(pendingBytes - bytes(pending));
+    const events = [
+      header,
+      message("old", null),
+      boundary,
+      checkpoint("superseded", "boundary"),
+      ...(background === "none" ? [] : [pending]),
+      middle,
+      newest,
+      reply,
+      latest,
+    ];
+    const { snapshot } = readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: bytes(event) })),
+      },
+      { maxEvents: 10, maxBytes },
+    );
+    const expected = {
+      none: [header, boundary, reply, latest],
+      fits: [header, boundary, pending, latest],
+      crowds: [header, pending],
+    }[background];
+    expect(snapshot.events).toEqual(expected);
+    expect(snapshot.serializedBytes).toBe(
+      expected.reduce((total, event) => total + bytes(event), 0),
+    );
+    expect(snapshot.truncated).toBe(true);
+  },
+);

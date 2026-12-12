@@ -245,13 +245,13 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
           expect(nodeEnv).not.toHaveProperty("OPENAI_API_KEY");
           expect(nodeEnv).not.toHaveProperty("CODEX_HOME");
           expect(nodeEnv).not.toHaveProperty("GITHUB_TOKEN");
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           const nodeId = await approvePairing(gateway, "device");
           await stopChild(node);
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           await approvePairing(gateway, "node", nodeId);
           await stopChild(node);
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           const nodePid = node.child.pid;
           expect(nodePid).toEqual(expect.any(Number));
           await vi.waitFor(async () => {
@@ -610,14 +610,15 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
               ).rejects.toThrow("pending cloud workspace result");
               const helperExit = receipts.waitForExit(marker).then(() => Date.now());
               const nativeExit = expectNativeCleanup().then(() => Date.now());
-              // The saved narrower mode cannot restart this Full-only carrier.
-              // Its existing permission owner reports failure and stops the captured run.
-              await expect(
-                gateway.call("sessions.patch", { key, permissionMode: "workspace" }),
-              ).rejects.toThrow(
-                "Permissions were saved, but could not be applied to the active run",
-              );
+              // A permission change is saved for the next turn; the running turn keeps its mode.
+              await gateway.call("sessions.patch", { key, permissionMode: "workspace" });
               expect((await describeSession(gateway, key)).permissionMode).toBe("workspace");
+              for (const entry of heldAuth) {
+                expect(processIsAlive(entry.helperPid)).toBe(true);
+              }
+              expect(await client.request("chat.abort", { sessionKey: key, runId })).toMatchObject({
+                aborted: true,
+              });
               expect(await outcome).toMatchObject({ status: "error" });
               const [exitedAt, nativeExitedAt] = await withinTest(
                 Promise.all([helperExit, nativeExit]),

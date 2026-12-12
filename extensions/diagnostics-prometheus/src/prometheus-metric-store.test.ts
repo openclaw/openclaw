@@ -332,7 +332,31 @@ it("renders exact UTF-8 exposition bytes, including help, all sample kinds, and 
     `openclaw_run_duration_seconds_count${suffix} 1`,
     "",
   ].join("\n");
-  expect(store.render()).toEqual(Buffer.from(expected));
+  const first = store.render();
+  expect(first).toEqual(Buffer.from(expected));
+
+  store.histogram(duration, "Duration.", labels, 9.75, [1]);
+  const copy = vi.spyOn(Buffer.prototype, "copy");
+  const set = vi.spyOn(Uint8Array.prototype, "set");
+  const updated = store.render();
+  const copiedBytes =
+    copy.mock.results.reduce(
+      (total, result) => total + (result.type === "return" ? result.value : 0),
+      0,
+    ) + set.mock.calls.reduce((total, [source]) => total + source.length, 0);
+  set.mockRestore();
+  copy.mockRestore();
+
+  const updatedExpected = expected
+    .replace('le="+Inf"} 1', 'le="+Inf"} 2')
+    .replace(`${duration}_sum${suffix} 0.5`, `${duration}_sum${suffix} 10.25`)
+    .replace(`${duration}_count${suffix} 1`, `${duration}_count${suffix} 2`);
+  expect(updated).toEqual(Buffer.from(updatedExpected));
+  expect(first).toEqual(Buffer.from(expected));
+
+  // Allow assembling the response and writing the dirty histogram's prefixes once.
+  const histogramRows = updatedExpected.slice(updatedExpected.indexOf(`${duration}_bucket`));
+  expect(copiedBytes).toBeLessThanOrEqual(updated.length + Buffer.byteLength(histogramRows));
 });
 
 it("does not retain unrelated pool slabs between scrapes while series stay live", async () => {

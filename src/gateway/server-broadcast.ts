@@ -2,6 +2,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import type { QuestionRecord } from "../../packages/gateway-protocol/src/schema/questions.js";
 import { USER_PROFILE_ID_MAX_LENGTH } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { SystemPresence } from "../infra/system-presence.js";
@@ -10,6 +11,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
@@ -18,6 +20,7 @@ import {
   type PreparePresenceProjection,
   type PresenceDelivery,
 } from "./presence-delivery.js";
+import { questionForClient, supportsQuestionRequester } from "./question-client-presentation.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import {
   createGatewayLiveTextDelivery,
@@ -57,19 +60,6 @@ import { logWs, summarizeAgentEventForWsLog } from "./ws-log.js";
 // Opt-in scoped clients never receive session-bearing broadcasts without an
 // authoritative registry key, including malformed/sessionless agent events.
 const log = createSubsystemLogger("gateway/broadcast");
-
-const SESSION_SUBSCRIPTION_EVENTS = new Set([
-  "agent",
-  "chat",
-  "chat.side_result",
-  "session.observer",
-  "session.narration",
-  // Mirrors the raw agent tool event (full args/result snapshots) onto
-  // session subscribers; omitting it here would hand scoped clients the
-  // exact payload the registry gate suppresses on the `agent` event.
-  "session.tool",
-  "socket.drain",
-]);
 
 type EncodedSessionPayload = readonly Buffer[];
 type FramePayload = string | Buffer | EncodedSessionPayload;
@@ -137,7 +127,10 @@ type PreparedFrames = {
   fields?: FrameFields;
   snapshot?: FrameBase;
   healthSummary?: FrameBase;
+  shutdownWithoutUpdate?: FrameBase;
+  inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
+  compactTool?: FrameBase;
   delta?: FrameBase;
   reservedBytes?: number;
 };
@@ -186,13 +179,40 @@ export function createGatewayBroadcaster(params: {
   ) => boolean;
   onBroadcast?: (event: string, payload: unknown, opts?: GatewayBroadcastOpts) => void;
 }) {
-  const clientSeq = new WeakMap<GatewayWsClient, number>();
   const reportedSlowPayloadClients = new WeakSet<GatewayWsClient>();
   const deliveryLost = (client: GatewayWsClient) => {
     client.presenceSnapshot = undefined;
     params.onSessionDeliveryLost?.(client);
   };
   const delivery = createGatewayLiveTextDelivery(params);
+  const beginFrameWrite = (
+    client: GatewayWsClient,
+    state: ReturnType<typeof delivery.deliveryFor>,
+    event: string,
+  ) => {
+    state.inFlight += 1;
+    let finished = false;
+    return (err?: Error) => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      state.inFlight -= 1;
+      if (state.retired) {
+        return;
+      }
+      if (err) {
+        deliveryLost(client);
+        delivery.retireDelivery(state);
+        log.error(`broadcast send failed conn=${client.connId}: ${formatErrorMessage(err)}`, {
+          event,
+        });
+        state.socket.terminate();
+      } else {
+        delivery.drain(state);
+      }
+    };
+  };
   const narration = createGatewayNarrationDelivery({
     ...params,
     send: (event, payload, connIds, opts) => broadcastInternal(event, payload, opts, connIds),
@@ -235,7 +255,7 @@ export function createGatewayBroadcaster(params: {
     );
     let sessionEventMetrics: ReturnType<typeof prepareSessionEventMetrics> | null = null;
     const sessionSubscriptionVerified = opts?.sessionSubscriptionVerified === true;
-    const isSessionSubscriptionEvent = SESSION_SUBSCRIPTION_EVENTS.has(event);
+    const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const outputOnly =
       (event === "agent" || event === "session.tool") &&
@@ -247,23 +267,39 @@ export function createGatewayBroadcaster(params: {
     const subscriptionRequired = event === "session.typing" || sessionSubscriptionVerified;
     let sessionSubscriberConnIdsByKey: ReadonlySet<string>[] | undefined;
     let recipientConnIds = targetConnIds;
-    if (!retained && !recipientConnIds && (subscriptionRequired || isSessionSubscriptionEvent)) {
+    if (
+      !retained &&
+      (subscriptionRequired || unscopedConnIds) &&
+      (!targetConnIds || (event === "session.tool" && !sessionSubscriptionVerified && !outputOnly))
+    ) {
       // The subscription owner supplies candidates; live authority is still checked at delivery.
-      const audience = new Set(
-        subscriptionRequired ? undefined : params.clients.unscopedSessionEventConnIds,
-      );
       sessionSubscriberConnIdsByKey = sessionMessageSubscribers
         ? sessionKeys.map((key) => sessionMessageSubscribers.get(key))
         : [];
-      for (const subscribers of sessionSubscriberConnIdsByKey) {
-        for (const connId of subscribers) {
-          audience.add(connId);
+      const unscoped = subscriptionRequired ? undefined : unscopedConnIds;
+      if (
+        !targetConnIds ||
+        sessionSubscriberConnIdsByKey.reduce((size, ids) => size + ids.size, unscoped?.size ?? 0) <
+          targetConnIds.size
+      ) {
+        const audience = new Set(unscoped);
+        for (const ids of sessionSubscriberConnIdsByKey) {
+          for (const connId of ids) {
+            audience.add(connId);
+          }
         }
+        if (targetConnIds) {
+          for (const connId of audience) {
+            if (!targetConnIds.has(connId)) {
+              audience.delete(connId);
+            }
+          }
+        }
+        if (audience.size === 0) {
+          return;
+        }
+        recipientConnIds = audience;
       }
-      if (audience.size === 0) {
-        return;
-      }
-      recipientConnIds = audience;
     }
     const isTargeted = Boolean(targetConnIds);
     const presencePayload =
@@ -278,6 +314,8 @@ export function createGatewayBroadcaster(params: {
       payload.state === "status" &&
       payload.phase === "waiting_for_model";
     const toolNarrationPayload = narration.prepareToolPayload(event, payload);
+    const isUpdateShutdown =
+      event === "shutdown" && isPlainEventPayload(payload) && Object.hasOwn(payload, "updateRunId");
     let sessionReadContext: boolean | undefined;
     const hasSessionReadContext = () =>
       (sessionReadContext ??=
@@ -325,6 +363,7 @@ export function createGatewayBroadcaster(params: {
       // Closing nodes remain discoverable until their owner drains admitted lifecycle work.
       if (
         !params.clients.has(c) ||
+        opts?.excludeConnIds?.has(c.connId) ||
         c.invalidated === true ||
         c.socket.readyState !== WEBSOCKET_OPEN_READY_STATE ||
         (modelWaitStatus &&
@@ -361,8 +400,7 @@ export function createGatewayBroadcaster(params: {
         continue;
       }
       const requiresSessionSubscription =
-        subscriptionRequired ||
-        (isSessionSubscriptionEvent && !params.clients.unscopedSessionEventConnIds.has(c.connId));
+        subscriptionRequired || unscopedConnIds?.has(c.connId) === false;
       if (
         requiresSessionSubscription &&
         !(isTargeted && sessionSubscriptionVerified && !retained)
@@ -430,7 +468,7 @@ export function createGatewayBroadcaster(params: {
       if (state.retired) {
         continue;
       }
-      const nextSeq = (clientSeq.get(c) ?? 0) + 1;
+      const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
       const slow = bufferedAmount > MAX_BUFFERED_BYTES;
       if (!slow) {
@@ -447,7 +485,7 @@ export function createGatewayBroadcaster(params: {
       if (slow && opts?.dropIfSlow) {
         // Consume the seq for the dropped frame so the client's gap detector
         // sees the loss instead of a silently thinner stream.
-        clientSeq.set(c, nextSeq);
+        state.lastEventSeq = nextSeq;
         deliveryLost(c);
         continue;
       }
@@ -548,8 +586,48 @@ export function createGatewayBroadcaster(params: {
       // detector at once — a synchronized reconnect storm with no evidence.
       const useDelta = delivery.canSendDelta(state, live, publication);
       const projection = live?.projection;
-      const getDeliveryFrameBase = () =>
-        toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
+      let requesterQuestionFrame: FrameBase | undefined;
+      const getDeliveryFrameBase = () => {
+        if (
+          isUpdateShutdown &&
+          (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.SHUTDOWN_UPDATE_RUN_ID) ||
+            !hasEventScope(c, GATEWAY_EVENT_UPDATE_RUN_CHANGED))
+        ) {
+          // Keep the ordinary transport notice compatible and the ID admin-only.
+          if (!frames.shutdownWithoutUpdate) {
+            const { updateRunId: _updateRunId, ...notice } = payload;
+            frames.shutdownWithoutUpdate = frameBaseFor(notice);
+          }
+          return frames.shutdownWithoutUpdate;
+        }
+        if (event === "question.requested") {
+          // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.
+          const question = payload as QuestionRecord;
+          if (opts?.questionRequesterSessionKey && supportsQuestionRequester(c.connect.caps)) {
+            return (requesterQuestionFrame ??= frameBaseFor(
+              questionForClient(question, c.connect.caps, opts.questionRequesterSessionKey(c)),
+            ));
+          }
+          if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
+            return (frames.inlineQuestion ??= frameBaseFor(questionForClient(question)));
+          }
+        }
+        if (
+          toolNarrationPayload &&
+          isPlainEventPayload(payload) &&
+          isPlainEventPayload(payload.data) &&
+          payload.data.phase === "update" &&
+          sessionMessageSubscribers &&
+          !narration.isNarration(c.connId, sessionKeys) &&
+          hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS) &&
+          sessionKeys.length > 0 &&
+          !sessionKeys.some((key) => sessionMessageSubscribers.getLiveToolOutput(key).has(c.connId))
+        ) {
+          // Keep event identity and row bookkeeping intact; only omit live stdout.
+          const { partialResult: _partialResult, ...data } = payload.data;
+          return (frames.compactTool ??= frameBaseFor({ ...payload, data }));
+        }
+        return toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
           ? (frames.toolNarration ??= frameBaseFor(toolNarrationPayload()))
           : event === "health" && c.connect.caps?.includes(GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY)
             ? (frames.healthSummary ??= frameBaseFor(
@@ -559,6 +637,7 @@ export function createGatewayBroadcaster(params: {
             : useDelta && projection
               ? (frames.delta ??= frameBaseFor(projection.delta(payload)))
               : (frames.snapshot ??= frameBaseFor(payload));
+      };
       let frame: SerializedGatewayFrame | undefined;
       let delivered: SessionEventProjection["delivered"];
       let presenceDelivery: PresenceDelivery | undefined;
@@ -667,31 +746,9 @@ export function createGatewayBroadcaster(params: {
       if (approvalRecipient && !isCurrent(() => approvalRecipient(c))) {
         continue;
       }
-      clientSeq.set(c, nextSeq);
+      state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
-      state.inFlight += 1;
-      let finished = false;
-      const sent = (err?: Error) => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        state.inFlight -= 1;
-        // Settle each queued write callback, but retire this delivery generation only once.
-        if (state.retired) {
-          return;
-        }
-        if (err) {
-          deliveryLost(c);
-          delivery.retireDelivery(state);
-          log.error(`broadcast send failed conn=${c.connId}: ${formatErrorMessage(err)}`, {
-            event,
-          });
-          state.socket.terminate();
-        } else {
-          delivery.drain(state);
-        }
-      };
+      const sent = beginFrameWrite(c, state, event);
       try {
         // Publish the baseline before send can reenter; failures retire this transport.
         delivered?.(c);
@@ -741,5 +798,11 @@ export function createGatewayBroadcaster(params: {
     broadcastInternal(event, payload, undefined, undefined, scope);
   };
 
-  return { broadcast, broadcastToConnIds, broadcastPluginEvent, getBufferedAmount };
+  return {
+    broadcast,
+    broadcastToConnIds,
+    broadcastPluginEvent,
+    getBufferedAmount,
+    captureChatHistoryEventSeq: delivery.captureHistoryEventSeq,
+  };
 }

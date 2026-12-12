@@ -4,9 +4,12 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isGatewayRestartUnavailableError } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
 import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
 import { isNonTerminalAgentRunStatus } from "../../../shared/agent-run-status.js";
@@ -34,7 +37,7 @@ import {
 } from "../../internal-event-contract.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
 import {
-  isIncompleteAnnounceAgentResultError,
+  failedBeforeVisibleReply,
   summarizeDeliveryError,
 } from "./subagent-announce-delivery-retry.js";
 import type {
@@ -52,6 +55,7 @@ export type DirectAnnounceResponseContext = {
   };
   parentOnly: boolean;
   requesterSessionBound: boolean;
+  boundReview?: PreparedSessionRun;
   replyExpectation: ReplyExpectation | undefined;
   deliveryTarget: Parameters<typeof hasMessagingToolDeliveryToSource>[1];
   shouldDeliverAgentFinal: boolean;
@@ -93,10 +97,17 @@ export function resolveDirectAnnounceResponse(
   }
 
   if (parentOnly) {
-    return resolvePrivateCompletionDeliveryResult(
+    const delivery = resolvePrivateCompletionDeliveryResult(
       asOptionalRecord(directAnnounceResponse),
       params.requesterIsSubagent ? undefined : effectiveDirectOrigin,
     );
+    if (delivery.delivered && context.boundReview) {
+      delivery.requesterReview = readAnnounceResponseFacts(
+        context,
+        directAnnounceResponse,
+      ).requesterReview;
+    }
+    return delivery;
   }
   const facts = readAnnounceResponseFacts(context, directAnnounceResponse);
   const {
@@ -228,11 +239,14 @@ export function resolveFailedAnnounceResponse(
     path: "direct",
     error: summarizeDeliveryError(error),
   };
+  if (context.params.sourceTool === "subagent_settle" && isGatewayRestartUnavailableError(error)) {
+    return { ...failure, reason: "gateway_restarting" };
+  }
   return context.params.expectsCompletionMessage &&
     (context.shouldDeliverAgentFinal ||
       context.subagentDirectMessageCompletionRequiresMessageTool) &&
     context.isSubagentCompletion &&
-    isIncompleteAnnounceAgentResultError(error)
+    failedBeforeVisibleReply(error)
     ? { action: "send-text", unavailable: failure }
     : failure;
 }
@@ -243,34 +257,24 @@ export type SubagentAnnounceFlowOutcome =
   | "requester_waiting"
   | "undelivered";
 
-/** A committed transport receipt wins even when its persistence observer fails. */
-export function createSubagentAnnounceObligation(
-  onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>,
-) {
-  let outcome: SubagentAnnounceFlowOutcome = "undelivered";
-  let reported = false;
-  return {
-    get outcome() {
-      return outcome;
-    },
-    get reported() {
-      return reported;
-    },
-    report: async (delivery: SubagentAnnounceDeliveryResult) => {
-      if (reported) {
-        return;
-      }
-      reported = true;
-      outcome = delivery.delivered
-        ? "delivered"
-        : delivery.reason === "completion_handoff_pending" && delivery.path === "none"
-          ? "requester_waiting"
-          : delivery.path === "queued"
-            ? "session_queued"
-            : "undelivered";
-      await onDeliveryResult?.(delivery);
-    },
-  };
+/** A queued handoff is not a durable receipt for a detached completion. */
+export function isDurableAnnounceDelivery(delivery: SubagentAnnounceDeliveryResult): boolean {
+  if (!delivery.delivered) {
+    return false;
+  }
+  if (delivery.path === "steered") {
+    return true;
+  }
+  if (delivery.path !== "direct") {
+    return false;
+  }
+  const phases = Array.isArray(delivery.phases) ? delivery.phases : undefined;
+  return (
+    !phases ||
+    phases.some(
+      (phase) => phase.phase === "direct-primary" && phase.delivered && phase.path === "direct",
+    )
+  );
 }
 
 /** Durable delivery evidence takes precedence over a later transport failure or handoff. */
@@ -281,7 +285,7 @@ export function resolveAnnounceCleanupOutcome(
   return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
 }
 
-export type AnnounceCleanupAction =
+type AnnounceCleanupAction =
   | "not_required"
   | "delivered"
   | "requester_waiting"
@@ -554,6 +558,19 @@ function readAnnounceResponseFacts(
     hasVisibleNonSilentGatewayPayload,
     requesterCompletedSuccessfully,
     requesterFinished,
+    requesterReview:
+      requesterFinished &&
+      hasVisibleNonSilentGatewayPayload &&
+      context.boundReview &&
+      typeof directAnnounceRecord?.runId === "string" &&
+      matchesPersistedClientRunId(directAnnounceRecord.runId, context.boundReview.runId)
+        ? {
+            ...context.boundReview,
+            spawnedChildren:
+              Array.isArray(directAnnounceResult?.acceptedSessionSpawns) &&
+              directAnnounceResult.acceptedSessionSpawns.length > 0,
+          }
+        : undefined,
     automaticEvidence,
     hasCompletionSideEffect,
     missingVisibleReplyResult,
@@ -649,10 +666,14 @@ function resolveVisibleAnnounceResponse(
         directAnnounceRecord?.status === "ok" &&
         hasVisibleNonSilentGatewayPayload &&
         hasVisibleCompletionReply));
-  return buildRequesterCompletionDeliveryResult(
+  const delivered = buildRequesterCompletionDeliveryResult(
     requesterVisibleFinalCommitted,
     directAnnounceResult?.meta?.finalAssistantVisibleText,
   );
+  if (hasVisibleCompletionReply && facts.requesterReview) {
+    delivered.requesterReview = facts.requesterReview;
+  }
+  return delivered;
 }
 
 export function isDirectMessageDeliveryTarget(

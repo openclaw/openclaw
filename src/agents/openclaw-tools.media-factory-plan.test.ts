@@ -16,6 +16,7 @@ import {
   resolveImageToolFactoryAvailable,
   resolveOptionalMediaToolFactoryPlan,
 } from "./openclaw-tools.media-factory-plan.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
 import * as pdfModelConfigModule from "./tools/pdf-tool.model-config.js";
 
@@ -116,6 +117,32 @@ function installSnapshot(
 }
 
 describe("optional media tool factory planning", () => {
+  it("requires a filesystem bridge for sandboxed media tools", () => {
+    const config = createExplicitMediaModelConfig();
+    installSnapshot(config, createStandardMediaPlugins());
+    const authStore = createAuthStore(["media-owner", "image-owner", "video-owner", "music-owner"]);
+    const base = { config, authStore, agentDir: "/agent", modelHasVision: true };
+    expect(resolveImageToolFactoryAvailable(base)).toBe(true);
+    expect(resolveOptionalMediaToolFactoryPlan(base)).toEqual({
+      imageGenerate: true,
+      videoGenerate: true,
+      musicGenerate: true,
+      pdf: true,
+    });
+    const missing = { ...base, sandboxed: true, sandboxRoot: "/sandbox" };
+    expect(resolveImageToolFactoryAvailable(missing)).toBe(false);
+    expect(resolveOptionalMediaToolFactoryPlan(missing)).toEqual({
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
+      pdf: false,
+    });
+    const contained = { ...missing, sandboxFsBridge: createHostSandboxFsBridge("/sandbox") };
+    expect(resolveImageToolFactoryAvailable(contained)).toBe(true);
+    expect(resolveOptionalMediaToolFactoryPlan(contained)).toEqual(
+      resolveOptionalMediaToolFactoryPlan(base),
+    );
+  });
   beforeEach(() => {
     resetPluginRuntimeStateForTest();
     clearSecretsRuntimeSnapshot();
@@ -326,6 +353,45 @@ describe("optional media tool factory planning", () => {
       musicGenerate: true,
       pdf: true,
     });
+  });
+
+  it("does not plan Google generation tools for a Google AI Ultra plan sign-in alone", () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    const config: OpenClawConfig = {};
+    installSnapshot(config, [
+      createPlugin({
+        id: "google",
+        contracts: {
+          imageGenerationProviders: ["google"],
+          videoGenerationProviders: ["google"],
+          musicGenerationProviders: ["google"],
+        },
+        setupProviders: [{ id: "google", envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }],
+      }),
+    ]);
+    const withPlan = (authStore = createAuthStore()) => {
+      authStore.profiles["google:plan"] = {
+        provider: "google",
+        type: "oauth",
+        access: "test",
+        refresh: "test",
+        expires: Date.now() + 60_000,
+      };
+      return authStore;
+    };
+    const plan = (authStore: AuthProfileStore) =>
+      resolveOptionalMediaToolFactoryPlan({ config, authStore });
+    const generation = (available: boolean) => ({
+      imageGenerate: available,
+      videoGenerate: available,
+      musicGenerate: available,
+    });
+
+    expect(plan(withPlan())).toMatchObject(generation(false));
+    expect(plan(withPlan(createAuthStore(["google"])))).toMatchObject(generation(true));
+    vi.stubEnv("GEMINI_API_KEY", "synthetic-key");
+    expect(plan(withPlan())).toMatchObject(generation(true));
   });
 
   it("plans media tools for inline and env-backed keys unless the inline key is cooling down", () => {

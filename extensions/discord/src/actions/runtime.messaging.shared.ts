@@ -63,6 +63,7 @@ export type DiscordMessagingActionContext = {
   accountConfig: DiscordAccountConfig;
   options?: DiscordMessagingActionOptions;
   accountId?: string;
+  resolvedAccountId: string;
   resolveChannelId: () => string;
   assertReadTargetAllowed: (params: {
     guildId?: string;
@@ -444,6 +445,7 @@ export function createDiscordMessagingActionContext(params: {
     accountConfig,
     options: params.options,
     accountId,
+    resolvedAccountId: normalizeAccountId(resolvedReactionAccountId),
     resolveChannelId: () =>
       resolveDiscordChannelId(
         readStringParam(params.input, "channelId", {

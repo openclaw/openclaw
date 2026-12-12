@@ -3,7 +3,7 @@ import type { FileReadResult } from "node:fs/promises";
 import path from "node:path";
 import { assertNoWindowsNetworkPath, readFileHandleBounded } from "@openclaw/fs-safe/advanced";
 import { resolveInboundPathRoot } from "@openclaw/media-core/inbound-path-policy";
-import { FsSafeError, openLocalFileSafely } from "../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, root as openRoot } from "../infra/fs-safe.js";
 import {
   canonicalizeContainmentRoot,
   canonicalizeForContainment,
@@ -14,10 +14,8 @@ import { settleCurrentReadPreparations } from "../shared/current-read-authority.
 import { MEDIA_HARDLINK_MESSAGE } from "./hardlink-error.js";
 import { getDefaultMediaLocalRoots } from "./local-roots.js";
 import { MediaReferenceError, resolveInboundMediaReference } from "./media-reference.js";
-import { formatMediaSize } from "./store.shared.js";
 
 export type LocalMediaAccessErrorCode =
-  | "hardlink"
   | "path-not-allowed"
   | "invalid-root"
   | "invalid-file-url"
@@ -53,60 +51,22 @@ export { getDefaultMediaLocalRoots as getDefaultLocalRootsCore };
 type LocalMediaBoundaryOptions = {
   inboundRoots?: readonly string[];
   resolveRoots?: () => Promise<readonly string[]>;
+  /** Additional source namespace fence; never grants access outside the policy roots. */
+  sourceRoot?: string;
 };
 
 // Roots, inbound anchors, and requested media paths share one canonical spelling owner
 // (src/infra/path-containment.ts), so a missing descendant of a symlinked state dir compares in
-// the same spelling as its root (#194406).
+// the same spelling as its root.
 const resolveCanonicalBoundaryPath = canonicalizeContainmentRoot;
 
 /** Reports absence only for paths that already passed containment, so it reveals nothing outside. */
-function localMediaNotFoundError(mediaPath: string, cause: unknown): LocalMediaAccessError {
+export function localMediaNotFoundError(mediaPath: string, cause: unknown): LocalMediaAccessError {
   return new LocalMediaAccessError(
     "not-found",
     `Local media file not found: ${mediaPath}. The path is in an allowed folder, but the file ` +
       "or one of its parent folders does not exist; check the path or create the file.",
     { cause },
-  );
-}
-
-export function localMediaReadError(
-  err: unknown,
-  mediaUrl: string,
-  sourceReadCap: number,
-): unknown {
-  if (!(err instanceof FsSafeError)) {
-    return err;
-  }
-  if (err.code === "hardlink") {
-    return new LocalMediaAccessError("hardlink", MEDIA_HARDLINK_MESSAGE, { cause: err });
-  }
-  if (err.code === "too-large") {
-    return new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
-      cause: err,
-    });
-  }
-  if (err.code === "not-found") {
-    return localMediaNotFoundError(mediaUrl, err);
-  }
-  if (err.code === "not-file") {
-    return new LocalMediaAccessError("not-file", `Local media path is not a file: ${mediaUrl}`, {
-      cause: err,
-    });
-  }
-  if (err.code === "path-mismatch") {
-    // fs-safe reports pre-open identity drift as path-mismatch; keep the
-    // product-facing classification as an access denial, not a bad path.
-    return new LocalMediaAccessError(
-      "path-not-allowed",
-      `Local media path is not under an allowed directory: ${mediaUrl}`,
-      { cause: err },
-    );
-  }
-  return new LocalMediaAccessError(
-    "invalid-path",
-    `Local media path is not safe to read: ${mediaUrl}`,
-    { cause: err },
   );
 }
 
@@ -301,7 +261,13 @@ export async function openLocalMediaFile(
     options.excludedRoots?.length ? resolveLocalMediaRoots(options.excludedRoots) : [],
   ] as const);
   readScope?.assertCurrent();
-  const opened = await openLocalFileSafely({ filePath: mediaPath }).catch((error: unknown) => {
+  const opened = await (
+    options.sourceRoot
+      ? openRoot(options.sourceRoot, {
+          symlinks: "follow-parents-within-root",
+        }).then((root) => root.open(path.relative(root.rootDir, path.resolve(mediaPath))))
+      : openLocalFileSafely({ filePath: mediaPath })
+  ).catch((error: unknown) => {
     if (boundary.danglingLink && error instanceof FsSafeError && error.code === "not-found") {
       throw brokenLinkError(mediaPath, boundary.danglingLink, error);
     }
@@ -327,6 +293,7 @@ export async function openLocalMediaFile(
       throw new FsSafeError(
         "too-large",
         `file exceeds limit of ${options.maxBytes} bytes (got ${opened.stat.size})`,
+        { details: { sizeBytes: opened.stat.size } },
       );
     }
     readScope?.assertCurrent();

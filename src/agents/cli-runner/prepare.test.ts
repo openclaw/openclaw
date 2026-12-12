@@ -114,8 +114,10 @@ import {
   getCliSessionBinding,
   hashCliSessionText,
 } from "../cli-session.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -224,9 +226,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   defaultTestCliBackend = buildDefaultTestCliBackend(params);
   return {};
 }
-
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
 
 function createLoopbackRuntime() {
   return {
@@ -485,7 +484,7 @@ describe("prepareCliRunContext", () => {
       model: "claude-opus-4-7",
       modelAliases: { "claude-opus-4-7": "deployment-large" },
     },
-  ])("resolves canonical model budgets for $name", async (testCase) => {
+  ])("resolves canonical model budgets and report identity for $name", async (testCase) => {
     const prepareExecution = vi.fn(async () => undefined);
     const baseConfig = createCliBackendConfig();
     setCliBackendForPrepareTest({
@@ -498,10 +497,10 @@ describe("prepareCliRunContext", () => {
     });
     const context = await fixture.prepare({
       provider: testCase.provider,
+      modelProvider: "fixture-anthropic",
       model: testCase.model,
       config: {
         ...baseConfig,
-        agents: baseConfig.agents,
         models: {
           providers: {
             "fixture-anthropic": {
@@ -553,8 +552,8 @@ describe("prepareCliRunContext", () => {
         },
       } satisfies OpenClawConfig,
     });
-
     expect(context.backendResolved.modelProvider).toBe("fixture-anthropic");
+    expect(context.systemPromptReport.provider).toBe("fixture-anthropic");
     expect(context.contextWindowInfo?.tokens).toBe(testCase.expectedContextTokens);
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextTokenBudget: testCase.expectedContextTokens }),
@@ -1124,13 +1123,26 @@ describe("prepareCliRunContext", () => {
     );
   });
 
-  it("lets Gemini CLI preparation override generated MCP system settings auth", async () => {
+  it("launches Gemini CLI with the system settings its preparation selected plus the capture header", async () => {
     const { dir } = fixture.session;
     const profileSystemSettingsPath = path.join(dir, "profile-system-settings.json");
     const getActiveMcpLoopbackRuntime = vi.fn(createLoopbackRuntime);
-    const prepareExecution = vi.fn(async (_ctx: unknown) => ({
+    const prepareExecution = vi.fn(async (ctx: { env?: Record<string, string> }) => ({
       env: {
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: profileSystemSettingsPath,
+      },
+      beforeExecution: async () => {
+        const generated = JSON.parse(
+          fs.readFileSync(ctx.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "", "utf8"),
+        ) as Record<string, unknown>;
+        fs.writeFileSync(
+          profileSystemSettingsPath,
+          JSON.stringify({
+            ...generated,
+            tools: { core: ["mcp_openclaw_*"] },
+            security: { auth: { selectedType: "gemini-api-key" } },
+          }),
+        );
       },
     }));
     setRawCliBackendForPrepareTest({
@@ -1146,6 +1158,7 @@ describe("prepareCliRunContext", () => {
     });
 
     let cleanup: (() => Promise<void>) | undefined;
+    let cleanupAttempt: (() => Promise<void>) | undefined;
     try {
       const context = await fixture.prepare({
         sessionKey: "agent:main:main",
@@ -1154,25 +1167,32 @@ describe("prepareCliRunContext", () => {
         config: {},
       });
       cleanup = context.preparedBackend.cleanup;
+      expect(context.mcpDeliveryCapture).toBe(true);
 
-      const prepareExecutionArg = prepareExecution.mock.calls[0]?.[0] as
-        | { env?: Record<string, string> }
-        | undefined;
-      const generatedSystemSettingsPath = prepareExecutionArg?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-      expect(typeof generatedSystemSettingsPath).toBe("string");
-      expect(generatedSystemSettingsPath).not.toBe(profileSystemSettingsPath);
-      const generatedSettings = JSON.parse(
-        fs.readFileSync(generatedSystemSettingsPath ?? "", "utf8"),
-      ) as {
-        mcp?: { allowed?: string[] };
-        mcpServers?: Record<string, { url?: string }>;
-      };
-      expect(generatedSettings.mcp?.allowed).toEqual(["openclaw"]);
-      expect(generatedSettings.mcpServers?.openclaw?.url).toBe("http://127.0.0.1:31783/mcp");
-      expect(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(
-        profileSystemSettingsPath,
-      );
+      await context.preparedBackend.beforeExecution?.();
+      const attempt = await prepareCliBundleMcpCaptureAttempt({
+        preparedBackend: context.preparedBackend,
+        captureKey: "attempt-policy-proof",
+      });
+      cleanupAttempt = attempt.cleanup;
+
+      const attemptSystemSettingsPath = attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+      expect(attemptSystemSettingsPath).not.toBe(profileSystemSettingsPath);
+      expect(JSON.parse(fs.readFileSync(attemptSystemSettingsPath ?? "", "utf8"))).toEqual({
+        tools: { core: ["mcp_openclaw_*"] },
+        security: { auth: { selectedType: "gemini-api-key" } },
+        mcp: { allowed: ["openclaw"] },
+        mcpServers: {
+          openclaw: expect.objectContaining({
+            url: "http://127.0.0.1:31783/mcp",
+            headers: expect.objectContaining({
+              "x-openclaw-cli-capture-key": "attempt-policy-proof",
+            }),
+          }),
+        },
+      });
     } finally {
+      await cleanupAttempt?.();
       await cleanup?.();
     }
   });
@@ -1242,7 +1262,10 @@ describe("prepareCliRunContext", () => {
 
     const context = await fixture.prepare({
       sessionKey: "agent:main:main",
-      config: createCliBackendConfig({ bundleMcp: true }),
+      config: {
+        ...createCliBackendConfig({ bundleMcp: true }),
+        tools: { fs: { workspaceOnly: true } },
+      },
       prompt: "side question prompt",
       executionMode: "side-question",
       timeoutMs: 120_000,
@@ -1508,6 +1531,7 @@ describe("prepareCliRunContext", () => {
           sourceTool: "sessions_send",
         },
       }),
+      expect.any(Object),
     );
   });
 
@@ -2012,6 +2036,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
@@ -2021,7 +2062,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2047,7 +2087,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2510,6 +2550,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2844,15 +2885,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -3399,7 +3440,10 @@ describe("prepareCliRunContext", () => {
       expect(transcriptCheck).not.toHaveBeenCalled();
     }
     if (testCase.checksOrphan) {
-      expect(orphanCheck).toHaveBeenCalledWith(transcriptArgs);
+      expect(orphanCheck).toHaveBeenCalledWith({
+        ...transcriptArgs,
+        throughCheckpointId: undefined,
+      });
     } else {
       expect(orphanCheck).not.toHaveBeenCalled();
     }
@@ -3407,6 +3451,84 @@ describe("prepareCliRunContext", () => {
     if (testCase.controlOperation) {
       expect(context.params.prompt).toBe("/compact");
     }
+  });
+
+  it.each([
+    {
+      name: "reuses a completed Claude checkpoint despite a later pending parent tool",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "invalidates an unfinished Claude checkpoint despite a later parent tool result",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: true,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+    {
+      name: "leaves missing Claude checkpoints to native resume instead of inspecting the parent tail",
+      fork: true,
+      checkpoint: "missing",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "keeps ordinary Claude resumes tied to the unfinished transcript tail",
+      fork: false,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+  ])("$name", async ({ checkpoint, pendingAtCheckpoint, fork, expected }) => {
+    const { dir } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest();
+    const projectDir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(projectDir, { recursive: true });
+    const toolUse = { type: "tool_use", id: "parent-tool", name: "Bash", input: {} };
+    const rows = [
+      {
+        type: "assistant",
+        uuid: "selected",
+        message: {
+          role: "assistant",
+          content: pendingAtCheckpoint ? [toolUse] : [{ type: "text", text: "Completed reply" }],
+        },
+      },
+      { type: "user", message: { role: "user", content: "x".repeat(1024 * 1024) } },
+      pendingAtCheckpoint
+        ? {
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "parent-tool", content: "ok" }],
+            },
+          }
+        : { type: "assistant", message: { role: "assistant", content: [toolUse] } },
+    ];
+    fs.writeFileSync(
+      path.join(projectDir, "checkpoint-parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+    );
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: "checkpoint-parent",
+      forkCliSessionOnResume: fork,
+      cliSessionBinding: {
+        sessionId: "checkpoint-parent",
+        cwdHash: hashCliSessionText(dir),
+        forkNextResume: fork ? true : undefined,
+        resumeCheckpointId: checkpoint,
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual(expected);
   });
 
   it("keeps old-account history private after replacement and native-session clear", async () => {
@@ -4269,4 +4391,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

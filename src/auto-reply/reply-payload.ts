@@ -23,7 +23,6 @@ export type {
 } from "../shared/reply-payload.types.js";
 
 export type ReplyMediaFailureCode =
-  | "hardlink"
   | "file-not-found"
   | "file-too-large"
   | "unsupported-format"
@@ -58,6 +57,7 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
 /** Producer-owned outcome for one attachment that could not be delivered. */
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
+  reason?: "hardlink";
   kind: "image" | "audio" | "video" | "document";
   label: string;
   mimeType?: string;
@@ -108,7 +108,6 @@ export type ReplyDeliveryContext = {
 };
 
 const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
-  hardlink: MEDIA_HARDLINK_MESSAGE,
   "file-not-found": "File not found. Check the path and try again.",
   "file-too-large": "Too large to attach. Look for this file in Files.",
   "unsupported-format": "Rejected by the local attachment allowlist. Send a supported file type.",
@@ -119,7 +118,13 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
 
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
   return failures
-    .map((failure) => `⚠️ ${failure.label}: ${REPLY_MEDIA_FAILURE_MESSAGES[failure.code]}`)
+    .map((failure) => {
+      const message =
+        failure.code === "delivery-failed" && failure.reason === "hardlink"
+          ? MEDIA_HARDLINK_MESSAGE
+          : REPLY_MEDIA_FAILURE_MESSAGES[failure.code];
+      return `⚠️ ${failure.label}: ${message}`;
+    })
     .join("\n");
 }
 
@@ -248,6 +253,8 @@ export type SessionWriterDeliveryAuthority = {
 };
 
 export type ReplyPayloadMetadata = {
+  /** The notice owner has replaced raw classified failure text with its presentation. */
+  providerNoticeRendered?: true;
   /** Raw parsing classified the text as silent before removing its control token. */
   silentReply?: true;
   /** The model failed after a committed recovery compaction in the same turn. */
@@ -277,6 +284,8 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptMediaUrls?: string[];
   /** Original references associated with each successfully normalized media URL. */
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  /** Same-reply origins, before staging rewrites media URLs. Never a grant to read either file. */
+  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   /** A delivery modifier selected the current payload media for this operation. */
   replyMediaSelectionChanged?: true;
   /** Ordered per-source failures retained until transcript/display projection. */
@@ -366,10 +375,16 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
+  /** Host-owned failure final, distinct from a tool warning or other error-shaped reply. */
+  runFailureReply?: true;
+  /** Exact dispatch whose reply hook changed this failure final's normalized text. */
+  rewrittenFailure?: { runId: string; originalText?: string };
   /** Model fallback uses observed failure facts, never the displayed wording. */
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    /** Absolute Retry-After observed at the terminal provider failure. */
+    rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
   /** The warning owner observed this tool failure; presentation text is not evidence. */
@@ -401,6 +416,21 @@ export function setReplyPayloadMetadata<T extends object>(
 
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
+}
+
+/** Let the channel's native reply plan supply the automatic target, preserving explicit replies. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
+export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
+  return Boolean(
+    getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
+    payload.replyToTag ||
+    payload.replyToCurrent,
+  );
 }
 
 /** Remove only recorded normalization decoration when appending a preview chunk. */

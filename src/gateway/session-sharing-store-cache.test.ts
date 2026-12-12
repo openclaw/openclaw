@@ -71,7 +71,7 @@ async function readyContext(cfg: OpenClawConfig = {}) {
   return context;
 }
 
-function seedSession(sessionKey: string, entry: Partial<SessionEntry> = {}, agentId = "main") {
+function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   return sessionAccessor.upsertSessionEntryCore(
     { agentId, sessionKey },
     { sessionId: sessionKey, updatedAt: 1, ...entry },

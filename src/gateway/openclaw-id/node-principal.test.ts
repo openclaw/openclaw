@@ -46,6 +46,7 @@ it("resolves a node separately, refreshes authenticated activity, and invalidate
     authority: async () => authority,
     current: () => authority,
     enabled: () => true,
+    status: () => ({ state: "off" }),
     warn: () => {},
   });
   publisher.publish();

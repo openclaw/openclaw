@@ -36,6 +36,8 @@ export type AgentSchemaInspectionInput = {
   inspectOwnership?: boolean;
   requireStartupMigrationReadiness?: boolean;
   allowClosedWal?: boolean;
+  /** Only a failed closed-WAL read falls back to the private snapshot; other reads keep their failure. */
+  snapshotAfterClosedWalFailure?: boolean;
   /** Read the source only when that changes none of its bytes; otherwise return no result. */
   preserveSourceArtifacts?: boolean;
   deferRuntimeIntegrity?: boolean;

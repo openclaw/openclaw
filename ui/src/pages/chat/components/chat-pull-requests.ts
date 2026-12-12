@@ -54,15 +54,18 @@ export function publicationPullRequest(
   return id ? pullRequests.find((pr) => chatPullRequestId(pr) === id) : undefined;
 }
 
-export function showWorkRow(props: ChatPullRequestsProps): boolean {
+export function showWorkRow(
+  props: Pick<ChatPullRequestsProps, "branch" | "branchDismissed" | "publication" | "pullRequests">,
+): boolean {
   return Boolean(
     (!props.branchDismissed && props.branch) ||
     (!props.pullRequests.length &&
       (retainedPublication(props.publication) ||
         (!props.branchDismissed &&
-          props.publication?.canPublishShared &&
-          !props.publication.canPublishPersonal &&
-          props.publication.options?.shared))),
+          (props.publication?.choosingNewPublication ||
+            (props.publication?.canPublishShared &&
+              !props.publication.canPublishPersonal &&
+              props.publication.options?.shared))))),
   );
 }
 

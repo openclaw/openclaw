@@ -1,5 +1,6 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
+  endsWithSilentReplyLine,
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../agent-run-terminal-reply.js";
@@ -10,7 +11,7 @@ import {
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { resolveReplyExpectation } from "../reply-completion.js";
+import { isOptionalTopLevelSettleWake, resolveReplyExpectation } from "../reply-completion.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function resolveCliSourceReplyMirror(params: {
@@ -55,7 +56,27 @@ export function resolveCliSourceReplyMirror(params: {
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
-  const prepared = prepareAgentRunTerminalReply({ rawText });
+  const prepared =
+    isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
+      ? { text: "", terminalReply: { disposition: "silent" as const } }
+      : prepareAgentRunTerminalReply({ rawText });
+  // Input injected mid-turn runs as its own result after the answer; its silent
+  // reply ends the run but does not withdraw answers earlier results completed.
+  // Each held answer is prepared alone, like its completed block, and keeps its index.
+  const earlierParts =
+    prepared.terminalReply.disposition === "silent" && output.answerTextParts
+      ? (output.textParts ?? []).map((part, index) => {
+          const earlier = prepareAgentRunTerminalReply({ rawText: part });
+          return output.answerTextParts?.includes(index) &&
+            earlier.terminalReply.disposition === "visible"
+            ? earlier.text
+            : "";
+        })
+      : [];
+  const earlierText = earlierParts.filter(Boolean).join("\n");
+  const terminalReply = earlierText
+    ? sanitizeAgentRunTerminalReply(earlierText)
+    : prepared.terminalReply;
   let sourceReplyMirror = resolveCliSourceReplyMirror({
     evidence: output,
     runParams: context.params,
@@ -72,7 +93,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     // Progress completes an optional turn; a required turn still needs its visible final.
     (replyExpectation === "required" &&
       explicitFinalSource === false &&
-      prepared.terminalReply.disposition === "visible")
+      terminalReply.disposition === "visible")
   ) {
     sourceReplyMirror = { payloads: [], delivered: false };
   }
@@ -84,6 +105,16 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text,
       terminalReply: sanitizeAgentRunTerminalReply(text),
+    };
+  }
+  if (earlierText) {
+    // Other parts stay as empty slots so the answers keep their block indices.
+    return {
+      sourceReplyMirror,
+      completedFinalSource,
+      text: earlierText,
+      textParts: earlierParts,
+      terminalReply,
     };
   }
   const finalText =
@@ -101,12 +132,22 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     prepared.text === rawText
       ? output.text
       : finalText;
+  const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
     completedFinalSource,
     text,
+    // Completed result boundaries, delivered as separate answers.
+    textParts: text === output.text ? output.textParts : undefined,
     // The final model message alone, transformed; `text` keeps earlier narration for delivery.
-    ...(prepared.terminalReply.disposition === "visible" ? { finalMessageText: finalText } : {}),
+    finalMessageText,
+    // Silence is not deliverable, but its existing transcript row can identify the native final.
+    // A separate raw final means the stored text includes earlier messages, not just that row.
+    nativeFinalText:
+      finalMessageText ??
+      (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
+        ? output.text
+        : undefined),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)

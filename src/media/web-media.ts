@@ -17,6 +17,7 @@ import { uniqueValues } from "@openclaw/normalization-core/string-normalization"
 import { resolveCanvasHttpPathToLocalPath } from "../canvas/documents.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { FsSafeError } from "../infra/fs-safe.js";
 import type { PinnedDispatcherPolicy, SsrFPolicy } from "../infra/net/ssrf.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -30,6 +31,7 @@ import {
   readGeneratedHtmlProvenance,
   writeGeneratedHtmlProvenance,
 } from "./generated-html-provenance.js";
+import { MEDIA_HARDLINK_MESSAGE } from "./hardlink-error.js";
 import {
   assertHostReadMediaAllowed,
   HOST_READ_DECLARED_TEXT_ERROR,
@@ -45,7 +47,7 @@ import {
   getDefaultLocalRootsCore,
   HostReadMediaTypeError,
   LocalMediaAccessError,
-  localMediaReadError,
+  localMediaNotFoundError,
   readLocalMediaFile,
   type LocalMediaAccessErrorCode,
 } from "./local-media-access.js";
@@ -87,6 +89,8 @@ type WebMediaOptions = {
   localRoots?: readonly string[] | "any";
   /** Channel inbound attachment root patterns checked with inbound path policy semantics. */
   inboundRoots?: readonly string[];
+  /** Additional native-read confinement selected by the source owner. */
+  sourceRoot?: string;
   /** Caller already validated the local path (sandbox/other guards); requires readFile override. */
   sandboxValidated?: boolean;
   readFile?: OutboundMediaReadFile;
@@ -544,6 +548,7 @@ async function loadWebMediaInternal(
     workspaceDir,
     localRoots,
     inboundRoots,
+    sourceRoot,
     sandboxValidated = false,
     readFile: readFileOverride,
     hostReadCapability = false,
@@ -682,10 +687,45 @@ async function loadWebMediaInternal(
     try {
       data = await readLocalMediaFile(mediaUrl, localRoots, {
         ...(inboundRoots ? { inboundRoots } : {}),
+        ...(sourceRoot ? { sourceRoot } : {}),
         maxBytes: sourceReadCap,
       });
     } catch (err) {
-      throw localMediaReadError(err, mediaUrl, sourceReadCap);
+      if (err instanceof FsSafeError) {
+        if (err.code === "hardlink") {
+          throw new LocalMediaAccessError("invalid-path", MEDIA_HARDLINK_MESSAGE, { cause: err });
+        }
+        if (err.code === "too-large") {
+          throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
+            cause: err,
+          });
+        }
+        if (err.code === "not-found") {
+          throw localMediaNotFoundError(mediaUrl, err);
+        }
+        if (err.code === "not-file") {
+          throw new LocalMediaAccessError(
+            "not-file",
+            `Local media path is not a file: ${mediaUrl}`,
+            { cause: err },
+          );
+        }
+        if (err.code === "path-mismatch") {
+          // fs-safe reports pre-open identity drift as path-mismatch; keep the
+          // product-facing classification as an access denial, not a bad path.
+          throw new LocalMediaAccessError(
+            "path-not-allowed",
+            `Local media path is not under an allowed directory: ${mediaUrl}`,
+            { cause: err },
+          );
+        }
+        throw new LocalMediaAccessError(
+          "invalid-path",
+          `Local media path is not safe to read: ${mediaUrl}`,
+          { cause: err },
+        );
+      }
+      throw err;
     }
   }
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
@@ -780,4 +820,3 @@ export async function optimizeImageToJpeg(
 }
 
 export { optimizeImageToPng } from "./media-services.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

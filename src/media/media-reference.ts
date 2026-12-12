@@ -1,6 +1,5 @@
 import path from "node:path";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
-import { FsSafeError } from "../infra/fs-safe.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { relativePathEscapesRoot } from "../infra/path-guards.js";
 import { maybeLocalPathFromSource } from "./inbound-media-path.js";
@@ -10,7 +9,7 @@ import {
   parseInboundMediaUri,
 } from "./inbound-media-uri.js";
 import { getMediaDir } from "./store-path.js";
-import { resolveMediaBufferPath } from "./store.js";
+import { resolveInboundMediaReferencePath } from "./store.js";
 
 export {
   MediaReferenceError,
@@ -135,10 +134,10 @@ export async function resolveMediaReferenceLocalPath(source: string): Promise<st
 
 async function resolveInboundMediaPath(id: string, source: string): Promise<string> {
   try {
-    return await resolveMediaBufferPath(id, "inbound");
+    return await resolveInboundMediaReferencePath(id);
   } catch (err) {
     throw new MediaReferenceError(
-      err instanceof FsSafeError && err.code === "hardlink" ? "hardlink" : "invalid-path",
+      "invalid-path",
       err instanceof Error ? err.message : `Invalid media reference: ${source}`,
       { cause: err },
     );

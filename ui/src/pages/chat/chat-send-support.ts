@@ -1,4 +1,3 @@
-import { isAbortTrigger } from "../../../../src/auto-reply/reply/abort-trigger-text.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -72,15 +71,9 @@ export function isChatResetCommand(text: string) {
 /** Commands and Goals never acquire ambient context, including during queued-row edits. */
 export function acceptsChatAmbientContext(
   message: string,
-  quotedMessage: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return (
-    !intent &&
-    !message.startsWith("/") &&
-    !message.startsWith("!") &&
-    !isAbortTrigger(quotedMessage)
-  );
+  return !intent && !message.startsWith("/") && !message.startsWith("!");
 }
 
 /** Commands and Goals have their own terminal receipts; chat needs input consumption. */
@@ -360,12 +353,6 @@ export function prependReplyQuote(
 ): string {
   const label = (replyTarget.senderLabel ?? "User").replace(/([\\`*_{}[\]()#+\-.!|>])/g, "\\$1");
   const text = replyTarget.text.trim();
-  if (!text.includes("\n")) {
-    return `> **${label}:** ${text}\n\n${message}`;
-  }
-  const quoted = text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `> **${label}:**\n${quoted}\n\n${message}`;
+  const excerpt = text.includes("\n") ? `\n> ${text.replaceAll("\n", "\n> ")}` : ` ${text}`;
+  return `> **${label}:**${excerpt}\n\n${message}`;
 }

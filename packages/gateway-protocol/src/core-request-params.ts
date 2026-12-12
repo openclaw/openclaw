@@ -22,6 +22,7 @@ import type * as GitHubSchema from "./schema/session-github-publication.js";
 import type { SessionMemberSetAccessParams } from "./schema/sessions-sharing.js";
 import type { StorageLocationsListParams, StorageLocationsProbeParams } from "./schema/storage.js";
 import type * as TemplateDraftSchema from "./schema/template-drafts.js";
+import type { TemplatesAddStatusParams } from "./schema/templates.js";
 import type {
   ThemesListParams,
   ThemesGetParams,
@@ -39,6 +40,7 @@ export type GatewayCoreRequestParams = {
   "toolUsage.import": ToolUsageSchema.ToolUsageImportParams;
   "toolUsage.reset": ToolUsageSchema.ToolUsageResetParams;
   "agents.avatar.generate": AgentsAvatarGenerateParams;
+  "templates.add.status": TemplatesAddStatusParams;
   "templates.drafts.create": TemplateDraftSchema.TemplatesDraftsCreateParams;
   "templates.drafts.read": TemplateDraftSchema.TemplatesDraftsReadParams;
   "templates.drafts.save": TemplateDraftSchema.TemplatesDraftsSaveParams;

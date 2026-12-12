@@ -444,11 +444,7 @@ export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
             return;
           }
           this.options.onEvent(event, connection);
-          if (
-            event.type === "session.updated" &&
-            this.lifecycle.isCurrent(connection) &&
-            this.lifecycle.isReady()
-          ) {
+          if (!attempt.ready && this.lifecycle.isCurrent(connection) && this.lifecycle.isReady()) {
             attempt.resolve(true);
           }
         } catch (error) {

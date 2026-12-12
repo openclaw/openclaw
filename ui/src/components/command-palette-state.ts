@@ -24,8 +24,10 @@ import {
 import { PaletteSessionDraft } from "../pages/new-session/palette-session-draft.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../pages/plugins/plugin-icon-owner.ts";
 import {
+  COMMAND_PALETTE_CATALOG_SOURCES,
+  commandPaletteCatalogReads,
   getCommandPaletteModelItems,
-  loadCommandPaletteCatalogItems,
+  type CommandPaletteCatalogSource,
   type CommandPaletteItem,
 } from "./command-palette-catalog-search.ts";
 import {
@@ -38,6 +40,7 @@ import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
   SESSION_SEARCH_SCOPE,
+  type PaletteSessionListSource,
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
@@ -54,6 +57,15 @@ export type CommandPaletteProperties = {
   desktopAvailable: boolean;
   custodianAvailable: boolean;
 };
+
+type CatalogLoad = {
+  client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
+  agentId: string;
+  pending: Map<CommandPaletteCatalogSource, Promise<void>>;
+  read?: { promise: Promise<void> };
+  loadedAt?: number;
+};
+
 /** Search and draft handoffs keep same-turn reads while Solid owns the presentation. */
 export class CommandPaletteState {
   private reconciliationPending = false;
@@ -132,6 +144,8 @@ export class CommandPaletteState {
   private activeId: string | null = null;
   private sessionItems: readonly CommandPaletteItem[] = [];
   private catalogItems: readonly CommandPaletteItem[] = [];
+  private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
+  private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
@@ -139,12 +153,14 @@ export class CommandPaletteState {
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private sessionSearchId = 0;
-  private catalogLoad?: {
-    client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
-    agentId: string;
-    promise: Promise<void>;
-    loadedAt?: number;
-  };
+  private readonly sessionSearchInFlight = new Map<
+    PaletteSessionListSource,
+    {
+      client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
+      done: ReturnType<ApplicationContext["sessions"]["list"]>;
+    }
+  >();
+  private catalogLoad?: CatalogLoad;
   private modelItems: readonly CommandPaletteItem[] = [];
   private modelSearchRead: { promise: Promise<unknown> } | undefined;
   private readonly modelReader = new ModelCatalogReader(
@@ -270,7 +286,7 @@ export class CommandPaletteState {
     }
     this.hasOpened = true;
     this.open = true;
-    this.draft.open();
+    this.draft.open(this.modes.current);
     this.onDraftInitialized();
     this.composing = false;
     this.mentionInput = undefined;
@@ -423,11 +439,13 @@ export class CommandPaletteState {
     this.modelItems = [];
     this.settledModels = this.modelReader.snapshot;
     this.catalogLoad = undefined;
+    this.catalogEntries.clear();
+    this.catalogFailures.clear();
     this.catalogItems = [];
     this.pluginIcons.reset();
   }
 
-  private ensureCatalogItems(force = false): Promise<void> {
+  private ensureCatalogItems(force = false, retryFailed = false): Promise<void> {
     const context = this.context;
     const gateway = context?.gateway;
     const client = gateway?.snapshot.client;
@@ -448,7 +466,9 @@ export class CommandPaletteState {
       !force &&
       current?.client === client &&
       current.agentId === agentId &&
-      (current.loadedAt === undefined || Date.now() - current.loadedAt < CATALOG_CACHE_TTL_MS);
+      (current.pending.size > 0 ||
+        current.loadedAt === undefined ||
+        Date.now() - current.loadedAt < CATALOG_CACHE_TTL_MS);
     const rebound = this.modelReader.bind(gateway, { agentId });
     if (
       !this.modelReader.pending &&
@@ -456,41 +476,76 @@ export class CommandPaletteState {
     ) {
       void this.modelReader.read();
     }
-    if (reuseCatalog) {
-      return current.promise;
+    const sources = reuseCatalog
+      ? retryFailed
+        ? [...this.catalogFailures].filter((source) => !current.pending.has(source))
+        : []
+      : COMMAND_PALETTE_CATALOG_SOURCES;
+    if (!sources.length) {
+      return current?.read?.promise ?? Promise.resolve();
     }
+    // A failed source can retry within the same scope while its sibling is pending.
+    const load: CatalogLoad = reuseCatalog ? current : { client, agentId, pending: new Map() };
+    this.catalogLoad = load;
     const snapshot = gateway.snapshot;
     const scope = gatewayPresentationScope(gateway);
-    const promise = loadCommandPaletteCatalogItems({
+    const reads = commandPaletteCatalogReads({
       client,
       agentId,
       agents: () => context.agents?.ensureList?.() ?? Promise.resolve(null),
       methodAvailable: (method) =>
         hasOperatorReadAccess(snapshot.hello?.auth ?? null) &&
         Boolean(isGatewayMethodAdvertised(snapshot, method)),
-    }).then((items) => {
-      if (
-        this.catalogLoad?.promise === promise &&
-        gatewayPresentationScope(gateway) === scope &&
-        gateway.snapshot.client === client
-      ) {
-        this.catalogItems = items;
-        const eligible = new Set(
-          items.flatMap((item) => (item.hasPluginIcon && item.pluginId ? [item.pluginId] : [])),
-        );
-        this.pluginIcons.reconcileKeys(eligible);
-        for (const readId of this.pluginIconTiles) {
-          const pluginId = readId();
-          if (eligible.has(pluginId)) {
-            this.pluginIcons.load(pluginId);
-          }
-        }
-        this.catalogLoad.loadedAt = Date.now();
-        this.changed();
-      }
     });
-    this.catalogLoad = { client, agentId, promise };
-    return promise;
+    const isCurrent = () =>
+      this.catalogLoad === load &&
+      gatewayPresentationScope(gateway) === scope &&
+      gateway.snapshot.client === client;
+    for (const source of sources) {
+      const request = reads[source]()
+        .catch(() => null)
+        .then((items) => {
+          if (!isCurrent()) {
+            return;
+          }
+          load.pending.delete(source);
+          if (items === null) {
+            this.catalogFailures.add(source);
+          } else {
+            this.catalogFailures.delete(source);
+            this.catalogEntries.set(source, items);
+            this.catalogItems = COMMAND_PALETTE_CATALOG_SOURCES.flatMap(
+              (key) => this.catalogEntries.get(key) ?? [],
+            );
+            if (source === "plugins") {
+              const eligible = new Set(
+                items.flatMap((item) =>
+                  item.hasPluginIcon && item.pluginId ? [item.pluginId] : [],
+                ),
+              );
+              this.pluginIcons.reconcileKeys(eligible);
+              for (const readId of this.pluginIconTiles) {
+                const pluginId = readId();
+                if (eligible.has(pluginId)) {
+                  this.pluginIcons.load(pluginId);
+                }
+              }
+            }
+          }
+          this.changed();
+        });
+      load.pending.set(source, request);
+    }
+    load.read = {
+      promise: Promise.all(load.pending.values()).then(() => {
+        // Only a full batch establishes the healthy sources' freshness.
+        if (!reuseCatalog) {
+          load.loadedAt = Date.now();
+        }
+      }),
+    };
+    this.changed();
+    return load.read.promise;
   }
 
   private scheduleSessionSearch(
@@ -519,7 +574,8 @@ export class CommandPaletteState {
       return;
     }
     const applySearch = () => {
-      if (this.searchQuery !== query) {
+      const queryChanged = this.searchQuery !== query;
+      if (queryChanged) {
         this.clearSessionSearch();
         this.activeId = null;
       }
@@ -527,7 +583,7 @@ export class CommandPaletteState {
       if (search.length < SESSION_SEARCH_MIN_CHARS) {
         return;
       }
-      void this.ensureCatalogItems();
+      void this.ensureCatalogItems(false, queryChanged);
       if (this.props.onSelectSession) {
         this.sessionSearchRead = { promise: this.searchSessions(search) };
         this.changed();
@@ -555,6 +611,27 @@ export class CommandPaletteState {
       this.open &&
       gateway.snapshot.client === client &&
       gateway.snapshot.phase === "connected";
+    const readSessionList = async (
+      source: PaletteSessionListSource,
+      options: Parameters<ApplicationContext["sessions"]["list"]>[0],
+    ) => {
+      const previous = this.sessionSearchInFlight.get(source);
+      if (previous?.client === client) {
+        await previous.done.catch(() => undefined);
+      }
+      if (!isCurrent()) {
+        return null;
+      }
+      const current = { client, done: sessions.list(options) };
+      this.sessionSearchInFlight.set(source, current);
+      try {
+        return await current.done;
+      } finally {
+        if (this.sessionSearchInFlight.get(source) === current) {
+          this.sessionSearchInFlight.delete(source);
+        }
+      }
+    };
     const transcriptSearch = searchVisibleSessionTranscripts({
       client,
       query: search,
@@ -564,7 +641,7 @@ export class CommandPaletteState {
       .then((result) => ({ error: false as const, result }))
       .catch(() => ({ error: true as const, result: null }));
     try {
-      const reads = listCommandPaletteSessions(sessions, search);
+      const reads = listCommandPaletteSessions(readSessionList, search);
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -709,9 +786,11 @@ export class CommandPaletteState {
       catalogItems: this.catalogItems,
       modelItems: this.modelItems,
       sessionSearchRead: this.sessionSearchRead,
-      catalogSearchRead: this.catalogLoad,
+      catalogSearchRead: this.catalogLoad?.read,
       modelSearchRead: this.modelSearchRead,
-      catalogSearchPending: Boolean(this.catalogLoad && this.catalogLoad.loadedAt === undefined),
+      catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
+      skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
+      pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
       sessionSearchFailed: this.sessionSearchFailed,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,

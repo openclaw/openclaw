@@ -34,7 +34,7 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
+import { isCronSessionKey, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   type HookAgentDispatchPayload,
@@ -313,6 +313,10 @@ export function createGatewayHookDispatcher(params: {
       updatedAtMs: nowMs,
       schedule: { kind: "at", at: resolveTimestampMsToIsoString(nowMs) },
       sessionTarget: value.sessionMode === "persistent" ? `session:${sessionKey}` : "isolated",
+      deleteAfterRun:
+        value.sessionMode !== "persistent" &&
+        !sessionKey.startsWith("cron:") &&
+        !isCronSessionKey(sessionKey),
       wakeMode: "now",
       payload: {
         kind: "agentTurn",
@@ -370,6 +374,7 @@ export function createGatewayHookDispatcher(params: {
         }
         if (value.wakeMode === "next-heartbeat") {
           await deferHookEvent(params.deferHookWake, {
+            hookAction: "agent",
             text,
             agentId: eventAgentId,
             expectedTarget,
