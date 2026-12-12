@@ -17,10 +17,8 @@ import {
 } from "./service.test-helpers.js";
 
 // mock-isolation: Keep Gateway runtime initialization outside the fixture; scrape as a read-authorized operator.
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 function phaseEvent(

@@ -3,6 +3,7 @@ import { completeSubagentRunWithRecovery } from "../agents/subagents/registry/su
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessageWithCode, readErrorName } from "../infra/errors.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import {
   sanitizeSessionRunError,
   truncateSessionRunError,
@@ -56,6 +57,11 @@ export async function recordUnreachableYieldFailure(params: {
     },
     "yield-source-unavailable",
   );
+  emitSessionLifecycleEvent({
+    sessionKey: params.sessionKey,
+    agentId: params.agentId,
+    reason: "run-settled",
+  });
 }
 
 /** Admission can fail before a reply owner exists to record its terminal outcome. */

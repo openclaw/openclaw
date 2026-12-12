@@ -56,10 +56,15 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
+} from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
-) => FailoverReason | null;
+) => ProviderFailoverReason | null;
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
@@ -253,6 +258,9 @@ export function classifyFailoverSignalCore(
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
+  if (signal.errorType === "usage_limit_reached") {
+    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
+  }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
@@ -331,7 +339,14 @@ export function classifyFailoverSignalCore(
       }
     }
   }
-  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+  if (
+    isRefusedProviderRoute(
+      typeof providerPluginReason === "object" && providerPluginReason
+        ? providerPluginReason.reason
+        : providerPluginReason,
+      signal,
+    )
+  ) {
     return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);

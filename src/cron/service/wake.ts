@@ -28,6 +28,7 @@ import {
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
 
 export function resolveDeferredReceiverRunAt(
   job: CronJob,
@@ -208,7 +209,6 @@ export async function wake(
   let inWindow: Receiver | undefined;
   const waiting = new Map<string, Receiver>();
   const closedRepeating: Receiver[] = [];
-  let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     if (opts.hookAction === "wake" && candidate.trigger) {
       continue;
@@ -217,9 +217,8 @@ export async function wake(
     if (
       !target?.agentId ||
       !target.sessionKey ||
-      (candidate.payload.kind !== "agentTurn" &&
-        !(candidate.sessionTarget === "main" && candidate.payload.kind === "systemEvent")) ||
-      !(candidate.sessionTarget === "main" || candidate.sessionTarget.startsWith("session:")) ||
+      !preparesCronSessionEvents(candidate) ||
+      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
       runAtMs === undefined
     ) {
       continue;
@@ -254,6 +253,7 @@ export async function wake(
   }
   if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
+    let receiverMayRunAtMs = Infinity;
     // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
     let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
     for (const slot of [...waiting.values(), ...closedRepeating]) {
@@ -268,24 +268,25 @@ export async function wake(
       if (opening === undefined) {
         continue;
       }
-      if (job.schedule.kind === "every") {
-        uncertainAtMs = Math.min(uncertainAtMs, opening);
-        continue;
-      }
       // Repeating jobs skip quiet slots; only a one-shot can run just because its window opened.
       const at = cron && opening !== next ? computeJobNextRunAtMs(job, opening - 1) : opening;
       if (at === undefined || at > bestAtMs) {
         continue;
       }
-      if (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone)) {
-        // Don't project through more windows when the schedule and active hours still miss.
-        uncertainAtMs = Math.min(uncertainAtMs, at);
+      if (
+        job.schedule.kind === "every" ||
+        (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone))
+      ) {
+        // Only the original receiver's uncertain timing can justify keeping the notice there.
+        if (slot === receiver) {
+          receiverMayRunAtMs = at;
+        }
       } else if (at < bestAtMs || earlierThan(slot, best)) {
         best = slot;
         bestAtMs = at;
       }
     }
-    if (best && (bestAtMs < uncertainAtMs || receiver.job.schedule.kind === "at")) {
+    if (best && bestAtMs < receiverMayRunAtMs) {
       receiver = best;
     }
   }

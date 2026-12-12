@@ -38,9 +38,9 @@ export function SidebarPortals(props: { host: AppSidebarRenderHost }): JSX.Eleme
           )
         }
       >
-        <span class="sidebar-portals__copy">
-          <span class="sidebar-portals__name">{row.title}</span>
-          <span class="sidebar-portals__byline">
+        <span class="sidebar-portals__copy sidebar-row-copy">
+          <span class="sidebar-portals__name text-ellipsis">{row.title}</span>
+          <span class="sidebar-portals__byline sidebar-row-byline text-ellipsis">
             {[t("portalsPage.portLabel", { port: String(row.port) }), row.status]
               .filter(Boolean)
               .join(" · ")}

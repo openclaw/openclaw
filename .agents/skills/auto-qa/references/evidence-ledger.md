@@ -2,17 +2,11 @@
 
 Maintain one Markdown ledger in the user-requested report. Resume its existing numbering; never replace, reset, or inflate a running campaign.
 
-Record campaign-wide facts:
+Use the [campaign header, lane and soak records](campaign-evidence.md). Also record:
 
-- The operator's current requested target and minimum soak duration; update the active target without erasing earlier historical progress.
-- Exact current `origin/main` SHA and refresh time.
-- The single refresh coordinator; native-operation pauses and proof that each post-merge fetched baseline contains the recorded merge SHA.
-- At least ten named, meaningfully distinct active subsystem lanes.
-- Independently observed child PID, durable supervisor, exact-checkout guard, and observation time for each currently running CLI worker; completed and stale waves are separate historical evidence.
-- Owned gateway ports, isolated state, health, CPU/memory/load, and remote lease state.
-- Actual live provider, configured `agents.list`, selected existing agent, and selected model without credential material; record separate delivered-final and persisted-session evidence.
-- Soak start, elapsed time, pass/fail/skip counts, and whether completion was actually reached.
-- Both current author-limit workflows, complete author count, and actual author, repository-role, bot/app, branch-prefix, or override exemption, if one is proved.
+- Refresh time, native-operation pauses, Gateway ports, isolated state, health, CPU/memory/load and remote leases.
+- Actual live provider, configured `agents.list`, selected agent and model without credentials; distinguish delivered final from persisted session.
+- Both current author-limit workflows, complete author count, and any proven author, role, bot/app, branch-prefix or override exemption.
 
 For each candidate use one explicit state:
 
@@ -31,14 +25,15 @@ subsystem: <canonical owner and affected user surface>
 main baseline: <full SHA>
 root cause: <repo-root source paths and current behavior>
 canonical refactor: <owner, shared invariant, affected callers and siblings>
-before: <actual failing user repro or regression>
+before: <actual failing user repro or regression; observed vs expected; independent verification>
 after: <exact passing product path and focused regression>
 live proof: <model, nonzero scenario/test counts, or exact packaging proof>
 review: <fresh independent review on final head>
-CI: <exact head and successful required run or check>
+CI: <exact reviewed head and successful required hosted check/run IDs>
 PR: <canonical GitHub pull request URL>
 merged main SHA: <verified canonical full SHA>
 risk: low; autonomous landing explicitly authorized
+status: merged
 ```
 
 Do not accept a symptom-only guard, one-sided workaround, compatibility shim, duplicate count, mere workflow dispatch, queued CI, old-head success, a green summary with zero executed scenarios, mocked model responses, screenshots containing `GatewayRequestError` or `UNKNOWN_AGENT`, a test skipped for missing credentials, or a GitHub merge request without verified canonical main state. Stop the count at the actual number of verified root-cause merges; never round up toward the user-requested target.

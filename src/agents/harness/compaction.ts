@@ -43,7 +43,7 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
   AgentRuntimeAuthPlan,
 } from "../runtime-plan/types.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import {
   assertCompactionSource,
   type AgentHarnessCompactionSourceAuthority,
@@ -529,7 +529,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertSourceCurrent();
     harness = resolved.harness;
     assertParticipationRuntime(sourceAuthority.operatorAuthority?.participationCeiling, harness.id);
-    const nativeToolPolicyRestricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+    const nativeToolPolicies = await prepareAgentHarnessNativeToolPolicies(
       {
         ...params,
         agentId: compactIdentity.agentId,
@@ -539,7 +539,11 @@ async function maybeCompactAgentHarnessSessionInGeneration(
       },
       harness,
     );
+    const nativeToolPolicyRestricted = nativeToolPolicies.toolPolicyRestricted;
     compactParams.nativeToolSurface = nativeToolPolicyRestricted ? "host-isolated" : "unrestricted";
+    if (nativeToolPolicies.safeDeniedToolNames.length > 0) {
+      compactParams.pluginHarnessToolPolicySafeDeniedTools = nativeToolPolicies.safeDeniedToolNames;
+    }
     const resolvedRuntimeAuthPlan = resolved.runtimeAuthPlan ?? runtimeAuthPlan;
     const nativeCompaction = resolveCodexAgentHarnessNativeCompaction(harness);
     if (options.nativeCompactionRequest === "after_context_engine" && !nativeCompaction) {

@@ -2,11 +2,9 @@ import { expect, it, vi } from "vitest";
 import { cardinalityEvents } from "./label-cardinality.test-support.js";
 import { createMetricsHarness } from "./service.test-helpers.js";
 
-vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/plugin-runtime")>()),
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+// mock-isolation: isolate request authority when scraping metric cardinality.
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 it("keeps queue labels closed across distinct sessions, jobs and custom lanes", () => {
