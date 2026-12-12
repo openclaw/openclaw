@@ -9,8 +9,11 @@ import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-regist
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
+  captureRequesterOrigin,
+  hasSameRequesterOrigin,
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
@@ -43,13 +46,14 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
-import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import {
+  normalizeAccountId,
   normalizeAgentId,
   parseAgentSessionKey,
   toAgentStoreSessionKey,
@@ -58,6 +62,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
@@ -79,6 +84,7 @@ const targetScopes = resolveGlobalSingleton(
         scheduledOrigin?: true;
         /** The producing run's model; the event turn uses it in place of the agent default. */
         producingRunModel?: ModelRef;
+        requesterOrigin?: RequesterOrigin;
         runtimePolicySessionKey?: string;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
@@ -173,12 +179,10 @@ export async function captureSessionEventTargetForHost(
     (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
       : undefined;
-  const scheduledOrigin =
-    options.retainScheduledOrigin &&
-    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
-      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
-      ? true
-      : undefined;
+  const scheduledCaller =
+    (callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+    Boolean(callerRunId && lookupCronRunExecSource(callerRunId)?.agentId === agentId);
+  const scheduledOrigin = options.retainScheduledOrigin && scheduledCaller ? true : undefined;
   // In memory only: after a Gateway restart a pending wake runs on the agent default.
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
@@ -293,12 +297,40 @@ export async function captureSessionEventTargetForHost(
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),
     };
+    const inheritedOrigin =
+      !caller?.requesterOrigin?.conversationId?.trim() &&
+      callerRun?.agentId === agentId &&
+      callerRun.sessionEventRequesterOrigin &&
+      caller?.requesterOrigin &&
+      hasSameRequesterOrigin(caller.requesterOrigin, callerRun.sessionEventRequesterOrigin)
+        ? callerRun.sessionEventRequesterOrigin
+        : undefined;
+    const origin = caller?.requesterOrigin?.conversationId?.trim()
+      ? caller.requesterOrigin
+      : inheritedOrigin;
+    const originSessionKey = origin?.sessionKey?.trim();
+    const originAgentId = originSessionKey
+      ? parseAgentSessionKey(originSessionKey)?.agentId
+      : undefined;
+    const requesterOrigin =
+      callerAgentMatches &&
+      origin &&
+      originSessionKey &&
+      target.deliver !== false &&
+      !scheduledCaller &&
+      !options.scheduledRequester &&
+      (!originAgentId || originAgentId === agentId) &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
+      resolveSessionEventKey(agentId, originSessionKey) === sessionKey
+        ? captureRequesterOrigin({ requesterOrigin: origin })
+        : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
       scheduledOrigin,
       producingRunModel,
+      requesterOrigin,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
@@ -564,6 +596,12 @@ export function readSessionEventTargetProducingRunModel(
   return targetScopes.get(target)?.producingRunModel;
 }
 
+export function readSessionEventTargetRequesterOrigin(
+  target: SessionEventTarget,
+): RequesterOrigin | undefined {
+  return targetScopes.get(target)?.requesterOrigin;
+}
+
 export function readSessionEventTargetRuntimePolicySessionKey(
   target: SessionEventTarget,
 ): string | undefined {
@@ -669,7 +707,26 @@ export function combineSessionEventTargetsForHost(
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
   };
-  targetScopes.set(combined, targetScopes.get(first) ?? {});
+  const firstOrigin = readSessionEventTargetRequesterOrigin(first);
+  const requesterOrigin =
+    combined.deliver !== false &&
+    firstOrigin &&
+    retained.every((t) => {
+      const next = readSessionEventTargetRequesterOrigin(t);
+      return (
+        next !== undefined &&
+        hasSameRequesterOrigin(firstOrigin, next) &&
+        normalizeMessageChannel(firstOrigin.messageProvider) ===
+          normalizeMessageChannel(next.messageProvider) &&
+        normalizeAccountId(firstOrigin.accountId) === normalizeAccountId(next.accountId) &&
+        firstOrigin.conversationId?.trim() === next.conversationId?.trim() &&
+        stringifyRouteThreadId(firstOrigin.messageThreadId) ===
+          stringifyRouteThreadId(next.messageThreadId)
+      );
+    })
+      ? firstOrigin
+      : undefined;
+  targetScopes.set(combined, { ...targetScopes.get(first), requesterOrigin });
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
 }

@@ -16,6 +16,7 @@ import {
 import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
@@ -68,6 +69,7 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId,
   channelOwner,
   inputChannel,
+  wakeRequesterOrigin,
 }: {
   snapshot: ReplyToolAuthorityInput;
   caller: ReplyToolAuthorityCaller | undefined;
@@ -75,6 +77,7 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId: string | undefined;
   channelOwner: ReturnType<typeof getCommandOwnerAuthority>;
   inputChannel: string | undefined;
+  wakeRequesterOrigin?: RequesterOrigin;
 }): Pick<
   ReplyToolAuthorityCallerBinding,
   "continuationKind" | "allowPendingUserInputAnswer" | "assertCurrent"
@@ -146,13 +149,17 @@ export function captureReplyToolAuthorityContinuation({
       return () => assertIssuedOperatorAuthority(shared);
     })();
   const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
-  const origin = snapshot.run.requesterOrigin;
+  const origin = wakeRequesterOrigin ?? snapshot.run.requesterOrigin;
+  const completionPrincipalKey = wakeRequesterOrigin
+    ? resolveRequesterPrincipalKey({ requesterOrigin: wakeRequesterOrigin })
+    : requesterPrincipalKey;
   const completionRequester =
     continuation &&
     ingressChannel &&
     !snapshot.disableTools &&
-    !snapshot.toolsAllow &&
-    isSubagentCompletionTurn(snapshot) &&
+    !snapshot.run.scheduledToolPolicy &&
+    ((!snapshot.toolsAllow && isSubagentCompletionTurn(snapshot)) ||
+      Boolean(wakeRequesterOrigin)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -168,8 +175,8 @@ export function captureReplyToolAuthorityContinuation({
         : snapshot,
       { ...continuation.caller, messageProvider: ingressChannel },
     ) &&
-    requesterPrincipalKey &&
-    requesterPrincipalKey ===
+    completionPrincipalKey &&
+    completionPrincipalKey ===
       resolveRequesterPrincipalKey({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
@@ -221,6 +228,7 @@ export function projectReplyToolAuthorityInput(
   caller: ReplyToolAuthorityCaller | undefined,
   requesterPrincipalKey: string | undefined,
   preserveIncumbentAuthority = false,
+  hasWakeRequesterOrigin = false,
 ): ReplyToolAuthorityInput {
   const continuation = caller && "kind" in caller ? caller : undefined;
   const participant: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester | undefined =
@@ -244,6 +252,7 @@ export function projectReplyToolAuthorityInput(
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
     !isSubagentCompletionTurn(snapshot) &&
+    !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&

@@ -1,5 +1,6 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
@@ -21,6 +22,7 @@ import {
 import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
   captureRequesterOrigin,
+  decodeRequesterOrigin,
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
 import {
@@ -46,6 +48,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
+import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type {
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
@@ -346,6 +349,19 @@ export function prepareReplyToolAuthority(
   const channelOwner = getCommandOwnerAuthority(run.run);
   const inputChannel = readReplyInputChannel(run.run);
   const snapshot = captureReplyToolAuthorityInput(run);
+  const rawInternalEventExecution: unknown =
+    snapshot.run.inputProvenance?.kind === "internal_system" &&
+    isRequesterWakeEventSource(snapshot.run.inputProvenance.sourceTool) &&
+    !snapshot.run.conversationId?.trim() &&
+    "internalEventExecution" in run.run
+      ? Reflect.get(run.run, "internalEventExecution")
+      : undefined;
+  const decodedWakeOrigin = isRecord(rawInternalEventExecution)
+    ? decodeRequesterOrigin(rawInternalEventExecution.requesterOrigin)
+    : undefined;
+  const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
+    ? decodedWakeOrigin
+    : undefined;
   const requesterPrincipalKey = resolveRequesterPrincipalKey({
     ...snapshot.run,
     messageChannel: snapshot.originatingChannel,
@@ -368,6 +384,7 @@ export function prepareReplyToolAuthority(
       caller,
       requesterPrincipalKey,
       preserveIncumbentAuthority,
+      Boolean(wakeRequesterOrigin),
     );
   const env = { ...process.env };
   const sessionKey = snapshot.run.runtimePolicySessionKey ?? snapshot.run.sessionKey;
@@ -612,6 +629,7 @@ export function prepareReplyToolAuthority(
       requesterProfileId,
       channelOwner,
       inputChannel,
+      wakeRequesterOrigin,
     });
     const assertCurrent = () => {
       assertActive();

@@ -134,7 +134,7 @@ Messages with separate durable ingress admission, including Discord and Telegram
 
 If several messages arrive while the agent is executing a tool call:
 
-- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages and subagent completion reports, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
+- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages, subagent completion reports, and requester-bound same-session system wakes, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
 - For accepted steering, OpenClaw preserves the runtime's configured steering drain mode and FIFO order. One-at-a-time consumers keep later messages for later boundaries; `all` consumers inject the queued FIFO batch together. Codex receives messages collected during its quiet window as one batched `turn/steer`.
 - With `/queue collect`, OpenClaw does not steer. It waits until the active run ends, then creates followup turns after the debounce window, combining only compatible queued messages.
 - With `/queue interrupt`, OpenClaw aborts the active run and starts the newest message instead of steering.
@@ -190,7 +190,7 @@ Authorized cross-transport continuation also retains the active execution's task
 
 This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
 
-This also applies when a subagent completion resumes the conversation: compatible guidance from the same person joins that completion without changing its capabilities, rather than waiting for a separate turn. The completion's own requester can guide a visible completion report from the channel that report answers on, including Telegram and Discord. Other participants, other channels, private completions, and completions with a restricted tool list still wait for a followup turn.
+This also applies when a subagent completion or visible same-session system wake (such as a background command completion or tool handoff) resumes the conversation: compatible guidance from the same person joins that turn without changing its capabilities, rather than waiting for a separate turn. The turn's own requester can guide it from the channel that turn answers on, including Telegram and Discord. Other participants, other channels, private completions or silent wakes, cron or scheduled turns, post-restart recoveries without original requester custody, and subagent completions with a restricted tool list still wait for a followup turn.
 
 An authenticated Gateway owner with `operator.admin` can steer an active automation,
 loop, or visible subagent turn in the same authorized session, even when collaborative

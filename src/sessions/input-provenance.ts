@@ -214,6 +214,10 @@ export function isCompletionReportInputProvenance(value: unknown): boolean {
   );
 }
 
+export function isRequesterWakeEventSource(source: string | undefined): boolean {
+  return source === "exec" || source === "tool_handoff" || source === "plugin" || source === "task";
+}
+
 const USER_FACING_SESSION_STATE_PRESERVING_SOURCE_TOOLS: ReadonlySet<string> = new Set([
   ...AGENT_MEDIATED_COMPLETION_SOURCE_TOOLS,
   "exec_approval_followup",
