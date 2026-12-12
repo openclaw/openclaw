@@ -23,21 +23,17 @@ describe.each(parsers)("standalone artifact syntax contract: $name", ({ parse, t
     }).transform({ filename: `${runtimeRoot}/dist/owner.mjs`, contents });
   }
 
-  it("delegates fingerprint identity and retains the original fallback body", () => {
-    const marker = "openclaw-plugin-runtime-artifact-v1\0";
-    const adapted = transform(`// π 🦞\r\nlet fallbacks = 0;
-function fingerprint(record) { fallbacks++; return JSON.stringify([${JSON.stringify(marker)}, record]); }
-({ fingerprint, readFallbacks: () => fallbacks });`);
-    expect(adapted.count).toBe(1);
-    const hook: { identity: string | undefined } = { identity: "image-identity" };
-    const loaded = vm.runInNewContext(adapted.contents, {
-      __openclawStandaloneFingerprintArtifact: () => hook.identity,
-    });
-    expect(loaded.fingerprint({ id: 7 })).toBe("image-identity");
-    expect(loaded.readFallbacks()).toBe(0);
-    hook.identity = undefined;
-    expect(loaded.fingerprint({ id: 7 })).toBe(JSON.stringify([marker, { id: 7 }]));
-    expect(loaded.readFallbacks()).toBe(1);
+  it.runIf(typed)("accepts every current plugin source", () => {
+    const directory = new URL("../../src/plugins/", import.meta.url);
+    const adapted = fs
+      .readdirSync(directory)
+      .toSorted()
+      .filter((name) => name.endsWith(".ts") && !/\.(?:d|test)\.ts$/u.test(name))
+      .filter((name) => transform(fs.readFileSync(new URL(name, directory), "utf8")).count > 0);
+    expect(adapted).toEqual([
+      "plugin-module-loader-cache.ts",
+      "plugin-state-operation-module-loader.ts",
+    ]);
   });
 
   it("adapts the real bundled operation owner without bypassing preparation or live checks", () => {
