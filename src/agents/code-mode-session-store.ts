@@ -25,6 +25,7 @@ import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-
 
 const MAX_VALUE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
+const MAX_LISTED_KEYS = 10;
 type StoredValue = { json: string; bytes: number; networkContent: boolean };
 type Projection = Map<string, StoredValue>;
 type WithOwnedTranscriptWrite = <T>(operation: () => T | Promise<T>) => Promise<T>;
@@ -206,10 +207,21 @@ function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredV
   }
   if (bytes > MAX_TOTAL_BYTES) {
     throw new RangeError(
-      "Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys or save a summary before retrying the write.",
+      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write. ${describeStoredKeys(projection)}`,
     );
   }
   return next;
+}
+
+// Guests cannot list keys, so a full store names its largest ones; otherwise
+// a long session whose earlier cells were compacted away cannot free space.
+function describeStoredKeys(projection: Projection): string {
+  const largest = [...projection]
+    .toSorted(([, left], [, right]) => right.bytes - left.bytes)
+    .slice(0, MAX_LISTED_KEYS)
+    .map(([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`);
+  const more = projection.size - largest.length;
+  return `Stored keys, largest first: ${largest.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
 }
 
 function replay(entries: readonly unknown[]): Projection {
