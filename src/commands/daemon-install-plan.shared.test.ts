@@ -143,12 +143,12 @@ describe("resolveDaemonServicePathDirs", () => {
     ["yarn dlx", ["tmp", "xfs-1a2b3c4d", "dlx-4242", "node_modules", ".bin"]],
     ["bunx", ["tmp", ".bunx-501", "openclaw@latest", "node_modules", ".bin"]],
     ["bunx on Windows", ["tmp", "bunx-501-openclaw", "bin"]],
-  ])("leaves %s off the service PATH", async (_name, segments) => {
+  ])("leaves %s off the service PATH", (_name, segments) => {
     const shim = entrypoint(path.join(...segments));
     const binDir = path.dirname(shim);
     fs.renameSync(shim, path.join(binDir, "openclaw"));
     expect(
-      await resolveDaemonServicePathDirs({
+      resolveDaemonServicePathDirs({
         runtimePath: path.resolve("/opt/node/bin/node"),
         argv: ["node", path.join(binDir, "openclaw"), "gateway", "install"],
         env: { PATH: binDir },
@@ -159,14 +159,14 @@ describe("resolveDaemonServicePathDirs", () => {
 
   it.skipIf(process.platform === "win32").each([true, false])(
     "accepts only the active installation's PATH shim (same=%s)",
-    async (same) => {
+    (same) => {
       const active = entrypoint(same ? "lib/node_modules/openclaw" : "active", !same);
       const target = same ? active : entrypoint("other", true);
       const binDir = path.join(root, "bin");
       fs.mkdirSync(binDir);
       fs.symlinkSync(target, path.join(binDir, "openclaw"));
       expect(
-        await resolveDaemonServicePathDirs({
+        resolveDaemonServicePathDirs({
           argv: ["node", active, "gateway", "install"],
           env: { PATH: binDir },
           platform: "darwin",
@@ -177,13 +177,13 @@ describe("resolveDaemonServicePathDirs", () => {
 
   it.skipIf(process.platform === "win32")(
     "puts the durable copy's launcher folder on the PATH of a service planned from npx",
-    async () => {
+    () => {
       const npxCli = entrypoint(path.join(".npm", "_npx", "abc", "node_modules", "openclaw"));
       const { binDir } = resolveNpmGlobalPrefixLayoutFromPrefix(path.join(root, "state", "npm"));
       fs.mkdirSync(binDir, { recursive: true });
       fs.writeFileSync(path.join(binDir, "openclaw"), "");
       expect(
-        await resolveDaemonServicePathDirs({
+        resolveDaemonServicePathDirs({
           runtimePath: path.resolve("/opt/node/bin/node"),
           argv: ["node", npxCli, "gateway", "install"],
           env: { OPENCLAW_STATE_DIR: path.join(root, "state"), PATH: "" },
@@ -193,9 +193,9 @@ describe("resolveDaemonServicePathDirs", () => {
     },
   );
 
-  it("combines runtime and active openclaw command directories", async () => {
+  it("combines runtime and active openclaw command directories", () => {
     expect(
-      await resolveDaemonServicePathDirs({
+      resolveDaemonServicePathDirs({
         runtimePath: "/opt/homebrew/opt/node/bin/node",
         argv: ["node", "/Users/testuser/.npm-global/bin/openclaw", "gateway", "install"],
         env: { PATH: "" },
@@ -256,6 +256,20 @@ describe("resolveDaemonServicePathDirs", () => {
       expect(
         (await plan(profile, path.join(release, "openclaw.mjs"))).environment.PATH?.split(":"),
       ).toContain(bin);
+      process.argv = [pinned, entrypoint("global/lib/node_modules/openclaw", true)];
+      const reinstalled = await buildGatewayInstallPlan({
+        env: { HOME: root, PATH: runtimeBin, OPENCLAW_PROFILE: profile },
+        existingEnvironment: { PATH: `${bin}:${runtimeBin}:/usr/bin:/bin` },
+        port: 18789,
+        runtime: "node",
+        runtimePath: pinned,
+        devMode: false,
+        platform: "darwin",
+      });
+      expect(reinstalled.programArguments).toContain(
+        path.join(state, "git-install/openclaw-launcher.mjs"),
+      );
+      expect(reinstalled.environment.PATH?.split(":")[0]).toBe(bin);
       const childEnv = {
         ...environment,
         OPENCLAW_SERVICE_KIND: undefined,

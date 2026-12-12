@@ -8,6 +8,7 @@ import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.j
 import { resolveGatewayLaunchAgentLabel } from "../daemon/constants.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
 import { resolveLaunchAgentEnvWrapperPath } from "../daemon/launchd-service-files.js";
+import { resolveMacosAppCliBinDir } from "../daemon/macos-app-cli.js";
 import { resolveGatewayStateDir, resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import {
   OPENCLAW_WRAPPER_ENV_KEY,
@@ -15,6 +16,7 @@ import {
   resolveOpenClawWrapperPath,
 } from "../daemon/program-args.js";
 import { buildServiceEnvironment } from "../daemon/service-env.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   formatManagedServiceEnvKeys,
   normalizeServiceEnvKey,
@@ -675,6 +677,26 @@ export async function buildGatewayInstallPlan(params: {
     warn: params.warn,
     title: "Gateway runtime",
   });
+  const servicePathDirs = resolveDaemonServicePathDirs({
+    runtimePath,
+    argv: params.serviceCli && [
+      params.serviceCli.executable,
+      ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),
+    ],
+    env: serviceInputEnv,
+    platform,
+    durableCliPlanned: durableCliReplacement !== undefined,
+  });
+  const appBinDir =
+    platform !== "darwin" || wrapperPath
+      ? undefined
+      : await resolveMacosAppCliBinDir({
+          root:
+            (await summarizeGatewayServiceLayout({ programArguments, workingDirectory }))
+              ?.packageRootReal ?? null,
+          env: serviceInputEnv,
+          platform,
+        });
   const serviceEnvironment = buildServiceEnvironment({
     env: serviceInputEnv,
     execPath: params.serviceCli?.executable,
@@ -687,17 +709,9 @@ export async function buildGatewayInstallPlan(params: {
         ? resolveGatewayLaunchAgentLabel(serviceInputEnv.OPENCLAW_PROFILE)
         : undefined,
     platform,
-    extraPathDirs: await resolveDaemonServicePathDirs({
-      runtimePath,
-      wrapperPath,
-      argv: params.serviceCli && [
-        params.serviceCli.executable,
-        ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),
-      ],
-      env: serviceInputEnv,
-      platform,
-      durableCliPlanned: durableCliReplacement !== undefined,
-    }),
+    extraPathDirs: appBinDir
+      ? [appBinDir, ...(servicePathDirs ?? []).filter((dir) => dir !== appBinDir)]
+      : servicePathDirs,
   });
 
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({

@@ -7,7 +7,6 @@ import {
   resolveDurableServiceCli,
   type DurableServiceCliReplacement,
 } from "../daemon/durable-service-entrypoint.js";
-import { resolveMacosAppCliBinDir } from "../daemon/macos-app-cli.js";
 import type { PlannedCliEntrypoint } from "../daemon/program-args.js";
 import {
   resolveBunRuntimeInfo,
@@ -175,37 +174,25 @@ function safeRealpathSync(inputPath: string): string | undefined {
   }
 }
 
-export async function resolveDaemonServicePathDirs(params: {
+export function resolveDaemonServicePathDirs(params: {
   runtimePath?: string;
-  wrapperPath?: string;
   argv?: string[];
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   /** The service install (re)places the durable copy, so its launcher does not exist yet. */
   durableCliPlanned?: boolean;
-}): Promise<string[] | undefined> {
+}): string[] | undefined {
   const platform = params.platform ?? process.platform;
   const argv = params.argv ?? process.argv;
   const env = params.env ?? process.env;
   const argv1 = argv[1]?.trim();
-  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
-  const activeRoot = argvRealpath ? resolveOpenClawPackageRootSync({ argv1: argvRealpath }) : null;
-  const appBinDir = params.wrapperPath?.trim()
-    ? undefined
-    : await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
-  const dirs = new Set<string>();
+  const dirs = new Set(resolveDaemonRuntimeBinDir(params.runtimePath));
   // An npx, dlx, or temp folder goes stale once its runner evicts it.
   const addDurable = (dir: string) => {
     if (!isDisposableInstallPath(safeRealpathSync(dir) ?? path.resolve(dir))) {
       dirs.add(dir);
     }
   };
-  if (appBinDir) {
-    addDurable(appBinDir);
-  }
-  for (const dir of resolveDaemonRuntimeBinDir(params.runtimePath) ?? []) {
-    dirs.add(dir);
-  }
   const commandName = path.basename(argv1 ?? "");
   // From npx or dlx the service runs the durable copy, so its launcher replaces the cache's.
   const durableBinDir =
@@ -226,6 +213,7 @@ export async function resolveDaemonServicePathDirs(params: {
     addDurable(path.dirname(argv1));
   }
 
+  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
   for (const rawSegment of (env.PATH ?? "").split(path.delimiter)) {
     const segment = rawSegment.trim();
     if (!path.isAbsolute(segment)) {
@@ -238,6 +226,7 @@ export async function resolveDaemonServicePathDirs(params: {
     const candidateRealpath = safeRealpathSync(candidate);
     if (argvRealpath && candidateRealpath && candidateRealpath !== argvRealpath) {
       // Update invokes dist/index.js; the same installation's shim targets openclaw.mjs.
+      const activeRoot = resolveOpenClawPackageRootSync({ argv1: argvRealpath });
       if (
         !activeRoot ||
         resolveOpenClawPackageRootSync({ argv1: candidateRealpath }) !== activeRoot

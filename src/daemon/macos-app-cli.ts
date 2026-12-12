@@ -7,6 +7,7 @@ import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { shellEscapeBackslash } from "../shared/shell-quote.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 
@@ -45,7 +46,8 @@ export async function resolveMacosAppCliBinDir(params: {
     const launcher = path.join(state, "bin/openclaw");
     if (
       (await readInstallOwner(packageRoot))?.owner !== "macos-app" ||
-      !isExecutableFile(launcher)
+      !isExecutableFile(launcher) ||
+      isDisposableInstallPath(fs.realpathSync.native(path.dirname(launcher)))
     ) {
       return undefined;
     }
