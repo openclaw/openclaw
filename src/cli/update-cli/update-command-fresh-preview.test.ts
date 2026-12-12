@@ -86,6 +86,27 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  it("reports installed version and external-supervisor handoff without switching to Git", async () => {
+    writeStoredChannel("dev");
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+    await updateCommand({ dryRun: true, json: true, restart: false });
+
+    expectJson({
+      dryRun: true,
+      installKind: "package",
+      updateInstallKind: "package",
+      switchToGit: false,
+      currentVersion: "2026.9.3",
+      targetVersion: null,
+      targetVersionReason: expect.stringContaining("OPENCLAW_SUPERVISOR_MODE=external"),
+      actions: [],
+      notes: expect.arrayContaining([
+        expect.stringContaining("Use the external supervisor's update workflow"),
+      ]),
+    });
+    expectFreshStatePreserved(fixture);
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });

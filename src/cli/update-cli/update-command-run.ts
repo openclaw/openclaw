@@ -574,6 +574,23 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
     throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
   }
   if (!postCoreUpdateResume && isGatewayExternallySupervised()) {
+    if (opts.dryRun === true) {
+      return {
+        startedAt,
+        postCoreUpdateResume,
+        ...(nodeSecurityWarning ? { nodeSecurityWarning } : {}),
+        postCoreUpdateChannel,
+        timeoutMs,
+        shouldRestart,
+        requestedChannel,
+        devTarget,
+        controlPlaneUpdateSentinelMeta: null,
+        discoveredRoot,
+        installKind,
+        servicePlan: undefined,
+        pkgOwnership: createSystemPackageOwnershipInspection(timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS),
+      };
+    }
     throw new Error(formatExternalSupervisorUpdateRequired());
   }
   if (opts.sourceUpdate && installKind !== "git") {

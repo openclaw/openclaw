@@ -9,8 +9,9 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { formatExternalSupervisorUpdateRequired } from "../../infra/gateway-supervision.js";
 import { tryReadJson } from "../../infra/json-files.js";
-import { readPackageName } from "../../infra/package-json.js";
+import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
@@ -27,6 +28,8 @@ import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
+import { resolveUpdateInstallSurface } from "../../infra/update-runner-install-surface.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -70,6 +73,78 @@ type UpdateDryRunFailure = {
   message: string;
   failureFacts?: readonly UpdateFailureFact[];
 };
+
+export async function previewExternalSupervisorUpdateCommand(params: {
+  prepared: Pick<
+    Awaited<ReturnType<typeof prepareUpdateCommand>>,
+    "discoveredRoot" | "installKind" | "requestedChannel" | "timeoutMs" | "nodeSecurityWarning"
+  >;
+  opts: UpdateCommandOptions;
+}): Promise<void> {
+  const { prepared, opts } = params;
+  const [currentVersion, surface] = await Promise.all([
+    readPackageVersion(prepared.discoveredRoot),
+    resolveUpdateInstallSurface({
+      root: prepared.discoveredRoot,
+      installKind: prepared.installKind,
+      timeoutMs: prepared.timeoutMs,
+      runCommand: runCommandWithTimeout,
+    }),
+  ]);
+  const handoff = formatExternalSupervisorUpdateRequired();
+  const targetVersionReason =
+    "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.";
+  const notes = [
+    handoff,
+    ...(prepared.nodeSecurityWarning ? [`SECURITY WARNING: ${prepared.nodeSecurityWarning}`] : []),
+  ];
+  const preview = {
+    dryRun: true,
+    root: prepared.discoveredRoot,
+    installKind: prepared.installKind,
+    mode: surface.mode,
+    updateInstallKind: prepared.installKind,
+    switchToGit: false,
+    switchToPackage: false,
+    restart: false,
+    requestedChannel: prepared.requestedChannel,
+    currentVersion,
+    targetVersion: null,
+    targetVersionReason,
+    actions: [] as string[],
+    notes,
+  };
+  if (opts.json) {
+    defaultRuntime.writeJson(preview);
+    return;
+  }
+  const lines = [
+    theme.heading("Update dry-run"),
+    theme.muted("No changes were applied."),
+    "",
+    `  Root: ${theme.muted(preview.root)}`,
+    `  Install kind: ${theme.muted(preview.installKind)}`,
+    `  Mode: ${theme.muted(preview.mode)}`,
+    preview.currentVersion
+      ? `  Current version: ${theme.muted(preview.currentVersion)}`
+      : "  Current version: unknown",
+    `  Target version: unresolved (${preview.targetVersionReason})`,
+    "",
+    theme.heading("Planned actions:"),
+    `  - ${theme.muted("None (updates are managed by an external supervisor).")}`,
+    "",
+    theme.heading("Notes:"),
+    ...preview.notes.map((line) => `  - ${theme.muted(line)}`),
+  ];
+  for (const line of lines) {
+    defaultRuntime.log(line);
+  }
+  await printResult(
+    { status: "skipped", mode: preview.mode, reason: "dry-run", steps: [], durationMs: 0 },
+    opts,
+    { readHistory: false },
+  );
+}
 
 /** Render prepared preview facts without initializing runtime state. */
 export async function previewUpdateCommand(params: {

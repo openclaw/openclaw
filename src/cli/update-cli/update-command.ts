@@ -1,4 +1,5 @@
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -43,7 +44,11 @@ import {
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
 } from "./update-command-run.js";
-import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
+import {
+  preflightUpdateCommandSchemas,
+  previewExternalSupervisorUpdateCommand,
+  previewUpdateCommand,
+} from "./update-command-schema.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
@@ -86,6 +91,10 @@ async function updateCommandWithRuntime(
   const prepared = await withUpdateAdmissionReporting(inputOpts, () =>
     withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
   );
+  if (!prepared.postCoreUpdateResume && inputOpts.dryRun && isGatewayExternallySupervised()) {
+    await previewExternalSupervisorUpdateCommand({ prepared, opts: inputOpts });
+    return;
+  }
   // Post-core children report phase results; the outer updater owns the run ledger.
   if (prepared.postCoreUpdateResume) {
     return await withUpdateAdmissionReporting(inputOpts, () =>
