@@ -19,6 +19,8 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "mentions.list",
   "models.list",
   "openclawId.status",
+  "plugins.controlUi.list",
+  "plugins.controlUi.report",
   "progressCard.get",
   "projects.list",
   "projects.checkoutOptions",
