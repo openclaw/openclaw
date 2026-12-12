@@ -344,7 +344,6 @@ async function runSettledPhase(
                 ),
               );
             }
-            clearAttemptTimeoutTimers();
           }
         : undefined,
     });

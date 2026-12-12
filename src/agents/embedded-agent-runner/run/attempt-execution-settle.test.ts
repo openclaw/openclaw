@@ -39,6 +39,7 @@ import {
   buildAgentRunTerminalOutcomeFromAttempt,
   mergeAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { createToolTurnHandoff } from "../../agent-tools.abort.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
@@ -230,6 +231,9 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     "exec exit",
     "yield exit",
     "yield deadline",
+    "accepted handoff exit",
+    "accepted handoff deadline",
+    "finalization deadline",
     "provider error",
   ] as const)("settles late-started one-shot exec work on %s", async (ending) => {
     const { input, state } = createFixture(mocks);
@@ -251,18 +255,35 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     const preparation = createDeferredCore();
     const transcriptWrite = createDeferredCore();
     const streamSettlement = createDeferredCore();
+    const finalization = createDeferredCore();
     const delayedSettlement = ending === "deadline before join" || ending === "collector deadline";
     const compacting = ending === "compaction deadline";
-    const yielded = ending === "yield exit" || ending === "yield deadline";
-    const exited = ending === "exec exit" || ending === "yield exit";
-    const execTimeout = !exited && ending !== "collector deadline" && ending !== "provider error";
+    const acceptedHandoff = ending.startsWith("accepted handoff");
+    const yielded = ending === "yield exit" || ending === "yield deadline" || acceptedHandoff;
+    const finalizing = ending === "finalization deadline";
+    const exited =
+      ending === "exec exit" || ending === "yield exit" || ending === "accepted handoff exit";
+    const execTimeout =
+      !exited && !finalizing && ending !== "collector deadline" && ending !== "provider error";
+    if (finalizing) {
+      mocks.agentEnd.mockImplementationOnce(() => finalization.promise);
+    }
     let executionSignal: AbortSignal | undefined;
     const runPrompt = mocks.runPrompt.getMockImplementation()!;
     mocks.runPrompt.mockImplementationOnce(async (...args) => {
       executionSignal = getAsyncWorkSignal();
       if (yielded) {
         addSession(process);
-        input.runAbortController.abort(SESSIONS_YIELD_ABORT_REASON);
+        input.runAbortController.abort(
+          acceptedHandoff
+            ? createToolTurnHandoff("yield-1", {
+                status: "started",
+                async: true,
+                yielded: true,
+                message: "Waiting for child",
+              })
+            : SESSIONS_YIELD_ABORT_REASON,
+        );
         state.terminal = { kind: "aborted", source: "yield_cleanup" };
         args[1].yieldAborted = true;
       } else if (ending === "collector deadline") {
@@ -366,7 +387,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       } else {
         expect(completed).toBe(false);
         expect(mocks.agentEnd).not.toHaveBeenCalled();
-        if (exited) {
+        if (exited || finalizing) {
           markExited(process, 0, null, "completed");
         }
       }
@@ -377,6 +398,12 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         await vi.advanceTimersByTimeAsync(1_000);
       }
       expect(execRequestSignal?.aborted).toBe(execTimeout);
+      if (finalizing) {
+        expect(completed).toBe(false);
+        expect(state.terminal).toMatchObject({ kind: "timeout", source: "run_budget" });
+        finalization.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       if (delayedSettlement) {
         expect(completed).toBe(false);
         expect(mocks.agentEnd).not.toHaveBeenCalled();
@@ -386,7 +413,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       expect(completed).toBe(true);
       const settled = await outcome;
       expect(settled.terminal).toMatchObject(
-        execTimeout || ending === "collector deadline"
+        execTimeout || ending === "collector deadline" || finalizing
           ? { kind: "timeout", source: "run_budget" }
           : yielded
             ? { kind: "aborted", source: "yield_cleanup" }
@@ -408,7 +435,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       if (ending !== "provider error") {
         expect(mocks.agentEnd).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            event: expect.objectContaining({ success: exited }),
+            event: expect.objectContaining({ success: exited || finalizing }),
           }),
         );
       }
@@ -416,6 +443,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       preparation.resolve();
       transcriptWrite.resolve();
       streamSettlement.resolve();
+      finalization.resolve();
       markExited(process, null, "SIGTERM", "killed");
       deleteSession(process.id);
       timeout.clearTimers();

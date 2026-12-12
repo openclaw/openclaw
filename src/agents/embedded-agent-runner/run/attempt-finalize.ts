@@ -10,6 +10,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
+import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { hasAnyNonEmptyString } from "../../delivery-evidence-values.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
@@ -453,7 +454,11 @@ function recordAttemptAbort(
   state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {
     kind: "aborted",
     source:
-      !isTimeout && signal.reason === SESSIONS_YIELD_ABORT_REASON ? "yield_cleanup" : "runtime",
+      !isTimeout &&
+      (signal.reason === SESSIONS_YIELD_ABORT_REASON ||
+        readToolTurnHandoff(signal.reason) !== undefined)
+        ? "yield_cleanup"
+        : "runtime",
   });
   if (isTimeout) {
     state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {
