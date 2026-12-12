@@ -52,7 +52,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
@@ -82,49 +82,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 const MAX_REPLAY_BYTES = 64 * 1024;
-const REPLAY_OMITTED = "[Earlier turns omitted to fit the replay budget]";
-
-function formatReplayContext(previous: AgentMessage[], maxBytes = MAX_REPLAY_BYTES) {
-  const rendered = previous
-    .map((m) => serializeConversation(convertToLlm([m])).trim())
-    .filter(Boolean);
-  if (!rendered.length || maxBytes <= 0) {
-    return undefined;
-  }
-  const kept: string[] = [];
-  const markerBytes = Buffer.byteLength(REPLAY_OMITTED) + 2;
-  let used = 0;
-  let omitted = false;
-  for (let i = rendered.length - 1; i >= 0; i -= 1) {
-    const entry = rendered[i];
-    if (!entry) {
-      continue;
-    }
-    const size = Buffer.byteLength(entry) + (kept.length ? 2 : 0);
-    const reserve = i > 0 ? markerBytes : 0;
-    if (used + size + reserve <= maxBytes) {
-      kept.push(entry);
-      used += size;
-      continue;
-    }
-    if (!kept.length) {
-      const suffix = "...[truncated]";
-      const room = maxBytes - reserve - suffix.length;
-      if (room > 0) {
-        kept.push(`${truncateUtf8Prefix(entry, room)}${suffix}`);
-      }
-      omitted = i > 0;
-    } else {
-      omitted = true;
-    }
-    break;
-  }
-  if (!kept.length) {
-    return undefined;
-  }
-  const parts = kept.toReversed();
-  return (omitted ? [REPLAY_OMITTED, ...parts] : parts).join("\n\n");
-}
+const REPLAY_OMITTED = "[Earlier context omitted to fit the replay budget]";
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
@@ -597,7 +555,16 @@ export async function runAcpHarnessAttempt(params: {
           41,
       ),
     );
-    const replayContext = previous.length ? formatReplayContext(previous, textRoom) : undefined;
+    const replayRaw = previous.length ? serializeConversation(convertToLlm(previous)).trim() : "";
+    const replayMarker = `${REPLAY_OMITTED}\n\n`;
+    const replayContext =
+      replayRaw && textRoom > 0
+        ? Buffer.byteLength(replayRaw) <= textRoom
+          ? replayRaw
+          : textRoom > Buffer.byteLength(replayMarker)
+            ? `${replayMarker}${truncateUtf8Suffix(replayRaw, textRoom - Buffer.byteLength(replayMarker))}`
+            : undefined
+        : undefined;
     if (replayContext) {
       promptParts.splice(-1, 0, `Conversation context before this turn:\n${replayContext}`);
       textRoom = Math.max(0, textRoom - Buffer.byteLength(replayContext));

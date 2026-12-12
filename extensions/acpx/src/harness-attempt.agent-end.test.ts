@@ -1824,7 +1824,7 @@ it("shows native tool calls live and records each call and result before the rep
   ]);
 });
 
-it("strips tool results and thinking blocks and bounds replay context to protect Current turn", async () => {
+it("bounds replay context, strips thinking blocks, and protects Current turn", async () => {
   const hugeToolOutput = "T".repeat(250_000);
   const hugeThinking = "H".repeat(80_000);
   const olderTurnText = "O".repeat(25_000);
@@ -1904,7 +1904,7 @@ it("strips tool results and thinking blocks and bounds replay context to protect
   expect(sentText).not.toContain("T".repeat(10_000));
   expect(sentText).not.toContain("HHHHHH");
   expect(sentText).not.toContain("sig-secret-123");
-  expect(sentText).toContain("[Earlier turns omitted to fit the replay budget]");
+  expect(sentText).toContain("[Earlier context omitted to fit the replay budget]");
   const replaySection = sentText
     .split("Conversation context before this turn:\n")[1]
     ?.split("\n\nCurrent turn:\n")[0];
@@ -1912,8 +1912,8 @@ it("strips tool results and thinking blocks and bounds replay context to protect
   expect(Buffer.byteLength(replaySection)).toBeLessThanOrEqual(64 * 1024);
 });
 
-it("bounds escape-heavy single replay turn and restored attachment text within 64 KB", async () => {
-  const escapeHeavy = '{"k":"v\\n"}\n'.repeat(6_000);
+it("bounds oversized single replay turn and restored attachment text within 64 KB", async () => {
+  const escapeHeavy = `${'{"k":"v\\n"}\n'.repeat(6_000)}TAIL-KEEP-MARKER`;
   const entries = [
     {
       type: "message",
@@ -1954,11 +1954,11 @@ it("bounds escape-heavy single replay turn and restored attachment text within 6
   expect(result.terminal.kind).toBe("ok");
   const sentText = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
   assert(typeof sentText === "string");
-  expect(sentText).toContain("...[truncated]");
-  expect(sentText).not.toContain("[Earlier turns omitted to fit the replay budget]");
+  expect(sentText).toContain("[Earlier context omitted to fit the replay budget]");
+  expect(sentText).toContain("TAIL-KEEP-MARKER");
   expect(sentText).toContain("Earlier attachment contents omitted");
   expect(sentText).toContain("Current turn:\nLive user prompt");
   const beforeCurrentTurn = sentText.split("\n\nCurrent turn:\n")[0];
   assert(beforeCurrentTurn);
-  expect(Buffer.byteLength(beforeCurrentTurn)).toBeLessThanOrEqual(65 * 1024);
+  expect(Buffer.byteLength(beforeCurrentTurn)).toBeLessThanOrEqual(64 * 1024 + 512);
 });
