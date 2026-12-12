@@ -361,21 +361,13 @@ export function projectPostgresModelContextRowsSql(
   const decodable = /* kysely-allow-raw: Fixed identity column of the caller's page rows. */ sql`(strpos(event_json, ${"\\u"}) = 0
     OR pg_input_is_valid(event_json, 'jsonb'))`;
   const model = postgresModelEventSql(
-    /* kysely-allow-raw: Fixed event column from the materialized page input. */ sql.ref(
+    /* kysely-allow-raw: Fixed event column from the ordered page input. */ sql.ref(
       "context_parts.event",
     ),
     /* kysely-allow-raw: Native role lookup in the once-derived message. */ sql`context_parts.message ->> 'role'`,
   );
   return /* kysely-allow-raw: One bounded read shares parsed JSONB and native model bytes across its projections. */ sql`(
-    WITH context_input AS MATERIALIZED (
-      SELECT seq, CASE WHEN navigation_json IS NULL AND ${decodable} THEN event_json::jsonb END AS event,
-        CASE WHEN navigation_json IS NULL AND NOT ${decodable} THEN event_json END AS exceptional_json,
-        navigation_json::jsonb AS metadata FROM (${rows}) AS selected
-    ), context_parts AS MATERIALIZED (
-      SELECT *, event -> 'message' AS message, event #> '{message,content}' AS content FROM context_input
-    ), context_projected AS MATERIALIZED (
-      SELECT *, ${model} AS model FROM context_parts
-    ) SELECT seq,
+    SELECT seq,
       CASE WHEN metadata IS NULL THEN ${postgresModelNavigationSql(event, message, content, type)}::text
         ELSE (metadata -> 'model')::text END AS navigation_json,
       CASE WHEN metadata IS NULL THEN octet_length(model::text)
@@ -383,7 +375,18 @@ export function projectPostgresModelContextRowsSql(
       CASE WHEN metadata IS NULL THEN octet_length((model #- '{message,providerReplay}')::text)
         ELSE (metadata ->> 'modelWithoutCheckpointBytes')::double precision END AS retained_bytes,
       exceptional_json
-    FROM context_projected ORDER BY seq
+    FROM (
+      SELECT *, ${model} AS model
+      FROM (
+        SELECT *, event -> 'message' AS message, event #> '{message,content}' AS content
+        FROM (
+          SELECT seq, CASE WHEN navigation_json IS NULL AND ${decodable} THEN event_json::jsonb END AS event,
+            CASE WHEN navigation_json IS NULL AND NOT ${decodable} THEN event_json END AS exceptional_json,
+            navigation_json::jsonb AS metadata
+          FROM (${rows}) AS selected OFFSET 0
+        ) AS context_input OFFSET 0
+      ) AS context_parts OFFSET 0
+    ) AS context_projected ORDER BY seq
   )`;
 }
 
