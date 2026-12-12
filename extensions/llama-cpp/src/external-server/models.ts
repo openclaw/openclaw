@@ -102,6 +102,26 @@ function buildCompat(
   };
 }
 
+// Newer llama-server builds probe the chat template and report `reasoning_effort_levels`: the
+// efforts it renders distinctly, lowest first, with aliases collapsed. Efforts it raises on are
+// listed separately in `reasoning_effort_rejected` and fail a request with HTTP 400.
+function resolveReasoningEffortLevels(props: LlamaServerPropsWire | undefined): string[] {
+  const caps = props?.chat_template_caps;
+  if (!caps || !Array.isArray(caps.reasoning_effort_levels)) {
+    return [];
+  }
+  const normalize = (values: unknown): string[] =>
+    Array.isArray(values)
+      ? values.flatMap((value) =>
+          typeof value === "string" && value.trim() ? [value.trim().toLowerCase()] : [],
+        )
+      : [];
+  const rejected = new Set(normalize(caps.reasoning_effort_rejected));
+  return [...new Set(normalize(caps.reasoning_effort_levels))].filter(
+    (level) => !rejected.has(level),
+  );
+}
+
 // Only infer a binary switch from a direct branch that emits a thinking marker. A variable
 // mentioned in a comment, namespace or prompt isn't evidence of a request control.
 function hasThinkingSwitch(template: unknown): boolean {
@@ -183,6 +203,18 @@ export function mapLlamaServerModel(
     hasThinkingSwitch(props?.chat_template) &&
     (props?.chat_template_tool_use === undefined ||
       hasThinkingSwitch(props.chat_template_tool_use));
+  const effortLevels =
+    compat.supportsReasoningEffort && !configuredModelIds?.has(id)
+      ? resolveReasoningEffortLevels(props)
+      : [];
+  if (effortLevels.length > 0) {
+    compat.supportedReasoningEfforts = effortLevels;
+    // "none" is the template's own off; OpenClaw already offers that as "off".
+    compat.thinkingLevels = [
+      "off",
+      ...effortLevels.filter((level) => level !== "off" && level !== "none"),
+    ];
+  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";
