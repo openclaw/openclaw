@@ -4,23 +4,23 @@ import {
   registerTestPlugin,
 } from "openclaw/plugin-sdk/plugin-test-contracts";
 import { expect, it, vi } from "vitest";
-import { createConversationGrantFixture } from "../../../extensions/knowledge/test-api.js";
+import { createConversationGrantFixture } from "../extensions/knowledge/test-api.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../src/gateway/methods/registry.js";
+import { createDirectChatContext } from "../src/gateway/server-chat.agent-events.test-helpers.js";
+import { handleGatewayRequest } from "../src/gateway/server-methods.js";
+import { pluginHostHookHandlers } from "../src/gateway/server-methods/plugin-host-hooks.js";
+import type { GatewayClient } from "../src/gateway/server-methods/types.js";
 import {
   clearActivePluginRegistry,
   createPluginRegistryOwner,
   disposePluginRegistryInstances,
   setActivePluginRegistry,
-} from "../../plugins/runtime.js";
-import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import {
-  createCoreGatewayMethodDescriptors,
-  createGatewayMethodRegistry,
-} from "../methods/registry.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
-import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
-import type { GatewayClient } from "./types.js";
+} from "../src/plugins/runtime.js";
+import { createPluginRecord } from "../src/plugins/status.test-fixtures.js";
+import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
 const fixture = createConversationGrantFixture();
 const GROUP = "agent:main:discord:channel:123";

@@ -117,7 +117,8 @@ it("finishes an admitted project recall while withholding its result from an exp
   if (opened.kind !== "ready") {
     throw new Error(opened.message);
   }
-  const { runtime, access: current } = opened;
+  const { runtime, admit } = opened;
+  const current = admit();
   const catalog = () =>
     runtime.enqueue(current.assertCurrent, () => runtime.client.call("catalog", current));
   const initial = await catalog();

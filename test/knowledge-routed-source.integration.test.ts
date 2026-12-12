@@ -7,28 +7,28 @@ import {
   registerTestPlugin,
 } from "openclaw/plugin-sdk/plugin-test-contracts";
 import { expect, it, vi } from "vitest";
-import { createFeatureActionFixture } from "../../../extensions/knowledge/test-api.js";
+import { createFeatureActionFixture } from "../extensions/knowledge/test-api.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../src/gateway/methods/registry.js";
+import { createDirectChatContext } from "../src/gateway/server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcessRaw } from "../src/gateway/server-in-process-dispatch.js";
+import { createMemoryOperatorClient } from "../src/gateway/server-methods/memory-provider.test-support.js";
+import { pluginHostHookHandlers } from "../src/gateway/server-methods/plugin-host-hooks.js";
 import {
   currentExecRequestOwners,
   execRequestAbortSignal,
-} from "../../infra/exec-request-context.js";
+} from "../src/infra/exec-request-context.js";
 import {
   clearActivePluginRegistry,
   createPluginRegistryOwner,
   disposePluginRegistryInstances,
   setActivePluginRegistry,
-} from "../../plugins/runtime.js";
-import { getGatewayContextLifetime } from "../../plugins/runtime/gateway-context-binding.js";
-import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import {
-  createCoreGatewayMethodDescriptors,
-  createGatewayMethodRegistry,
-} from "../methods/registry.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { dispatchGatewayRequestInProcessRaw } from "../server-in-process-dispatch.js";
-import { createMemoryOperatorClient } from "./memory-provider.test-support.js";
-import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
+} from "../src/plugins/runtime.js";
+import { getGatewayContextLifetime } from "../src/plugins/runtime/gateway-context-binding.js";
+import { createPluginRecord } from "../src/plugins/status.test-fixtures.js";
+import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
 const fixture = createFeatureActionFixture();
 

@@ -1,6 +1,9 @@
 // Tooling tests that need fresh module or process state instead of shared workers.
 export const toolingIsolatedTestFiles = [
   "test/knowledge-recall-authority.integration.test.ts",
+  "test/knowledge-routed-feature.integration.test.ts",
+  "test/knowledge-routed-grant.integration.test.ts",
+  "test/knowledge-routed-source.integration.test.ts",
   // Native request screening reopens a real chat through the host-owned SQLite broker.
   "test/model-request-provider-policy.test.ts",
   // Personal account authority uses the host-owned shared-state broker.
