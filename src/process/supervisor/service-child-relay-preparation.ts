@@ -105,6 +105,9 @@ export function startServiceChildRelayInput(options: {
   const { params, child } = options;
   const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
   let unconfirmedLaunch = false;
+  if (onArgvSubmitted) {
+    params.onPendingArgv?.(() => unconfirmedLaunch);
+  }
   const initiateLaunch: SpawnInitiation = (launch, settlement) => {
     const send = () => {
       unconfirmedLaunch = true;

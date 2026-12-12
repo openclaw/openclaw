@@ -174,9 +174,14 @@ export async function createChildAdapter(
         windowsVerbatimArguments: params.windowsVerbatimArguments,
       });
   const argv0 = invocation.command === params.argv[0] ? params.argv0 : undefined;
-  const preparedSpawn = params.exactEnv
+  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  const adjusted = params.exactEnv
     ? { command: invocation.command, args: invocation.args, argv0, env: baseEnv, wrapped: false }
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
+  const nativeTarget = onArgvSubmitted && adjusted.wrapped;
+  const preparedSpawn = nativeTarget
+    ? { ...invocation, argv0, env: adjusted.env, wrapped: false }
+    : adjusted;
 
   const stdinMode = params.stdinMode ?? (params.input !== undefined ? "pipe-closed" : "inherit");
 
@@ -200,6 +205,7 @@ export async function createChildAdapter(
       stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
       prepareInput: params.prepareInput,
+      onPendingArgv: params.onPendingArgv,
       onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
@@ -230,12 +236,10 @@ export async function createChildAdapter(
     stdio.push("ipc");
   }
 
-  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
-  const nativeTarget = onArgvSubmitted && preparedSpawn.wrapped;
   const options: SpawnOptions = {
     cwd: params.cwd,
     env: preparedSpawn.env,
-    argv0: nativeTarget ? argv0 : preparedSpawn.argv0,
+    argv0: preparedSpawn.argv0,
     stdio,
     detached: useDetached,
     windowsHide: true,
@@ -251,9 +255,12 @@ export async function createChildAdapter(
   };
   let windowsJob: ManagedWindowsJob | undefined;
   let brokerChild: BrokerChild | undefined;
+  const mayHaveStarted = () => (windowsJob ?? brokerChild)?.notStarted === false;
+  if (onArgvSubmitted) {
+    params.onPendingArgv?.(mayHaveStarted);
+  }
   const launchFailed = (error: unknown): never => {
-    const owner = windowsJob ?? brokerChild;
-    if (owner && !owner.notStarted) {
+    if (mayHaveStarted()) {
       onArgvSubmitted?.();
     }
     throw error;
@@ -328,9 +335,7 @@ export async function createChildAdapter(
         params.beforeSpawn?.();
       },
       initiateSpawn: params.initiateSpawn,
-      argv: nativeTarget
-        ? [invocation.command, ...invocation.args]
-        : [preparedSpawn.command, ...preparedSpawn.args],
+      argv: [preparedSpawn.command, ...preparedSpawn.args],
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
       options,
@@ -685,7 +690,7 @@ export async function createChildAdapter(
       return windowsJob?.commandPid ?? child.pid;
     },
     stdin,
-    oomScoreWrapperSelected: preparedSpawn.wrapped && !nativeTarget,
+    oomScoreWrapperSelected: preparedSpawn.wrapped,
     supportsRawOutput: true,
     onStdout: stdoutRelay.subscribe,
     ...(stdoutRelay.consume ? { consumeStdout: stdoutRelay.consume } : {}),

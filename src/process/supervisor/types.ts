@@ -74,6 +74,7 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  onPendingArgv?: (mayHaveStarted: () => boolean) => void;
   executionIntent?: ProcessExecutionIntent;
   /** Stable session budget identity, independent of command cancellation ownership. */
   executionScopeKey?: string;

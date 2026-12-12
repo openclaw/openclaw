@@ -262,8 +262,17 @@ it("keeps the prompt when the relay closes stdin during input preparation", asyn
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
   const stub = mockWritableRelay("linux");
   const onInputSubmitted = vi.fn();
-  const outcome = startRelay({ onInputSubmitted }).catch((error: unknown) => error);
-  const { emit } = relayPeer(stub);
+  const outcome = childAdapter
+    .createChildAdapter({
+      argv: ["synthetic-command", "prompt"],
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+      ownProcessTree: true,
+      input: "",
+      onInputSubmitted,
+    })
+    .then(({ ready }) => ready)
+    .catch((error: unknown) => error);
+  const { start, emit } = relayPeer(stub);
   emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
   // A closing receipt without native extinction cannot certify cleanup.
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
@@ -272,6 +281,7 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
   stub.disconnectMock();
   stub.emitExit(1);
   const error = await outcome;
+  expect(start).toMatchObject({ command: "synthetic-command", args: ["prompt"] });
   expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
