@@ -446,7 +446,7 @@ function workspaceDateEvidence(
       if (
         parsed &&
         !parsed.has("(#Negative|#Condition|#Modal|#Superlative|#Comparative)") &&
-        !parsed.has("^#Adverb+$") &&
+        !parsed.has("^(#Adverb|#Conjunction|#Preposition)+$") &&
         !parsed.has("#Noun * #Verb") &&
         !parsed.has("^(#Conjunction|#Adverb) * #Verb")
       ) {
