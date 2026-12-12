@@ -92,3 +92,17 @@ it.each([false, true])(
     expect(await fs.readFile(marker, "utf8")).toBe(bytes);
   },
 );
+
+it.each(["directory", "symlink"])("refuses a %s marker without opening it", async (kind) => {
+  const marker = path.join(frontend, ".openclaw-launcher");
+  if (kind === "directory") {
+    await fs.mkdir(marker);
+  } else {
+    await fs.symlink(launcher, marker);
+  }
+  const read = vi.spyOn(fs, "readFile");
+  await expect(markForwarding(frontend, launcher, prefix)).rejects.toThrow("was preserved");
+  expect(read).not.toHaveBeenCalled();
+  const preserved = await fs.lstat(marker);
+  expect(kind === "directory" ? preserved.isDirectory() : preserved.isSymbolicLink()).toBe(true);
+});

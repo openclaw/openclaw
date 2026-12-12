@@ -46,11 +46,15 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
     return;
   }
   const matchesExisting = async (marker: string) => {
-    if (!(await fs.lstat(marker).catch(ignoreMissingPath))) {
+    const existing = await fs.lstat(marker).catch(ignoreMissingPath);
+    if (!existing) {
       return false;
     }
     let cause: unknown;
     try {
+      if (!existing.isFile()) {
+        throw new Error("Forwarding marker is not a regular file");
+      }
       const current = (await fs.readFile(marker, "utf8")).trim();
       if (
         path.isAbsolute(current) &&
