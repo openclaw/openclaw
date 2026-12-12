@@ -428,7 +428,9 @@ it("settles Stop uncertainty when cancellation races retained survivor registrat
       uncertain = false;
       const retry = captureExecRequestCancellation(identity);
       expect(retry.cancel()).toBe(false);
-      await expect(retry.settle()).resolves.toBeUndefined();
+      const retried = retry.settle();
+      extinction.resolve();
+      await expect(retried).resolves.toBeUndefined();
       expect(owners.every((owner) => !owner.cleanupUncertain)).toBe(true);
     } finally {
       survivors.resolve([]);

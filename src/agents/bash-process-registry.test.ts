@@ -656,6 +656,7 @@ it("a recovered cleanup does not clear another retained owner's failure", async 
         cleanup: session.requestCleanup!,
         recover: () => {
           uncertain = false;
+          extinction.resolve();
         },
         extinction,
       };

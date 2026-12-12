@@ -225,8 +225,6 @@ export function adoptExecSurvivors(
               if (outcome.status === "uncertain") {
                 throw new Error(outcome.reason);
               }
-              setUncertain(false);
-              return outcome;
             }
             const result = await extinction;
             if (result?.status === "released") {
