@@ -2942,6 +2942,12 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
+        operations: ["readCompletedCronDeliveryInDatabase"],
+        evidence:
+          "Only cron/store/run-receipt-delivery.ts resolveCompletedCronDeliveryInDatabase call this reader; run-finalization.worker.ts and run-recovery.kernel.ts under run-recovery.worker.ts own both paths. No host facade or SDK calls it.",
+      },
+      {
+        tier: "W",
         operations: [
           "expireStagingAndLoadDeliveryQueueEntriesInDatabase",
           "countFailedDeliveryQueueEntriesInDatabase",
