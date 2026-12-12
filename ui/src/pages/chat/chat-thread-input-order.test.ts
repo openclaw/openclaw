@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
@@ -84,11 +84,10 @@ afterEach(() => resetChatThreadState("input-order"));
 describe("transcript input order", () => {
   it("skips pending input lookups for tool results until a follow-up is queued", () => {
     const place = chatInputs.placeChatInputs;
-    let pendingKeys = new Set<string>();
+    const lookups: MockInstance[] = [];
     using _ = vi.spyOn(chatInputs, "placeChatInputs").mockImplementation((...args) => {
       const result = place(...args);
-      pendingKeys = result.pendingKeys;
-      vi.spyOn(pendingKeys, "has");
+      lookups.push(vi.spyOn(result.pendingKeys, "has"));
       return result;
     });
     const tools = {
@@ -98,13 +97,13 @@ describe("transcript input order", () => {
       ],
     };
     expect(visibleRows(tools)).toEqual(["Existing conversation", "Done"]);
-    expect(pendingKeys.has).not.toHaveBeenCalled();
+    expect(lookups[0]).not.toHaveBeenCalled();
     expect(visibleRows({ ...tools, pendingInputs: [acceptedInput("Next", 2)] })).toEqual([
       "Existing conversation",
       "Done",
       "Next",
     ]);
-    expect(pendingKeys.has).toHaveBeenCalled();
+    expect(lookups[1]).toHaveBeenCalled();
   });
 
   it.each([
