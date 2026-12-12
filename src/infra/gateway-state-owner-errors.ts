@@ -7,23 +7,6 @@ export function isTransientStateSchemaOwner(
   return holder?.role === "sqlite-maintenance" && holder.stateOwnerKind === "schema";
 }
 
-/**
- * A standalone schema lease also publishes `gateway.state.lock` for older binaries, with the
- * role rewritten to agent-embedded. Only a live holder verified from that compatibility lock
- * counts; a Gateway or embedded agent process owner never records the schema kind.
- */
-function isVerifiedTransientSchemaProjection(
-  holder: Pick<LockPayload, "role" | "stateOwnerKind"> | undefined,
-  holderLock: GatewayStateOwnerHolderLock | undefined,
-): boolean {
-  return (
-    holderLock === "verified-compatibility" &&
-    holder?.role === "agent-embedded" &&
-    holder.stateOwnerKind === "schema"
-  );
-}
-
-/** Which lock file named the holder; `verified-compatibility` means its live process was confirmed. */
 export type GatewayStateOwnerHolderLock = "compatibility" | "verified-compatibility";
 
 const GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE =
@@ -71,7 +54,9 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
       ): false | { delayMs: number } {
         return remainingMs > 0 &&
           (isTransientStateSchemaOwner(this.holder) ||
-            isVerifiedTransientSchemaProjection(this.holder, this.holderLock))
+            (this.holderLock === "verified-compatibility" &&
+              this.holder?.role === "agent-embedded" &&
+              this.holder.stateOwnerKind === "schema"))
           ? { delayMs: Math.min(pollIntervalMs, remainingMs) }
           : false;
       }
