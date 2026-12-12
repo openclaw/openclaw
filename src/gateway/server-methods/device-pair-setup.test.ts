@@ -441,6 +441,30 @@ describe("device.pair.setupCode", () => {
     }
   });
 
+  it("keeps join-code registration available when optional Git channel inference fails", async () => {
+    mocks.readInstallStatus.mockReturnValue({
+      status: {
+        installKind: "git",
+        git: { tag: null, branch: null, error: "Git metadata unavailable" },
+      },
+    });
+    mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+    mocks.encodePairingSetupCode.mockReturnValue("SETUP");
+    const register = vi
+      .spyOn(devicePairingJoinCode, "registerDevicePairingJoinCode")
+      .mockResolvedValue("a".repeat(22));
+    const respond = await runSetupCode({ joinUrl: true, includeQr: false });
+    expect(register).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        command: `npx -y openclaw connect https://gw.example:8443/j/${"a".repeat(22)} --service --session-host`,
+        versionNote: expect.stringContaining("matching Gateway build"),
+      }),
+      undefined,
+    );
+  });
+
   it.each(["voice-node"])("does not put a %s grant in a join URL", async (bootstrapProfile) => {
     const respond = await runSetupCode({ joinUrl: true, bootstrapProfile });
 

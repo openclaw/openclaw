@@ -100,7 +100,8 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
       const identityUnavailable =
         status.error ||
         status.installKind === "unknown" ||
-        (status.installKind === "git" && (!status.git || status.git.error));
+        (status.installKind === "git" &&
+          (!status.git || (status.git.error && !status.git.identityKnown)));
       const refreshedChannel = identityUnavailable
         ? channel
         : resolveEffectiveUpdateChannel({

@@ -8,6 +8,7 @@ import {
   formatUpdateOneLiner,
   resolveStatusRegistryUpdateChannel,
   resolveUpdateAvailability,
+  toPublicUpdateCheckResult,
 } from "../../commands/status.update.js";
 import { readSourceConfigBestEffort } from "../../config/config.js";
 import { applyImplicitAgentRosterDefaults } from "../../config/implicit-agent-roster.js";
@@ -265,6 +266,7 @@ async function inspectUpdateStatus(
     gitTag: update.git?.tag ?? null,
     gitBranch: update.git?.branch ?? null,
     gitError: update.git?.error,
+    gitIdentityKnown: update.git?.identityKnown,
   });
   const channelLabel = channelInfo.label;
 
@@ -395,8 +397,11 @@ async function inspectUpdateStatus(
     });
 
   if (opts.json) {
+    const publicUpdate = toPublicUpdateCheckResult(update);
     defaultRuntime.writeJson({
-      update: preferredTarget ? { ...update, git: { ...update.git, preferredTarget } } : update,
+      update: preferredTarget
+        ? { ...publicUpdate, git: { ...publicUpdate.git, preferredTarget } }
+        : publicUpdate,
       channel: {
         value: channelInfo.channel,
         source: channelInfo.source,

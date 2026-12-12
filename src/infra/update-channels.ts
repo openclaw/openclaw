@@ -132,7 +132,12 @@ export function resolveEffectiveUpdateChannel(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
   installKind: UpdateInstallKind;
-  git?: { tag?: string | null; branch?: string | null; error?: string | null };
+  git?: {
+    tag?: string | null;
+    branch?: string | null;
+    identityKnown?: true;
+    error?: string | null;
+  };
   gitTarget?: Parameters<typeof getGitTargetChannel>[0];
 }): { channel: UpdateChannel; source: UpdateChannelSource } {
   // A one-off package tag does not replace the operator's saved update policy.
@@ -155,11 +160,11 @@ export function resolveEffectiveUpdateChannel(params: {
   }
 
   if (params.installKind === "git") {
-    const targetChannel = params.gitTarget && getGitTargetChannel(params.gitTarget);
-    if (targetChannel) {
-      return { channel: targetChannel, source: "target" };
-    }
-    if (params.git?.error) {
+    if (params.git?.error && !params.git.identityKnown) {
+      const targetChannel = params.gitTarget && getGitTargetChannel(params.gitTarget);
+      if (targetChannel) {
+        return { channel: targetChannel, source: "target" };
+      }
       throw new UpdatePreMutationError(
         "git-target-lookup-failed",
         `The Git update channel could not be determined: ${params.git.error}. Retry Git inspection or select an explicit update channel.`,
@@ -193,6 +198,7 @@ export function resolveUpdateChannelDisplay(params: {
   gitTag?: string | null;
   gitBranch?: string | null;
   gitError?: string | null;
+  gitIdentityKnown?: true;
 }): { channel: UpdateChannel | null; source: UpdateChannelSource | "unknown"; label: string } {
   let channelInfo: ReturnType<typeof resolveEffectiveUpdateChannel>;
   try {
@@ -202,7 +208,12 @@ export function resolveUpdateChannelDisplay(params: {
       installKind: params.installKind,
       git:
         params.gitTag || params.gitBranch || params.gitError
-          ? { tag: params.gitTag ?? null, branch: params.gitBranch ?? null, error: params.gitError }
+          ? {
+              tag: params.gitTag ?? null,
+              branch: params.gitBranch ?? null,
+              identityKnown: params.gitIdentityKnown,
+              error: params.gitError,
+            }
           : undefined,
     });
   } catch (error) {

@@ -6,6 +6,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createGatewayUpdateLifecycle } from "./update-check-lifecycle.js";
+import { createDevGitStatus } from "./update-startup-git.test-support.js";
 
 const schedulerLog = vi.hoisted(() => ({ debug: vi.fn(), trace: vi.fn(), error: vi.fn() }));
 vi.mock("../logging/subsystem.js", async (importOriginal) => ({
@@ -85,4 +86,41 @@ describe("Gateway update lifecycle", () => {
       }
     },
   );
+});
+
+it.each([false, true])("reuses only healthy initialization (Git error=%s)", async (failed) => {
+  const scheduler = createTestGatewayScheduler();
+  const lifecycle = createGatewayUpdateLifecycle(scheduler);
+  const healthy = {
+    root: "/fixture",
+    status: createDevGitStatus({ fetchOk: false }),
+    installReceipt: null,
+  };
+  const first = failed
+    ? {
+        ...healthy,
+        status: {
+          ...healthy.status,
+          git: {
+            ...healthy.status.git,
+            identityKnown: true as const,
+            error: "metadata unavailable",
+          },
+        },
+      }
+    : healthy;
+  const resolve = vi
+    .spyOn(await import("./update-install-status.js"), "resolveStartupInstallStatus")
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue(healthy);
+  try {
+    expect(await lifecycle.initialize()).toBe(first);
+    await Promise.resolve();
+    expect(await lifecycle.initialize()).toBe(healthy);
+    expect(resolve).toHaveBeenCalledTimes(failed ? 2 : 1);
+  } finally {
+    await lifecycle.stop();
+    await scheduler.stop();
+    resolve.mockRestore();
+  }
 });

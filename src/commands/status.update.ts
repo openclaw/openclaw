@@ -18,6 +18,15 @@ import {
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { VERSION } from "../version.js";
 
+/** Keep internal identity authority out of public status JSON. */
+export function toPublicUpdateCheckResult<T extends UpdateCheckResult>(update: T) {
+  if (!update.git) {
+    return update;
+  }
+  const { identityKnown: _identityKnown, ...git } = update.git;
+  return { ...update, git };
+}
+
 /** Chooses a registry tag only after the status check has identified the install. */
 export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {

@@ -28,7 +28,10 @@ import {
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
-import { readGitObjectIdLength } from "../../infra/update-git-metadata.js";
+import {
+  assertCompleteGitMetadata,
+  readGitObjectIdLength,
+} from "../../infra/update-git-metadata.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -582,7 +585,9 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
       const result = await executeGitCommand(discoveredRoot, args, {
         timeoutMs: timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
         operation: "update.inspect",
+        terminateOnOutputLimit: true,
       });
+      assertCompleteGitMetadata(result);
       return result.code === 0 ? result.stdout.trim() : null;
     });
     if (length === null) {

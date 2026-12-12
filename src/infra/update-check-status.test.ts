@@ -9,7 +9,11 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveVersionFromModuleUrl } from "../version.js";
 import { resolveEffectiveUpdateChannel } from "./update-channels.js";
-import { checkUpdateStatus, resolveUpdateInstallKind } from "./update-check.js";
+import {
+  checkUpdateStatus,
+  resolveUpdateInstallIdentity,
+  resolveUpdateInstallKind,
+} from "./update-check.js";
 import { verifyGitUpdateRecovery } from "./update-git-runtime.js";
 
 const runCommandWithTimeout = processExec.runCommandWithTimeout;
@@ -523,4 +527,42 @@ it("retains Git inspection failure when registry selection is unknown", async ({
   });
   expect(status.registry).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("preserves completed identity and registry policy after later Git metadata fails", async ({
+  repo,
+}) => {
+  await runGit(repo, "tag", "v2026.12.1");
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("config") && argv.includes("branch.main.remote")
+      ? Promise.resolve(createCommandResult({ stdout: "origin\n", stdoutTruncatedBytes: 1 }))
+      : actual(argv, options),
+  );
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ version: "2026.12.2" }));
+  const result = await checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: (identity) => resolveEffectiveUpdateChannel(identity).channel,
+  });
+  expect(result.git).toMatchObject({
+    tag: "v2026.12.1",
+    branch: "main",
+    identityKnown: true,
+    error: expect.stringContaining("incomplete metadata"),
+  });
+  expect(result.registry).toMatchObject({ latestVersion: "2026.12.2" });
+  expect(resolveEffectiveUpdateChannel(result)).toEqual({ channel: "stable", source: "git-tag" });
+});
+
+it("records completed untagged and detached identity explicitly", async ({ repo }) => {
+  for (const detached of [false, true]) {
+    if (detached) await runGit(repo, "checkout", "--detach");
+    const result = await resolveUpdateInstallIdentity({ root: repo });
+    expect(result.git).toMatchObject({
+      identityKnown: true,
+      tag: null,
+      branch: detached ? "HEAD" : "main",
+    });
+  }
 });

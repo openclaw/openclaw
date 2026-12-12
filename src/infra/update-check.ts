@@ -51,6 +51,8 @@ type GitUpdateStatus = {
   sha: string | null;
   tag: string | null;
   branch: string | null;
+  /** A completed identity read remains valid when later freshness inspection fails. */
+  identityKnown?: true;
   upstream: string | null;
   upstreamSource?: "tracking" | "receipt";
   upstreamSha?: string | null;
@@ -71,7 +73,7 @@ export type UpdateInstallIdentity = {
   installKind: UpdateInstallKind;
   immutable?: UpdateImmutableInstall;
   installOwner?: InstallOwner;
-  git?: Pick<GitUpdateStatus, "branch" | "tag" | "error">;
+  git?: Pick<GitUpdateStatus, "branch" | "tag" | "identityKnown" | "error">;
 };
 
 type DepsStatus = {
@@ -350,6 +352,7 @@ async function readGitUpdateIdentity(
   }
   return branch?.code === 0
     ? {
+        identityKnown: true,
         branch: branch.stdout.trim() || null,
         tag: tag?.code === 0 ? tag.stdout.trim() || null : null,
       }
@@ -395,13 +398,16 @@ async function checkGitUpdateStatus(params: {
     behind: null,
     fetchOk: null,
   };
+  let identity: NonNullable<UpdateInstallIdentity["git"]> | undefined;
   try {
-    const [{ branch, tag, error }, shaResult, commitAtResult, dirtyRes] = await Promise.all([
+    const [observedIdentity, shaResult, commitAtResult, dirtyRes] = await Promise.all([
       params.identity,
       runGit("rev-parse", "HEAD"),
       runGit("show", "-s", "--format=%ct", "HEAD"),
       runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
     ]);
+    identity = observedIdentity;
+    const { branch, tag, error } = identity;
     // Join initial process probes before rejecting incomplete metadata.
     for (const result of [shaResult, commitAtResult]) {
       if (result) {
@@ -411,7 +417,7 @@ async function checkGitUpdateStatus(params: {
     const sha = shaResult?.code === 0 ? shaResult.stdout.trim() : null;
     const commitAtRaw = commitAtResult?.code === 0 ? commitAtResult.stdout.trim() : null;
     if (error) {
-      return { ...base, error };
+      return { ...base, ...identity, error };
     }
     const trackingBranch =
       branch === "HEAD"
@@ -531,6 +537,7 @@ async function checkGitUpdateStatus(params: {
       sha,
       tag,
       branch,
+      ...(identity.identityKnown ? { identityKnown: true as const } : {}),
       upstream,
       ...(fetchTarget ? { upstreamSource: fetchTarget.upstreamSource } : {}),
       upstreamSha: upstreamCommit,
@@ -545,7 +552,7 @@ async function checkGitUpdateStatus(params: {
     };
   } catch (error) {
     if (error instanceof UpdatePreMutationError) {
-      return { ...base, error: error.message };
+      return { ...base, ...identity, error: error.message };
     }
     throw error;
   }

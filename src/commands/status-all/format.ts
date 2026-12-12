@@ -74,6 +74,7 @@ export function resolveStatusUpdateChannelInfo(params: {
       tag?: string | null;
       branch?: string | null;
       error?: string | null;
+      identityKnown?: true;
     } | null;
   };
 }) {
@@ -84,6 +85,7 @@ export function resolveStatusUpdateChannelInfo(params: {
     gitTag: params.update.git?.tag ?? null,
     gitBranch: params.update.git?.branch ?? null,
     gitError: params.update.git?.error,
+    gitIdentityKnown: params.update.git?.identityKnown,
   });
 }
 

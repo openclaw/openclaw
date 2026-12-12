@@ -142,3 +142,48 @@ it.each([
     source: "config",
   });
 });
+
+it.each([
+  {
+    git: { tag: "v2026.12.1", branch: "HEAD" },
+    gitTarget: { sha: "a".repeat(40) },
+    channel: "stable",
+    source: "git-tag",
+  },
+  {
+    git: { tag: null, branch: "main" },
+    gitTarget: { tag: "v2026.12.1" },
+    channel: "dev",
+    source: "git-branch",
+  },
+])(
+  "preserves valid checkout policy for explicit targets ($source)",
+  ({ git, gitTarget, channel, source }) => {
+    expect(resolveEffectiveUpdateChannel({ installKind: "git", git, gitTarget })).toEqual({
+      channel,
+      source,
+    });
+  },
+);
+
+it("keeps known identity separate from a later inspection failure", () => {
+  const git = {
+    tag: "v2026.12.1",
+    branch: "HEAD",
+    identityKnown: true as const,
+    error: "freshness unavailable",
+  };
+  expect(resolveEffectiveUpdateChannel({ installKind: "git", git })).toEqual({
+    channel: "stable",
+    source: "git-tag",
+  });
+  expect(
+    resolveUpdateChannelDisplay({
+      installKind: "git",
+      gitTag: git.tag,
+      gitBranch: git.branch,
+      gitIdentityKnown: git.identityKnown,
+      gitError: git.error,
+    }).channel,
+  ).toBe("stable");
+});

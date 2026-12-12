@@ -14,6 +14,7 @@ import {
   resolveStatusUsageSummary,
 } from "./status-runtime-shared.ts";
 import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import { toPublicUpdateCheckResult } from "./status.update.js";
 
 type StatusJsonCommandOptions = {
   deep?: boolean;
@@ -124,7 +125,7 @@ export async function runStatusJsonCommand(params: {
       scan.recoveryCopies ??
       (await collectRecoveryDiskUsage({ cfg: scan.cfg, env: scan.env ?? process.env })),
     os: scan.osSummary,
-    update: surface.update,
+    update: toPublicUpdateCheckResult(surface.update),
     updateChannel: channelInfo.channel,
     updateChannelSource: channelInfo.source,
     memory: scan.memory,

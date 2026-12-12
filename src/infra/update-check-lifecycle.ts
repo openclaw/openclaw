@@ -52,7 +52,11 @@ export function createGatewayUpdateLifecycle(
     });
   const initialize = async () => {
     signal.throwIfAborted();
-    if (lifecycle.installStatus && !lifecycle.installStatus.status.error) {
+    if (
+      lifecycle.installStatus &&
+      !lifecycle.installStatus.status.error &&
+      !lifecycle.installStatus.status.git?.error
+    ) {
       return lifecycle.installStatus;
     }
     if (!initialization) {
@@ -62,7 +66,11 @@ export function createGatewayUpdateLifecycle(
         const result = await resolveStartupInstallStatus(false, signal);
         signal.throwIfAborted();
         // A fresh interactive probe may have already adopted the installation.
-        if (!lifecycle.installStatus || lifecycle.installStatus.status.error) {
+        if (
+          !lifecycle.installStatus ||
+          lifecycle.installStatus.status.error ||
+          lifecycle.installStatus.status.git?.error
+        ) {
           lifecycle.installStatus = result;
         }
         return lifecycle.installStatus;

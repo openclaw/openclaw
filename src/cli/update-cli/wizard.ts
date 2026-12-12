@@ -65,6 +65,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     gitTag: updateStatus.git?.tag ?? null,
     gitBranch: updateStatus.git?.branch ?? null,
     gitError: updateStatus.git?.error,
+    gitIdentityKnown: updateStatus.git?.identityKnown,
   });
   if (!channelInfo.channel) {
     defaultRuntime.log(

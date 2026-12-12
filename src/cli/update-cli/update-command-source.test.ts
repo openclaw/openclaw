@@ -273,6 +273,37 @@ it.each(["sha1", "sha256"] as const)(
       });
     }
     expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+    if (format === "sha1") {
+      const execute = gitExec.executeGitCommand;
+      for (const incomplete of [
+        { stdoutTruncatedBytes: 1 },
+        { stderrTruncatedBytes: 1 },
+        { outputLimitExceeded: true },
+        { killed: true },
+        { termination: "timeout" as const },
+      ]) {
+        const probe = vi
+          .spyOn(gitExec, "executeGitCommand")
+          .mockImplementation((commandRoot, args, options) =>
+            args.includes("--show-object-format")
+              ? Promise.resolve({
+                  ...createCommandResult({ stdout: "sha1\n", ...incomplete }),
+                  timeoutMs: options?.timeoutMs ?? 5000,
+                })
+              : execute(commandRoot, args, options),
+          );
+        try {
+          for (const dryRun of [false, true]) {
+            await expect(
+              prepareUpdateCommand({ sha, dryRun, restart: false }),
+            ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+            expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+          }
+        } finally {
+          probe.mockRestore();
+        }
+      }
+    }
     if (format === "sha256") {
       const execute = gitExec.executeGitCommand;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation((commandRoot, args, options) =>

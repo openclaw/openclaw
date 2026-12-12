@@ -219,6 +219,34 @@ describe("update-cli", () => {
     },
   );
 
+  it("omits internal identity authority from update status JSON", async () => {
+    vi.mocked(cli.checkUpdateStatus).mockResolvedValue({
+      root: "/fixture",
+      installKind: "git",
+      packageManager: "pnpm",
+      git: {
+        root: "/fixture",
+        sha: null,
+        tag: "v2026.12.1",
+        branch: "HEAD",
+        identityKnown: true,
+        error: "later metadata unavailable",
+        upstream: null,
+        dirty: false,
+        ahead: null,
+        behind: null,
+        fetchOk: null,
+      },
+    });
+    await cli.updateStatusCommand({ json: true });
+    const output = check.requireValue(check.lastWriteJsonCall(), "update status JSON output");
+    expect(output).toMatchObject({
+      channel: { value: "stable" },
+      update: { git: { tag: "v2026.12.1" } },
+    });
+    expect(JSON.stringify(output)).not.toContain("identityKnown");
+  });
+
   it("shows an unknown channel and requires an explicit wizard choice after Git inference fails", async () => {
     setTty(true);
     vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({

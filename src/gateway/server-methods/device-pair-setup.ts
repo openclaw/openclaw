@@ -15,6 +15,7 @@ import { channelToNpmTag, resolveEffectiveUpdateChannel } from "../../infra/upda
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { renderQrPngDataUrl } from "../../media/qr-image.js";
 import { resolveDevicePairingJoinBaseUrl } from "../../pairing/join-url.js";
 import {
@@ -56,10 +57,15 @@ async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?
       return { packageSpec: `openclaw@${VERSION}` };
     }
   }
-  const channel = resolveEffectiveUpdateChannel({
-    currentVersion: VERSION,
-    ...status,
-  }).channel;
+  let channel: ReturnType<typeof resolveEffectiveUpdateChannel>["channel"];
+  try {
+    channel = resolveEffectiveUpdateChannel({ currentVersion: VERSION, ...status }).channel;
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return { packageSpec: "openclaw", versionNote };
+    }
+    throw error;
+  }
   const tag = channelToNpmTag(channel);
   const fallback = await fetchNpmPackageTargetStatus({ target: tag, timeoutMs: 1_000 });
   return {
