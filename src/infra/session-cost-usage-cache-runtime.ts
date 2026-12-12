@@ -137,7 +137,7 @@ async function flushPendingUsageCostRefresh(
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
 ): Promise<void> {
-  const signal = getAsyncWorkSignal();
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
   const key = prepared.location.databasePath;
   const pending: Promise<void>[] = [];
@@ -169,12 +169,15 @@ async function flushPendingUsageCostRefresh(
     state.resume?.();
   }
   if (pending.length > 0) {
-    await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs);
+    await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs, signal);
   }
 }
 
-async function waitForUsageCostPublication(publication: Promise<unknown>, maxWaitMs: number) {
-  const signal = getAsyncWorkSignal();
+async function waitForUsageCostPublication(
+  publication: Promise<unknown>,
+  maxWaitMs: number,
+  signal: AbortSignal | undefined,
+) {
   signal?.throwIfAborted();
   // Reports can serve the last committed projection after their wait budget;
   // exact reads keep awaiting their selected sessions. Publication owns the refresh.
@@ -215,6 +218,7 @@ export async function loadCostUsageSummary(params: {
 
 export async function loadCostUsageSummaryFromCache(params: {
   publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
@@ -325,7 +329,7 @@ export async function runUsageReportAfterRefresh<
       sessionActor: prepared.sessionActor,
     });
   };
-  const signal = getAsyncWorkSignal();
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   const flush = async (files?: string[]) => {
     try {
       await flushPendingUsageCostRefresh(prepared, files, remaining());
@@ -354,7 +358,7 @@ export async function runUsageReportAfterRefresh<
       return first;
     }
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
-    await waitForUsageCostPublication(refresh.completion, remaining());
+    await waitForUsageCostPublication(refresh.completion, remaining(), signal);
   } else {
     return first;
   }

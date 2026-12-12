@@ -133,6 +133,7 @@ export async function discoverAllSessions(params: {
 
 export async function loadSessionCostSummary(params: {
   publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   sessionId?: string;
   sessionFile?: string;
   config?: OpenClawConfig;

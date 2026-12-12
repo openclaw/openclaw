@@ -67,6 +67,7 @@ export class MissingUsageTranscriptsError extends WorkerTaskError {
 }
 
 export type PreparedUsageCostWorker = {
+  reportSignal?: AbortSignal;
   location: UsageCostWorkerLocation;
   config?: OpenClawConfig;
   agentDir: string;
@@ -78,6 +79,7 @@ export type PreparedUsageCostWorker = {
 };
 
 export function prepareUsageCostWorker(params: {
+  reportSignal?: AbortSignal;
   agentId: string;
   config?: OpenClawConfig;
   agentDir?: string;
@@ -88,7 +90,12 @@ export function prepareUsageCostWorker(params: {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
 }): PreparedUsageCostWorker {
-  const signal = getAsyncWorkSignal();
+  const owner = getAsyncWorkSignal();
+  const reportSignal =
+    params.reportSignal && owner
+      ? AbortSignal.any([owner, params.reportSignal])
+      : params.reportSignal;
+  const signal = reportSignal ?? owner;
   const authority = { assertCurrent: () => signal?.throwIfAborted(), authorize() {} };
   let memory: ReturnType<typeof captureSessionActorStorageOwner>;
   for (const scope of [
@@ -120,6 +127,7 @@ export function prepareUsageCostWorker(params: {
       archiveStorePaths: [],
       sessionActor: memory.binding,
       memory,
+      reportSignal,
     };
   }
   const agentId = normalizeAgentId(params.agentId);
@@ -191,6 +199,7 @@ export function prepareUsageCostWorker(params: {
     databases: [...databases.values()],
     stores: [...stores.values()],
     archiveStorePaths,
+    reportSignal,
   };
 }
 
@@ -275,7 +284,7 @@ async function runPreparedUsageCostWorker(
 ): Promise<UsageCostWorkerResult | { kind: "busy" }> {
   const { location, archiveStorePaths, stores } = prepared;
   const capturedOperation = structuredClone(operation);
-  const signal = getAsyncWorkSignal();
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   return withSessionCostUsageWorkerDatabases(prepared.databases, async (scope) => {
     const assertCurrent = () => {
       scope.assertCurrent();

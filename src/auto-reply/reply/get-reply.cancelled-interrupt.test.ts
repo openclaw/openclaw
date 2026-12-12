@@ -115,6 +115,24 @@ it("keeps known totals with a warning when a selected archive disappears", async
   expect(text).toContain("Usage totals may be incomplete");
 });
 
+it("cancels a direct SDK cost report after input release", async () => {
+  const { cfg } = await setupReply("followup");
+  const controller = new AbortController();
+  const reason = new Error("cost lookup canceled");
+  const reply = getSdkReply(
+    sdkMessage(),
+    {
+      abortSignal: controller.signal,
+      turnAdoptionLifecycle: {
+        onAdopted: () => {},
+        releaseInputLane: () => controller.abort(reason),
+      },
+    },
+    cfg,
+  );
+  await expect(reply).rejects.toBe(reason);
+});
+
 it("returns the direct SDK reply while a cost report is pending", async () => {
   const { cfg } = await setupReply("followup");
   const cost = await prepareReplySourceInput(sdkMessage(), cfg, undefined);

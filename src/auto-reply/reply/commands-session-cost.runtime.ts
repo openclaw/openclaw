@@ -40,7 +40,12 @@ function resolveSessionCostAgentId(params: SessionCostTarget): string {
 /** Lifetime usage of the current session instance, shared by `/usage cost` and `/context`. */
 export async function loadCurrentSessionCostSummary(
   params: SessionCostTarget,
-  reportWindow?: { publicationDeadline: number; endMs: number; onSourceCaptured?: () => void },
+  reportWindow?: {
+    publicationDeadline: number;
+    endMs: number;
+    onSourceCaptured?: () => void;
+    reportSignal?: AbortSignal;
+  },
 ) {
   const agentId = resolveSessionCostAgentId(params);
   return await loadSessionCostSummary({
@@ -73,17 +78,20 @@ export async function formatSessionUsageCostSummary(
   options?: InternalGetReplyOptions,
 ): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
-  const publicationDeadline = createUsageCostPublicationDeadline();
+  const reportSignal = options?.abortSignal;
+  reportSignal?.throwIfAborted();
+  const report = { publicationDeadline: createUsageCostPublicationDeadline(), reportSignal };
   const window = defaultCostUsageWindow(Date.now());
   const { endMs } = window;
   const [sessionSummary, summary] = await Promise.all([
     loadCurrentSessionCostSummary(params, {
-      publicationDeadline,
+      ...report,
       endMs,
       onSourceCaptured: () => releaseReplyInputLane(options),
     }),
-    loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, publicationDeadline }),
+    loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, ...report }),
   ]);
+  reportSignal?.throwIfAborted();
 
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens
