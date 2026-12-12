@@ -4,7 +4,7 @@ import {
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
-import { compileSafeRegex } from "../security/safe-regex.js";
+import { compileSafeRegexSource } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
 import {
@@ -235,7 +235,7 @@ export function getInvalidPersistedCronJobReason(
       return "invalid-schedule";
     }
     if (mode === "match") {
-      if (!compileSafeRegex(scheduleRecord.match as string)) {
+      if (!compileSafeRegexSource(scheduleRecord.match as string).regex) {
         return "invalid-schedule";
       }
     }
