@@ -146,6 +146,20 @@ export type TelegramProgressStateSlice = {
   progressCompositor: TelegramProgressCompositor;
   commentaryProgressEnabled: boolean;
   progressPreambleEnabled: boolean | undefined;
+  /**
+   * Utility-model narration is a channel-owned seam: core only calls
+   * `onNarrationUpdate` because this channel supplied it, matching Discord.
+   */
+  narrationProgressEnabled: boolean;
+  narrationHideCommandText: boolean | undefined;
+  pushNarrationProgress: (text?: string) => Promise<boolean>;
+  isProgressDraftVisible: () => boolean;
+  setProgressNarratorLifecycle: (lifecycle: {
+    beginTurn: () => void;
+    stopTurn: () => void;
+  }) => void;
+  beginProgressNarratorTurn: () => void;
+  stopProgressNarratorTurn: () => void;
 };
 
 export type TelegramDeliveryStateSlice = {
