@@ -6,6 +6,11 @@ import type {
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import {
+  ChatComposerNoticesContent,
+  ChatPlacementStartupNotice,
+  ChatTopbarNoticesContent,
+} from "./chat-view-notices-content.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ChatRunError } from "./run-lifecycle.ts";
@@ -19,15 +24,6 @@ const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx")
 });
 const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
   export: "ChatProviderReviewNotice",
-});
-const ChatTopbarNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatTopbarNoticesContent",
-});
-const ChatComposerNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatComposerNoticesContent",
-});
-const ChatPlacementStartupNotice = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatPlacementStartupNotice",
 });
 
 export type ChatPlacementStartupNoticeProps = {
@@ -72,9 +68,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
           props.error
         }
       >
-        <ChatLazyBoundary>
-          <ChatTopbarNoticesContent {...props} />
-        </ChatLazyBoundary>
+        <ChatTopbarNoticesContent {...props} />
       </Show>
     </div>
   );
@@ -91,20 +85,16 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
         )}
       </Show>
       <Show when={props.runError || props.providerPolicyNotice || props.workspaceConflict}>
-        <ChatLazyBoundary>
-          <ChatComposerNoticesContent {...props} />
-        </ChatLazyBoundary>
+        <ChatComposerNoticesContent {...props} />
       </Show>
       <Show when={props.placementStartup}>
-        <ChatLazyBoundary>
-          <ChatPlacementStartupNotice
-            status={props.placementStartup}
-            messages={props.messages}
-            connected={props.connected}
-            onRetry={props.onRetrySessionPlacementStartup}
-            onDiscard={props.onDiscardSessionPlacementStartup}
-          />
-        </ChatLazyBoundary>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
       </Show>
       <Show when={props.guestWelcome} keyed>
         {(owner) => renderGuestWelcomeStatus(owner)}
