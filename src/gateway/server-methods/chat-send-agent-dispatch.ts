@@ -703,6 +703,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               foldCommandBlocks: isInternalTextSlashCommandTurn || replyDispatchRun !== undefined,
               persistUserTurnTranscript: persistGatewayUserTurnTranscriptBestEffort,
               retainDeferredCommandPersistence: retainGatewayWorkAdmission,
+              assertDeferredCommandDestination: admission.assertCommittedDestinationCurrent,
               suppressReplies: !replyDispatchRun && replyDispatch.hasAppendedWebchatAgentMedia(),
               // Bound ACP writes its own transcript; the dashboard still needs its reply.
               runtimeOwnsTranscript:

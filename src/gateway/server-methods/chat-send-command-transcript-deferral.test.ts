@@ -6,16 +6,23 @@ import { appendTranscriptMessage } from "../../config/sessions/session-accessor.
 import { getMediaDir } from "../../media/store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { installGatewayTestHooks } from "../test-helpers.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
 import { createChatSendWorkAdmission } from "./chat-send-work-admission.js";
+import type { GatewayChatUserTurnPersist } from "./chat-user-turn-recorder.js";
 
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+/** The finalizer only checks that the acknowledged input committed; this row is written elsewhere. */
+function persistedCommandInput(): Promise<UserTurnTranscriptPersistResult> {
+  return Promise.resolve({} as unknown as UserTurnTranscriptPersistResult);
+}
 
 async function readMessages(fixture: Fixture) {
   return (
@@ -32,9 +39,10 @@ async function finalizeCommand(
   fixture: Fixture,
   payload: ReplyPayload,
   commandText: string,
-  persistUserTurnTranscript: () => Promise<unknown> = async () => undefined,
+  persistUserTurnTranscript: GatewayChatUserTurnPersist = async () => undefined,
   overrides: {
     retainDeferredCommandPersistence?: () => () => void;
+    assertDeferredCommandDestination?: () => void;
   } = {},
 ) {
   await finalizeChatSendDispatchedReplies({
@@ -48,7 +56,7 @@ async function finalizeCommand(
       cfg: fixture.context.getRuntimeConfig(),
       clientRunId: "mid-turn-command-run",
       sessionKey: fixture.scope.sessionKey,
-      sessionLoadOptions: {},
+      sessionLoadOptions: { agentId: fixture.scope.agentId },
       storePath: fixture.scope.storePath,
     },
     deliveredReplies: [{ kind: "final", input: { kind: "raw", payload } }],
@@ -115,7 +123,7 @@ async function expectExchangeAfterSettle(
 it("records a mid-turn command exchange through finalization only after the session settles", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(async () => undefined);
+    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
@@ -135,7 +143,7 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
   await withActiveFixture(async (fixture, activeRun) => {
     const audioPath = writeTtsAudio();
     const before = await readMessages(fixture);
-    const persistUserTurnTranscript = vi.fn(async () => undefined);
+    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
     await finalizeCommand(
       fixture,
       setReplyPayloadMetadata(
@@ -183,7 +191,7 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
         },
         { message: { role: "user", content: "/think ultra", timestamp: Date.now() } },
       );
-      return { message: {} };
+      return persistedCommandInput();
     });
     await finalizeCommand(
       fixture,
@@ -207,5 +215,69 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
     );
     expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
     expect(admissionReleased).toBe(true);
+  });
+});
+
+it("skips the acknowledgement when the acknowledged input does not persist", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(async () => undefined);
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistUserTurnTranscript,
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(() => expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1), {
+      timeout: 15_000,
+    });
+    expect(await readMessages(fixture)).toEqual(before);
+  });
+});
+
+it("skips the acknowledgement when the session destination rebinds while waiting", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistUserTurnTranscript,
+      {
+        assertDeferredCommandDestination: () => {
+          throw new Error("Committed chat input session changed");
+        },
+      },
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(() => expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1), {
+      timeout: 15_000,
+    });
+    expect(await readMessages(fixture)).toEqual(before);
+  });
+});
+
+it("keeps the acknowledgement when a compaction leaves the destination current", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    const assertDeferredCommandDestination = vi.fn();
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistUserTurnTranscript,
+      { assertDeferredCommandDestination },
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
+      expect(ack.content).toEqual([{ type: "text", text: "Thinking level set to ultra." }]);
+    });
+    expect(assertDeferredCommandDestination).toHaveBeenCalled();
   });
 });

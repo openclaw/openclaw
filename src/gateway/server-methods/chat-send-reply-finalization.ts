@@ -145,6 +145,8 @@ export async function finalizeChatSendDispatchedReplies(
     commandText?: string;
     requesterConnId?: string;
     retainDeferredCommandPersistence?: () => () => void;
+    /** Admission-owned destination check evaluated when a deferred acknowledgement writes. */
+    assertDeferredCommandDestination?: () => void;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -353,7 +355,7 @@ export async function finalizeChatSendDispatchedReplies(
             sessionKey: transcriptSessionKey,
             agentId: transcriptAgentId,
             storePath: latestStorePath,
-            expectedSessionId: sessionId,
+            assertCurrent: params.assertDeferredCommandDestination,
             eventId: deferredReplyEventId,
             commandText,
             commandId: clientRunId,

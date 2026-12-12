@@ -134,6 +134,7 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     displayContent?: Array<Record<string, unknown>>;
     ttsSupplement?: { textSha256: string };
     stopReason?: "stop" | "aborted";
+    /** Commits the acknowledged input; the acknowledgement is skipped when nothing commits. */
     persistDeferredInput?: () => Promise<unknown>;
     onDeferredSettled?: () => void;
     commandReplyOnly?: boolean;
@@ -204,6 +205,21 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
+/**
+ * The acknowledgement belongs to the command input it answers. Acknowledge only after that
+ * input commits: an ack without its input would leave the transcript out of order.
+ */
+async function commitAcknowledgedCommandInput(params: CommandExchangeParams): Promise<boolean> {
+  if (!params.persistDeferredInput) {
+    return true;
+  }
+  try {
+    return Boolean(await params.persistDeferredInput());
+  } catch {
+    return false;
+  }
+}
+
 async function recordAfterActiveTurnSettles(
   params: CommandExchangeParams,
   target: SessionTarget | undefined,
@@ -213,7 +229,10 @@ async function recordAfterActiveTurnSettles(
       // Only the receiving physical session's turn gates this write.
       await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
       if (!shouldDeferUntilActiveTurnSettles(params, target)) {
-        await params.persistDeferredInput?.();
+        if (!(await commitAcknowledgedCommandInput(params))) {
+          logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+          return { ok: false as const, reason: "acknowledged input did not persist" };
+        }
         return await recordDeliveredCommandExchangeNow(params);
       }
     }
@@ -242,7 +261,10 @@ export async function recordDeliveredCommandExchange(params: CommandExchangePara
     return { ok: false as const, reason: "deferred until the active turn settles" };
   }
   try {
-    await params.persistDeferredInput?.();
+    if (!(await commitAcknowledgedCommandInput(params))) {
+      logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+      return { ok: false as const, reason: "acknowledged input did not persist" };
+    }
     return await recordDeliveredCommandExchangeNow(params);
   } finally {
     params.onDeferredSettled?.();
