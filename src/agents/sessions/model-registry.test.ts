@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -18,9 +18,9 @@ import {
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
   replacePersistedPluginModelCatalogs,
 } from "../plugin-model-catalog.js";
+import { getAuthStorageOAuthProviderRegistry } from "./auth-storage-oauth-registry.js";
 import { AuthStorage } from "./auth-storage.js";
 import { getModelRegistryRuntime } from "./model-registry-runtime.js";
-import { readModelRegistryPluginCatalogs } from "./model-registry-sources.js";
 import { ModelRegistry, type ProviderConfigInput } from "./model-registry.js";
 import {
   installModelRegistryTestFixtures,
@@ -130,6 +130,23 @@ describe("ModelRegistry", () => {
       },
     };
   }
+
+  it("preserves the released display-name method and instance-specific precedence", () => {
+    const auth = AuthStorage.inMemory();
+    const registry = capturedRegistry({}, auth);
+    const other = capturedRegistry({});
+    const oauth = oauthProviderConfig("OAuth account", "fixture").oauth!;
+    getAuthStorageOAuthProviderRegistry(auth).register({ id: "standalone", ...oauth });
+    registry.registerProvider("openai", { oauth, name: "Registered account" });
+    registry.registerProvider("oauth-only", { oauth });
+
+    expect(registry.getProviderDisplayName("openai")).toBe("Registered account");
+    expect(registry.getProviderDisplayName("oauth-only")).toBe("OAuth account");
+    expect(registry.getProviderDisplayName("standalone")).toBe("OAuth account");
+    expect(other.getProviderDisplayName("oauth-only")).toBe("oauth-only");
+    expect(other.getProviderDisplayName("comfy")).toBe("ComfyUI");
+    expect(other.getProviderDisplayName("unknown-provider")).toBe("unknown-provider");
+  });
 
   it("names the async unregister replacement once and keeps async unregister silent", async () => {
     const modelsPath = writeRoot();
@@ -344,7 +361,11 @@ describe("ModelRegistry", () => {
     rmSync(modelsPath);
     {
       using filesystem = observeMainThreadFs();
-      expect(await readModelRegistryPluginCatalogs(modelsPath, {})).toEqual({ catalogs: [] });
+      const absent = await ModelRegistry.createAsync(AuthStorage.inMemory(), modelsPath, {
+        pluginMetadataSnapshot: ownerSnapshot("zai"),
+        staticProviderConfigs: {},
+      });
+      expect(absent.getAll()).toEqual([]);
       expect(filesystem.calls()).toEqual({});
     }
     const pluginMetadataSnapshot = ownerSnapshot("zai", "other");
@@ -493,6 +514,43 @@ describe("ModelRegistry", () => {
     } finally {
       observation.restore();
     }
+  });
+
+  it("loads and refreshes disk catalogs without synchronous source reads", async () => {
+    const authored = (id: string) => ({
+      providers: { custom: providerConfig([{ id }, { id: "second" }]) },
+    });
+    const modelsPath = writeModelsJson(authored("first"));
+    const legacyDir = join(dirname(modelsPath), "plugins");
+    const legacyPath = join(legacyDir, "zai", PLUGIN_MODEL_CATALOG_FILE);
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify(catalog({ zai })));
+
+    const read = () =>
+      observeMainThreadFs(
+        (pathname) =>
+          typeof pathname === "string" &&
+          (pathname === modelsPath ||
+            pathname === legacyDir ||
+            pathname.startsWith(`${legacyDir}${sep}`)),
+      );
+    const auth = AuthStorage.inMemory();
+    const options = { pluginMetadataSnapshot: ownerSnapshot("zai") };
+    let registry: ModelRegistry;
+    {
+      using filesystem = read();
+      registry = await ModelRegistry.createAsync(auth, modelsPath, options);
+      expect(registry.getAll().map((model) => model.id)).toEqual(["first", "second"]);
+      expect(registry.getError()).toContain(`Legacy generated provider catalog: ${legacyPath}`);
+      expect.soft(filesystem.calls()).toEqual({});
+    }
+    writeFileSync(modelsPath, JSON.stringify(authored("updated")));
+    rmSync(legacyPath);
+    using filesystem = read();
+    await registry.refreshAsync();
+    expect(registry.getAll().map((model) => model.id)).toEqual(["updated", "second"]);
+    expect(registry.getError()).toBeUndefined();
+    expect(filesystem.calls()).toEqual({});
   });
 
   it("leaves released provider catalogs for Doctor", async () => {

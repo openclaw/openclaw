@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/config.js";
 import { readTemplateDraft } from "../templates/draft.js";
 import type { TemplateAddPlan } from "../templates/types.js";
 import { registerTemplatesCli } from "./templates-cli.js";
 
 const runtime = vi.hoisted(() => ({
+  hostConfig: vi.fn<() => OpenClawConfig>(() => ({})),
   log: vi.fn(),
   error: vi.fn(),
   writeJson: vi.fn<(value: unknown) => void>(),
@@ -26,7 +28,7 @@ vi.mock("../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../config/config.js")>("../config/config.js")),
   readConfigFileSnapshot: async () => ({
     valid: true,
-    resolved: {},
+    resolved: runtime.hostConfig(),
   }),
 }));
 
@@ -63,7 +65,8 @@ describe("Template project CLI", () => {
     }
   });
 
-  it("previews a Template with ordinary sessions_spawn authority", async () => {
+  it("previews a Template with sessions_spawn inherited from the host", async () => {
+    runtime.hostConfig.mockReturnValueOnce({ tools: { allow: ["sessions_spawn"] } });
     await runTemplatesDevCommand("src/templates/fixtures/delegating-agent", {
       workspace: join(tempDirs.make("openclaw-template-delegation-preview-"), "workspace"),
     });

@@ -73,6 +73,7 @@ function installBackend(args?: string[]) {
         // Replace only final provider I/O; config, storage, preparation and
         // session-reusing execution are exercised through their production paths.
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {
@@ -107,7 +108,6 @@ beforeEach(() => {
     getActiveMcpLoopbackRuntime: () => ({
       port: 31783,
       ownerToken: "fixture-owner",
-      nonOwnerToken: "fixture-reader",
     }),
     mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
     bindMcpLoopbackClientGrantAdmission: () => true,

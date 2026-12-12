@@ -524,10 +524,8 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
   }
   await store.releaseTurn(placementClosedClaim);
   expect(placementGate.validateWorkerTurn(placementClosedClaim)).toBe(false);
-  expect(() => placementReceiptAuthority?.()).toThrow("worker turn authority changed");
-  await expect(placementCapability.run(async () => "stale")).rejects.toThrow(
-    "worker turn authority changed",
-  );
+  expect(() => placementReceiptAuthority?.()).toThrow("worker turn ended");
+  await expect(placementCapability.run(async () => "stale")).rejects.toThrow("worker turn ended");
   releaseAgentRunDelegatedAuthority(placementClosedAuthority);
 
   const runClosedClaim = await store.claimTurn({
@@ -556,7 +554,7 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
       releaseAgentRunDelegatedAuthority(runClosedAuthority);
       return "closed-after-await";
     }),
-  ).rejects.toThrow("worker turn authority changed");
+  ).rejects.toThrow("worker turn ended");
   await store.releaseTurn(runClosedClaim);
 });
 
@@ -669,7 +667,6 @@ it.each(["root admission", "wrong generation"] as const)(
       }
       await upsertSessionEntryCore(target, { sessionId: SESSION.sessionId, updatedAt: 1 });
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: target.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const userText = "Keep this example\nMEDIA:./user.png";

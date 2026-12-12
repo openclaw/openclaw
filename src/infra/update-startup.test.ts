@@ -14,6 +14,7 @@ import {
   closeUpdateFixtureDatabases,
   resetUpdateFixtureModules,
 } from "./update-fixture.test-support.js";
+import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 import type { AutoUpdateRunner } from "./update-startup-auto-run.js";
 import {
   updateResult,
@@ -176,6 +177,8 @@ describe("update-startup", () => {
       env: {
         OPENCLAW_PROFILE: undefined,
         OPENCLAW_NO_AUTO_UPDATE: undefined,
+        OPENCLAW_NO_RESPAWN: undefined,
+        OPENCLAW_LAUNCHER_IPC: undefined,
         OPENCLAW_SUPERVISOR_MODE: undefined,
         OPENCLAW_SERVICE_KIND: undefined,
         OPENCLAW_SERVICE_MARKER: undefined,
@@ -226,6 +229,28 @@ describe("update-startup", () => {
   });
 
   afterAll(closeUpdateFixtureDatabases);
+
+  it("does not campaign or record a run for an unwritable package and rechecks discovery", async () => {
+    // Module reset in beforeEach requires the current mocked module instance.
+    const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
+    const writable = vi.mocked(canWriteUpdatePackage);
+    writable.mockResolvedValueOnce(false).mockResolvedValue(true);
+    mockPackageUpdateStatus("beta", "2.0.0");
+    const run = mockAutoUpdate();
+
+    await checkAutomatically(autoConfig());
+    expect(getUpdateAvailable()?.latestVersion).toBe("2.0.0");
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+    await clock.advanceBy(60_000);
+    expect(listUpdateRuns()).toEqual([]);
+    expectNoCalls(run, prepare, triage);
+
+    clock.setTime(Date.parse("2026-01-18T11:00:00Z"));
+    await checkAutomatically(autoConfig());
+    expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
+    await clock.advanceBy(60_000);
+    expect(run).toHaveBeenCalledOnce();
+  });
 
   it("retries install identity initialization after a failed probe", async () => {
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue("/opt/openclaw");
@@ -297,6 +322,15 @@ describe("update-startup", () => {
     const run = vi.fn(implementation);
     vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation((params) => run(params));
     return run;
+  }
+
+  function mockFailedPreparation(reason: string, message: string) {
+    prepare.mockImplementationOnce(async ({ runId }) => ({
+      status: "failed",
+      reason,
+      message,
+      record: createUpdateRunRecordFixture(runId, { trigger: "campaign", reason }),
+    }));
   }
 
   function autoConfig(
@@ -1127,11 +1161,7 @@ describe("update-startup", () => {
   it("does not publish triage from a stopped scheduler over a newer restart", async ({
     signal,
   }) => {
-    prepare.mockResolvedValueOnce({
-      status: "failed",
-      reason: "no-target",
-      message: "The pinned package target is unavailable.",
-    });
+    mockFailedPreparation("no-target", "The pinned package target is unavailable.");
     const entered = createDeferred();
     const pendingTriage = createDeferred<typeof triageResult>();
     triage.mockImplementationOnce(pauseAt(entered, pendingTriage));
@@ -1255,11 +1285,45 @@ describe("update-startup", () => {
     });
   });
 
+  it("refuses a scheduled update before preparing when OPENCLAW_NO_RESPAWN blocks its restart", async () => {
+    mockPackageUpdateStatus("beta", "2.0.0-beta.1");
+    supervisor.mockReturnValue("systemd");
+    process.env.OPENCLAW_NO_RESPAWN = "1";
+
+    await runAutoUpdateCheckWithDefaults({ cfg: autoConfig() });
+
+    expect(prepare).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(listUpdateRuns()[0]).toMatchObject({
+      trigger: "campaign",
+      status: "skipped",
+      reason: "restart-unavailable",
+      origin: expect.objectContaining({
+        nextAction: expect.stringContaining("OPENCLAW_NO_RESPAWN"),
+      }),
+    });
+  });
+
+  it("lets the launcher restart a scheduled update despite OPENCLAW_NO_RESPAWN", async () => {
+    mockPackageUpdateStatus("beta", "2.0.0-beta.1");
+    process.env.OPENCLAW_NO_RESPAWN = "1";
+    process.env.OPENCLAW_LAUNCHER_IPC = "1";
+    prepare.mockResolvedValueOnce({ status: "pending" });
+
+    await runAutoUpdateCheckWithDefaults({ cfg: autoConfig() });
+
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "beta", tag: "2.0.0-beta.1" }),
+    );
+    expect(restart).toHaveBeenCalledWith(expect.objectContaining({ reason: "update.auto" }));
+    expect(listUpdateRuns()[0]).toMatchObject({ phase: "restarting" });
+  });
+
   it("preserves a failed preparation when automatic triage fails", async () => {
     const reason = "release-check-failed";
     const message = "The new version failed its checks. The current version is still running.";
     mockPackageUpdateStatus("beta", "2.0.0-beta.1");
-    prepare.mockResolvedValueOnce({ status: "failed", reason, message });
+    mockFailedPreparation(reason, message);
     triage.mockResolvedValueOnce({
       status: "failed",
       hint: "Triage could not complete: collector failed. Run openclaw triage.",
@@ -1331,4 +1395,3 @@ describe("update-startup", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

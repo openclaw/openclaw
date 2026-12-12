@@ -35,6 +35,7 @@ import {
   updateSessionLastRoute,
   updateSessionLastRouteInScope,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntryKeySelection } from "../config/sessions/session-entry-key-selection.js";
 import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
@@ -242,14 +243,31 @@ export function listSessionEntries(
   }));
 }
 
-/** Lists public session metadata without hydrating saved prompts or opening a writable database. */
-export async function listSessionEntriesAsync(params: {
+type SessionEntryListParams = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   storePath?: string;
   /** External readers cannot reuse the Gateway process's writer receipts. */
   readConsistency?: "latest";
-}): Promise<SessionStoreEntrySummary[]> {
+};
+
+/** Lists public session metadata without hydrating saved prompts or opening a writable database. */
+export function listSessionEntriesAsync(
+  params: SessionEntryListParams,
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+/** Lists public session metadata for keys selected by the store owner. */
+export function listSessionEntriesByKeyAsync(
+  params: SessionEntryListParams & { keySelection: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
+  return readPublicSessionEntrySummaries(params);
+}
+
+async function readPublicSessionEntrySummaries(
+  params: SessionEntryListParams & { keySelection?: SessionEntryKeySelection },
+): Promise<SessionStoreEntrySummary[]> {
   const entries = await readSessionEntrySummariesInWorker({
     ...params,
     storePath: params.storePath ?? resolveSessionStorePathCore(undefined, params),
@@ -594,6 +612,7 @@ async function createSessionStoreBackup(params: {
     await import("../infra/backup-sqlite-source-groups.js");
   const { embedSessionColdArchivesInSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
+  const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, {
     agentId: params.agentId,
@@ -618,13 +637,15 @@ async function createSessionStoreBackup(params: {
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      createVerifiedSqliteSnapshot({
-        sourcePath: physicalPath,
-        targetPath,
-        preserveRowIds: true,
-        transform: (database) =>
-          embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
-      }),
+      withSessionColdBackupCustody(() =>
+        createVerifiedSqliteSnapshot({
+          sourcePath: physicalPath,
+          targetPath,
+          preserveRowIds: true,
+          transform: (database) =>
+            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+        }),
+      ),
     );
   }
 }

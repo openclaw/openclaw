@@ -24,11 +24,7 @@ vi.mock("../../config/config.js", async () => ({
   getRuntimeConfig,
 }));
 
-// These fixtures have no inference account or live delivery metadata.
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
-}));
+// These fixtures have no live delivery metadata.
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
   resolveCronDeliveryFailurePreview: async () => undefined,
@@ -52,7 +48,6 @@ const uiClient: GatewayClient = {
     operatorRunAuthority: createTestOperatorAuthority({
       profileId: "synthetic-operator",
       scopes: ["operator.cron"],
-      assertCurrent() {},
     }),
   },
 };

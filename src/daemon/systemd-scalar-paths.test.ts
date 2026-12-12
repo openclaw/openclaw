@@ -145,11 +145,27 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
     expect(command?.environment).toEqual(environment);
   });
 
-  it.each([
-    ["state%h", ["statepercent"]],
-    ["state*", ["state-one", "state-two"]],
-    ["state\\part", ["statepart", "state/part"]],
-  ] satisfies [string, string[]][])(
+  const pathFragments = [
+    ["plain", "neighbor"],
+    ["two words", "two-words"],
+    ['"quoted"', "quoted"],
+    ["%h", "percent"],
+    ["*", "star"],
+    ["?", "q"],
+    ["[ab]", "a"],
+    ["\\part", "part"],
+  ];
+  it.each(
+    pathFragments.flatMap(([left, leftNeighbor]) =>
+      pathFragments.map(
+        ([right, rightNeighbor]) =>
+          [
+            `state-${left}-${right}`,
+            [`state-${leftNeighbor}-${right}`, `state-${left}-${rightNeighbor}`],
+          ] satisfies [string, string[]],
+      ),
+    ),
+  )(
     "generates a literal EnvironmentFile in %s without selecting neighbors",
     async (directory, alternatives) => {
       const environmentFile = resolveSystemdEnvironmentFilePath({

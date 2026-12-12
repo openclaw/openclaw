@@ -538,17 +538,20 @@ export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.
 const SessionEditorAttachmentSchema = closedObject({
   mimeType: Type.String(),
   data: Type.String(),
+  fileName: Type.Optional(Type.String()),
 });
 
 export const SessionsRewindResultSchema = closedObject({
   editorText: Type.Optional(Type.String()),
   editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentSchema)),
+  editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsForkResultSchema = closedObject({
   sessionKey: NonEmptyString,
   editorText: Type.Optional(Type.String()),
   editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentSchema)),
+  editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 
 export const SessionBranchSchema = closedObject({

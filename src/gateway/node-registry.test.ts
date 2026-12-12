@@ -29,6 +29,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { buildNodeInvokeRequest } from "./node-invoke-request.js";
 import {
   listConnectedNodePluginTools,
@@ -97,9 +98,9 @@ function observeSettlement<T>(promise: Promise<T>) {
   return () => value;
 }
 
-function readRequest(frames: string[], index = 0) {
+function readRequest(frames: string[]) {
   const frame: { payload: ReturnType<typeof buildNodeInvokeRequest> } = JSON.parse(
-    frames[index] ?? "{}",
+    frames[0] ?? "{}",
   );
   return frame.payload;
 }
@@ -841,6 +842,31 @@ describe("gateway/node-registry", () => {
         }),
       ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     }
+    expect(frames).toEqual([]);
+  });
+
+  it("rejects an inspection after its node withdraws the negotiated capability", async () => {
+    const { registry, transport, frames } = privateFixture();
+    const declare = (supported: boolean) =>
+      publishRunner(registry, {
+        enabled: true,
+        capacity: { total: 1, available: 1 },
+        ...(supported ? { workspaceGitInspection: 1 } : {}),
+      });
+    declare(true);
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "inspection proof");
+    expect(proof.workerHost.workspaceGitInspection).toBe(1);
+    declare(false);
+    await expect(
+      transport.invoke({
+        node: proof,
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        params: {
+          argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, "/node/workspace", "a".repeat(40), "head"],
+        },
+        isDispatchAuthorized: () => true,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     expect(frames).toEqual([]);
   });
 
@@ -2136,7 +2162,6 @@ describe("gateway/node-registry", () => {
     expect(registry.get("node-1")?.nodeSkills).toEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("node registry presence", () => {
   it("recomputes active context when a same-id connection replaces reported presence", () => {

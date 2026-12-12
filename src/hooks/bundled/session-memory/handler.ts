@@ -262,7 +262,7 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
               disableTrajectory: true,
               cleanupBundleMcpOnRunEnd: true,
               // Internal helper run: route failures lane-local so an upstream 400/billing
-              // here cannot poison the shared profile (#71709).
+              // here cannot poison the shared profile.
               authProfileFailurePolicy: "local",
             });
             const payload = result.payloads?.[0];

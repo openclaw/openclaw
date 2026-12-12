@@ -123,7 +123,10 @@ describe("browser permission routes", () => {
       });
       const { response } = await callGrant({ ...mediaRequest, timeoutMs: 1234 });
       expectGrant(response, "cdp", unsupported ? optionalPermissions : []);
-      expect(cdpMocks.getChromeWebSocketEndpoint).toHaveBeenCalledWith(cdpUrl, 1234, undefined);
+      expect(cdpMocks.getChromeWebSocketEndpoint).toHaveBeenCalledWith(cdpUrl, 1234, {
+        allowPrivateNetwork: true,
+        allowedHostnames: ["127.0.0.1"],
+      });
       expect(cdpMocks.send).toHaveBeenLastCalledWith("Browser.grantPermissions", {
         origin,
         permissions: unsupported

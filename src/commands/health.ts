@@ -41,6 +41,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
@@ -171,7 +172,10 @@ export async function healthCommand(
       async () =>
         await callGateway<HealthSummary>({
           method: "health",
-          params: opts.verbose ? { probe: true } : undefined,
+          params: {
+            includeSessionMaintenanceWarnings: true,
+            ...(opts.verbose ? { probe: true } : {}),
+          },
           timeoutMs: remainingMs,
           config: cfg,
           token: opts.token,
@@ -206,6 +210,13 @@ export async function healthCommand(
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
+    return;
+  }
+  for (const warning of summary.sessionMaintenanceWarnings ?? []) {
+    runtime.log(`Session maintenance: ${warning}`);
+  }
+  if (summary.ts === 0) {
+    runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
     const rich = isRich();
@@ -356,6 +367,7 @@ export async function healthCommand(
       formatEventLoopHealthLine,
       formatContextEngineHealthLine,
       formatDeliveryQueueHealthLine,
+      formatDeliveryQueueHistoryLine,
       formatConfigReloadHealthLine,
     ]) {
       const line = formatLine(summary);
