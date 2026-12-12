@@ -355,6 +355,13 @@ describe("createOpenClawTools browser plugin integration", () => {
     const httpCtx = firstResolvePluginToolsParams().context;
     expect(httpCtx.nativeChannelId).toBeUndefined();
     expect(httpCtx.delivery).toBeUndefined();
+
+    revokeMessageActionTurnCapability(token);
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    const revoked = firstResolvePluginToolsParams().context;
+    expect(revoked.nativeChannelId).toBe("native-123");
+    expect(revoked.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(

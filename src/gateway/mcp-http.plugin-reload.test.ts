@@ -403,7 +403,7 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
   });
   Object.assign(slack.config, { listAccountIds: () => ["default"], resolveAccount: () => ({}) });
   gen.pluginRegistry.channels.push({ pluginId: "slack", source: "test", plugin: slack });
-  setActivePluginRegistry(gen.pluginRegistry, undefined, w);
+  setActivePluginRegistry(gen.pluginRegistry, undefined, "default", w);
   await withPluginRuntimeGenerationScope(gen, ensureMcpLoopbackServer);
   const rt = mcp.runtime();
   const rpc = (body: unknown, grant: { token: string; captureKey: string }) =>
@@ -426,7 +426,9 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
       currentChatType: "direct",
     },
   });
-  onTestFinished(() => turnCap.revokeMessageActionTurnCapability(token));
+  onTestFinished(() => {
+    turnCap.revokeMessageActionTurnCapability(token);
+  });
   const adm = mcp.prepareAdmission("dm-ok", "mcp-pd", { cfg: config });
   onTestFinished(() => adm.close());
   const admittedRunContext = await adm.admit("gateway");
@@ -447,13 +449,16 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
           accountId: "default",
           currentChannelId: "user:U123",
           nativeChannelId: "D01234567",
-          senderId: "U123",
+          channelContext: { sender: { id: "U123" } },
           senderIsOwner: false,
           ...(cap ? { toolsAllow: ["dm_signin_link"] } : {}),
         },
       },
       `cap-${id}`,
-      (t) => onTestFinished(() => revokeMcpLoopbackClientGrant(t)),
+      (t) =>
+        onTestFinished(() => {
+          revokeMcpLoopbackClientGrant(t);
+        }),
     );
   const ok = mkGrant("dm-ok", token);
   expect((await listTools(ok, 1)).find((t) => t.name === "dm_signin_link")?.description).toBe(
