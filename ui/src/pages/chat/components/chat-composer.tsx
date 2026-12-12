@@ -8,11 +8,14 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
-import { isChatRunWorking } from "../chat-run-working.ts";
+import { navigateToModelProvider } from "../../model-providers/navigation.ts";
+import { readComposerRunProgress } from "../chat-run-working.ts";
 import { ComposerDictationOwner } from "../composer-dictation.ts";
 import { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
+import { navigateToSpeechSettings } from "../voice-api-key-navigation.ts";
 import { createComposerDictationOptions } from "./chat-composer-dictation-options.ts";
 import { createChatComposerContext } from "./chat-composer-frame.ts";
 import { createGoalComposer } from "./chat-composer-goal-mode.tsx";
@@ -74,7 +77,24 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     );
     state.dictation = new ComposerDictationOwner(initialDictationOptions);
   }
-  const voice = { dictation: state.dictation, picker: microphonePicker };
+  const application = useOptionalApplication();
+  const voice = {
+    dictation: state.dictation,
+    picker: microphonePicker,
+    configureApiKey: application
+      ? (modelProvider: string | undefined) => {
+          if (modelProvider) {
+            navigateToModelProvider(
+              application,
+              currentProps.currentAgentId || null,
+              modelProvider,
+            );
+          } else {
+            navigateToSpeechSettings(application);
+          }
+        }
+      : undefined,
+  };
   // Dictation admission invalidates edits and dismisses errors before the next input event.
   onSettled(() =>
     voice.dictation.subscribe(() => {
@@ -86,6 +106,8 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   );
   const dictation = projectOwner(voice.dictation, (owner) => owner);
   const microphone = projectOwner(voice.picker, (owner) => owner);
+  // Draft edits do not change queue membership or the run it describes.
+  const progress = createMemo(() => readComposerRunProgress(props));
   const readPredictionSource = () => {
     const options = currentProps.composerPredictions;
     const client = currentProps.gatewayClient;
@@ -114,13 +136,12 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         !(currentProps.getAttachments?.() ?? currentProps.attachments)?.length &&
         !(currentProps.getPendingAttachmentReads?.() ?? currentProps.pendingAttachmentReads) &&
         document.visibilityState !== "hidden",
-      idle: !isChatRunWorking(currentProps) && !currentProps.sending && !currentProps.queue.length,
+      idle: !progress().runWorking && !currentProps.sending && !currentProps.queue.length,
     };
   };
   const prediction = createComposerPrediction(readPredictionSource);
   const questionPanel = createComposerQuestionPanel(
     () => props.questions,
-    composition,
     () => props.getTranscriptElement,
   );
   const streaming = createMemo(() => currentProps.stream !== null);
@@ -136,6 +157,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       prediction,
       questionPanel(),
       streaming(),
+      progress(),
     );
   });
   createEffect(
@@ -151,6 +173,11 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       if (!current.emojiEnabled || current.draftKey !== previous?.context.draftKey) {
         state.emojiMenu.close();
       }
+      // A proposal belongs to the draft it was offered for; another chat never shows it.
+      if (previous && current.draftKey !== previous.context.draftKey) {
+        state.tasks()?.dismiss();
+      }
+      state.tasks()?.syncDraft(current.visibleDraft);
       const options = current.dictationOptions;
       voice.picker.syncCatalog(options.client, options.connected, options.sessionKey);
       voice.dictation.update(options);
@@ -176,7 +203,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         directory: current.mentionDirectory,
         host:
           current.mentionDirectory &&
-          current.showComposer &&
           !state.composerComposing &&
           !state.dictation?.locksComposer &&
           state.composerTextarea?.isConnected
@@ -193,6 +219,20 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   onSettled(() =>
     listen(document, "visibilitychange", () => prediction.sync(readPredictionSource())),
   );
+  onSettled(() => {
+    const stop = () => context().stopRunFromEscape();
+    const send = () => context().runControlsProps.onSend();
+    state.stopRunFromEscape = stop;
+    state.sendDraft = send;
+    return () => {
+      if (state.stopRunFromEscape === stop) {
+        state.stopRunFromEscape = null;
+      }
+      if (state.sendDraft === send) {
+        state.sendDraft = null;
+      }
+    };
+  });
 
   // Owners and handlers retain live reads; only scalar presentation values filter updates.
   const scalarContext = createProjection(() => {
@@ -207,7 +247,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       runStatusAnnouncement: current.runStatusAnnouncement,
       cancellationCaveat: current.cancellationCaveat,
       sendShortcut: current.sendShortcut,
-      showComposer: current.showComposer,
+      showComposerProgress: current.showComposerProgress,
       draftKey: current.draftKey,
       mentionError: current.mentionError,
     };

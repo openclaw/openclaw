@@ -223,7 +223,11 @@ export async function captureCheckpoint<T>(
           source_index_tree: snapshot.baseTree,
           workspace_tree: snapshot.workspaceTree,
         },
-        { snapshot, snapshotRoot: payload.publicationStagingRoot, authority: selectedAuthority },
+        {
+          snapshot,
+          snapshotRoot: payload.publicationStagingRoot,
+          authority: selectedAuthority,
+        },
       );
     },
   );

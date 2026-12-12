@@ -85,7 +85,6 @@ declare module "@solidjs/web" {
       "openclaw-sidebar-update-card": HTMLAttributes<HTMLElement>;
       "openclaw-native-chrome-setup": HTMLAttributes<HTMLElement>;
       "openclaw-theme-brand-icon": HTMLAttributes<HTMLElement>;
-      "openclaw-mcp-app-resources": HTMLAttributes<HTMLElement>;
       "openclaw-mcp-app-context-strip": HTMLAttributes<HTMLElement>;
       "openclaw-mcp-app-panel": HTMLAttributes<HTMLElement>;
       "openclaw-meeting-capture-settings": HTMLAttributes<HTMLElement>;
@@ -121,9 +120,7 @@ declare module "@solidjs/web" {
           "prop:replacementCompanion"?: unknown;
           "prop:presented": boolean;
         };
-      "openclaw-message-reaction-picker": HTMLAttributes<HTMLElement> & {
-        compact?: boolean;
-      };
+      "openclaw-message-reaction-picker": HTMLAttributes<HTMLElement>;
       "openclaw-chat-clawhub-card": HTMLAttributes<HTMLElement> & {
         "prop:recommendation"?: ClawHubRecommendation;
         "prop:agentId"?: string;

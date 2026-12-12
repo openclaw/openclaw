@@ -147,6 +147,7 @@ const codexPluginConfigSchema = z.strictObject({
       args: z.union([z.array(z.string()), z.string()]).optional(),
       url: z.string().optional(),
       authToken: SecretInputSchema.optional(),
+      tlsPeerCertificate: z.string().min(1).max(16384).optional(),
       headers: z.record(z.string(), SecretInputSchema).optional(),
       clearEnv: z.array(z.string()).optional(),
       remoteWorkspaceRoot: z.string().trim().min(1).optional(),
@@ -174,8 +175,15 @@ const codexPluginConfigSchema = z.strictObject({
             ),
         })
         .optional(),
+      directToolEndpoints: z
+        .array(
+          z
+            .string()
+            .url()
+            .regex(/^https?:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/u),
+        )
+        .optional(),
       codeModeOnly: z.boolean().optional(),
-      loopDetectionPreToolUseRelay: z.boolean().optional(),
       requestTimeoutMs: z.number().positive().optional(),
       approvalPolicy: codexAppServerApprovalPolicySchema.optional(),
       sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional(),
@@ -212,6 +220,15 @@ function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   }
   const parsed = codexPluginConfigSchema.safeParse(value);
   if (!parsed.success) {
+    if (
+      parsed.error.issues.some(
+        ({ path }) => path[0] === "appServer" && path[1] === "directToolEndpoints",
+      )
+    ) {
+      throw new Error(
+        "Invalid plugins.entries.codex.config.appServer.directToolEndpoints: use HTTP(S) inference base URLs without credentials, query, or fragment.",
+      );
+    }
     if (appServer?.nativeHookRelay !== undefined) {
       throw new Error(
         "Invalid plugins.entries.codex.config.appServer.nativeHookRelay configuration; remote hooks require an HTTPS URL and an absolute private credential directory.",

@@ -3,7 +3,6 @@ import { selectGitHubPublicationDeferralsInDatabase } from "../gateway/github-pu
 import { githubPublicationEffectFacts } from "../gateway/github-publication-execution-effects.js";
 import {
   claimGitHubPublicationExecutionInDatabase,
-  bindAcceptedGitHubPublicationClaimSnapshotInDatabase,
   markSharedGitHubPublicationReportedInDatabase,
   createGitHubPublicationExecutionStoreInDatabase,
   deferGitHubPublicationRequestsInDatabase,
@@ -51,7 +50,8 @@ function mutate(
   const requiresSource =
     (input.operation === "claim" && kind === "personal") ||
     input.operation === "bindWorkspaceSnapshot" ||
-    input.operation === "checkpoint";
+    input.operation === "checkpoint" ||
+    input.operation === "reopen";
   if (requiresSource && !input.source) {
     throw new Error("GitHub publication action requires a typed source.");
   }
@@ -188,6 +188,10 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
   const admitted = () => assertGitHubPublicationWorkerSourceCurrent(database.db);
   const authority = { assertCurrent: admitted, assertCustody: () => assertCustody(database) };
   switch (input.operation) {
+    case "reopen":
+      return [
+        repository.reopenRepositoryGitHubPublicationInDatabase(database, input.row, admitted),
+      ];
     case "claim":
       return [
         repository.claimRepositoryGitHubPublicationInDatabase(
@@ -261,9 +265,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
 
 function sharedMutation(database: OpenClawStateDatabase, input: SharedPublicationMutation) {
   switch (input.operation) {
-    case "bindAcceptedSnapshot":
-      return [bindAcceptedGitHubPublicationClaimSnapshotInDatabase(database, input.input)];
-
     case "report": {
       const row = markSharedGitHubPublicationReportedInDatabase(database, input.requestId);
       return row ? [row] : [];

@@ -161,6 +161,7 @@ test.for([
     await withMainSessionStore(async () => {
       const run = async (socket: WebSocket) => {
         const idempotencyKey = `idem-chat-${field}-no-persist`;
+        mockGetReplyFromConfigOnce(async () => ({ text: "Message received." }));
         const sent = await rpcReq(socket, "chat.send", {
           sessionKey: "main",
           message,
@@ -267,7 +268,7 @@ test("chat.send /reset on an idle session finishes post-commit cleanup and recor
       expect(
         stored?.messages?.filter((message) => message.role === "user"),
         `Reset input persistence failures: ${JSON.stringify(persistenceFailures)}`,
-      ).toMatchObject([{ content: "/reset" }]);
+      ).toMatchObject([{ content: [{ type: "text", text: "/reset" }] }]);
     });
   } finally {
     persistence.mockRestore();

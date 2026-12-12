@@ -1,4 +1,7 @@
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
+import {
+  createCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapability,
+} from "../../agents/cron-creator-authority-context.js";
 import {
   retireProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
@@ -7,6 +10,7 @@ import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-au
 import { handleChatSendWithStorage } from "./chat-send-input-dispatch.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { runChatSendWithStorage } from "./chat-send-storage.js";
+import { resolveGatewayTemplateSetupCronAuthorityAdmission } from "./cron-creator-authority-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 async function handleChatSendWithOptions(
@@ -24,6 +28,14 @@ async function handleChatSendWithOptions(
       storage,
     ),
   );
+}
+
+/** Only sessions.steerActive supplies this source-authenticated operation. */
+export async function handleActiveSteerChat(
+  options: GatewayRequestHandlerOptions,
+  activeSteer: NonNullable<ChatSendInternalOptions["activeSteer"]>,
+): Promise<void> {
+  await handleChatSendWithOptions(options, undefined, undefined, { activeSteer });
 }
 
 export async function handleChatSend(
@@ -57,12 +69,11 @@ export async function handleProviderReviewContinuationChat(
   }
 }
 
-/** Operator Resume admits one hidden internal continuation with the Goal transition. */
-export async function handleSessionGoalResumeChat(
+/** An explicit Resume starts one hidden continuation turn on an idle session. */
+export async function handleSessionGoalContinuationChat(
   options: GatewayRequestHandlerOptions,
-  operation: SessionGoalOperation & { action: "resume" },
 ): Promise<void> {
-  await handleChatSendWithOptions(options, undefined, undefined, { goalResume: operation });
+  await handleChatSendWithOptions(options, undefined, undefined, { goalContinuation: true });
 }
 
 /** Dispatches Gateway-authored system input without widening the public chat-send contract. */
@@ -73,13 +84,38 @@ export async function handleTrustedInternalChatSend(
     ChatSendInternalOptions,
     | "transcript"
     | "toolsAllow"
+    | "readCompletionError"
     | "deferWorkspaceBootstrap"
+    | "templateSetup"
     | "prepareAssistantTranscriptMessage"
     | "beforeDispatch"
     | "stageCreatedInput"
   >,
 ): Promise<void> {
-  await handleChatSendWithOptions(options, onAdmissionOwned, undefined, {
+  const setupAuthority: ChatSendExternalAuthorityAdmission | undefined = inputOptions?.templateSetup
+    ? {
+        allowsDashboardReads: () => false,
+        resolve: (params) => {
+          const admitted = resolveGatewayTemplateSetupCronAuthorityAdmission({
+            ...params,
+            resolvedSessionKey: params.sessionKey,
+          });
+          return admitted
+            ? createCronCreatorAuthorityCapability(
+                admitted.runId,
+                admitted.callerOrigin,
+                admitted.managementEntitlement,
+                admitted.isCurrent,
+                undefined,
+                admitted.callerScopedCreation,
+              )
+            : undefined;
+        },
+        run: (capability, run, signal) =>
+          runWithCronCreatorAuthorityCapability(capability, run, signal),
+      }
+    : undefined;
+  await handleChatSendWithOptions(options, onAdmissionOwned, setupAuthority, {
     ...inputOptions,
     trustedSystemInput: true,
   });

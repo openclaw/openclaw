@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { collectDependencyManifestChanges } from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
   GitHubRateLimitError,
@@ -10,7 +11,7 @@ import {
   parseApprovalCommands,
   publishGuardStatus,
 } from "./guard-shared.mjs";
-import { securityReviewRollout } from "./security-review-rollout.mjs";
+import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
 
 const requestMarker = "<!-- openclaw:approval-request ";
 
@@ -110,21 +111,10 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
     "combined status is not solely the CI projection",
   );
   await assertGuardUnchanged(review);
-  const rollout = await securityReviewRollout(review);
   const guardStatusIds = [];
   const approvals = [];
   for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
     const status = latest(contract.context);
-    if (rollout.mode !== "enforced" && !status) {
-      continue;
-    }
-    if (
-      rollout.mode !== "enforced" &&
-      Date.parse(status.created_at) < started &&
-      Date.parse(status.updated_at) < started
-    ) {
-      continue;
-    }
     const description = inspect(status, contract.context, "success");
     const decision = Object.values(contract.success).find(
       (value) => value.description === description,
@@ -140,10 +130,8 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
       approvals.push({ context: contract.context, ...approval });
     }
   }
-  const currentRollout = await securityReviewRollout(review);
-  requireClearance(currentRollout.mode === rollout.mode, "rollout changed during admission");
   await assertGuardUnchanged(review);
-  return { rollout, combinedStatusId: combined.id, guardStatusIds, approvals };
+  return { combinedStatusId: combined.id, guardStatusIds, approvals };
 }
 
 export class ObsoleteReviewError extends Error {
@@ -304,7 +292,7 @@ export async function readGuardReview(previousReview) {
   const pullPath = `/repos/${owner}/${repo}/pulls/${number}`;
   let review = null;
   let checkedAt = Date.now();
-  const api = createGitHubApi(GITHUB_TOKEN, {
+  const apiOptions = {
     userAgent: "openclaw-security-review",
     beforeRead: async (path) => {
       if (
@@ -319,7 +307,15 @@ export async function readGuardReview(previousReview) {
       await assertGuardUnchanged(review, { allowFileCountChange: true });
       checkedAt = Date.now();
     },
-  });
+  };
+  const api = createGitHubApi(GITHUB_TOKEN, apiOptions);
+  const membershipApi = process.env.GH_APP_TOKEN
+    ? createGitHubApi(process.env.GH_APP_TOKEN, apiOptions)
+    : {
+        request() {
+          throw new Error("SecOps membership requires the organization Members-read App token.");
+        },
+      };
   const pullRequest = await api.request(pullPath);
   if (previousReview) {
     // Diff counts may settle and merged reviews may finish across recovery.
@@ -365,6 +361,7 @@ export async function readGuardReview(previousReview) {
   let issueNotices;
   review = {
     api,
+    membershipApi,
     owner,
     repo,
     event,
@@ -394,30 +391,6 @@ export async function openGuard({ context, commentMarker, approvalCommand }, pre
     return null;
   }
   const guard = { ...review, context, commentMarker, approvalCommand };
-  let rollout;
-  try {
-    rollout = review.rollout ?? (await securityReviewRollout(review));
-  } catch (error) {
-    if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
-      throw error;
-    }
-    await publishGuardStatus(
-      guard,
-      "failure",
-      "Security review policy could not be evaluated",
-    ).catch(
-      /** @param {unknown} publicationError */ (publicationError) => {
-        console.error(
-          publicationError instanceof Error ? publicationError.message : String(publicationError),
-        );
-      },
-    );
-    throw error;
-  }
-  if (rollout.mode !== "enforced") {
-    console.log(`Security review: ${rollout.mode}.`);
-    return null;
-  }
   // Invalidate previous approval before any fallible file or authority reads.
   await publishGuardStatus(guard, "pending", "Security review has not completed");
   review.guards?.push(guard);
@@ -460,7 +433,7 @@ export async function failGuard(guard, error, { terminal = false } = {}) {
   );
 }
 
-async function maintainerRole(guard, user) {
+async function approverRole(guard, user, { author = false } = {}) {
   if (user?.type !== "User" || !user.login) {
     return null;
   }
@@ -470,12 +443,57 @@ async function maintainerRole(guard, user) {
       `/repos/${guard.owner}/${guard.repo}/collaborators/${encodeURIComponent(user.login)}/permission`,
     );
   } catch (error) {
-    if (error?.status === 404) {
-      return null;
+    if (error?.status !== 404) {
+      throw error;
     }
-    throw error;
   }
-  return permission.role_name === "maintain" || permission.role_name === "admin"
+  if (guard.approvalCommand === securityReviewContracts.dependency.approvalCommand) {
+    if (permission?.role_name === "admin") {
+      return "admin";
+    }
+    if (author && permission?.role_name === "maintain") {
+      const { isDependencyFile, isDependencyManifest } = loadSecurityReviewPolicy();
+      // Native merge admission has no workflow analysis; use the same pinned diff.
+      const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
+      if (
+        !files.some((file) =>
+          [file.filename, file.previous_filename].some(
+            (path) =>
+              typeof path === "string" &&
+              (isDependencyFile(path) ||
+                // Metadata-only manifests can be absent from the protected-field diff.
+                (isDependencyManifest(path) &&
+                  ["added", "removed", "copied"].includes(file.status))),
+          ),
+        )
+      ) {
+        guard.dependencyManifestChanges ??= await collectDependencyManifestChanges(guard.api, {
+          owner: guard.owner,
+          repo: guard.repo,
+          pullRequest: guard.pullRequest,
+          files,
+        });
+        if (
+          guard.dependencyManifestChanges.length > 0 &&
+          guard.dependencyManifestChanges.every((change) => change.releaseVersionOnly)
+        ) {
+          return "maintain";
+        }
+      }
+    }
+    try {
+      const membership = await guard.membershipApi.request(
+        `/orgs/${guard.owner}/teams/openclaw-secops/memberships/${encodeURIComponent(user.login)}`,
+      );
+      return membership.state === "active" ? "openclaw-secops" : null;
+    } catch (error) {
+      if (error?.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  }
+  return permission?.role_name === "maintain" || permission?.role_name === "admin"
     ? permission.role_name
     : null;
 }
@@ -526,7 +544,7 @@ export function withApprovalRequest(guard, body) {
 export async function findMaintainerApproval(guard) {
   const { pullRequest } = guard;
   const sha = pullRequest.head.sha;
-  const authorRole = await maintainerRole(guard, pullRequest.user);
+  const authorRole = await approverRole(guard, pullRequest.user, { author: true });
   if (authorRole) {
     return { kind: "author", login: pullRequest.user.login, role: authorRole, sha };
   }
@@ -545,7 +563,7 @@ export async function findMaintainerApproval(guard) {
     ) {
       continue;
     }
-    const role = await maintainerRole(guard, comment.user);
+    const role = await approverRole(guard, comment.user);
     if (role) {
       return { kind: "comment", login: comment.user.login, role, sha, url: comment.html_url };
     }
@@ -561,7 +579,11 @@ export async function finishGuard(guard, { description, requiresApproval = false
   await publishGuardStatus(
     guard,
     allowed ? "success" : "pending",
-    allowed ? description : "A maintainer must approve the current PR revision",
+    allowed
+      ? description
+      : guard.approvalCommand === securityReviewContracts.dependency.approvalCommand
+        ? "An admin or SecOps member must approve the current PR revision"
+        : "A maintainer must approve the current PR revision",
   );
   guard.approval = approval;
   return allowed;

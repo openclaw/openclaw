@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { resolveExecutablePath } from "../infra/executable-path.js";
+import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
 import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -27,10 +27,50 @@ const nativeTokens = createStaleWhileRevalidateCache<string | undefined>({
   cacheable: (token) => token !== undefined,
 });
 
+type NativeGitHubConfiguration = "configured" | "unconfigured" | "unknown";
+let nativeConfiguration:
+  | { host: string; state: NativeGitHubConfiguration; hostsStamp?: string }
+  | undefined;
+
+/** Gateway-process selection only; caller environment overlays never share this fact. */
+export function readNativeGitHubConfiguration(host: string): NativeGitHubConfiguration {
+  return nativeConfiguration?.host === host ? nativeConfiguration.state : "unknown";
+}
+
+/** The GitHub lifecycle samples local configuration off the turn path, without API verification. */
+export async function refreshNativeGitHubConfiguration(): Promise<void> {
+  const host = resolveGitHubHost();
+  const previous = nativeConfiguration;
+  const current: NonNullable<typeof nativeConfiguration> = {
+    host,
+    state: readNativeGitHubConfiguration(host),
+  };
+  nativeConfiguration = current;
+  current.hostsStamp = await readGitHubHostsStamp();
+  if (
+    previous?.host === host &&
+    previous.state !== "unknown" &&
+    current.hostsStamp !== undefined &&
+    previous.hostsStamp === current.hostsStamp
+  ) {
+    return;
+  }
+  let state: NativeGitHubConfiguration = "unknown";
+  try {
+    state = (await readNativeGitHubToken({}, true, host)) ? "configured" : "unconfigured";
+  } catch {
+    // Rejected, locked, offline, or unreadable accounts are not proof of absence.
+  }
+  if (nativeConfiguration === current) {
+    current.state = state;
+  }
+}
+
 export const githubIdentityChanges: { onChange?: () => void } = {};
 
 export function clearNativeGitHubTokenCache(): void {
   nativeTokens.clear();
+  nativeConfiguration = undefined;
   try {
     githubIdentityChanges.onChange?.();
   } catch {
@@ -114,7 +154,7 @@ export function normalizeGitHubToken(token: string): string {
   return normalized;
 }
 
-async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string | undefined {
   const value = (name: string) => resolveEnvironmentValue(env, name);
   const windows = process.platform === "win32";
   const nativePath = windows ? path.win32 : path.posix;
@@ -122,16 +162,35 @@ async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: st
   const xdg = value("XDG_CONFIG_HOME");
   const appData = value("APPDATA");
   // Match gh's external config contract, including Windows USERPROFILE rather
-  // than OpenClaw's own home overrides. Existing files remain indeterminate.
+  // than OpenClaw's own home overrides.
   const configured =
     value("GH_CONFIG_DIR") ||
     (xdg ? nativePath.join(xdg, "gh") : undefined) ||
     (windows && appData ? nativePath.join(appData, "GitHub CLI") : undefined) ||
     (home ? nativePath.join(home, ".config", "gh") : undefined);
-  if (!configured) {
+  return configured ? nativePath.resolve(cwd, configured) : undefined;
+}
+
+/** `gh auth login` and `gh auth logout` rewrite hosts.yml; an unchanged file needs no keyring read. */
+async function readGitHubHostsStamp(): Promise<string | undefined> {
+  const directory = resolveGitHubCliConfigDir(process.env, process.cwd());
+  if (!directory) {
+    return undefined;
+  }
+  try {
+    const stat = await fs.stat(path.join(directory, "hosts.yml"), { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? "absent" : undefined;
+  }
+}
+
+async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+  const directory = resolveGitHubCliConfigDir(env, cwd);
+  if (!directory) {
     throw new GitHubIdentityError("unverified");
   }
-  const directory = nativePath.resolve(cwd, configured);
+  const nativePath = process.platform === "win32" ? path.win32 : path.posix;
   for (const file of [
     directory,
     nativePath.join(directory, "config.yml"),
@@ -197,7 +256,7 @@ export async function readNativeGitHubToken(
       if (
         !hasErrnoCode(result.error, "ENOENT") ||
         !(await fs.stat(cwd)).isDirectory() ||
-        resolveExecutablePath("gh", { env: effectiveEnv, cwd, useCache: false })
+        (await resolveExecutablePathAsync("gh", { env: effectiveEnv, cwd, useCache: false }))
       ) {
         throw new GitHubIdentityError("unverified");
       }
@@ -220,7 +279,9 @@ export async function readNativeGitHubToken(
   // configured accounts. Only an empty host map proves anonymous admission.
   const observed = await runGitHubIdentityCommand(
     ["gh", "auth", "status", "--active", "--hostname", githubHost, "--json", "hosts"],
-    commandEnv,
+    // gh counts GH_HOST as a configured host even without credentials.
+    // --hostname already selects the issuer; absence proof must not invent an account.
+    { ...commandEnv, GH_HOST: undefined },
     undefined,
     remainingMs,
   );

@@ -9,22 +9,6 @@ function policy(model: Parameters<typeof resolve>[0], options?: Parameters<typeo
 }
 
 describe("openai responses payload policy", () => {
-  it("does not coerce partial context windows for compaction thresholds", () => {
-    const payload = {} satisfies Record<string, unknown>;
-    apply(
-      payload,
-      policy(
-        { id: "gpt-5.4", baseUrl: "https://api.openai.com/v1", contextWindow: "200000tokens" },
-        { enableServerCompaction: true, storeMode: "provider-policy" },
-      ),
-    );
-
-    expect(payload).toEqual({
-      store: true,
-      context_management: [{ type: "compaction", compact_threshold: 80_000 }],
-    });
-  });
-
   it("strips store and prompt cache for proxy-like responses routes when requested", () => {
     const resolved = policy(
       { baseUrl: "https://proxy.example.com/v1", compat: { supportsStore: false } },

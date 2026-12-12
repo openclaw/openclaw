@@ -1,6 +1,9 @@
+import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import { GENERATED_BUNDLED_CHANNEL_IDS } from "../../../src/channels/bundled-channel-ids.generated.ts";
 import { copyWithPathPatch } from "../lib/config-form-utils.ts";
+import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import {
   ConfigCollectionDraft,
@@ -162,9 +165,13 @@ export function ConfigObject(props: CollectionProps): JSX.Element {
             }
           }}
         >
-          <summary class="settings-row settings-row--nav cfg-object__summary">
+          <summary
+            id={configSettingId(props.params.path)}
+            data-settings-info={configSettingId(props.params.path) ? undefined : ""}
+            class="settings-row settings-row--nav cfg-object__summary"
+          >
             <div class="settings-row__text">
-              <span class="settings-row__title">
+              <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                 {configLabelInContext(meta().label, props.params.contextLabel)}
                 <Show when={copy().hasHelp}>
                   <ConfigFieldHelp
@@ -373,6 +380,21 @@ function resolveArrayContent(
 
 type ArrayContent = NonNullable<ReturnType<typeof resolveArrayContent>>;
 
+function bindingRowLabel(value: unknown): string {
+  const binding = asNullableRecord(value);
+  const channelId = readStringField(asNullableRecord(binding?.match), "channel")
+    ?.trim()
+    .toLowerCase();
+  const type = readStringField(binding, "type");
+  const kind = t(type === "acp" ? "configForm.bindingAcp" : "configForm.bindingRoute");
+  const channel = GENERATED_BUNDLED_CHANNEL_IDS.find(
+    (entry) =>
+      entry.channelId === channelId ||
+      (channelId !== undefined && entry.aliases?.includes(channelId)),
+  )?.label;
+  return channel ? t("configForm.bindingChannel", { channel, kind }) : kind;
+}
+
 function ConfigArrayRow(
   props: CollectionProps & {
     content: ArrayContent;
@@ -385,6 +407,20 @@ function ConfigArrayRow(
   const canRemove = createMemo(() =>
     canApplyArrayCandidate(props.params.schema, props.content.arrayValue, nextValue(), false),
   );
+  const bindingLabel = createMemo(() => {
+    if (props.params.path.length !== 1 || props.params.path[0] !== "bindings") {
+      return undefined;
+    }
+    getLocale();
+    const label = bindingRowLabel(props.item);
+    const duplicate = props.content.arrayValue.some(
+      (item, index) => index !== props.index && bindingRowLabel(item) === label,
+    );
+    return duplicate
+      ? t("configForm.bindingDuplicate", { label, row: String(props.index + 1) })
+      : label;
+  });
+  const bindingLabelId = createUniqueId();
   const node = createMemo(() => {
     const schema = props.content.itemSchemaAt(props.index);
     return {
@@ -398,6 +434,7 @@ function ConfigArrayRow(
       searchCriteria: props.content.childSearchCriteria,
       showLabel: false,
       contextLabel: props.content.label,
+      ariaLabelledBy: bindingLabel() === undefined ? undefined : bindingLabelId,
       // Edits materialize the complete effective array through its parent owner.
       onPatch: props.content.patchArrayItem,
     } satisfies ConfigNodeRenderParams;
@@ -406,10 +443,16 @@ function ConfigArrayRow(
   const remove = () =>
     canRemove() &&
     props.content.patch(nextValue(), props.content.rowIdentities.toSpliced(props.index, 1));
+  const removeLabel = () => {
+    const label = bindingLabel();
+    return label === undefined
+      ? t("configForm.removeItem")
+      : t("configForm.removeEntryKey", { key: label });
+  };
   const removeControl = () => (
     <CollectionRemoveButton
       focus={props.focus}
-      label={t("configForm.removeItem")}
+      label={removeLabel()}
       disabled={
         props.params.disabled ||
         props.content.arrayValue.length <= props.content.minimumItems ||
@@ -418,12 +461,18 @@ function ConfigArrayRow(
       remove={remove}
     />
   );
+  const controls = () => (
+    <>
+      <div class="cfg-array__value">{props.renderNode(node)}</div>
+      {removeControl()}
+    </>
+  );
   return (
     <Show
       when={props.params.compact || !isObjectItem()}
       fallback={
         <>
-          <div class="settings-row cfg-collection-row">
+          <div class="settings-row cfg-collection-row" data-settings-info>
             <div class="settings-row__text">
               <span class="settings-row__title">#{props.index + 1}</span>
             </div>
@@ -433,9 +482,23 @@ function ConfigArrayRow(
         </>
       }
     >
-      <div class={["cfg-array__item", { "cfg-array__item--row": !props.params.compact }]}>
-        <div class="cfg-array__value">{props.renderNode(node)}</div>
-        {removeControl()}
+      <div
+        class={[
+          "cfg-array__item",
+          {
+            "cfg-array__item--row": !props.params.compact,
+            "cfg-binding-row": bindingLabel() !== undefined,
+          },
+        ]}
+      >
+        <Show when={bindingLabel() !== undefined} fallback={controls()}>
+          <div class="cfg-array__value cfg-collection-draft__controls">
+            <span class="settings-row__title cfg-binding-row__identity" id={bindingLabelId}>
+              {bindingLabel()}
+            </span>
+            <div class="settings-row cfg-array__item--row cfg-collection-row">{controls()}</div>
+          </div>
+        </Show>
       </div>
     </Show>
   );
@@ -473,6 +536,7 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
       fallback={
         <FieldRow
           label={resolveFieldMeta(props.params.path, props.params.schema, props.params.hints).label}
+          path={props.params.path}
           showLabel={true}
           control={undefined}
           unsupported={t("configForm.unsupportedArray")}
@@ -482,10 +546,16 @@ export function ConfigArray(props: CollectionProps): JSX.Element {
     >
       {(current) => (
         <div class="cfg-block cfg-array">
-          <div class="settings-row cfg-collection-row">
+          <div
+            id={current().showLabel ? configSettingId(props.params.path) : undefined}
+            data-settings-info={
+              current().showLabel && configSettingId(props.params.path) ? undefined : ""
+            }
+            class="settings-row cfg-collection-row"
+          >
             <div class="settings-row__text">
               <Show when={current().showLabel}>
-                <span class="settings-row__title">
+                <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                   {configLabelInContext(current().label, props.params.contextLabel)}
                   <Show when={current().showHeaderMeta && current().copy.hasHelp}>
                     <ConfigFieldHelp

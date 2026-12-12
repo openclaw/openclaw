@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import {
   isJsonSchemaValueValid,
   type JsonSchemaValue,
@@ -6,6 +7,13 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import type { CronFieldErrors, CronFormState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+
+// mcp.events.list emits these fixed recovery messages, never its upstream error body.
+// Leave other UNAVAILABLE messages out of the disclosure.
+const catalogRecoveryMessages = new Set([
+  "Enable the MCP Events plugin to browse event sources.",
+  "MCP event catalog unavailable. Check the server's Events support, your account connection, and current access.",
+]);
 
 export type McpEventDefinition = {
   name: string;
@@ -26,9 +34,10 @@ export type McpEventSubscription = {
 };
 export type CronEventSourceView = {
   available: boolean;
-  servers: string[];
+  servers: string[] | null;
+  serversError: string | null;
   loading: boolean;
-  error: string | null;
+  error: { message: string; detail?: string } | null;
   events: McpEventDefinition[];
   subscriptions: McpEventSubscription[];
   statusError: string | null;
@@ -68,10 +77,11 @@ export function createCronEventSource(notify: () => void) {
     state.statusError = null;
   }
   async function load(scope: Scope) {
-    reset();
-    const request = generation;
+    const request = ++generation;
     const current = () => generation === request && scope.isCurrent();
     state.loading = true;
+    state.error = null;
+    state.statusError = null;
     notify();
     const catalog = async () => {
       if (!scope.serverName) {
@@ -115,7 +125,16 @@ export function createCronEventSource(notify: () => void) {
         await catalog();
       } catch (error) {
         if (current()) {
-          state.error = formatUiError(error);
+          state.events = [];
+          const message = formatUiError(error);
+          if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE") {
+            state.error = {
+              message: t("cron.events.catalogUnavailable"),
+              detail: catalogRecoveryMessages.has(message) ? message : undefined,
+            };
+          } else {
+            state.error = message ? { message } : null;
+          }
         }
       }
     };
@@ -135,6 +154,7 @@ export function createCronEventSource(notify: () => void) {
         }
       } catch (error) {
         if (current()) {
+          state.subscriptions = [];
           state.statusError = formatUiError(error);
         }
       }
@@ -174,13 +194,13 @@ export function validateCronEventSelection(
   if (!view.available) {
     return { eventName: "cron.events.unavailable" };
   }
-  if (view.loading) {
+  const definition = view.events.find((event) => event.name === form.eventName);
+  if (view.loading && !definition) {
     return { eventName: "cron.events.loading" };
   }
   if (view.error) {
     return { eventName: "cron.events.discoveryFailed" };
   }
-  const definition = view.events.find((event) => event.name === form.eventName);
   if (!definition) {
     return { eventName: "cron.events.eventNameRequired" };
   }

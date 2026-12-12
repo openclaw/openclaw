@@ -134,6 +134,7 @@ describe("worker-side before_agent_run admission", () => {
         agentId: input.agentId,
         agentDir: resolveAgentDir(input.config, input.agentId),
         workspaceDir: input.workspaceDir,
+        runtimePluginSelections: [{ provider: input.provider, modelId: input.model }],
       });
       const registry = runtime.snapshot.pluginRegistry;
       assert(registry);
@@ -398,7 +399,7 @@ describe("worker-side before_agent_run admission", () => {
       execute,
       store: createWorkerInferenceStore({ path: database.path }),
     });
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => input.config });
+    const committer = createWorkerTranscriptCommitter();
     const applyLiveEvent = vi.fn<
       NonNullable<Parameters<typeof createWorkerTurnRpc>[0]["liveEvents"]>["apply"]
     >(async ({ request }) => ({ ok: true, result: { ackedSeq: request.seq } }));
@@ -413,7 +414,7 @@ describe("worker-side before_agent_run admission", () => {
       },
       isStopping: () => false,
       now: Date.now,
-      withLock: async (_key, task) => await task(),
+      withTurnLock: async (_key, task) => await task(),
     });
     const admissionError =
       "Worker turn input admission is required before persistence or inference";

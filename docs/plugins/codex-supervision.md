@@ -290,6 +290,9 @@ openclaw codex archive <thread-id> --confirm-no-other-runner [--agent <id>] [--h
 - `--cursor <cursor>` continues one host page and therefore requires `--host`.
 - `--json` prints the structured Gateway response.
 
+With `--json`, Ctrl-C or SIGTERM stops a pending `sessions` catalog read without
+printing a late result; the CLI exits with status 130 or 143.
+
 All three commands accept `--agent <id>` and inherit `--url`, `--token`, and `--timeout <ms>` from the
 Gateway client. Session listing defaults to 75,000 ms so cold paired-node
 catalogs can complete. Continue and archive default to 30,000 ms. They also expose the shared
@@ -582,6 +585,12 @@ and terminal relay alone do not provide it, although a Mac app's embedded node
 worker can advertise additional commands. Check the actual advertised and
 permitted commands, not just the host platform. Nodes exposing only list,
 transcript, and terminal commands remain readable without Chat continuation.
+
+Continuation also requires Full access under the device's current execution
+policy for the OpenClaw session. A saved native thread or an earlier approved
+command does not grant that access. If the device requires command approvals,
+use an execution workflow that supports those approvals or ask an administrator
+to configure [Full access](/tools/exec-approvals#yolo-mode-no-approval).
 
 Open an eligible non-archived interactive row in the Control UI Chat pane and
 send a text message. Continuation freshly checks that the source is `idle` or

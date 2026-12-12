@@ -130,6 +130,35 @@ it("selects and saves the Git worktree mode without creating unowned menu conten
   }
 });
 
+it.each([
+  { saved: true, selected: true },
+  { saved: false, selected: true },
+  { saved: true, selected: false },
+])(
+  "keeps the current checkout choice ($saved → $selected) when reselecting the folder",
+  async ({ saved, selected }) => {
+    const { modal, completed, submit } = await openDialog({
+      defaults: { cwd: "/workspace", worktree: saved },
+      inspectRepository: async () => "git",
+    });
+    await waitForSave(modal);
+    if (selected !== saved) {
+      modal.querySelector<HTMLButtonElement>("#session-group-defaults-mode-trigger")!.click();
+      const option = `[data-environment-mode="${selected ? "worktree" : "local"}"]`;
+      await waitForSolid(() => expect(modal.querySelector(option)).not.toBeNull());
+      modal.querySelector<HTMLButtonElement>(option)!.click();
+    }
+    await openFolderPicker(modal);
+    modal.querySelector<HTMLButtonElement>('[data-value="browse"]')!.click();
+    await waitForSolid(() => expect(browserInput(modal)?.value).toBe("/workspace"));
+    modal.querySelector<HTMLButtonElement>(".new-session-page__browser-use")!.click();
+    await waitForSave(modal);
+    submitForm(modal);
+    await completed;
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ cwd: "/workspace", worktree: selected });
+  },
+);
+
 it("clears a saved directory when the agent workspace choice closes the popover", async () => {
   const { modal, completed, submit } = await openDialog();
   const trigger = await openFolderPicker(modal);

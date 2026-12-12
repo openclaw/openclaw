@@ -1,5 +1,5 @@
 // iMessage outbound must strip assistant internal tool-trace scaffolding,
-// matching the sibling channel fixes tracked under #90684 while preserving the
+// matching sibling channels while preserving the
 // channel-specific plain-text cleanup that already existed.
 import { describe, expect, it } from "vitest";
 import { imessagePlugin } from "./channel.js";

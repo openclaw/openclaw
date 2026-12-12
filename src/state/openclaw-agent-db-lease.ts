@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { threadId } from "node:worker_threads";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
   executeSqliteQuerySync,
@@ -12,7 +13,10 @@ import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-
 import type { SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
-import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import {
+  readDatabasePathIdentitySync,
+  type DatabaseFileIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -22,12 +26,21 @@ import {
   assertAgentDeletionPathFence,
   prepareAgentDeletionPathFence,
 } from "./agent-deletion-journal.js";
+import {
+  TRANSCRIPT_PLANNER_LEASE_PREFIX,
+  type AgentLeaseRowIdentity,
+  type OpenClawAgentDatabase,
+} from "./openclaw-agent-db-contract.js";
 import { withExistingAgentLeaseWrite } from "./openclaw-agent-db-existing-write.js";
 import {
   createAgentDatabaseLeaseStaleReasonReader,
   mayShareAgentDatabaseFile,
   readAgentDatabaseLeaseProvenance,
 } from "./openclaw-agent-db-lease-provenance.js";
+import {
+  clearAgentDatabaseLeaseVerifications,
+  readAgentDatabaseLeases,
+} from "./openclaw-agent-db-lease-rows.js";
 import { agentDatabaseMaintenanceAuthority as maintenanceAuthority } from "./openclaw-agent-db-maintenance-authority.js";
 import {
   invalidateOpenClawAgentDatabaseValidation,
@@ -78,16 +91,6 @@ export class OpenClawAgentDatabaseLeaseActiveError extends Error {
   }
 }
 
-export function readAgentDatabaseLeases(database: EngineConnection, leaseId?: string) {
-  const db =
-    getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "agent_database_leases">>(database);
-  const query = db.selectFrom("agent_database_leases").selectAll();
-  return executeSqliteQuerySync(
-    database,
-    leaseId === undefined ? query : query.where("lease_id", "=", leaseId),
-  ).rows;
-}
-
 /** Ordinary agent worker routing cannot borrow native maintenance authority. */
 export function hasAgentDatabaseMaintenanceAuthority(): boolean {
   return maintenanceAuthority.getStore() !== undefined;
@@ -116,10 +119,13 @@ export function assertAgentDatabaseMaintenanceAuthorityIfPresent(): void {
 }
 
 /** Raw maintenance writers revoke admitted facts before changing stored bytes. */
-export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname: string): void {
+export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(
+  pathname: string,
+  options?: { keepFullVerification?: boolean },
+): void {
   maintenanceAuthority.getStore()?.authority.assertOwned();
-  invalidateOpenClawAgentDatabaseValidation(pathname);
-  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  invalidateOpenClawAgentDatabaseValidation(pathname, "a maintenance write");
+  revokeSqliteDatabaseAdmissionsForPath(pathname, options);
 }
 
 /** Verify the maintenance owner and its independent heartbeat before a synchronous phase. */
@@ -172,10 +178,7 @@ export function claimOpenClawAgentDatabaseLease(
 
 function claimAgentDatabaseLeaseInDatabase(
   database: OpenClawStateDatabase,
-  owner: Pick<
-    OpenClawAgentDatabaseWorkerLeaseReceipt,
-    "leaseId" | "agentId" | "path" | "ownerPid" | "ownerStartTime"
-  > & { provenance: string | null },
+  owner: AgentLeaseRowIdentity & { provenance: string | null },
   deletionFence: ReturnType<typeof prepareAgentDeletionPathFence>,
   onVerification?: OpenClawAgentIntegrityVerificationReceiver,
 ): void {
@@ -266,7 +269,9 @@ export function releaseOpenClawAgentDatabaseLease(
     | "read-only"
     | "uncheckpointed"
     | "postgres-closed",
-): void {
+  timing?: OpenClawAgentDatabase["closeTiming"],
+): string {
+  const leaseStartedAt = performance.now();
   const release = (database: EngineConnection) => {
     const db = getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database);
     const held = executeSqliteQueryTakeFirstSync(
@@ -311,9 +316,34 @@ export function releaseOpenClawAgentDatabaseLease(
           : "verification-missing";
     }
     const publish = () => {
+      const blockingLeaseKind =
+        blockingLease &&
+        (blockingLease.lease_id.startsWith(TRANSCRIPT_PLANNER_LEASE_PREFIX)
+          ? "transcript-planner"
+          : blockingLease.opened_at > 0
+            ? "agent-database-writer"
+            : "unclassified-admission");
+      const totalMs = timing ? performance.now() - timing.startedAt : 0;
+      const slowClose = totalMs >= 500;
+      const phases = slowClose
+        ? {
+            totalMs: Math.round(totalMs),
+            walStopMs: Math.round(timing?.walStopMs ?? 0),
+            checkpointMs: Math.round(timing?.checkpointMs ?? 0),
+            nativeCloseMs: Math.round(timing?.nativeCloseMs ?? 0),
+            leaseReleaseMs: Math.round(performance.now() - leaseStartedAt),
+          }
+        : undefined;
+      const dbHash = phases
+        ? createHash("sha256")
+            .update(held?.path ?? "unknown")
+            .digest("hex")
+            .slice(0, 16)
+        : undefined;
       if (held) {
         const previous = closeReceipts.get(held.path);
         if (
+          !slowClose &&
           previous?.agentId === held.agent_id &&
           previous.receipt === receipt &&
           previous.blockingLeaseId === blockingLease?.lease_id
@@ -327,13 +357,20 @@ export function releaseOpenClawAgentDatabaseLease(
         });
       }
       log.info(
-        `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}` : ""}`,
+        `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}; blockingLeaseKind=${blockingLeaseKind}` : ""}${phases ? `; db=${dbHash}; thread=${threadId}; close=${JSON.stringify(phases)}` : ""}`,
         {
           agentId: held?.agent_id,
           path: held?.path,
           leaseId,
           receipt,
+          pid: process.pid,
+          threadId,
+          ...(phases ? { close: phases } : {}),
+          ...(receipt === "checkpoint-incomplete" && timing?.checkpoint
+            ? { checkpoint: timing.checkpoint }
+            : {}),
           blockingLease: blockingLease && {
+            kind: blockingLeaseKind,
             leaseId: blockingLease.lease_id,
             ownerPid: blockingLease.owner_pid,
             ownerStartTime: blockingLease.owner_start_time,
@@ -346,6 +383,7 @@ export function releaseOpenClawAgentDatabaseLease(
     if (!deferSqlitePostCommitPublication(database, publish)) {
       publish();
     }
+    return receipt;
   };
   const maintenance = maintenanceAuthority.getStore();
   const databasePath = path.resolve(
@@ -355,11 +393,11 @@ export function releaseOpenClawAgentDatabaseLease(
     return withExistingAgentLeaseWrite(maintenance.authority, options, release);
   }
   // Native handle disposal releases its lock after boot admission has ended.
-  withEngineStoreAdmission(() =>
+  return withEngineStoreAdmission(() =>
     runOpenClawStateWriteTransaction(
       (database) => {
         ensureAgentDatabaseLeaseSchema(database.db);
-        release(database.db);
+        return release(database.db);
       },
       typeof closeOutcome === "object"
         ? {
@@ -372,14 +410,6 @@ export function releaseOpenClawAgentDatabaseLease(
         : options,
     ),
   );
-}
-
-function agentDatabaseLeasePaths(database: EngineConnection): string[] {
-  const db = getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database);
-  return executeSqliteQuerySync(
-    database,
-    db.selectFrom("agent_database_leases").select("path").distinct(),
-  ).rows.map((row) => row.path);
 }
 
 function findAgentDatabasePathLease(database: EngineConnection, pathname: string) {
@@ -413,15 +443,6 @@ export function recordOpenClawAgentDatabaseAdmission(
     { env: params.env },
     { singleStatement: true },
   );
-}
-
-function clearAgentDatabaseLeaseVerifications(database: EngineConnection, pathname: string): void {
-  for (const held of new Set([pathname, ...agentDatabaseLeasePaths(database)])) {
-    if (mayShareAgentDatabaseFile(held, pathname)) {
-      invalidateOpenClawAgentDatabaseValidation(held);
-      revokeSqliteDatabaseAdmissionsForPath(held);
-    }
-  }
 }
 
 /** An awaited open may consume its scan only while its original runtime claim survives. */
@@ -470,6 +491,7 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
   receipt: OpenClawAgentDatabaseWorkerLeaseReceipt;
   provenance: string | null;
   validation?: OpenClawAgentDatabaseValidation;
+  existingIdentity?: DatabaseFileIdentity;
   integrityRevoked?: boolean;
   startupIntegrityRequired?: boolean;
   startupRepair?: (
@@ -548,36 +570,6 @@ export function readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim(
     sharedStatePath: database.path,
     sharedStateIdentity: readDatabasePathIdentitySync(database.path).key,
   };
-}
-
-/** The caller owns the original shared transaction and has joined the exact native Worker exit. */
-export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
-  database: EngineConnection,
-  receipt: OpenClawAgentDatabaseWorkerLeaseReceipt,
-  outcome: "refused-before-open" | "unknown",
-  onInvalidation?: () => void,
-): void {
-  const db = getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database);
-  const row = readAgentDatabaseLeases(database, receipt.leaseId)[0];
-  if (!row) {
-    return;
-  }
-  if (
-    row.agent_id !== receipt.agentId ||
-    row.path !== receipt.path ||
-    row.owner_pid !== receipt.ownerPid ||
-    row.owner_start_time !== receipt.ownerStartTime
-  ) {
-    throw new Error("SQLite reclamation Worker lease cleanup receipt no longer matches");
-  }
-  if (outcome !== "refused-before-open") {
-    onInvalidation?.();
-    clearAgentDatabaseLeaseVerifications(database, receipt.path);
-  }
-  executeSqliteQuerySync(
-    database,
-    db.deleteFrom("agent_database_leases").where("lease_id", "=", receipt.leaseId),
-  );
 }
 
 function reportPriorBootLeaseRelease(

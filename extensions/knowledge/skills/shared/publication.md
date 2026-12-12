@@ -1,5 +1,8 @@
 # Publishing and retrying Knowledge records
 
+The complete publication reference. Skills link the sections they need; read a
+section when a skill sends you to it, not the whole file up front.
+
 ## Prepare
 
 1. Confirm `knowledge_status` is non-sample and `writesEnabled: true`. Retain the
@@ -34,8 +37,8 @@ from raw/frontmatter or overwrite unread prose. Each edit is a complete normal
 revision, not a staged upload. Retain exact payloads for replay; reread/reconcile
 on stale fences. Attach sources rather than copying large originals into profiles.
 Page bodies also have a size budget, smaller for hub pages; growth past it is
-rejected with section sizes and connected candidates. Extract sections with
-`knowledge_extract_section` rather than trimming prose (see
+rejected with section sizes and connected candidates. Retire dated sections or
+extract a section that has its own subject rather than trimming prose (see
 [page budgets](publish.md#page-budgets)).
 
 Record, revision and recovery reads remain paginated. Follow returned offsets;
@@ -111,7 +114,7 @@ is not. This applies to temporary batch keys, not titles or people's names.
 References must match the key exactly: `@morgan_hale` or `[[@morgan_hale|Morgan Hale]]`.
 
 Typed ID positions accept `@key`, including forward references, dependencies,
-entities, owner, endpoints, source_page, identity candidates and continuity IDs.
+entities, owner, endpoints, source_page and continuity IDs.
 Page edit `id` must identify an existing record, never `@key`. Authored body
 wikilinks can use `[[ @key|label ]]` **without the spaces**, e.g.
 `[[@meeting|Review]]` or `[[@person|Morgan]]`; these become stable-ID links at

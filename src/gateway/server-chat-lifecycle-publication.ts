@@ -25,7 +25,12 @@ export type SessionEventSnapshotDependencies = {
       ownerEvent?: AgentEventPayload;
       sessionRows?: SessionRowReadView;
     },
-  ) => { row: GatewaySessionRow | null; lifecycleRunId?: string; storePath?: string };
+  ) => {
+    row: GatewaySessionRow | null;
+    lifecycleRunId?: string;
+    storePath?: string;
+    withholdEventFailure?: boolean;
+  };
   resolveSessionActiveRunState?: (params: {
     requestedKey: string;
     canonicalKey: string;
@@ -75,6 +80,7 @@ function createSessionEventSnapshotBuilder({
       agentId,
       lifecycle: lifecycleProjection,
       event: evt,
+      withholdEventFailure: lifecycleSnapshot.withholdEventFailure,
       lifecycleRunId,
       activeRunState,
     });
@@ -154,16 +160,21 @@ export function createSessionLifecyclePublisher(
       case "end":
       case "error": {
         const { persistence, projection } = params;
-        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) =>
-          withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
-            if (params.publishLifecycle === false || parseCronRunScopeSuffix(sessionKey).runId) {
-              return;
-            }
+        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) => {
+          if (
+            params.publishLifecycle === false ||
+            parseCronRunScopeSuffix(sessionKey).runId ||
+            !hasSessionChangeReceivers(deps.sessionEventSubscribers.getAll())
+          ) {
+            return undefined;
+          }
+          return withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
             const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
             if (hasSessionChangeReceivers(sessionEventConnIds)) {
               broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read, ancestors);
             }
           });
+        };
         // Terminal writes serialize with restart markers. Reload only after the
         // write so subscribers see the canonical post-race session state.
         void persistence
