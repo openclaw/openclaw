@@ -73,12 +73,11 @@ export function createSessionGitHubPublication(host: Host) {
       if (!entry) {
         const viewer = identity(host.snapshot());
         const rowAuthority = authority(row);
-        let created: Entry | undefined;
         const current = () =>
           entries.get(key) === created &&
           host.connection.isCurrent(connection) &&
           identity(host.snapshot()) === viewer;
-        created = {
+        const created: Entry = {
           rowAuthority,
           current,
           ...createOwner({
