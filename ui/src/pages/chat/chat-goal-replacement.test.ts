@@ -10,7 +10,7 @@ import {
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { chatGoalCreationObjective, chatGoalRecovery } from "./chat-goals.ts";
+import { chatGoalCreationObjective, chatGoalPending } from "./chat-goals.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
@@ -222,7 +222,7 @@ it("replaces after the confirmed turn finished by editing the idle goal", async 
     objective: "Write rollout notes",
   });
 });
-it("retains the proposal on cancel and a failed edit, with the existing recovery receipt", async () => {
+it("retains the proposal on cancel and a failed edit, then allows another attempt", async () => {
   const failed = createDeferred<never>();
   const { host } = fixture(() => failed.promise);
   const draft = host.chatMessage;
@@ -233,13 +233,12 @@ it("retains the proposal on cancel and a failed edit, with the existing recovery
   expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
   const saving = dialogs.track(handleSendChat(host));
   await answer("Replace objective");
-  await vi.waitFor(() => expect(chatGoalRecovery(host)?.pending).toBe(true));
+  await vi.waitFor(() => expect(chatGoalPending(host)).toBeDefined());
   failed.reject(new Error("Save failed"));
   expect(await saving).toBe(false);
   expect(host.chatMessage).toBe(draft);
   expect(host.chatError).toContain("Save failed");
-  expect(chatGoalRecovery(host)?.action).toBe("edit");
-  expect(await handleSendChat(host)).toBe(false);
+  expect(chatGoalPending(host)).toBeUndefined();
   expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(1);
 });
 it.each([
@@ -273,7 +272,7 @@ it("preserves a newer composer draft while an accepted edit is saving", async ()
   const { host } = fixture(() => result.promise);
   const pending = dialogs.track(handleSendChat(host));
   await answer("Replace objective");
-  await vi.waitFor(() => expect(chatGoalRecovery(host)?.pending).toBe(true));
+  await vi.waitFor(() => expect(chatGoalPending(host)).toBeDefined());
   host.chatMessage = "A newer conversation draft";
   result.resolve({
     status: "updated",
