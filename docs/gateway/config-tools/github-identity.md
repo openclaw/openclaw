@@ -137,7 +137,7 @@ For OpenClaw-owned `exec` with `host=gateway`, including Pi `exec` and Codex `ga
 
 On Linux and macOS, `gh` and `git` invoked through `PATH` in a running Gateway-host command automatically pick up the refreshed credential. If the profile becomes unavailable, those invocations keep using the launch token and print recovery instructions. `$GH_TOKEN` and `$GH_ENTERPRISE_TOKEN` in the running shell keep their launch values. If your script sends the token directly, obtain it privately with `gh auth token` for each request.
 
-Nested `bash` shells keep this behavior, including login shells whose profile changes `PATH`. An absolute path to `gh`, or a nested `zsh` or `sh` whose startup files put another `gh` first, uses the launch token. Run those commands through `bash -c`, or start the command again after the token expires. Windows, sandbox, and cloud worker commands keep their launch token for the life of the process.
+Nested `bash -c` and `bash -lc` commands keep this behavior, even when the profile changes `PATH`. An absolute path to `gh`, or a nested interactive, `zsh` or `sh` shell whose startup files put another `gh` first, uses the launch token. Run those commands through `bash -c`, or start the command again after the token expires. Windows, sandbox, and cloud worker commands keep their launch token for the life of the process.
 
 On headless Linux, managed local commands disable implicit D-Bus session startup when no session-bus address or discoverable bus file is available. Existing bus addresses, desktop sessions, and runtime-directory bus files are preserved. This changes only the launched command environment, not the Gateway environment or native-identity commands.
 
