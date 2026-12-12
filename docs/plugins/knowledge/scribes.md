@@ -523,8 +523,9 @@ import before it reports a result, the card shows **Stopped**.
 
 **Stop** cancels only the import. If the import was waiting behind a question,
 you’ll see “Import stopped.” The card shows **Available** while the question
-continues and after it finishes. Choose **Start again…** and select the same
-sources to retry.
+continues and after it finishes, even if the question fails. Choose
+**Start again…** and select the same sources to retry. If nothing was stopped,
+open the session to check the result.
 
 | State             | Meaning                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

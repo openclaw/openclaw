@@ -258,13 +258,11 @@ function memoryImportState(
   if (hasCurrentResult) {
     return undefined;
   }
-  if (session.status === "killed" && session.lastRunId?.startsWith(key)) {
+  const lastWasImport = session.lastRunId?.startsWith(key);
+  if (session.status === "killed" && lastWasImport) {
     return { status: "stopped" };
   }
-  if (
-    session.activeRunIds?.length ||
-    (session.status === "done" && session.lastRunId && !session.lastRunId.startsWith(key))
-  ) {
+  if (session.activeRunIds?.length || lastWasImport === false) {
     return { status: "available" };
   }
   return undefined;

@@ -905,6 +905,14 @@ it("stops only the waiting Memory import from its notice", async () => {
   Object.assign(session, { status: "running", activeRunIds: [inFlightRun.runId] });
   const retry = await render();
   expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  request.mockResolvedValueOnce({ ok: true, aborted: false, runIds: [] });
+  buttonNamed(retry, "Stop").click();
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenLastCalledWith({
+    message: "Nothing was stopped. Open the session to see what happened.",
+    severity: "info",
+    placement: "action",
+  });
   const refusal = Promise.withResolvers<never>();
   request.mockReturnValueOnce(refusal.promise);
   buttonNamed(retry, "Stop").click();
@@ -956,6 +964,10 @@ it("confirms stopping an import queued behind a running question", async () => {
   expect(buttonNamed(view, "Start again…").disabled).toBe(false);
   Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
   expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+  session.status = "failed";
+  const failedQuestion = await render();
+  expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(failedQuestion, "Start again…").disabled).toBe(false);
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {

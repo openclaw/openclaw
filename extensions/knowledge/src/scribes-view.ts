@@ -590,7 +590,7 @@ function detail(
     status === "stopped" ||
     (scribe.id === "memory" &&
       status === "available" &&
-      (session?.status === "done" || Boolean(session?.activeRunIds?.length)));
+      Boolean(session?.lastRunId || session?.activeRunIds?.length));
   if (!job && status !== "starting" && !importing) {
     const again = button(
       t(
@@ -762,13 +762,13 @@ function detail(
         runId,
         userInitiated: true,
       });
-      if (result.aborted) {
-        host.ui.showToast({
-          message: t("knowledge.scribes.importStopped"),
-          severity: "info",
-          placement: "action",
-        });
-      }
+      host.ui.showToast({
+        message: result.aborted
+          ? t("knowledge.scribes.importStopped")
+          : t("knowledge.scribes.nothingStopped"),
+        severity: "info",
+        placement: "action",
+      });
     });
     if (status === "waiting") {
       const notice = el("div", undefined, "knowledge-notice scribe-update");
