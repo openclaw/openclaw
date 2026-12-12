@@ -298,19 +298,24 @@ export function createGitHubPublicationCoordinator(params: {
             const pullRequest = owner.loaded.entry.worktree?.githubPullRequest;
             // A fallback-named worktree keeps the remote branch its first publication chose: a
             // resumed row reuses the branch it pushed, a later one the last published branch.
+            const lastPublished =
+              !row.head_commit && !pullRequest && isFallbackWorktreeBranch(owner.worktree)
+                ? await readSharedGitHubPublication(
+                    {
+                      agentId: row.agent_id,
+                      sessionKey: row.session_key,
+                      sessionId: row.session_id,
+                    },
+                    { status: "published" },
+                  )
+                : undefined;
             const publishedBranch = row.head_commit
               ? row.branch
-              : !pullRequest && isFallbackWorktreeBranch(owner.worktree)
-                ? (
-                    await readSharedGitHubPublication(
-                      {
-                        agentId: row.agent_id,
-                        sessionKey: row.session_key,
-                        sessionId: row.session_id,
-                      },
-                      { status: "published" },
-                    )
-                  )?.branch
+              : // A descendant task's receipt belongs to another checkout.
+                lastPublished?.session_key === row.session_key &&
+                  "worktree_id" in lastPublished &&
+                  lastPublished.worktree_id === owner.worktree.id
+                ? lastPublished.branch
                 : undefined;
             const target = await prepareGitHubPublicationTarget({
               worktree: publishedBranch

@@ -65,6 +65,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       .split("\n")
       .filter(Boolean);
   const pulls: Array<{ head: string; url: string }> = [];
+  const titles: string[] = [];
   const github = { stopBeforeCreate: false, refuseCreate: false };
   overrideCommands(async (argv, input) => {
     if (argv.includes("ls-remote")) {
@@ -106,7 +107,9 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         return { ...commandResult("", 1), stderr: Buffer.from("gh: Validation Failed (HTTP 422)") };
       }
       const url = `https://github.com/openclaw/openclaw/pull/${pulls.length + 1}`;
-      pulls.push({ head: (JSON.parse(input!) as { head: string }).head, url });
+      const created = JSON.parse(input!) as { head: string; title: string };
+      titles.push(created.title);
+      pulls.push({ head: created.head, url });
       return commandResult(JSON.stringify({ html_url: url }));
     }
     return undefined;
@@ -136,6 +139,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     remote,
     remoteRefs,
     pulls,
+    titles,
     github,
     start,
     recorded,
@@ -159,6 +163,7 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual(UNCHANGED);
     expect(await f.shown()).toBe("published");
+    expect(f.titles).toEqual([`Publish ${READABLE}`]);
 
     const firstHead = (await f.git("ls-remote", f.remote, READABLE)).split(/\s/u)[0];
     await patchSessionEntryCore(
