@@ -1,4 +1,5 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "./protocol-request.js";
 
 export type RecoveryRequest = (
   method: string,
@@ -12,6 +13,7 @@ export async function recoverTerminalReply(params: {
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
+  onMessage?: (message: Record<string, unknown>) => void;
 }): Promise<{ outputText?: string; unavailable?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
@@ -32,10 +34,25 @@ export async function recoverTerminalReply(params: {
     typeof receipt.assistantTranscriptIdempotencyKey === "string"
       ? receipt.assistantTranscriptIdempotencyKey
       : undefined;
-  const matches = (message: Record<string, unknown>) => {
+  const hasNativeToolResults = (content: unknown) =>
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((block) => asRecord(block).type === "tool_result");
+  const matches = (message: Record<string, unknown>, historyPage = false) => {
     const metadata = asRecord(message["__openclaw"]);
+    const { role, content } = message;
+    const toolResult =
+      params.onMessage &&
+      (role === "toolResult" ||
+        (role === "custom" && message.customType === "openclaw.nested-tool.v1") ||
+        (role === "user" &&
+          (hasNativeToolResults(content) ||
+            (historyPage &&
+              metadata.truncated === true &&
+              metadata.reason === "oversized" &&
+              typeof metadata.id === "string"))));
     return (
-      message.role === "assistant" &&
+      (role === "assistant" || toolResult) &&
       asRecord(message.openclawStreamFallback).source !== "segment" &&
       (metadata.runId === runId ||
         (idempotencyKey !== undefined && metadata.idempotencyKey === idempotencyKey))
@@ -73,7 +90,9 @@ export async function recoverTerminalReply(params: {
         (message) =>
           message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
       );
-      pages.unshift(messages.filter((message, index) => index > inputIndex && matches(message)));
+      pages.unshift(
+        messages.filter((message, index) => index > inputIndex && matches(message, true)),
+      );
       if (inputIndex !== -1 || page.hasMore !== true) {
         complete = true;
         break;
@@ -92,10 +111,12 @@ export async function recoverTerminalReply(params: {
     }
     const messages = pages.flat();
     if (
-      messages.length === 0 ||
+      !messages.some((message) => message.role === "assistant") ||
       (idempotencyKey !== undefined &&
         !messages.some(
-          (message) => asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
+          (message) =>
+            message.role !== "user" &&
+            asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
         ))
     ) {
       return { unavailable: "reply-not-found" };
@@ -105,28 +126,48 @@ export async function recoverTerminalReply(params: {
     for (let message of messages) {
       signal.throwIfAborted();
       const metadata = asRecord(message["__openclaw"]);
+      const needsFullMessage = message.role !== "user";
       if (typeof metadata.id === "string") {
         if (seen.has(metadata.id)) {
           continue;
         }
         seen.add(metadata.id);
+        if (metadata.truncated === true) {
+          let response: unknown;
+          try {
+            response = await request(
+              "chat.message.get",
+              { ...target, messageId: metadata.id },
+              signal,
+            );
+          } catch (error) {
+            if (needsFullMessage || signal.aborted || !isGatewayProtocolResponseError(error)) {
+              throw error;
+            }
+          }
+          const full = asRecord(response);
+          const restored = asRecord(full.message);
+          const restoredMetadata = asRecord(restored["__openclaw"]);
+          if (
+            full.ok === true &&
+            restored.role === message.role &&
+            restoredMetadata.id === metadata.id &&
+            matches(restored) &&
+            (!needsFullMessage || restoredMetadata.truncated !== true)
+          ) {
+            message = restored;
+          } else if (needsFullMessage) {
+            return { unavailable: "full-message-unavailable" };
+          } else if (!hasNativeToolResults(message.content)) {
+            continue;
+          }
+        }
+      } else if (metadata.truncated === true && needsFullMessage) {
+        return { unavailable: "message-identity-unavailable" };
       }
-      if (metadata.truncated === true) {
-        if (typeof metadata.id !== "string") {
-          return { unavailable: "message-identity-unavailable" };
-        }
-        const full = asRecord(
-          await request("chat.message.get", { ...target, messageId: metadata.id }, signal),
-        );
-        message = asRecord(full.message);
-        if (
-          full.ok !== true ||
-          asRecord(message["__openclaw"]).id !== metadata.id ||
-          !matches(message) ||
-          asRecord(message["__openclaw"]).truncated === true
-        ) {
-          return { unavailable: "full-message-unavailable" };
-        }
+      params.onMessage?.(message);
+      if (message.role !== "assistant") {
+        continue;
       }
       const content = typeof message.text === "string" ? message.text : message.content;
       if (typeof content !== "string" && !Array.isArray(content)) {

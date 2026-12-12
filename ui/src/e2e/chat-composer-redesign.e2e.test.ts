@@ -32,6 +32,77 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 
 suite.define(() => {
   it.each([
+    { width: 390, height: 844 },
+    { width: 1280, height: 900 },
+  ])("shows model provider, reasoning and speed in the composer at $width px", async (viewport) => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        historyMessages: [{ role: "assistant", content: "Ready to review the draft." }],
+        sessionInfo: {
+          model: "gpt-5.5",
+          modelProvider: "openai",
+          thinkingLevel: "high",
+          agentRuntime: { id: "openclaw", source: "session" },
+        },
+        models: [
+          modelFixture({
+            reasoning: true,
+            thinkingLevels: [
+              { id: "low", label: "low" },
+              { id: "high", label: "high" },
+            ],
+            thinkingDefault: "high",
+            supportsFastMode: true,
+            available: true,
+            agentRuntime: { id: "openclaw", source: "model" },
+            serviceTiers: ["priority", "ultrafast"],
+          }),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const composer = page.locator(".agent-chat__input--chat");
+      const editor = composer.locator("textarea");
+      await editor.fill("Keep this draft.");
+      const model = composer.locator("[data-chat-model-select]");
+      const effort = composer.locator("[data-chat-thinking-select]");
+      // Assert the independent entry point first: current main has no mobile Effort control.
+      await polledVisible(effort).toBe(true);
+      const narrow = viewport.width === 390;
+      const effortIndicator = narrow
+        ? ".chat-controls__effort-gauge"
+        : ".chat-controls__inline-select-label";
+      const speedIndicator = narrow
+        ? ".chat-controls__effort-fast-badge"
+        : ".chat-controls__effort-zap";
+      const providerIcon = model.locator('[data-provider-icon="codex"]');
+      await polledCount(providerIcon).toBe(1);
+      if (!narrow) {
+        await polledVisible(providerIcon).toBe(true);
+      }
+      await polledVisible(effort.locator(effortIndicator)).toBe(true);
+      await polledAttribute(effort, "aria-label").toContain("High");
+      await effort.click();
+      await composer.getByRole("radio", { name: "Fast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Fast");
+      await polledVisible(effort.locator(speedIndicator)).toBe(true);
+      await composer.getByRole("radio", { name: "Ultrafast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Ultrafast");
+      await polledVisible(
+        effort.locator(speedIndicator + ".chat-controls__effort-zap--ultrafast"),
+      ).toBe(true);
+      expect((await gateway.getRequests("sessions.patch")).map(({ params }) => params)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ fastMode: true }),
+          expect.objectContaining({ fastMode: "ultrafast" }),
+        ]),
+      );
+      expect(await editor.inputValue()).toBe("Keep this draft.");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it.each([
     {
       reason: "auth-failed",
       blocked: true,

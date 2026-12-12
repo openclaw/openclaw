@@ -471,6 +471,8 @@ export function readSandboxRuntimeStatusesForDelivery(
     : Promise.resolve(classify([]));
 }
 
+export type PersistedSandboxSession = { sessionKey: string; entry: SandboxSessionEntry };
+
 /** Classifies durable canonical keys without admitting the same store once per session. */
 export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   requests: readonly {
@@ -478,29 +480,33 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
     agentId: string;
     sessionKeys: readonly string[];
     env: NodeJS.ProcessEnv;
+    /** Upgrade discovery already inspected these policy fields in the source schema. */
+    entries?: readonly PersistedSandboxSession[];
   }[],
 ) {
   const results = await Promise.all(
-    requests.map(async (params) =>
-      params.sessionKeys.length === 0
-        ? { entries: [] }
-        : readSessionEntriesFromStoreInWorker({
-            agentId: params.agentId,
-            env: params.env,
-            storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
-              agentId: params.agentId,
-              env: params.env,
-            }),
-            projection: "list" as const,
-            sessionKeys: params.sessionKeys.map((sessionKey) =>
-              canonicalizeMainSessionAlias({ ...params, sessionKey }),
-            ),
-          }),
-    ),
+    requests.map(async (params) => {
+      if (params.entries || params.sessionKeys.length === 0) {
+        return params.entries ?? [];
+      }
+      const { entries } = await readSessionEntriesFromStoreInWorker({
+        agentId: params.agentId,
+        env: params.env,
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+          agentId: params.agentId,
+          env: params.env,
+        }),
+        projection: "list",
+        sessionKeys: params.sessionKeys.map((sessionKey) =>
+          canonicalizeMainSessionAlias({ ...params, sessionKey }),
+        ),
+      });
+      return entries;
+    }),
   );
   return requests.map((params, index) => {
-    const result = expectDefined(results[index], "sandbox session read result");
-    const byKey = new Map(result.entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    const entries = expectDefined(results[index], "sandbox session read result");
+    const byKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
     // Retained or removed entries still need the configured mode classification.
     return params.sessionKeys.map((sessionKey) => {
       const classification = resolveSandboxClassification({ ...params, sessionKey });
@@ -548,10 +554,8 @@ function resolveOwnedSandboxClassification(params: {
   classificationAgentId: string;
 }) {
   const { cfg, sessionKey, agentId, classificationSessionKey, classificationAgentId } = params;
-  const sandboxCfg = resolveSandboxRuntimeSettings(
-    cfg?.agents?.defaults?.sandbox,
-    cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined,
-  );
+  const agentSandbox = cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined;
+  const sandboxCfg = resolveSandboxRuntimeSettings(cfg?.agents?.defaults?.sandbox, agentSandbox);
   const mainSessionKey =
     cfg?.session?.scope === "global"
       ? "global"
@@ -568,6 +572,9 @@ function resolveOwnedSandboxClassification(params: {
     classificationAgentId,
     cfg,
     sandboxCfg,
+    modeConfigKey: agentSandbox?.mode
+      ? `agents.entries.${classificationAgentId}.sandbox.mode`
+      : "agents.defaults.sandbox.mode",
     mainSessionKey,
     comparableSessionKey,
   };
@@ -591,6 +598,7 @@ function resolveSandboxRuntimeStatusForClassification(
   classificationSessionKey: string;
   mainSessionKey: string;
   mode: SandboxConfig["mode"];
+  modeConfigKey: string;
   sandboxed: boolean;
   toolPolicy: SandboxToolPolicyResolved;
 } & SandboxRuntimeIsolation {
@@ -659,6 +667,7 @@ function resolveSandboxRuntimeStatusForClassification(
     classificationSessionKey,
     mainSessionKey,
     mode: sandboxCfg.mode,
+    modeConfigKey: classification.modeConfigKey,
     ...isolation,
     sandboxed: params.grant !== undefined || isSandboxed(classification, session?.existing),
     toolPolicy: resolveSandboxToolPolicyForAgent(cfg, classificationAgentId),
@@ -753,13 +762,14 @@ export function formatSandboxToolPolicyBlockedMessage(params: {
   lines.push(`Session: ${redactSessionKey(runtime.sessionKey)}`);
   lines.push(`Reason: ${reasons.join(" + ")}`);
   lines.push("Fix:");
-  lines.push(
-    runtime.sandboxRequired
-      ? "- This session requires a sandbox; create a new session under an authorized role."
-      : "- agents.defaults.sandbox.mode=off (disable sandbox)",
-  );
+  if (runtime.sandboxRequired) {
+    lines.push("- This session requires a sandbox; create a new session under an authorized role.");
+  }
   for (const fix of fixes) {
     lines.push(`- ${fix}`);
+  }
+  if (!runtime.sandboxRequired) {
+    lines.push(`- ${runtime.modeConfigKey}=off (disable sandbox)`);
   }
   if (runtime.mode === "non-main" && !runtime.sandboxRequired) {
     lines.push("- Use the agent main session instead of a non-main session.");

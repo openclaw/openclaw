@@ -6,6 +6,7 @@ import {
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as boardStore from "../../boards/sqlite-board-store.kernel.js";
+import * as transcriptBackfillWorker from "../../gateway/session-row-transcript-backfill.worker.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -32,7 +33,12 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import {
+  resolveSqliteScope,
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
   captureCanonicalSessionReaderContinuation,
   markCanonicalSessionValidationPending,
@@ -160,16 +166,24 @@ it("hydrates only requested snapshots while retaining exact-read lifecycle and a
       }
       expect(read().entries[0]?.entry).toMatchObject(entry);
     });
+    let unrelatedReads = 0;
     const transported = await readSessionEntriesFromStoreInWorker({
       agentId: target.agentId,
       storePath: target.path,
-      env,
+      env: {
+        ...env,
+        get OPENCLAW_TEST_UNRELATED() {
+          unrelatedReads++;
+          return "padding";
+        },
+      },
       sessionKeys: [sessionKey],
       snapshotFields: ["sessionDiffBaseline"],
     });
     expect(transported.entries[0]?.entry).toMatchObject(lineage);
     expect(transported.entries[0]?.entry.sessionDiffBaseline).toEqual(entry.sessionDiffBaseline);
     expect(transported.entries[0]?.entry.skillsSnapshot).toBeUndefined();
+    expect(unrelatedReads).toBe(0);
     expect(transported.entries[0]?.entry.systemPromptReport).toBeUndefined();
   }));
 
@@ -694,6 +708,63 @@ it("returns only matching session summaries from the worker across key namespace
     ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
   }));
 
+it(
+  "discovers restart markers in a large session store within the transcript worker limit",
+  () =>
+    withDatabase(async (database, env) => {
+      const expected: string[] = [];
+      const history = "synthetic transcript ".repeat(8_192);
+      const checkpoints = '{"id":"checkpoint","entries":[]},'.repeat(24_000).slice(0, -1);
+      runOpenClawAgentWriteTransaction(
+        (writer) => {
+          const saveMetadata = writer.db.prepare(
+            "UPDATE session_nodes SET entry_json = ? WHERE session_key = ?",
+          );
+          for (let index = 0; index < 260; index++) {
+            const sessionId = `restart-fixture-${String(index).padStart(3, "0")}`;
+            const sessionKey = `agent:main:${sessionId}`;
+            const entry = { sessionId, updatedAt: 1 };
+            writeSessionEntry(writer, sessionKey, entry);
+            const marker = index >= 16 && index % 4 === 0 ? ',"resumeAfterRestart":{}' : "";
+            saveMetadata.run(
+              `${JSON.stringify(entry).slice(0, -1)}${marker},"compactionCheckpoints":[${checkpoints}]}`,
+              sessionKey,
+            );
+            if (marker) {
+              expected.push(sessionKey);
+              appendTranscriptEventsInTransaction(
+                writer,
+                resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+                [
+                  { type: "session", version: 3, id: sessionId },
+                  ...Array.from({ length: 12 }, (_, event) => ({
+                    type: "message" as const,
+                    id: `m${event}`,
+                    parentId: event ? `m${event - 1}` : null,
+                    message: { role: "user" as const, content: history },
+                  })),
+                ],
+              );
+            }
+          }
+        },
+        { agentId: "main", env },
+      );
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+      const summaries = await readSessionEntrySummariesInWorker({
+        agentId: "main",
+        storePath: database.path,
+        env,
+        restartRecovery: {
+          select: ({ entry }) => Boolean(entry.resumeAfterRestart),
+          signal: new AbortController().signal,
+        },
+      });
+      expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual(expected);
+    }),
+  30_000,
+);
+
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
     const sessionKey = "agent:main:retained-snapshot";
@@ -727,6 +798,55 @@ it("reads retained headers and entries from one committed sharing snapshot", () 
       ]);
       expect(next.sharing?.placeholders).toEqual([]);
     });
+  }));
+
+it("settles header-only history without a bounded transcript read", () =>
+  withDatabase(async (database, env) => {
+    const sessions = [
+      { sessionKey: "agent:main:header-only", sessionId: "header-only", messages: false },
+      { sessionKey: "agent:main:messaged", sessionId: "messaged", messages: true },
+    ];
+    for (const { sessionKey, sessionId, messages } of sessions) {
+      writeSessionEntry(database, sessionKey, { sessionId, updatedAt: 1 });
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          appendTranscriptEventsInTransaction(
+            writer,
+            resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+            [
+              { type: "session", version: 3, id: sessionId },
+              ...(messages
+                ? [
+                    {
+                      type: "message",
+                      id: "m1",
+                      parentId: null,
+                      message: { role: "user", content: "Hi" },
+                    },
+                  ]
+                : []),
+            ],
+          ),
+        { agentId: "main", env },
+      );
+    }
+    // Rows written before the cache existed carry no row transcript facts.
+    database.db.exec("UPDATE session_windows SET row_transcript_json = NULL");
+    const target = { agentId: database.agentId, path: database.path };
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    const derive = vi.spyOn(transcriptBackfillWorker, "readSessionRowTranscriptFieldsInDatabase");
+    const { rows } = readSessionRowDatabaseFacts({
+      kind: "session-row-facts",
+      database: target,
+      env,
+      sessionKeys: sessions.map((session) => session.sessionKey),
+      transcript: true,
+    });
+    expect(rows.map((row) => [row.sessionKey, row.transcriptHasMessages])).toEqual([
+      ["agent:main:header-only", false],
+      ["agent:main:messaged", true],
+    ]);
+    expect(derive.mock.calls.map(([, params]) => params.sessionId)).toEqual(["messaged"]);
   }));
 
 it.each(["unsettled marker", "missing window"] as const)(

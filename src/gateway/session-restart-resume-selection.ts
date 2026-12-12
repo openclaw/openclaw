@@ -81,7 +81,7 @@ export async function selectLiveRestartResumeSessions(
     const liveChildRow = liveChildren.find(
       (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
     );
-    const liveChild = liveChildRow !== undefined;
+    const liveChild = liveChildRow !== undefined || input.liveChild === true;
     const root: Awaited<ReturnType<typeof resolveRootSubagentRequester>> =
       input.parked || input.directChat || liveChild
         ? start
@@ -115,6 +115,7 @@ export async function selectLiveRestartResumeSessions(
         storePath,
         sessionKey: root.sessionKey,
         sessionId: root === start ? input.sessionId : undefined,
+        sourceRunId: root === start ? input.sourceRunId : undefined,
         needsResume: input.needsResume !== false,
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
@@ -129,6 +130,9 @@ export async function selectLiveRestartResumeSessions(
         (existing.needsResume || (!input.parked && input.needsResume !== false));
       if (root === start) {
         existing.sessionId ??= input.sessionId;
+        existing.liveChild ||= liveChild;
+        existing.sourceRunId ??= input.sourceRunId;
+        existing.operatorSource ??= operatorSource;
       }
     }
     const selected = sessions.get(key)!;
@@ -164,14 +168,17 @@ export async function selectLiveRestartResumeSessions(
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
     const provenance = source?.inputProvenance;
+    const chatInputRunId =
+      input?.protocolRunId &&
+      getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind === "chat-send" &&
+      (!provenance || provenance.kind === "external_user")
+        ? input.protocolRunId
+        : undefined;
     // A new chat input owns its turn, even if the dashboard was originally a child.
     // A steer into a delegated operation is not its originating input.
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      ((input?.protocolRunId &&
-        getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-          "chat-send" &&
-        (!provenance || provenance.kind === "external_user")) ||
+      (chatInputRunId ||
         (source?.internalEventExecution &&
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart"));
@@ -185,6 +192,10 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
+      sourceRunId:
+        claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
+          ? chatInputRunId
+          : undefined,
       interruptedOperation: operation,
       ...(input?.continuationCaller ||
       isSubagentCompletionSourceId(input?.sourceTurnId) ||
@@ -237,7 +248,7 @@ export async function selectLiveRestartResumeSessions(
     if (session.sessionId) {
       session.sourceRunId =
         liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
-        undefined;
+        session.sourceRunId;
     }
   }
   return sessions;

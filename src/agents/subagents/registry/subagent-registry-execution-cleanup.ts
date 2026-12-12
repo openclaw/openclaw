@@ -11,10 +11,12 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
 } from "../../bash-process-control.js";
+import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -25,7 +27,6 @@ import {
   getSubagentRunsForChildSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
-import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -156,6 +157,9 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
 
 /** A hidden subagent chat whose task ended: its scope keys and when it ended; undefined while it can still take a turn. */
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
+  if (isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
   if (
     runs.length === 0 ||
@@ -164,7 +168,6 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        // A visible spawned session is a chat: reset, delete and archive end it.
         run.spawnMode === "session",
     )
   ) {
@@ -220,15 +223,12 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
   }
 }
 
-/** Capture controller topology once for a synchronous cancellation selection. */
+export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
+  const ended = endedSubagentTask(childSessionKey, childAgentId);
+  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
+}
+
 export function captureSubagentRetainedWork() {
-  const children = new Map<string, SubagentRunRecord[]>();
-  for (const entry of subagentRuns.values()) {
-    const key = resolveControllerSessionKey(entry);
-    const group = children.get(key) ?? [];
-    group.push(entry);
-    children.set(key, group);
-  }
   const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
     if (visited.has(entry.runId)) {
       return false;
@@ -247,7 +247,9 @@ export function captureSubagentRetainedWork() {
         sessionId: entry.childSessionIdentity?.sessionId,
         agentId: entry.childAgentId,
       }).owners.length > 0 ||
-      (children.get(entry.childSessionKey) ?? []).some((child) => hasRetainedWork(child, visited))
+      subagentRuns.readLookup
+        .selectControllers(new Set([entry.childSessionKey]))
+        .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))
     );
   };
   return (entry: SubagentRunRecord) => hasRetainedWork(entry);

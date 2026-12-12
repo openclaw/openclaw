@@ -1127,7 +1127,8 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         if let composerCapabilityCatalogHook {
             return await composerCapabilityCatalogHook(sessionKey, agentID)
@@ -9166,12 +9167,11 @@ struct ChatViewModelTests {
         #expect(await calls.current() == 2)
     }
 
-    @Test func `composer capabilities fail closed and discard a stale catalog`() async throws {
+    @Test @MainActor func `composer capabilities fail closed and discard a stale catalog`() async throws {
         let gate = AsyncGate()
-        let calls = AsyncCounter()
+        let mainLoads = AsyncCounter()
         let loadedCatalog = OpenClawChatComposerCapabilityCatalog(
             sessionSettingsAvailable: true,
-            webSearchBaseEnabled: true,
             skills: [OpenClawChatComposerSkill(
                 key: "stale",
                 name: "Stale",
@@ -9182,55 +9182,46 @@ struct ChatViewModelTests {
             skillsAvailable: true,
             connectorsAvailable: true,
             permissionMutationAvailable: true,
-            toolOverrideMutationAvailable: false,
-            canSelectFullPermission: false)
+            canSelectFullPermission: true)
+        let otherCatalog = OpenClawChatComposerCapabilityCatalog(sessionSettingsAvailable: true, skillsAvailable: true)
         let (transport, vm) = await makeViewModel(
-            historyResponses: [historyPayload(), historyPayload()],
+            historyResponses: [historyPayload(), historyPayload(sessionKey: "other", sessionId: "sess-other")],
             sessionsResponses: [sessionsResponse([
                 sessionEntry(key: "main", updatedAt: 2, permissionMode: .guarded),
                 sessionEntry(key: "other", updatedAt: 1, permissionMode: .readOnly),
             ])],
-            composerCapabilityCatalogHook: { _, _ in
-                if await calls.increment() > 1 {
-                    await gate.wait()
-                }
+            composerCapabilityCatalogHook: { key, _ in
+                if key == "other" { return otherCatalog }
+                if await mainLoads.increment() == 2 { await gate.wait() }
                 return loadedCatalog
             })
         try await loadAndWaitBootstrap(vm: vm)
-        await vm.loadComposerCapabilities()
-        #expect(await MainActor.run { vm.composerCapabilityCatalog.skills.map(\.key) == ["stale"] })
+        await waitForObservedState { vm.composerCapabilityCatalog.skillsAvailable }
+        #expect(vm.composerCapabilityCatalog.skills.map(\.key) == ["stale"])
 
         let load = Task { await vm.loadComposerCapabilities(force: true) }
-        await calls.wait { $0 >= 2 }
-        #expect(await calls.current() == 2)
-        #expect(await MainActor.run {
-            vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
-        })
-        #expect(await MainActor.run {
-            let add = vm.addSnapshot
-            return add.rows?.skills == true && add.rows?.connectors == true &&
-                add.catalog == loadedCatalog
-        })
-        await MainActor.run { vm.selectComposerPermissionMode(.full) }
-        try await Task.sleep(for: .milliseconds(20))
+        await mainLoads.wait { $0 >= 2 }
+        #expect(vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled)
+        let refreshing = vm.addSnapshot
+        #expect(refreshing.rows?.skills == true && refreshing.rows?.connectors == true &&
+            refreshing.catalog == loadedCatalog)
+        vm.selectComposerPermissionMode(.full)
+        await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().isEmpty)
 
-        await MainActor.run { vm.switchSession(to: "other") }
-        #expect(await MainActor.run {
-            vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
-        })
-        #expect(await MainActor.run {
-            let add = vm.addSnapshot
-            return add.rows == nil && add.catalog.connectors.isEmpty
-        })
+        vm.switchSession(to: "other")
+        #expect(vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled)
+        let switched = vm.addSnapshot
+        #expect(switched.rows == nil && switched.catalog.connectors.isEmpty)
+
+        // Let the new session load first so the old reply would overwrite a known catalog.
+        await waitForObservedState { vm.composerCapabilityCatalog.skillsAvailable }
         await gate.open()
         await load.value
-
-        #expect(await MainActor.run { vm.composerCapabilityCatalog.skills.isEmpty })
-        await MainActor.run {
-            vm.selectComposerPermissionMode(.full)
-            vm.toggleComposerWebSearch()
-        }
+        #expect(vm.composerCapabilityCatalog == otherCatalog)
+        vm.selectComposerPermissionMode(.full)
+        vm.toggleComposerWebSearch()
+        await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().isEmpty)
     }
 
@@ -14768,6 +14759,38 @@ struct ChatRunTelemetryObservationTests {
 }
 
 struct ChatHistoryObservationTests {
+    @Test @MainActor func `live narration only wakes readers for accepted items`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        model.adoptRun(runId: "run", bufferedText: "")
+        func item(_ sequence: Int, _ phase: String, _ text: String) {
+            model.handleTransportEvent(.agent(.init(
+                runId: "run", seq: sequence, stream: "item", ts: sequence, data: [
+                    "kind": .init("preamble"), "itemId": .init("step"), "phase": .init(phase),
+                    "progressText": .init(text),
+                ])))
+        }
+        item(2, "end", "Reading")
+        let id = try #require(model.transcriptMessages.first?.id)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.transcriptMessages
+            _ = model.timelineRevision
+        } onChange: { changed.withLock { $0 = true } }
+        item(1, "end", "Stale")
+        item(3, "update", "Partial")
+        #expect(!changed.withLock { $0 })
+        #expect(model.transcriptMessages.map(\.rawText) == ["Reading"])
+        item(4, "end", "Checked")
+        #expect(changed.withLock { $0 })
+        #expect(model.transcriptMessages.map(\.id) == [id])
+        #expect(model.transcriptMessages.map(\.rawText) == ["Checked"])
+        model.appendMessage(.init(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 5))
+        #expect(model.transcriptMessages.map(\.rawText) == ["Checked", "Next"])
+        item(5, "end", "")
+        #expect(model.transcriptMessages.map(\.rawText) == ["Next"])
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `unchanged history does not invalidate transcript`(hasNarration: Bool) {
         final class Fired: @unchecked Sendable { var count = 0 }

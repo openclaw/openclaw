@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { delegateCompactionToRuntime } from "../../context-engine/delegate.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
 import type {
@@ -12,8 +11,6 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
-import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
-import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -65,10 +62,7 @@ const baseRunParams = {
 
 const recoveryRequest = {
   tokenBudget: 200_000,
-  trigger: "overflow",
   diagId: "diag-1",
-  attempt: 1,
-  maxAttempts: 3,
 } satisfies Parameters<typeof compactForRecovery>[1];
 
 function makeContextEngine(
@@ -234,86 +228,6 @@ describe("compactEmbeddedRunForRecovery", () => {
     });
   });
 
-  it("keeps the waiting reply alive only through bounded timeout recovery", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    const parent = createSessionControllerWatchdog({
-      startedAtMs: 0,
-      isCurrent: () => true,
-      readPhase: () => "active",
-      requestStop: () => "blocked",
-      expireCleanup: () => "blocked",
-    });
-    try {
-      const originalDeadline = parent.snapshot().semanticDeadlineAtMs;
-      vi.setSystemTime(300_000);
-      const started = Promise.withResolvers<void>();
-      const completed = Promise.withResolvers<void>();
-      const compact = vi.fn<ContextEngine["compact"]>(async () => {
-        started.resolve();
-        await completed.promise;
-        return { ok: true, compacted: true, result: { summary: "summary", tokensBefore: 200 } };
-      });
-      const pending = recover(
-        {
-          runParams: {
-            ...baseRunParams,
-            config: { agents: { defaults: { compaction: { timeoutSeconds: 600 } } } },
-            onRecoveryCompactionWindow: parent.beginRecoveryCompactionWindow,
-          },
-          contextEngine: makeContextEngine(compact),
-        },
-        { trigger: "timeout_recovery" },
-      );
-      await started.promise;
-      try {
-        vi.setSystemTime(originalDeadline + 1);
-        expect(parent.decide(Date.now()).action).toBe("observe");
-        const recoveryDeadline = parent.snapshot().semanticDeadlineAtMs;
-        expect(recoveryDeadline).toBe(300_000 + 600_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS);
-        expect(parent.decide(recoveryDeadline).action).toBe("stop");
-      } finally {
-        completed.resolve();
-        await expect(pending).resolves.toMatchObject({ result: { ok: true, compacted: true } });
-      }
-      expect(parent.snapshot().semanticDeadlineAtMs).toBe(Date.now() + originalDeadline);
-    } finally {
-      parent.close();
-      vi.useRealTimers();
-    }
-  });
-
-  it("lets delegated native timeout recovery use its progress-aware watchdog", async () => {
-    vi.useFakeTimers();
-    try {
-      compactRuntimeMocks.compactEmbeddedAgentSessionOnDemand.mockImplementationOnce(
-        (params: { compactionTimeoutReset?: () => void }) =>
-          new Promise((resolve) => {
-            setTimeout(() => params.compactionTimeoutReset?.(), 900);
-            setTimeout(() => resolve({ ok: true, compacted: false }), 1_100);
-          }),
-      );
-      const pending = recover(
-        {
-          runParams: {
-            ...baseRunParams,
-            config: { agents: { defaults: { compaction: { timeoutSeconds: 1 } } } },
-          },
-          contextEngine: makeContextEngine(delegateCompactionToRuntime, false),
-        },
-        { trigger: "timeout_recovery", diagId: "diag-timeout_recovery" },
-      );
-      const assertion = expect(pending).resolves.toMatchObject({
-        result: { ok: true, compacted: false },
-      });
-      await vi.advanceTimersByTimeAsync(1_100);
-      await assertion;
-      expect(compactRuntimeMocks.compactEmbeddedAgentSessionOnDemand).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("does not trust the active run fallback during recovery compaction", async () => {
     const compact = vi.fn(async (params: { runtimeContext?: ContextEngineRuntimeContext }) => {
       await params.runtimeContext?.llm?.complete({
@@ -370,7 +284,6 @@ describe("compactEmbeddedRunForRecovery", () => {
         recorder?.recordCompaction?.({
           tokensBefore: 120,
           tokensAfter: 40,
-          compactionKind: "context-engine",
         });
         state.observeContextAccounting({ kind: "model", contextTokens: 20, successful: false });
         if (outcome === "failed") {

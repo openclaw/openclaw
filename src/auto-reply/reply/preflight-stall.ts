@@ -38,7 +38,6 @@ export function startMemoryFlushStallGuard(
     },
     runObservers(flushSignal: AbortSignal) {
       return {
-        onRecoveryCompactionWindow: replyOperation.watchdog.beginRecoveryCompactionWindow,
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
             replyOperation.watchdog.progress("semantic", "memory_flush:model_output");

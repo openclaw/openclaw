@@ -16,6 +16,7 @@ import {
   selectUsageModelCohorts,
   type UsageModelCohorts,
 } from "../../shared/usage-model-cohorts.js";
+import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import { usageOverviewPage } from "../../shared/usage-table-page.js";
 import type {
@@ -31,9 +32,6 @@ export type UsageOverviewUsage = {
   /** Completed preparation follows this snapshot's existing cache lifetime. */
   prepared?: { members: string; cohorts: UsageModelCohorts };
 };
-
-export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
-  `${row.agentId ?? ""}\u0000${row.key}`;
 
 const pool = new WorkerTaskPool<UsageOverviewTask, UsageOverviewTaskResult>({
   workerClass: "compute",
@@ -111,7 +109,9 @@ export async function prepareUsageOverviewUsage(params: {
 
 function usageOverviewInputBytes(usage: UsageOverviewUsage, rows: number) {
   return usage.packed.reduce(
-    (sum, { batch }) => sum + batch.values.byteLength + batch.offsets.byteLength,
+    (sum, { batch }) =>
+      batch.values.reduce((bytes, chunk) => bytes + chunk.buffer.byteLength, sum) +
+      batch.offsets.byteLength,
     rows * 512,
   );
 }

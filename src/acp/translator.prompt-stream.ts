@@ -13,7 +13,7 @@ import {
   classifyAgentRunTerminalOutcome,
   resolveAgentRunWaitTerminalFacts,
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -134,25 +134,51 @@ export class AcpTranslatorPromptStream {
       if (!pending.disconnectContext) {
         continue;
       }
-      // Read the active tool's coordinate while the run still owns its live buffer.
+      // Read retained results and text offsets while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
+      const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
         this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
           sessionKey: pending.sessionKey,
           ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
         });
-      pending.textLengthBeforeTool = readSnapshot(true)
-        .catch((err: unknown) => {
-          if (
-            err instanceof GatewayClientRequestError &&
-            err.gatewayCode === "INVALID_REQUEST" &&
-            err.message.includes("unexpected property 'resumeToolEventsForRun'")
-          ) {
-            return readSnapshot(false);
+      const snapshot = readSnapshot(true).catch((err: unknown) => {
+        if (
+          err instanceof GatewayClientRequestError &&
+          err.gatewayCode === "INVALID_REQUEST" &&
+          err.message.includes("unexpected property 'resumeToolEventsForRun'")
+        ) {
+          return readSnapshot(false);
+        }
+        throw err;
+      });
+      pending.recoverToolResults = snapshot
+        .then(async ({ inFlightRun: run }) => {
+          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+            return;
           }
-          throw err;
+          for (const event of run.events ?? []) {
+            const { phase, toolCallId, isError, result } = event.data;
+            if (
+              event.stream === "tool" &&
+              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              typeof toolCallId === "string" &&
+              (phase === "start" ||
+                (phase === "result" &&
+                  pending.toolCalls?.has(toolCallId) &&
+                  (typeof isError === "boolean" || result !== undefined)))
+            ) {
+              missingTools.delete(toolCallId);
+              await this.agentEvents.handleAgentEvent(event);
+            }
+          }
+          if (missingTools.size > 0) {
+            await this.readCommittedReply(pending, undefined, missingTools);
+          }
         })
+        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
+      pending.textLengthBeforeTool = snapshot
         .then(({ inFlightRun: run }) => {
           if (
             !sent ||
@@ -175,7 +201,7 @@ export class AcpTranslatorPromptStream {
         })
         .catch(() => previous);
     }
-    void this.agentEvents.replayApprovalDecisionsOnReconnect();
+    void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
   }
 
@@ -186,6 +212,40 @@ export class AcpTranslatorPromptStream {
   }
 
   async handleGatewayEvent(evt: EventFrame): Promise<void> {
+    if (evt.event === "chat.side_result") {
+      const { sessionKey, runId, text, isError } = asRecord(evt.payload);
+      if (
+        typeof sessionKey !== "string" ||
+        !sessionKey ||
+        typeof runId !== "string" ||
+        !runId ||
+        typeof text !== "string"
+      ) {
+        return;
+      }
+      const pending = this.findPendingBySessionKey(sessionKey, runId);
+      if (!pending || !this.claimPendingPrompt(pending)) {
+        return;
+      }
+      void pending.confirmAcceptance?.();
+      try {
+        await this.sessionUpdates.emit({
+          sessionId: pending.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: isError ? `[OpenClaw interruption] ${text}` : text },
+          },
+        });
+        await this.finishPrompt(pending.sessionId, pending, "end_turn", { claimed: true });
+      } catch (err) {
+        await this.rejectPendingPrompt(
+          pending,
+          err instanceof Error ? err : new Error(String(err)),
+          { claimed: true },
+        );
+      }
+      return;
+    }
     if (evt.event === "chat") {
       const payload = evt.payload as Record<string, unknown> | undefined;
       if (!payload) {
@@ -206,6 +266,12 @@ export class AcpTranslatorPromptStream {
 
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
+      }
+      if (state !== "delta" && pending.recoverToolResults) {
+        await pending.recoverToolResults;
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
       }
       const messageData =
         state === "delta"
@@ -234,23 +300,9 @@ export class AcpTranslatorPromptStream {
           }
           let sent = pending[sentField] ?? "";
           if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
-            let boundary = pending.textLengthBeforeTool;
-            if (boundary instanceof Promise) {
-              const recovered = await boundary;
-              if (typeof recovered === "string") {
-                // Only retire narration that the editor actually received from this snapshot.
-                const count = Math.min(recovered.length, sent.length);
-                boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
-              } else {
-                boundary = recovered;
-              }
-              if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
-                return;
-              }
-            }
-            // Native live text includes narration and a paragraph break; the final may be answer-only.
-            if (boundary !== undefined && boundary <= sent.length) {
-              sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+            sent = await this.resolveSentReplyText(pending, fullText);
+            if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+              return;
             }
           }
           if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
@@ -301,11 +353,11 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "exec.approval.requested") {
-      this.agentEvents.handleExecApprovalRequestEvent(evt);
+      this.agentEvents.handleExecApprovalRequest(evt.payload);
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt);
+      await this.agentEvents.handleAgentEvent(evt.payload);
     }
   }
 
@@ -653,24 +705,160 @@ export class AcpTranslatorPromptStream {
     });
   }
 
-  private readCommittedReply(pending: AcpPendingPrompt, result?: AcpAgentWaitResult) {
+  private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
+    const sent = pending.sentText ?? "";
+    if (!fullText || fullText.startsWith(sent)) {
+      return sent;
+    }
+    let boundary = pending.textLengthBeforeTool;
+    if (boundary instanceof Promise) {
+      const recovered = await boundary;
+      if (typeof recovered === "string") {
+        // Only retire narration that the editor actually received from this snapshot.
+        const count = Math.min(recovered.length, sent.length);
+        boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
+      } else {
+        boundary = recovered;
+      }
+    }
+    // Native live text includes narration and a paragraph break; the final may be answer-only.
+    return boundary !== undefined && boundary <= sent.length
+      ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
+      : sent;
+  }
+
+  private async readCommittedReply(
+    pending: AcpPendingPrompt,
+    result?: AcpAgentWaitResult,
+    missingTools?: AcpPendingPrompt["toolCalls"],
+  ) {
     const signal =
       this.sessionStore.getSession(pending.sessionId)?.abortController?.signal ??
       new AbortController().signal;
-    return recoverTerminalReply({
+    type ToolEvent = {
+      order: number;
+      data: { phase: "start" | "result"; toolCallId: string } & Record<string, unknown>;
+    };
+    const starts = new Map<string, ToolEvent>();
+    const results = new Map<string, ToolEvent>();
+    let order = 0;
+    const recoverUnseenTools = result !== undefined;
+    const isPendingTool = (id: string) => {
+      const tool = pending.toolCalls?.get(id);
+      return tool !== undefined && (!missingTools || missingTools.get(id) === tool);
+    };
+    const recoverTools = recoverUnseenTools || Boolean(pending.toolCalls?.size);
+    const noReply =
+      result?.terminalReply?.disposition === "silent" ||
+      result?.terminalReply?.disposition === "empty";
+    const reply = await recoverTerminalReply({
       runId: pending.idempotencyKey,
       scope: { sessionKey: pending.sessionKey },
-      result,
+      result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
         this.gateway.request(method, params, { signal: requestSignal }),
       signal,
+      onMessage: recoverTools
+        ? (message) => {
+            const blocks = message.role === "toolResult" ? [message] : message.content;
+            for (const block of Array.isArray(blocks) ? blocks : []) {
+              if (!isRecord(block)) {
+                continue;
+              }
+              const id = block.toolCallId ?? block.tool_use_id ?? block.id;
+              if (typeof id !== "string" || id.length === 0) {
+                continue;
+              }
+              const type =
+                typeof block.type === "string"
+                  ? block.type.toLowerCase()
+                  : message.role === "toolResult"
+                    ? "toolresult"
+                    : undefined;
+              if (type === "toolcall" || type === "tool_use") {
+                // A later occurrence of the same ID must not inherit an earlier result.
+                results.delete(id);
+                starts.delete(id);
+                if (
+                  recoverUnseenTools &&
+                  typeof block.name === "string" &&
+                  !pending.seenToolCallIds?.has(id)
+                ) {
+                  starts.set(id, {
+                    order: order++,
+                    data: {
+                      phase: "start",
+                      toolCallId: id,
+                      name: block.name,
+                      args: isRecord(block.arguments)
+                        ? block.arguments
+                        : isRecord(block.input)
+                          ? block.input
+                          : undefined,
+                    },
+                  });
+                }
+              } else if (
+                (type === "tool_result" || type === "toolresult") &&
+                (starts.has(id) || isPendingTool(id))
+              ) {
+                const blockMetadata = asRecord(block["__openclaw"]);
+                const omitted =
+                  blockMetadata.truncated === true && blockMetadata.reason === "oversized";
+                const content = omitted ? undefined : block.content;
+                results.set(id, {
+                  order: order++,
+                  data: {
+                    phase: "result",
+                    toolCallId: id,
+                    isError: block.is_error === true || block.isError === true,
+                    outputTruncated: omitted || asRecord(message["__openclaw"]).truncated === true,
+                    result:
+                      type === "tool_result" && !Array.isArray(content)
+                        ? content
+                        : { content, details: block.details },
+                  },
+                });
+              }
+            }
+          }
+        : undefined,
     }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    if (!reply.unavailable || noReply) {
+      // Restore only complete unseen call/result pairs and retain transcript order for parallel tools.
+      const events = [...results.values()];
+      if (!reply.unavailable) {
+        for (const [id, start] of starts) {
+          if (results.has(id)) {
+            events.push(start);
+          }
+        }
+      }
+      for (const { data } of events.toSorted((a, b) => a.order - b.order)) {
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          break;
+        }
+        const { phase, toolCallId } = data;
+        if (
+          phase === "start" ? pending.seenToolCallIds?.has(toolCallId) : !isPendingTool(toolCallId)
+        ) {
+          continue;
+        }
+        await this.agentEvents.handleAgentEvent({
+          sessionKey: pending.sessionKey,
+          runId: pending.idempotencyKey,
+          stream: "tool",
+          data,
+        });
+      }
+    }
+    return noReply ? { outputText: "" } : reply;
   }
 
   /** Streams committed reply text the live stream did not deliver; the prompt settles as before. */
   private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
     const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
-    const sent = pending.sentText ?? "";
+    const sent = await this.resolveSentReplyText(pending, fullText);
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||
@@ -695,12 +883,18 @@ export class AcpTranslatorPromptStream {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
     }
+    if (pending.recoverToolResults) {
+      await pending.recoverToolResults;
+      if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
+    }
+    const reply = await this.readCommittedReply(pending, result);
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
     }
-    const reply = await this.readCommittedReply(pending, result);
     if (
       reply.unavailable === "history-request-failed" &&
       pending.disconnectContext &&
@@ -709,7 +903,8 @@ export class AcpTranslatorPromptStream {
       // The newer disconnect owns the next history read and its grace deadline.
       return;
     }
-    // A live final or cancellation can win while history is being read.
+    const sentText = await this.resolveSentReplyText(pending, reply.outputText);
+    // A live final or cancellation can win while history or its tool boundary is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
@@ -718,7 +913,6 @@ export class AcpTranslatorPromptStream {
       // Committed history can confirm a run that had no terminal reply metadata.
       void pending.confirmAcceptance?.();
     }
-    const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
       (disposition !== "silent" && outputText?.startsWith(sentText) === false

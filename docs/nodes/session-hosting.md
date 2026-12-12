@@ -55,8 +55,9 @@ publishes the artifact atomically, and prewarms it when supported by the executi
 The artifact contains its complete JavaScript dependency closure; the node does
 not install packages or execute lifecycle scripts. Runtime chunks are sealed and
 verified with the artifact, and cold workers complete admission before loading
-the turn runtime. Installation belongs to the session request and receives its
-cancellation signal.
+the turn runtime. Bootstrap and first-turn code use grouped chunks to reduce module
+loading, while optional runtimes stay lazy. Installation belongs to the session
+request and receives its cancellation signal.
 
 If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
 
@@ -143,6 +144,11 @@ for OpenClaw sessions until you update and reconnect them. Their Codex remote
 execution and other approved node commands retain their existing requirements.
 Updating a node first remains compatible with an older Gateway; the node
 advertises this support only when the Gateway understands it.
+
+Repository checkpoint and transfer checks require the node's negotiated Git
+inspection capability. If the Gateway requests an inspection from an older node,
+the operation asks you to update and reconnect that node. Updating a node first
+remains compatible with an older Gateway.
 
 When updating a node before a `2026.9.8` Gateway, the node preserves that
 Gateway's Skill Workshop launch binding for its supplied worker bundle.

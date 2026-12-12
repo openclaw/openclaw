@@ -37,7 +37,8 @@ it.each(["top-level", "nested"] as const)(
       });
     const issues = scope === "nested" ? withSchemaSnapshot(reader, inspect) : inspect();
     const reads = () =>
-      observation.queries.filter((sql) => /^PRAGMA schema_version\b/iu.test(sql)).length;
+      observation.queries.filter((sql) => sql === "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)")
+        .length;
     expect([changed, issues, reads(), reader.isTransaction]).toEqual([true, [], 1, false]);
     expect(schemaIssues(reader, schema)).not.toEqual([]);
     expect([reads(), reader.isTransaction]).toEqual([2, false]);

@@ -71,7 +71,7 @@ export async function requestXaiXSearch(params: {
   apiKey: string;
   endpoint: string;
   model: string;
-  timeoutSeconds: number;
+  timeoutSeconds?: unknown;
   inlineCitations: boolean;
   maxTurns?: number;
   options: XaiXSearchOptions;
@@ -84,7 +84,7 @@ export async function requestXaiXSearch(params: {
       inputText: params.options.query,
       tools: [buildXSearchTool(params.options)],
       reasoningEffort: resolveXaiToolDefaultReasoningEffort(params.model, "none"),
-      errorLabel: "xAI X search failed",
+      label: "xAI X search",
     },
     (data) =>
       requireResponsesSearchTextCitationsAndInline(

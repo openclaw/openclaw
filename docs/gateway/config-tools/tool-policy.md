@@ -203,7 +203,7 @@ Global tool allow/deny policy (deny wins). Case-insensitive, supports `*` wildca
 }
 ```
 
-`write` and `apply_patch` are separate tool ids. `allow: ["write"]` also enables `apply_patch` for compatible models, but `deny: ["write"]` does not deny `apply_patch`. To block all file mutation, deny `group:fs` or list each mutating tool explicitly:
+`write` and `apply_patch` are separate tool ids. `allow: ["write"]` also enables `apply_patch` unless that write grant is denied. A deny-only `deny: ["write"]` does not deny `apply_patch`, and an independent `apply_patch` grant remains allowed. Config validation, Doctor, and startup warn when a policy allows and denies `write` but has no independent patch grant. The warning does not change permissions. To block all file mutation, deny `group:fs` or list each mutating tool explicitly:
 
 ```json5
 {
@@ -248,6 +248,8 @@ remain unchanged. A `tools.gatewayPolicy` that allowed `skill_workshop` gains
 `skill_library` with only the personal-library actions its `skill_workshop` action list
 permitted. Doctor then records `meta.migrations.skillLibraryToolSplit: true`, which config
 writes also record, and never changes tool policy for the split again.
+
+<a id="toolsgatewaypolicy" />
 
 ## `tools.gatewayPolicy`
 

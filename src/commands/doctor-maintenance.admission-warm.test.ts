@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { createSystemdCommandQuery } from "../daemon/systemd-command-query.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import {
   runSqliteReadOnlyWorker,
   withSqliteReadOnlyWorkerScope,
@@ -323,6 +324,33 @@ it("refuses committed WAL updates while preserving all live source artifacts", (
   const committed = family();
   expect(() => admission()).toThrow(competing.runId);
   expect(family()).toEqual(committed);
+});
+
+it("rechecks admission beside a live Gateway without copying or hashing the database", async () => {
+  using context = fixture(true);
+  const { env, admission } = context;
+  const gateway = await acquireGatewayLock({
+    env,
+    role: "gateway",
+    listenerMode: "supervised",
+    supervisor: { kind: "systemd", name: "synthetic-supervisor" },
+    port: 1,
+    allowInTests: true,
+  });
+  try {
+    const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
+    const hashes = vi.spyOn(snapshots, "readSqliteSourceContentVersionSync");
+    // Native service inspection rechecks admission on every systemd query.
+    for (let check = 0; check < 3; check += 1) {
+      admission();
+    }
+    const competing = createUpdateRun({ trigger: "cli" }, { env });
+    expect(() => admission()).toThrow(competing.runId);
+    expect(copies).not.toHaveBeenCalled();
+    expect(hashes).not.toHaveBeenCalled();
+  } finally {
+    await gateway!.release();
+  }
 });
 
 it("refuses a competing run after replacement of an already admitted source", async () => {

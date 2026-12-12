@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -27,6 +29,22 @@ type CompletedCronRunOutcomeFinalizationOptions = {
   onReceiptSettlement?: (settlement: Promise<void>) => void;
 };
 
+async function retryContendedFinalization<T>(
+  write: () => Promise<T>,
+  canRetry: () => boolean,
+): Promise<T> {
+  for (;;) {
+    try {
+      return await write();
+    } catch (error) {
+      if (classifyGatewayStorageFailure(error) === undefined || !canRetry()) {
+        throw error;
+      }
+      await delay(250);
+    }
+  }
+}
+
 /** Sends terminal facts to the worker; the host only publishes committed results. */
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
@@ -45,8 +63,9 @@ export async function finalizeCompletedCronRunOutcomes(
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
   const finalized: TimedCronRunOutcome[] = [];
   let committedSuccessfully = false;
+  const canRetry = () => !state.stopped || state.handedOver === true;
   try {
-    const committed = await locked(state, async () => {
+    const commit = async () => {
       if (!state.store) {
         await ensureLoaded(state);
       }
@@ -100,17 +119,22 @@ export async function finalizeCompletedCronRunOutcomes(
         }
         const settlement = trackAsyncWork(async () => {
           await Promise.allSettled([outcome.executionSettlement]);
-          await executeOpenClawStateWorker(context, {
-            type: "cron.finalizeRuns",
-            input: {
-              ...input,
-              snapshot: {
-                ...input.snapshot,
-                receiptOnly: true,
-                outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
-              },
+          const receiptInput = {
+            ...input,
+            snapshot: {
+              ...input.snapshot,
+              receiptOnly: true,
+              outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
             },
-          });
+          };
+          await retryContendedFinalization(
+            () =>
+              executeOpenClawStateWorker(context, {
+                type: "cron.finalizeRuns",
+                input: receiptInput,
+              }),
+            canRetry,
+          );
           wakeCronRunQueues(state);
         }).catch((error: unknown) => {
           state.deps.log.warn(
@@ -189,7 +213,15 @@ export async function finalizeCompletedCronRunOutcomes(
       }
       publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
       return result;
-    });
+    };
+    const committed = await retryContendedFinalization(
+      () => locked(state, commit),
+      () => {
+        // A lost reply may hide a committed result. Refresh views without replaying the run.
+        noteCronJobsStoreCommit(storeKey);
+        return !committedSuccessfully && canRetry();
+      },
+    );
     // Notification failures cannot hold the writer or undo terminal accounting.
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: post-run notification failed");
@@ -222,10 +254,6 @@ export async function finalizeCompletedCronRunOutcomes(
     }
     return finalized;
   } finally {
-    if (!committedSuccessfully) {
-      // A lost reply may hide a committed result. Refresh views without replaying the run.
-      noteCronJobsStoreCommit(storeKey);
-    }
     for (const outcome of outcomes) {
       if (outcome.request) {
         clearManualCronJobActive(state, outcome.jobId, outcome.activeJobMarker);

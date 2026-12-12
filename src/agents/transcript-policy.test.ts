@@ -11,21 +11,17 @@ import { resolveTranscriptPolicy } from "./transcript-policy.js";
 
 // mock-isolation: Keep synthetic replay policies independent of plugin runtime discovery.
 vi.mock("../plugins/provider-hook-runtime.js", async () => {
-  const { buildAnthropicReplayPolicyForModel } = await vi.importActual<
-    typeof import("../plugins/provider-replay-helpers.js")
-  >("../plugins/provider-replay-helpers.js");
+  const { buildAnthropicReplayPolicyForModel, buildGoogleGeminiReplayPolicy } =
+    await vi.importActual<typeof import("../plugins/provider-replay-helpers.js")>(
+      "../plugins/provider-replay-helpers.js",
+    );
   type Context = {
     modelId?: string;
     modelApi?: string;
     env?: NodeJS.ProcessEnv;
-    inHistorySystemUpdates?: boolean;
   };
   const anthropic = (context: Context) =>
-    buildAnthropicReplayPolicyForModel(
-      context.modelId?.toLowerCase() ?? "",
-      undefined,
-      context.inHistorySystemUpdates,
-    );
+    buildAnthropicReplayPolicyForModel(context.modelId?.toLowerCase() ?? "");
   const fullReplay = {
     sanitizeMode: "full",
     preserveSignatures: true,
@@ -42,6 +38,7 @@ vi.mock("../plugins/provider-hook-runtime.js", async () => {
   type Policy = ReturnType<typeof buildAnthropicReplayPolicyForModel> | typeof nullReplay;
   const policies: Array<[string, (context: Context) => Policy | undefined]> = [
     ["anthropic", anthropic],
+    ["google", buildGoogleGeminiReplayPolicy],
     ["amazon-bedrock", anthropic],
     ["ollama", () => undefined],
     [
@@ -84,21 +81,6 @@ describe("resolveTranscriptPolicy", () => {
     return resolveTranscriptPolicy({ provider, modelId, modelApi, ...extra });
   }
 
-  function updatingPlugin(provider: string, appendOnlyRuntimeContext?: boolean) {
-    return {
-      provider,
-      plugin: {
-        id: provider,
-        label: provider,
-        auth: [],
-        buildReplayPolicy: () => ({
-          inHistorySystemUpdates: true,
-          ...(appendOnlyRuntimeContext === undefined ? {} : { appendOnlyRuntimeContext }),
-        }),
-      },
-    };
-  }
-
   function makeOpenAiCompatibleReasoningModel(
     overrides: Partial<ProviderRuntimeModel> = {},
   ): ProviderRuntimeModel {
@@ -111,7 +93,26 @@ describe("resolveTranscriptPolicy", () => {
     });
   }
 
-  it("opts only the full-history Chat Completions transport into turn instruction references", () => {
+  it.each([
+    ["google", "google-interactions", true],
+    ["google", "google-generative-ai", true],
+    ["unowned", "google-interactions", true],
+    ["anthropic", "anthropic-messages", false],
+    ["openai", "openai-responses", false],
+    ["ollama", "ollama", false],
+  ] as const)("resolves signed thinking retention for %s on %s", (provider, api, expected) => {
+    expect(resolve(provider, "model", api).preserveSignedThinkingBeforeCompaction).toBe(expected);
+  });
+
+  it("opts only full-history transports into turn instruction references", () => {
+    for (const [provider, api] of [
+      ["custom-openai-proxy", "anthropic-messages"],
+      ["custom-openai-proxy", "bedrock-converse-stream"],
+      ["anthropic", "anthropic-messages"],
+      ["amazon-bedrock", "bedrock-converse-stream"],
+    ] as const) {
+      expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(true);
+    }
     for (const provider of ["custom-openai-proxy", "env-sensitive"]) {
       expect(
         resolve(provider, "model", "openai-completions").supportsTurnInstructionReferences,
@@ -122,7 +123,6 @@ describe("resolveTranscriptPolicy", () => {
         "openai-responses",
         "openai-chatgpt-responses",
         "azure-openai-responses",
-        "anthropic-messages",
       ]) {
         expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(false);
       }
@@ -156,7 +156,6 @@ describe("resolveTranscriptPolicy", () => {
         applyGoogleTurnOrdering: true,
         validateGeminiTurns: true,
         validateAnthropicTurns: true,
-        appendOnlyRuntimeContext: true,
         dropReasoningFromHistory: true,
       },
     ],
@@ -177,7 +176,7 @@ describe("resolveTranscriptPolicy", () => {
       "openai-responses",
       { validateAnthropicTurns: false, dropReasoningFromHistory: false },
     ],
-    ["ollama", "llama3.2", "ollama", { preserveSignatures: false, appendOnlyRuntimeContext: true }],
+    ["ollama", "llama3.2", "ollama", { preserveSignatures: false }],
     [
       "vllm",
       "gemma-3-27b",
@@ -203,92 +202,6 @@ describe("resolveTranscriptPolicy", () => {
       expect(
         resolve("custom-openai-proxy", modelId, "openai-completions").dropReasoningFromHistory,
       ).toBe(false);
-    },
-  );
-
-  it("gates in-history updates by authenticated route", () => {
-    const model = makeOpenAiCompatibleReasoningModel({
-      id: "claude-opus-5",
-      provider: "anthropic",
-      api: "anthropic-messages",
-      baseUrl: "https://api.anthropic.com",
-    });
-    for (const [directApiKey, provider, api, baseUrl, expected] of [
-      [false, "anthropic", "anthropic-messages", model.baseUrl, false],
-      [true, "anthropic", "anthropic-messages", model.baseUrl, true],
-      [true, "anthropic", "anthropic-messages", "https://proxy.example.test", false],
-      [true, "amazon-bedrock", "bedrock-converse-stream", model.baseUrl, false],
-      [true, "google-vertex", "anthropic-messages", model.baseUrl, false],
-      [true, "microsoft-foundry", "anthropic-messages", model.baseUrl, false],
-    ] as const) {
-      const policy = resolveTranscriptPolicy({
-        config: {},
-        directApiKey,
-        provider,
-        modelApi: api,
-        modelId: model.id,
-        model: { ...model, provider, api, baseUrl },
-      });
-      expect(policy.inHistorySystemUpdates).toBe(expected);
-      expect(policy.appendOnlyRuntimeContext).toBe(true);
-    }
-  });
-
-  it("uses the supplied environment for in-history route eligibility", () => {
-    for (const [baseUrl, expected] of [
-      ["https://proxy.example.test", false],
-      ["https://api.anthropic.com", true],
-    ] as const) {
-      const policy = resolveTranscriptPolicy({
-        config: {},
-        directApiKey: true,
-        provider: "anthropic",
-        modelApi: "anthropic-messages",
-        modelId: "claude-opus-5",
-        env: { ANTHROPIC_BASE_URL: baseUrl },
-      });
-      expect(policy.inHistorySystemUpdates).toBe(expected);
-      expect(policy.appendOnlyRuntimeContext).toBe(true);
-    }
-  });
-
-  it("limits OpenAI prompt updates to native Responses routes", () => {
-    for (const [provider, api, baseUrl, expected] of [
-      ["openai", "openai-responses", "https://api.openai.com/v1", true],
-      ["openai", "openai-responses", "https://proxy.example.test/v1", false],
-      ["openai", "openai-chatgpt-responses", "https://chatgpt.com/backend-api/codex", false],
-      ["openai", "azure-openai-responses", "https://api.openai.com/v1", false],
-      ["openai", "openai-completions", "https://api.openai.com/v1", false],
-      ["custom-openai", "openai-responses", "https://api.openai.com/v1", false],
-    ] as const) {
-      const model = makeOpenAiCompatibleReasoningModel({ provider, api, baseUrl });
-      const policy = resolveTranscriptPolicy({
-        config: {},
-        provider,
-        modelApi: api,
-        modelId: model.id,
-        model,
-        runtimeHandle: updatingPlugin(provider),
-      });
-      expect(policy.inHistorySystemUpdates).toBe(expected);
-      expect(policy.appendOnlyRuntimeContext).toBe(true);
-    }
-  });
-
-  it.each([false, true])(
-    "constrains explicit plugin updates to host route eligibility (direct API key=%s)",
-    (directApiKey) => {
-      const policy = resolveTranscriptPolicy({
-        directApiKey,
-        provider: "anthropic",
-        modelApi: "anthropic-messages",
-        modelId: "claude-opus-5",
-        env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
-        runtimeHandle: updatingPlugin("anthropic", false),
-      });
-      expect(policy.inHistorySystemUpdates).toBe(directApiKey);
-      // An explicit provider opt-out holds unless in-history updates need retained carriers.
-      expect(policy.appendOnlyRuntimeContext).toBe(directApiKey);
     },
   );
 
@@ -322,50 +235,31 @@ describe("resolveTranscriptPolicy", () => {
     }
   });
 
-  // Every route keeps earlier runtime context; only Bedrock Converse still merges consecutive turns.
-  it.each(["claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5"])(
-    "scopes persisted context and consecutive-turn merging for %s",
-    (modelId) => {
+  it.each(["anthropic-messages", "bedrock-converse-stream"])(
+    "preserves the consecutive-turn contract for %s",
+    (modelApi) => {
       const messages: AgentMessage[] = [
         { role: "user", content: "First request", timestamp: 1 },
         { role: "user", content: "Second request", timestamp: 2 },
       ];
-      for (const modelApi of ["anthropic-messages", "bedrock-converse-stream"]) {
-        for (const provider of ["anthropic", "amazon-bedrock", "custom-proxy"]) {
-          const policy = resolveTranscriptPolicy({ provider, modelId, modelApi });
-          expect(policy.appendOnlyRuntimeContext).toBe(true);
-          const replay = validateAnthropicTurns(messages, {
-            mergeConsecutiveTurns: shouldMergeConsecutiveTurns(policy, modelApi),
-          });
-          expect(replay).toEqual(
-            modelApi === "anthropic-messages"
-              ? messages
-              : [
-                  {
-                    role: "user",
-                    content: [
-                      { type: "text", text: "First request" },
-                      { type: "text", text: "Second request" },
-                    ],
-                    timestamp: 2,
-                  },
+      expect(
+        validateAnthropicTurns(messages, {
+          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
+        }),
+      ).toEqual(
+        modelApi === "anthropic-messages"
+          ? messages
+          : [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: "First request" },
+                  { type: "text", text: "Second request" },
                 ],
-          );
-        }
-      }
-    },
-  );
-
-  it.each(["claude-fable-5-1", "claude-mythos-5-1"])(
-    "uses canonical deployment identity for unowned %s replay",
-    (canonicalModelId) => {
-      const policy = resolveTranscriptPolicy({
-        provider: "microsoft-foundry",
-        modelApi: "anthropic-messages",
-        modelId: "deployment",
-        model: makeOpenAiCompatibleReasoningModel({ params: { canonicalModelId } }),
-      });
-      expect(policy.appendOnlyRuntimeContext).toBe(true);
+                timestamp: 2,
+              },
+            ],
+      );
     },
   );
 

@@ -1981,14 +1981,36 @@ function Assert-GitCheckoutHasCommit {
 }
 
 function Resolve-PhysicalDirectoryPath {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$ResolvingLinks
+    )
 
-    # Legacy PowerShell/.cmd argument passing strips embedded quotes; keep code on stdin.
-    $resolved = 'process.stdout.write(require("node:fs").realpathSync(process.argv[2]))' | & node - $Path
-    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+    if ($null -eq $ResolvingLinks) {
+        $ResolvingLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $directory.PSIsContainer) {
         throw "Could not resolve directory path: $Path"
     }
-    return [string]$resolved
+    # A linked ancestor also needs resolving before Node is available.
+    if ($directory.Parent) {
+        $parent = Resolve-PhysicalDirectoryPath -Path $directory.Parent.FullName -ResolvingLinks $ResolvingLinks
+        $directory = Get-Item -LiteralPath (Join-Path $parent $directory.Name) -Force -ErrorAction Stop
+    }
+    if ($directory.LinkType -eq 'Junction' -or $directory.LinkType -eq 'SymbolicLink') {
+        if (-not $ResolvingLinks.Add($directory.FullName)) {
+            throw "Could not resolve directory path: $Path"
+        }
+        Push-Location -LiteralPath $directory.Parent.FullName
+        try {
+            return (Resolve-PhysicalDirectoryPath -Path @($directory.Target)[0] -ResolvingLinks $ResolvingLinks)
+        } finally {
+            Pop-Location
+            $null = $ResolvingLinks.Remove($directory.FullName)
+        }
+    }
+    return $directory.FullName
 }
 
 function Resolve-GitCheckoutPath {
@@ -2300,44 +2322,62 @@ function Run-Doctor {
     }
 }
 
-function Test-GatewayServiceLoaded {
-    try {
-        $statusJson = (Invoke-OpenClawCommand daemon status --json 2>$null)
-        if ([string]::IsNullOrWhiteSpace($statusJson)) {
-            return $false
-        }
-        $parsed = $statusJson | ConvertFrom-Json
-        if ($parsed -and $parsed.service -and $parsed.service.loaded) {
-            return $true
-        }
-    } catch {
-        return $false
-    }
-    return $false
-}
-
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
-    if (-not (Test-GatewayServiceLoaded)) {
+    try {
+        $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
+    } catch {
         return
+    }
+    if (-not $status.service.loaded) {
+        return
+    }
+
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
+        }
+        try {
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
+        } catch {
+            Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
     }
 
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand gateway install --force | Out-Null
+        $installArgs = @("gateway", "install", "--force")
+        if ($status.gateway.portSource -eq "service args") {
+            $installArgs += @("--port", [string]$status.gateway.port)
+        }
+        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
         Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
         return
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
-        Write-Host "[!] Gateway service restart failed; continuing. Run: openclaw gateway restart" -ForegroundColor Yellow
+        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
     }
 }
 

@@ -200,6 +200,11 @@ For traces, logs, OTLP push, and OpenTelemetry GenAI semantic attributes, see [O
 | `openclaw_heap_space_bytes`                               | gauge     | `space`, `stat`                                                                           |
 | `openclaw_worker_count`                                   | gauge     | none (aggregate), `script`                                                                |
 | `openclaw_worker_queue_depth`                             | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_tasks`                     | gauge     | `kind`                                                                                    |
+| `openclaw_worker_pool_admitted_input_bytes`               | gauge     | `kind`                                                                                    |
+| `openclaw_session_actor_replica_entries`                  | gauge     | none                                                                                      |
+| `openclaw_session_actor_replica_estimated_bytes`          | gauge     | none                                                                                      |
+| `openclaw_sqlite_cached_statements`                       | gauge     | none                                                                                      |
 | `openclaw_worker_queue_wait_seconds`                      | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_worker_request_seconds`                         | histogram | `kind`, `request_class`                                                                   |
 | `openclaw_sqlite_reader_operations_total`                 | counter   | `reader_operation`                                                                        |
@@ -660,6 +665,26 @@ by `openclaw.model_call.observation_unit="request"` and
 exporter does not expose the failure kind. An abort identifies how the request
 ended, not who stopped it.
 
+### Outbound HTTP bodies
+
+| Metric                                     | Type    | Labels   |
+| ------------------------------------------ | ------- | -------- |
+| `openclaw_outbound_http_requests_total`    | counter | `family` |
+| `openclaw_outbound_http_body_bytes_total`  | counter | `family` |
+| `openclaw_outbound_http_body_chunks_total` | counter | `family` |
+
+The exporter counts Undici requests in the Gateway process. Requests include
+redirect hops and attempts that fail after request creation. Body counters
+measure parser deliveries before content decoding, including bytes received
+before cancellation. Parser chunks can differ from SSE events or Web Stream
+chunks. HTTP proxy CONNECT tunnels are excluded.
+
+Guarded owners identify `provider`, `web-fetch`, `media`, and `mcp` requests.
+Remaining traffic uses `plugin` in a plugin execution scope and `other` outside
+it. Collection starts when the exporter runs with diagnostics enabled and
+covers requests created during collection. Other processes and transports that
+publish no Undici body events are outside these totals.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before
@@ -1119,6 +1144,27 @@ whole process. The unprefixed heap and native-buffer values cover the main
 isolate; `array_buffers` is included in `external`, so do not add them together.
 These values do not account for every native allocation or allocator arena.
 
+Compare the following main-isolate gauges with
+`openclaw_heap_old_generation_after_gc_bytes{thread="main"}`. They use the same
+memory heartbeat and read existing owner state without querying SQLite, walking
+the heap, or serializing payloads at scrape time:
+
+- `openclaw_worker_pool_admitted_tasks` and
+  `openclaw_worker_pool_admitted_input_bytes` sum the admission charges for live
+  pools by bounded worker request `kind`. They cover queued, preparing, and
+  running work while its admission charge is held, excluding point reads that
+  bypass admission caps. Bytes are caller-supplied charges, not the native
+  MessagePort queue size, actual transfer bytes, or unmeasured input. A kind
+  disappears when its last pool closes or is collected; an idle live pool emits zero.
+- `openclaw_session_actor_replica_entries` and
+  `openclaw_session_actor_replica_estimated_bytes` report the session actor
+  cache's existing resident-entry and byte-budget accounting. Entries include
+  cells holding session snapshots, entry facts, or transcript data; empty handle
+  cells do not count. This is a cache estimate, not retained heap size.
+- `openclaw_sqlite_cached_statements` counts prepared statements held by
+  main-isolate Kysely SQLite caches. It excludes statements prepared outside
+  those caches, temporarily leased uncached statements, and worker isolates.
+
 Worker totals sum completed native heap samples from live Workers created after
 the resource registry starts. On Node, this includes direct plugin Workers;
 nested Workers, native-library thread pools (such as Discord DAVE's Rayon pool),
@@ -1567,8 +1613,8 @@ histogram_quantile(
   sum by (le, method) (rate(openclaw_gateway_rpc_queue_wait_seconds_bucket[5m]))
 )
 
-# Tokens per second, split by provider
-sum by (provider) (rate(openclaw_model_tokens_total[1m]))
+# Reported total tokens per second by provider (5-minute average, not engine throughput)
+sum by (provider) (rate(openclaw_model_tokens_total{token_type="total"}[5m]))
 
 # Spend (USD) over the last hour, by model
 sum by (model) (increase(openclaw_model_cost_usd_total[1h]))

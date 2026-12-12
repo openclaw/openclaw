@@ -33,7 +33,7 @@ import {
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
-import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { cronExecutionActor } from "./human-owner.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -43,6 +43,7 @@ import {
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
@@ -197,7 +198,8 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    // Every source-less requester is admitted at mint, even where its check decides nothing.
+    if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
     }
     // Child and detached runs; `main` and `session:<key>` run inside their session.
@@ -210,9 +212,6 @@ export async function admitScheduledOccurrence(
         (parent) => parent.row,
         () => undefined,
       );
-      if (parentRow) {
-        requester ??= resolveScheduledRequester(job);
-      }
     }
     if (!("error" in principal) && principal.kind === "parent") {
       const parent = await readParent(params.cfg, principal.parent);
@@ -275,11 +274,13 @@ export async function admitScheduledOccurrence(
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
+      let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
-        const requesterGrant =
+        const requesterAdmission =
           !operatorSourceRequester &&
+          !run.operatorAuthority &&
           (requester?.kind === "channel" || requester?.kind === "profile")
             ? await admitScheduledRequesterGrant(
                 await captureRuntimeConfigAsyncReader()(),
@@ -287,6 +288,12 @@ export async function admitScheduledOccurrence(
                 requester,
               )
             : undefined;
+        if (
+          requesterAdmission?.ceiling &&
+          (job.payload.kind === "script" || job.trigger !== undefined)
+        ) {
+          assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+        }
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,
@@ -301,9 +308,13 @@ export async function admitScheduledOccurrence(
           parentRow,
           operatorSourceRequester
             ? run.operatorAuthority?.grant.owner === true
-            : requesterGrant?.owner,
+            : requesterAdmission?.grant.owner,
         );
-        result = buildScheduledExecutionContext(job, facts);
+        requesterCeiling = requesterAdmission?.ceiling;
+        result = buildScheduledExecutionContext(
+          job,
+          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
+        );
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||
@@ -343,6 +354,7 @@ export async function admitScheduledOccurrence(
           context = {
             ...result.facts,
             telegramPostingRestrictions,
+            ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

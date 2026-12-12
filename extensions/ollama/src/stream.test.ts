@@ -486,8 +486,8 @@ describe("createOllamaStreamFn thinking events", () => {
   });
 
   it("redacts reflected request headers from streamed Ollama errors", async () => {
-    const bearer = "review-test-value";
-    const custom = "custom-test-value";
+    const bearer = "review.???~~~?";
+    const custom = "custom/+key?value-with-tail";
     await withNativeServer(
       (req, res) => {
         const proxyAuth = req.headers["x-proxy-auth"];
@@ -496,17 +496,27 @@ describe("createOllamaStreamFn thinking events", () => {
           return;
         }
         res.writeHead(200, { "content-type": "application/x-ndjson" });
-        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}`;
-        res.end(`${JSON.stringify({ error })}\n`);
+        const standard = Buffer.from(bearer).toString("base64");
+        const url = Buffer.from(bearer).toString("base64url");
+        const encoded = [standard, standard.slice(0, -1), url, `${url}=`].join(" ");
+        const twice = encodeURIComponent(encodeURIComponent(proxyAuth)).replace("%252F", "%252f");
+        let escaped = "";
+        for (let i = 0; i < bearer.length; i++) {
+          escaped += `\\u${bearer.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0")}`;
+        }
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...) ${twice} ${escaped}; retry id%252f7 \\u004a`;
+        res.end(`${JSON.stringify({ error, status: 503 })}\n`);
       },
       async (streamFn) => {
         const events = await requestEvents(streamFn, { apiKey: bearer });
+        const error =
+          "stream echoed *** ***: *** *** *** *** (***...) *** ***; retry id%252f7 \\u004a";
         expect(events).toMatchObject([
           {
             type: "error",
             error: {
-              errorMessage: expect.stringContaining("stream echoed"),
-              errorBody: expect.stringContaining("stream echoed"),
+              errorMessage: `503: ${error}`,
+              errorBody: JSON.stringify({ error, status: 503 }),
             },
           },
         ]);
@@ -807,13 +817,12 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it("sends a request for a separate endpoint without the chat server's credentials", async () => {
-  const baseUrl = "http://127.0.0.1:11435";
+it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
   const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
-    requestEndpoint: { baseUrl, headers: { Authorization: "Bearer vision-only" } },
+    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
   };
   await successfulRequest(
     model,
@@ -824,7 +833,7 @@ it("sends a request for a separate endpoint without the chat server's credential
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
   expect(request.url).toBe(baseUrl + "/api/chat");
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
-  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(false);
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
 });
 
 async function sentThinking(
