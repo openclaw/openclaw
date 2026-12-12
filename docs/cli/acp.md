@@ -321,7 +321,7 @@ In Zed, open the Agent panel and select "OpenClaw ACP" to start a thread.
 
 ## Session mapping
 
-By default, ACP bridge sessions get an isolated Gateway session key with an `acp-bridge:` prefix. These normal-model bridge sessions are synthetic and disposable: they are subject to stale-entry pruning and are not treated as protected human conversation surfaces. To reuse a known session, pass a session key or label:
+By default, ACP bridge sessions get an isolated Gateway session key with an `acp-bridge:` prefix. Generated fallback keys (`acp-bridge:<uuid>`) remain synthetic and disposable: they are subject to stale-entry pruning and are not treated as protected human conversation surfaces. Protection is creation-only and applies to explicit `acp-bridge:` keys: a new explicit bridge conversation is created with the requested cwd and pinned at creation. Existing conversations are never created or re-pinned on open, so a manual unpin is respected; conversations created before this protection can be pinned once explicitly, and later unpins remain respected. Non-bridge keys are not pinned. To reuse a known session, pass a session key or label:
 
 - `--session <key>`: use a specific Gateway session key.
 - `--session-label <label>`: resolve an existing session by label.

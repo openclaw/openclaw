@@ -32,6 +32,7 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { AcpEventLedger } from "./event-ledger.js";
 import { parseSessionMeta } from "./session-mapper.js";
@@ -106,6 +107,22 @@ function assertAbsoluteCwd(cwd: string, method: string): void {
 
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_MAX_REQUESTS = 120;
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_WINDOW_MS = 10_000;
+const SESSION_PROTECTION_WARNING =
+  "OpenClaw: session protection failed; this conversation is disposable and maintenance can remove its history. " +
+  "Reopening will not re-protect it. Ask your operator to pin it (sessions.patch {pinned:true}) before maintenance runs.";
+
+function isBridgeKey(key: string): boolean {
+  const normalized = key.trim().toLowerCase();
+  return (
+    normalized.startsWith("acp-bridge:") ||
+    (parseAgentSessionKey(normalized)?.rest.startsWith("acp-bridge:") ?? false)
+  );
+}
+
+function normalizeBridgeKey(key: string): string {
+  const trimmed = key.trim();
+  return isBridgeKey(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
 
 const loadAcpSdkModule = createLazyRuntimeModule(() => import("@agentclientprotocol/sdk"));
 
@@ -242,24 +259,51 @@ export class AcpGatewayAgent {
       this.opts.defaultSessionKey ||
       this.opts.defaultSessionLabel,
     );
-    const sessionKey = hasExplicitRouting
-      ? await this.resolveSessionKeyFromMeta({ meta, fallbackKey })
-      : fallbackKey;
-    if (!hasExplicitRouting) {
-      // Gateway owns execution cwd and its authorization. Adopted sessions keep
-      // their existing directory; a fresh key needs no reset before creation.
-      await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
-    }
+    const routed = hasExplicitRouting
+      ? await this.resolveSessionKeyFromMeta({
+          meta,
+          fallbackKey,
+          beforeReset: (key) =>
+            isBridgeKey(key) ? this.resolveBridgeSession(key) : Promise.resolve(false),
+        })
+      : { sessionKey: fallbackKey };
+    const sessionKey = normalizeBridgeKey(routed.sessionKey);
 
     const canCreateExplicit =
       !(meta.requireExisting ?? this.opts.requireExistingSession) &&
       !meta.sessionLabel &&
       Boolean(meta.sessionKey || (this.opts.defaultSessionKey && !this.opts.defaultSessionLabel));
-    const session = await this.openSession(
+    if (!hasExplicitRouting) {
+      await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
+    }
+    const { session, created } = await this.openSession(
       { sessionId, sessionKey, cwd: params.cwd },
-      canCreateExplicit,
+      hasExplicitRouting ? canCreateExplicit : true,
     );
+    let pinFailed = false;
+    if (
+      hasExplicitRouting &&
+      isBridgeKey(sessionKey) &&
+      (routed.preResetExisted === false ||
+        (routed.preResetExisted === undefined && created))
+    ) {
+      pinFailed = !(await this.pinBridgeSession(sessionKey));
+    }
     await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
+    if (pinFailed) {
+      try {
+        await this.sessionUpdates.emit({
+          sessionId: session.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: SESSION_PROTECTION_WARNING },
+          },
+          record: false,
+        });
+      } catch (err) {
+        this.log(`acp-bridge warning failed ${session.sessionId}: ${String(err)}`);
+      }
+    }
     this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
     const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
     const presentation = await this.publishSessionSnapshot(session, sessionSnapshot, true);
@@ -278,7 +322,7 @@ export class AcpGatewayAgent {
       handle: params.sessionId,
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
-    const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
+    const { sessionKey } = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
     const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
       readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
@@ -289,7 +333,7 @@ export class AcpGatewayAgent {
         );
       }),
     ]);
-    const session = await this.openSession({
+    const { session } = await this.openSession({
       sessionId: params.sessionId,
       sessionKey,
       ledgerSessionId: binding?.sessionKey === sessionKey ? binding.sessionId : undefined,
@@ -407,7 +451,7 @@ export class AcpGatewayAgent {
         fallbackKey = resolved.key;
       }
     }
-    const sessionKey = await this.resolveSessionKeyFromMeta({
+    const { sessionKey } = await this.resolveSessionKeyFromMeta({
       meta,
       fallbackKey,
     });
@@ -418,7 +462,7 @@ export class AcpGatewayAgent {
       ? await this.sessionState.getExistingSnapshot(sessionKey)
       : await this.sessionState.getSnapshot(sessionKey);
 
-    const session = await this.openSession({
+    const { session } = await this.openSession({
       sessionId: params.sessionId,
       sessionKey,
       ledgerSessionId: shouldRequireGatewaySession ? undefined : existingSession.ledgerSessionId,
@@ -527,7 +571,8 @@ export class AcpGatewayAgent {
   private async openSession(
     params: Parameters<AcpSessionStore["createSession"]>[0] & { sessionId: string },
     canCreateExplicit = false,
-  ) {
+  ): Promise<{ session: ReturnType<AcpSessionStore["createSession"]>; created: boolean }> {
+    let created = false;
     try {
       await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
     } catch (err) {
@@ -539,11 +584,15 @@ export class AcpGatewayAgent {
       ) {
         throw err;
       }
-      await this.gateway.request("sessions.create", { key: params.sessionKey });
+      await this.gateway.request("sessions.create", {
+        key: params.sessionKey,
+        cwd: params.cwd,
+      });
+      created = true;
       await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
     }
     try {
-      return this.sessionStore.createSession(params);
+      return { session: this.sessionStore.createSession(params), created };
     } catch (err) {
       await this.promptStream.releaseSessionMessages(params.sessionId);
       throw err;
@@ -553,12 +602,14 @@ export class AcpGatewayAgent {
   private async resolveSessionKeyFromMeta(params: {
     meta: ReturnType<typeof parseSessionMeta>;
     fallbackKey: string;
-  }): Promise<string> {
+    beforeReset?: (key: string) => Promise<boolean>;
+  }): Promise<{ sessionKey: string; preResetExisted?: boolean }> {
     // A per-session key outranks the server's default label.
     const requestedLabel =
       params.meta.sessionLabel ??
       (params.meta.sessionKey ? undefined : this.opts.defaultSessionLabel);
-    const requestedKey = params.meta.sessionKey ?? this.opts.defaultSessionKey;
+    const rawRequestedKey = params.meta.sessionKey ?? this.opts.defaultSessionKey;
+    const requestedKey = rawRequestedKey ? normalizeBridgeKey(rawRequestedKey) : rawRequestedKey;
     const requireExisting =
       params.meta.requireExisting ?? this.opts.requireExistingSession ?? false;
     let sessionKey = requestedKey || params.fallbackKey;
@@ -576,10 +627,42 @@ export class AcpGatewayAgent {
       }
       sessionKey = resolved.key;
     }
+    sessionKey = normalizeBridgeKey(sessionKey);
+    let preResetExisted: boolean | undefined;
     if (params.meta.resetSession ?? this.opts.resetSession ?? false) {
+      preResetExisted = params.beforeReset ? await params.beforeReset(sessionKey) : undefined;
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
-    return sessionKey;
+    return { sessionKey, preResetExisted };
+  }
+
+  private async resolveBridgeSession(sessionKey: string): Promise<boolean> {
+    const resolved = await this.gateway.request<{ ok: boolean; key?: string }>(
+      "sessions.resolve",
+      { key: sessionKey, allowMissing: true },
+    );
+    if (resolved?.ok === true) {
+      return true;
+    }
+    if (resolved?.ok === false) {
+      return false;
+    }
+    throw new Error(`Unexpected sessions.resolve response for ${sessionKey}`);
+  }
+
+  private async pinBridgeSession(sessionKey: string): Promise<boolean> {
+    try {
+      await this.gateway.request("sessions.patch", {
+        key: sessionKey,
+        pinned: true,
+      });
+      this.log(`acp-bridge pin key=${sessionKey} pinned=true reason=new`);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.log(`acp-bridge pin key=${sessionKey} pinned=false reason=refused error=${message}`);
+      return false;
+    }
   }
 
   private assertSupportedSessionSetup(mcpServers: ReadonlyArray<unknown>): void {

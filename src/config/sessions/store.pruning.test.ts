@@ -485,3 +485,32 @@ describe("recent session preservation", () => {
     });
   });
 });
+
+describe("ACP explicit-routed pins", () => {
+  it("pins protect explicit-routed ACP rows from age and cap", () => {
+    const now = Date.now();
+    const key = "agent:main:acp-bridge:buzz:thread-42";
+    const pinned = { ...makeEntry(now - 31 * DAY_MS, "pinned-acp"), pinnedAt: now };
+    const unpinned = makeEntry(now - 31 * DAY_MS, "unpinned-acp");
+    const subagent = makeEntry(now - 31 * DAY_MS, "subagent");
+    const store = makeStore([
+      [key, pinned],
+      ["agent:main:acp-bridge:buzz:thread-43", unpinned],
+      ["agent:main:subagent:child", subagent],
+    ]);
+
+    pruneStaleEntries(store, 30 * DAY_MS, { log: false });
+    expect(store[key]).toBeDefined();
+    expect(store["agent:main:acp-bridge:buzz:thread-43"]).toBeUndefined();
+    expect(store["agent:main:subagent:child"]).toBeUndefined();
+
+    const capStore = makeStore([
+      [key, { ...pinned }],
+      ["agent:main:ordinary", makeEntry(now, "ordinary")],
+    ]);
+    capEntryCount(capStore, 1, { log: false });
+    expect(capStore[key]).toBeDefined();
+    const ordinary = capStore["agent:main:ordinary"];
+    expect(ordinary === undefined || ordinary.archivedAt !== undefined).toBe(true);
+  });
+});
