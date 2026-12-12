@@ -7,7 +7,6 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationScope,
@@ -36,6 +35,7 @@ import type {
   HeaderMenuAction,
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
+import { runHeaderSessionOperation } from "./chat-pane-session-operations.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
@@ -358,16 +358,10 @@ export async function runHeaderSessionMutation(
         fork.state.currentSessionId === fork.sessionId &&
         areUiSessionKeysEquivalent(fork.state.sessionKey, row.key) &&
         resolveChatAgentId(fork.state) === fork.agentId));
-  if (fork && !isCurrent(scope)) {
+  if (!isCurrent(scope)) {
     return "stale";
   }
   try {
-    const { runHeaderSessionOperation } = await retryControlUiImport(
-      () => import("./chat-pane-session-operations.ts"),
-    );
-    if (!isCurrent(scope)) {
-      return "stale";
-    }
     const toActionSession = (actionRow: GatewaySessionRow) => {
       const label = owner.resolveHeaderSessionTitle(actionRow);
       return {

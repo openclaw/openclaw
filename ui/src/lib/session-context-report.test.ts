@@ -410,6 +410,8 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   store.watch(owner, moved);
   await store.refresh(moved);
   const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
+  const payload = { ...earlier, runId: "stock-check" };
+  let settleDuringRead = false;
   const earlierRow = {
     key: earlier.sessionKey,
     sessionId: earlier.sessionId,
@@ -442,6 +444,15 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
       if (row?.key === earlier.sessionKey && query?.throughMovedRunId !== "stock-check") {
         return { sessions: [{ ...row, usage: usage(9) }] };
       }
+      if (row === earlierRow && settleDuringRead) {
+        settleDuringRead = false;
+        publishEvent({
+          type: "event",
+          event: "sessions.changed",
+          payload: { ...payload, phase: "end" },
+        });
+        return { sessions: [{ ...row, computing: true, usage: usage(0.5) }] };
+      }
       return { sessions: row ? [row] : [] };
     });
     await store.refresh(moved);
@@ -458,7 +469,6 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   earlierRow.computing = true;
   expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ usd: 3.5, partial: true });
   earlierRow.usage = usage(1);
-  const payload = { ...earlier, runId: "stock-check" };
   publishEvent({
     type: "event",
     event: "session.message",
@@ -470,6 +480,10 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   earlierRow.computing = false;
   publishEvent({ type: "event", event: "sessions.changed", payload: { ...payload, phase: "end" } });
   await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: false }));
+  settleDuringRead = true;
+  earlierRow.usage = usage(2);
+  await readMoved({ usage: usage(2) }, true);
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 5, partial: false }));
   expect(await readMoved({ usage: usage(9), sessionId: "rotated" }, true)).toMatchObject({
     usd: 1,
     partial: true,

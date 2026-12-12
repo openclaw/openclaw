@@ -158,14 +158,31 @@ function createSessionContextReports(gateway: ApplicationGateway) {
                 () => import("./sessions/moved-usage.runtime.ts"),
                 controller.signal,
               ).then(({ readMovedUsage }) =>
-                readMovedUsage(receipt.client, target, source, own, read, controller.signal),
+                readMovedUsage(
+                  receipt.client,
+                  target,
+                  source,
+                  own,
+                  read,
+                  controller.signal,
+                  (matches) => {
+                    entry.stopEarlier?.();
+                    entry.stopEarlier = gateway.subscribeEvents((event) => {
+                      if (matches(event)) {
+                        invalidate(key, entry);
+                      }
+                    });
+                  },
+                ),
               )
             : undefined;
         if (!current()) {
           return "retired";
         }
-        entry.stopEarlier?.();
-        entry.stopEarlier = moved?.observeEarlier?.(gateway, () => invalidate(key, entry));
+        if (!moved?.watching) {
+          entry.stopEarlier?.();
+          delete entry.stopEarlier;
+        }
         entry.retry.reset();
         const usage = moved?.usage ?? own;
         const countersIncomplete = Boolean(response.partial || row?.computing || moved?.partial);

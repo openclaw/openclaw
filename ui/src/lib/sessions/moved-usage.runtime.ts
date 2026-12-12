@@ -4,8 +4,8 @@ import {
   createEmptyCostUsageTotals,
 } from "../../../../src/infra/session-cost-usage-totals.js";
 import type { SessionUsageEntry, SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { ApplicationGateway } from "../../app/gateway.ts";
 import { areUiSessionKeysEquivalent } from "./session-key.ts";
 import { parseSessionChangedEvent } from "./session-row-reconcile.ts";
 import type { SessionRequestClient } from "./session-types.ts";
@@ -17,6 +17,7 @@ export async function readMovedUsage(
   own: SessionUsageEntry["usage"] | undefined,
   read: (key: string, throughMovedRunId: string) => Promise<SessionsUsageResult>,
   signal: AbortSignal,
+  watch: (matches: (event: GatewayEventFrame) => boolean) => void,
 ) {
   const seen = new Set([target.sessionId]);
   const earlier = new Map<string, typeof source>();
@@ -40,6 +41,12 @@ export async function readMovedUsage(
     const sessionId: string = next.sessionId;
     const throughMovedRunId: string = next.runId;
     seen.add(sessionId);
+    if (next !== source) {
+      if (!earlier.size) {
+        watch(matchesEarlier);
+      }
+      earlier.set(sessionId, next);
+    }
     const [response, description] = await Promise.all([
       read(key, throughMovedRunId).catch(unavailable),
       client
@@ -64,12 +71,13 @@ export async function readMovedUsage(
       session.sessionId !== sessionId ||
       !areUiSessionKeysEquivalent(session.key, key)
     ) {
+      earlier.delete(sessionId);
       partial = true;
       break;
     }
     partial ||= Boolean(response?.partial || row?.computing || !row?.usage);
-    if (next !== source && (row?.computing || session.activeRunIds?.includes(throughMovedRunId))) {
-      earlier.set(sessionId, next);
+    if (!row?.computing && !session.activeRunIds?.includes(throughMovedRunId)) {
+      earlier.delete(sessionId);
     }
     next =
       session.movedRunId && session.forkSource
@@ -77,40 +85,36 @@ export async function readMovedUsage(
         : undefined;
     partial ||= Boolean(session.movedRunId && !next);
   }
-  function observeEarlier(gateway: ApplicationGateway, invalidate: () => void) {
-    return gateway.subscribeEvents(({ event, payload }) => {
-      if (event !== "session.message" && event !== "sessions.changed") {
-        return;
-      }
-      const parsed = parseSessionChangedEvent(payload);
-      if (!parsed) {
-        return;
-      }
-      const [row, envelope] = parsed;
-      const run = row.sessionId && earlier.get(row.sessionId);
-      if (
-        !run ||
-        !areUiSessionKeysEquivalent(row.key, run.sessionKey) ||
-        (target.agentId && row.agentId && row.agentId !== target.agentId)
-      ) {
-        return;
-      }
-      const terminal = envelope.phase === "end" || envelope.phase === "error";
-      const message = event === "session.message" || envelope.phase === "message";
-      const role = asOptionalRecord(envelope.message)?.role;
-      if (
-        (terminal || (message && (!role || role === "assistant"))) &&
-        (row.runId === run.runId ||
-          row.clientRunId === run.runId ||
-          (!row.runId && message && row.activeRunIds?.includes(run.runId)))
-      ) {
-        invalidate();
-      }
-    });
+  function matchesEarlier({ event, payload }: GatewayEventFrame) {
+    if (event !== "session.message" && event !== "sessions.changed") {
+      return false;
+    }
+    const parsed = parseSessionChangedEvent(payload);
+    if (!parsed) {
+      return false;
+    }
+    const [row, envelope] = parsed;
+    const run = row.sessionId && earlier.get(row.sessionId);
+    if (
+      !run ||
+      !areUiSessionKeysEquivalent(row.key, run.sessionKey) ||
+      (target.agentId && row.agentId && row.agentId !== target.agentId)
+    ) {
+      return false;
+    }
+    const terminal = envelope.phase === "end" || envelope.phase === "error";
+    const message = event === "session.message" || envelope.phase === "message";
+    const role = asOptionalRecord(envelope.message)?.role;
+    return Boolean(
+      (terminal || (message && (!role || role === "assistant"))) &&
+      (row.runId === run.runId ||
+        row.clientRunId === run.runId ||
+        (!row.runId && message && row.activeRunIds?.includes(run.runId))),
+    );
   }
   return {
     usage: measured ? usage : undefined,
     partial,
-    observeEarlier: earlier.size ? observeEarlier : undefined,
+    watching: earlier.size > 0,
   };
 }
