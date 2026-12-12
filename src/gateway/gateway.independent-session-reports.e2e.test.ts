@@ -67,7 +67,7 @@ it("keeps only contained creation available after steering", async ({ signal }) 
 }, 60_000);
 
 it.each([true, false])(
-  "delivers the committed brief after source Stop (asUser=%s)",
+  "only a top-level worker starts its brief after source Stop before input acceptance (asUser=%s)",
   async (asUser) => {
     const marker = `PROVENANCE_SOURCE_stop_${asUser}`;
     const sessionKey = `agent:research:dashboard:stop-${asUser}`;
@@ -110,15 +110,19 @@ it.each([true, false])(
     expect(stopped).toMatchObject({ aborted: true });
     assert(isRecord(saved) && typeof saved.key === "string");
     expect(saved.entry).toMatchObject({ createdVia: asUser ? "operator" : "spawn" });
-    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(true);
-    expect(await waitForProofRun(saved.runId)).toMatchObject({ status: "ok" });
+    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(asUser);
+    if (asUser) {
+      expect(await waitForProofRun(saved.runId)).toMatchObject({ status: "ok" });
+    } else {
+      expect(saved.runError).toMatchObject({ message: expect.stringContaining("aborted") });
+    }
     await expectProofIdle();
     const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
       sessionKey: saved.key,
     });
     expect(
       history.messages.filter((message) => JSON.stringify(message).includes(reply)),
-    ).toHaveLength(1);
+    ).toHaveLength(asUser ? 1 : 0);
   },
   60_000,
 );

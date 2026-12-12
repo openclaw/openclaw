@@ -209,8 +209,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const deviceFolderAuthority: { assertCurrent?: () => void } = {};
     const commitGuard = () => {
       assertSessionCreateCurrent();
-      // Agent-created sessions fence the requesting tool at commit only; once committed,
-      // the session owns its opening input and run even if that tool stops.
       if (agentCreated || spawnRequesterSessionKey) {
         toolRequester?.assertCurrent?.();
       }
@@ -269,7 +267,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
-    const independentOpening = hasInitialTurn && toolRequester?.onSessionCommitted !== undefined;
+    const ownerOpening = hasInitialTurn && toolRequester?.onSessionCommitted !== undefined;
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -700,7 +698,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
         };
         const dispatchOpening = () => dispatchSessionCreateInitialTurn(options, opening);
-        if (session.isNew && independentOpening) {
+        if (session.isNew && ownerOpening) {
           await runOutsideAsyncWorkScope(dispatchOpening);
         } else {
           await dispatchOpening();
@@ -708,9 +706,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       },
     };
     const create = () => createGatewaySession(createParams);
-    const created = await (
-      independentOpening ? runWithRetainedGatewayRootWork(create) : create()
-    ).catch((error: unknown) => {
+    const pending = ownerOpening ? runWithRetainedGatewayRootWork(create) : create();
+    const created = await pending.catch((error: unknown) => {
       if (error === catalogWait.unavailable) {
         respond(false, undefined, catalogWait.unavailable.error);
         return undefined;

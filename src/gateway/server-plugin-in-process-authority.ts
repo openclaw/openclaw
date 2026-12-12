@@ -405,14 +405,13 @@ export function resolveInProcessGatewayDispatch(
     caller?.operationalRunInstance !== undefined &&
     options.agentToolCaller?.agentId === caller.agentId &&
     options.agentToolCaller.sessionKey === caller.sessionKey;
-  const creation = options?.sessionCreation;
   const requester = options?.agentToolCaller;
-  const independentCreation =
+  const ownerCreation =
     transfersCreatedInput &&
-    requester?.assertCurrent !== undefined &&
-    (creation?.via === "operator" || creation?.createdIndependently === true);
+    options.sessionCreation?.via === "operator" &&
+    requester?.assertCurrent !== undefined;
   let agentToolCaller = requester;
-  if (independentCreation) {
+  if (ownerCreation) {
     let committed = false;
     agentToolCaller = {
       ...requester,
@@ -703,7 +702,7 @@ export function resolveInProcessGatewayDispatch(
       service?.assertCurrent,
       selection?.assertCurrent,
       assertSourceCurrent,
-      method !== "agent" && !independentCreation ? assertCallerCurrent : undefined,
+      method !== "agent" && !ownerCreation ? assertCallerCurrent : undefined,
       transfersCreatedInput ? agentToolCaller?.assertCurrent : undefined,
     ]),
     ...(transfersCreatedInput ? { assertCreatedInputSourceCurrent: assertSourceCurrent } : {}),
