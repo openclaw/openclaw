@@ -573,6 +573,73 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it("still pings an ultrafast session whose route sends no service tier", async () => {
+    await withSessionState(
+      "keep-warm-ultrafast-untiered",
+      async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        try {
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: "agent:main:dashboard:untiered",
+            sessionId: "untiered-sid",
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            fastMode: "ultrafast",
+          });
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+          });
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const untiered = resolvedTestModel(400_000);
+          // A Responses-compatible route that carries no OpenAI service tier, as on Anthropic,
+          // where ultrafast maps to the provider's ordinary fast mode.
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+            ...untiered,
+            model: { ...untiered.model, provider: "example-proxy" },
+          });
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (_params, settle) =>
+              settle({
+                ok: true,
+                result: {
+                  meta: {
+                    durationMs: 1,
+                    agentMeta: {
+                      sessionId: "fork",
+                      provider: "openai",
+                      model: "gpt-5.6",
+                      usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+                    },
+                  },
+                },
+              }),
+            );
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:untiered",
+          ]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      },
+    );
+  });
+
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
     await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;

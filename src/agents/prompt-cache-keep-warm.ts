@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveOpenAIResponsesRequestServiceTier } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
@@ -344,17 +345,24 @@ async function readPlan(
   if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
     return "no known warmable lifetime";
   }
-  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
-  // and a rejected prewarm pauses every session on the provider.
-  if (fastMode.mode === "ultrafast") {
-    return "prewarm unsupported on the ultrafast tier";
-  }
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
     modelId: route.model,
     agentId: candidate.agentId,
   });
+  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
+  // and a rejected prewarm pauses every session on the provider.
+  const serviceTier = resolveOpenAIResponsesRequestServiceTier(
+    resolved.model,
+    { ...extraParams, fastMode: fastMode.mode },
+    resolved.model.compat && "supportedServiceTiers" in resolved.model.compat
+      ? resolved.model.compat.supportedServiceTiers
+      : undefined,
+  );
+  if (serviceTier === "ultrafast") {
+    return "prewarm unsupported on the ultrafast tier";
+  }
   const ttlMs = resolvePromptCacheLifetimeMs({
     model: resolved.model,
     route,

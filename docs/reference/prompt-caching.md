@@ -340,9 +340,10 @@ A session gets prewarms only when all of these hold:
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
   clock, so a prewarm cannot match the tier of the session's last request.
-- Fast mode is not `ultrafast`: OpenAI rejects a prewarm on that tier, so an
-  ultrafast session is skipped before any request is sent and other sessions on
-  the provider keep their prewarms. The skip applies on every provider.
+- The request would not carry OpenAI's `ultrafast` service tier: OpenAI rejects a
+  prewarm on that tier, so such a session is skipped before any request is sent
+  and other sessions on the provider keep their prewarms. Routes that send no
+  OpenAI service tier, such as Anthropic, still get prewarms in ultrafast mode.
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold. A turn that handed
