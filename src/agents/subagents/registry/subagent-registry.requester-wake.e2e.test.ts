@@ -14,8 +14,8 @@ import {
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import type { deliverAgentCommandResult } from "../../command/delivery.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
-import "../spawn/subagent-spawn-model.mocks.shared.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
+import "../spawn/subagent-spawn-model.mocks.shared.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { testing as subagentAnnounceDeliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
 import { testing as subagentAnnounceOutputTesting } from "../announce/subagent-announce-output.test-support.js";
@@ -32,6 +32,7 @@ import {
   type SessionStoreEntry,
 } from "./subagent-registry.lifecycle-fixture.test-support.js";
 import { createLifecycleWaits } from "./subagent-registry.lifecycle-waits.test-support.js";
+import { registerNestedRequesterYieldTest } from "./subagent-registry.requester-wake-nested.test-support.js";
 import {
   createRequesterYieldTool,
   registerRequesterWakeReceiptBoundaryTests,
@@ -1037,6 +1038,8 @@ describe("requester settle wake product flow", () => {
       expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
     }
   });
+
+  registerNestedRequesterYieldTest({ ...requesterFixture, flushAsync });
 
   registerRequesterWakeSettlementBoundaryTests({
     ...requesterFixture,

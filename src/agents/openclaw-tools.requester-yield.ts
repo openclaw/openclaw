@@ -98,6 +98,7 @@ export function createRequesterYieldCallback(params: {
         (await (withCronAuthority ? withCronAuthority(markYielded) : markYielded())) > 0;
     }
     const completionClaimed = runtimeClaimed || registryClaimed;
+    let taskChildrenPending = false;
     if (requesterSessionKey && params.requesterTurnRunId) {
       const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
       const claim = await claimSubagentYield({
@@ -124,15 +125,19 @@ export function createRequesterYieldCallback(params: {
             "Background exec is still running or has an uncollected result in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
         };
       }
-      if (claim !== "nothing-pending") {
+      taskChildrenPending = claim === "task-children-pending";
+      if (claim !== "task-children-pending" && claim !== "nothing-pending") {
         return claim;
       }
     }
-    if (completionClaimed) {
+    if (completionClaimed || taskChildrenPending) {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (runtimeClaim === true || registryClaimed || execs.length > 0) {
         awaitExecsForYield(execs);
+        return true;
+      }
+      if (taskChildrenPending) {
         return true;
       }
     }
