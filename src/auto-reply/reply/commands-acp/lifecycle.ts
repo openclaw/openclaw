@@ -12,6 +12,7 @@ import {
 } from "../../../acp/policy.js";
 import { resolveSessionStorePathForAcp } from "../../../acp/runtime/session-meta.js";
 import { createAcpTurnApprovals } from "../../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../../acp/turn-tool-loopback.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -402,10 +403,27 @@ export async function handleAcpSteerAction(
             isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
             chatGrants: parsed.value.sessionToken === undefined,
           });
+          const toolLoopback = createAcpTurnToolLoopback({
+            admittedRunContext,
+            runId: requestId,
+            config: params.cfg,
+            agentId,
+            sessionKey,
+            inputProvenance: ctx.InputProvenance,
+            requester: {
+              channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+              accountId: normalizeOptionalString(ctx.AccountId),
+              to: ctx.OriginatingTo ?? ctx.To,
+              threadId: ctx.MessageThreadId,
+              senderId: ctx.SenderId,
+            },
+            isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+          });
           try {
             await steeringManager.runTurn({
               admittedRunContext,
               approvals,
+              toolLoopback,
               cfg: params.cfg,
               sessionKey,
               agentId,

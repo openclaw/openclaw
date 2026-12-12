@@ -515,13 +515,24 @@ openclaw config set plugins.entries.acpx.config.pluginToolsMcpBridge true
 
 What this does:
 
-- Injects a built-in MCP server named `openclaw-plugin-tools` into ACPX session
-  bootstrap.
+- Gives each ACPX turn an MCP server named `openclaw-plugin-tools`.
 - Exposes plugin tools already registered by installed and enabled OpenClaw
-  plugins.
-- Passes the active ACP session identity to plugin tool factories, so
-  agent-scoped tools stay in that agent's namespace.
+  plugins, limited to the tools that agent's tool policy allows (profile,
+  `alsoAllow`, and denies all apply).
+- Runs each call inside the Gateway under that turn's authority, the same way
+  the agent's own turns run tools. Knowledge reads work for an agent that
+  belongs to the store; the server stops working when the turn ends.
 - Keeps the feature explicit and default-off.
+
+How the agent reaches the server:
+
+- Agents that support HTTP MCP connect to the Gateway directly.
+- Other agents get a small stdio process that forwards to the same per-turn
+  server. It has no access of its own.
+- At the start of each turn the agent process restarts and reloads its
+  conversation (`session/load` or `session/resume`) so it receives that turn's
+  server. Agents that cannot reload a conversation get no OpenClaw tools.
+- A turn sent with `/acp steer` gets the tools but no memory access.
 
 Security and trust notes:
 
@@ -546,10 +557,14 @@ openclaw config set plugins.entries.acpx.config.openClawToolsMcpBridge true
 
 What this does:
 
-- Injects a built-in MCP server named `openclaw-tools` into ACPX session
-  bootstrap.
-- Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
+- Gives each ACPX turn an MCP server named `openclaw-tools`, reached the same
+  way as the plugin-tools server above.
+- Exposes selected built-in OpenClaw tools when the agent's tool policy allows
+  them. The server exposes the scheduler tool (`cron`).
 - Keeps core-tool exposure explicit and default-off.
+
+With both settings on, the agent gets both servers, each with its own
+selection. With neither, ACPX starts no OpenClaw tool server.
 
 ### Runtime operation timeout configuration
 

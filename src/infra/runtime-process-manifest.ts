@@ -24,6 +24,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
+    mcpLoopbackStdioBridge: runtimeProcessEntrypoint("mcp/loopback-stdio-bridge"),
     repositoryPublicationRestore: loaderFreeEntrypoint(
       "gateway/repository-publication-restore.generated.worker",
     ),

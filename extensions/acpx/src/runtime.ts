@@ -353,6 +353,12 @@ function resolveBridgeSession(
   return handle.bridgeSession === undefined ? handle : handle.bridgeSession;
 }
 
+function readBridgeSessionOverride(
+  handle: BridgeSession & { bridgeSession?: BridgeSession | null },
+): BridgeSession | null | undefined {
+  return handle.bridgeSession;
+}
+
 function followTurnBackendSession(
   input: OpenClawRuntimeTurnInput,
   snapshot: AcpxHandleOperationSnapshot,
@@ -485,13 +491,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             if (target?.contained) {
               return [...(target.mcpServers ?? [])];
             }
+            const replaced = new Set([
+              ...(this.pluginToolsMcpBridgeEnabled ? [ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME] : []),
+              ...(this.openclawToolsMcpBridgeEnabled ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME] : []),
+            ]);
             if (target?.mcpServers) {
-              const replaced = new Set([
-                ...(this.pluginToolsMcpBridgeEnabled ? [ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME] : []),
-                ...(this.openclawToolsMcpBridgeEnabled
-                  ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME]
-                  : []),
-              ]);
               const configured = servers.filter((server) => !replaced.has(server.name));
               const collision = configured.find((server) =>
                 target.mcpServers?.some((offered) => offered.name === server.name),
@@ -512,6 +516,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                 "ACP_SESSION_INIT_FAILED",
                 "ACP tool bridge has no session owner",
               );
+            }
+            if (!target.native) {
+              // Each classic turn attaches these servers from its own grant.
+              return servers.filter((server) => !replaced.has(server.name));
             }
             const sessionKey = target.sessionKey.trim();
             if (
@@ -1254,6 +1262,79 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     };
   }
 
+  private async attachTurnTools(
+    input: OpenClawRuntimeTurnInput,
+  ): Promise<BridgeSession | undefined> {
+    const open = input.host?.openToolLoopback;
+    const bridge = resolveBridgeSession(input.handle);
+    if (!open || !this.managedToolsMcpBridgeEnabled || !bridge || bridge.native) {
+      return undefined;
+    }
+    const capabilities = await this.runWithOperationSnapshot(
+      input.handle,
+      async ({ record }) => record?.agentCapabilities,
+    );
+    // Reattaching restarts the agent; without load or resume it would lose the conversation.
+    if (!capabilities?.loadSession && !capabilities?.sessionCapabilities?.resume) {
+      return undefined;
+    }
+    const http = capabilities.mcpCapabilities?.http === true;
+    const selections = [
+      ...(this.pluginToolsMcpBridgeEnabled
+        ? [{ tools: "plugin" as const, name: ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME }]
+        : []),
+      ...(this.openclawToolsMcpBridgeEnabled
+        ? [{ tools: "openclaw" as const, name: ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME }]
+        : []),
+    ];
+    const mcpServers: AcpxMcpServers = [];
+    for (const { tools, name } of selections) {
+      const loopback = await open({ tools });
+      if (!loopback) {
+        continue;
+      }
+      const entries = (values: Readonly<Record<string, string>>) =>
+        Object.entries(values).map(([key, value]) => ({ name: key, value }));
+      mcpServers.push(
+        http
+          ? { type: "http", name, url: loopback.url, headers: entries(loopback.headers) }
+          : {
+              name,
+              command: loopback.stdio.command,
+              args: [...loopback.stdio.args],
+              env: entries(loopback.stdio.env),
+            },
+      );
+    }
+    if (mcpServers.length === 0) {
+      return undefined;
+    }
+    input.signal?.throwIfAborted();
+    const state = decodeAcpxRuntimeHandleState(input.handle.runtimeSessionName);
+    if (!state) {
+      return undefined;
+    }
+    const turnBridge = { agentId: bridge.agentId, sessionKey: bridge.sessionKey, mcpServers };
+    const persisted = readBridgeSessionOverride(input.handle);
+    await this.close({
+      handle: input.handle,
+      reason: "turn-tools-reattach",
+      discardPersistentState: false,
+    });
+    input.signal?.throwIfAborted();
+    const reattached = await this.ensureSession({
+      sessionKey: input.handle.sessionKey,
+      agentId: input.handle.agentId,
+      persistedHandle: input.handle,
+      agent: state.agent,
+      mode: state.mode,
+      cwd: input.handle.cwd ?? state.cwd,
+      bridgeSession: turnBridge,
+    });
+    Object.assign(input.handle, { ...reattached, bridgeSession: persisted });
+    return turnBridge;
+  }
+
   startTurn(input: OpenClawRuntimeTurnInput): CompleteAcpRuntimeTurn {
     const withTurnDiagnostics = <T>(command: AcpxAgentCommand | undefined, run: () => Promise<T>) =>
       this.withCodexWrapperDiagnostics({
@@ -1262,79 +1343,84 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         fallbackCode: "ACP_TURN_FAILED",
         run,
       });
-    const turnPromise = this.runWithOperationSnapshot(input.handle, (snapshot) => {
-      const { command, generation } = snapshot;
-      const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
-      const scope = { generation, onRecordSaved: followTurnBackendSession(input, snapshot) };
-      return this.sessionScope.run(resolveBridgeSession(input.handle), () =>
-        acpxOperationScope.run(scope, () =>
-          withTurnDiagnostics(command, async () => {
-            const recordId =
-              snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource;
-            const { host, ...turnInput } = input;
-            const request = toAcpxResourceInput(turnInput);
-            const release = this.generationRegistry.retainGenerationOperation(generation, recordId);
-            let turn: ReturnType<typeof delegate.startTurn>;
-            try {
-              const onPermissionRequest =
-                input.onPermissionRequest ??
-                (host?.approvals && this.createApprovalPermissionHandler(host.approvals, input));
-              turn = delegate.startTurn({
-                ...request,
-                ...(onPermissionRequest ? { onPermissionRequest } : {}),
-                timeoutMs: 0,
-              });
-            } catch (error) {
-              scope.onRecordSaved = undefined;
-              release();
-              throw error;
-            }
-            const signal = resolveBridgeSession(input.handle)?.native ? input.signal : undefined;
-            let deadline: NodeJS.Timeout | undefined;
-            const cancelPrompt = () => {
-              deadline = setTimeout(() => {
-                const record = generation.records.get(recordId);
-                const worker = record?.pid ? this.liveWorkers.get(record.pid) : undefined;
-                if (
-                  worker?.scope.kind === "runtime-session" &&
-                  worker.scope.sessionKey === request.handle.sessionKey &&
-                  record?.lastRequestId === input.requestId &&
-                  worker.startedAt === record.agentStartedAt
-                ) {
-                  void forceStopAcpxWorker(
-                    worker.pid,
-                    () => deadline !== undefined && this.liveWorkers.get(worker.pid) === worker,
-                  ).catch((error: unknown) =>
-                    logError(`acpx: worker ${worker.pid} teardown failed: ${String(error)}`),
-                  );
-                }
-              }, ACPX_NATIVE_CANCEL_GRACE_MS).unref();
-              const reason = "native-turn-aborted";
-              const cancelled =
-                generation.records.get(recordId)?.lastRequestId === input.requestId
-                  ? delegate.cancel({ handle: request.handle, reason })
-                  : turn.cancel({ reason });
-              void cancelled.catch(() => {});
-            };
-            if (signal?.aborted) {
-              cancelPrompt();
-            } else {
-              signal?.addEventListener("abort", cancelPrompt, { once: true });
-            }
-            const settle = () => {
-              scope.onRecordSaved = undefined;
-              clearTimeout(deadline);
-              deadline = undefined;
-              signal?.removeEventListener("abort", cancelPrompt);
-              release();
-              this.scheduleIdleReap(input.handle, generation);
-            };
-            void turn.result.then(settle, settle);
-            return { command, turn };
-          }),
-        ),
-      );
-    });
+    const turnPromise = this.attachTurnTools(input).then((turnBridge) =>
+      this.runWithOperationSnapshot(input.handle, (snapshot) => {
+        const { command, generation } = snapshot;
+        const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
+        const scope = { generation, onRecordSaved: followTurnBackendSession(input, snapshot) };
+        return this.sessionScope.run(turnBridge ?? resolveBridgeSession(input.handle), () =>
+          acpxOperationScope.run(scope, () =>
+            withTurnDiagnostics(command, async () => {
+              const recordId =
+                snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource;
+              const { host, ...turnInput } = input;
+              const request = toAcpxResourceInput(turnInput);
+              const release = this.generationRegistry.retainGenerationOperation(
+                generation,
+                recordId,
+              );
+              let turn: ReturnType<typeof delegate.startTurn>;
+              try {
+                const onPermissionRequest =
+                  input.onPermissionRequest ??
+                  (host?.approvals && this.createApprovalPermissionHandler(host.approvals, input));
+                turn = delegate.startTurn({
+                  ...request,
+                  ...(onPermissionRequest ? { onPermissionRequest } : {}),
+                  timeoutMs: 0,
+                });
+              } catch (error) {
+                scope.onRecordSaved = undefined;
+                release();
+                throw error;
+              }
+              const signal = resolveBridgeSession(input.handle)?.native ? input.signal : undefined;
+              let deadline: NodeJS.Timeout | undefined;
+              const cancelPrompt = () => {
+                deadline = setTimeout(() => {
+                  const record = generation.records.get(recordId);
+                  const worker = record?.pid ? this.liveWorkers.get(record.pid) : undefined;
+                  if (
+                    worker?.scope.kind === "runtime-session" &&
+                    worker.scope.sessionKey === request.handle.sessionKey &&
+                    record?.lastRequestId === input.requestId &&
+                    worker.startedAt === record.agentStartedAt
+                  ) {
+                    void forceStopAcpxWorker(
+                      worker.pid,
+                      () => deadline !== undefined && this.liveWorkers.get(worker.pid) === worker,
+                    ).catch((error: unknown) =>
+                      logError(`acpx: worker ${worker.pid} teardown failed: ${String(error)}`),
+                    );
+                  }
+                }, ACPX_NATIVE_CANCEL_GRACE_MS).unref();
+                const reason = "native-turn-aborted";
+                const cancelled =
+                  generation.records.get(recordId)?.lastRequestId === input.requestId
+                    ? delegate.cancel({ handle: request.handle, reason })
+                    : turn.cancel({ reason });
+                void cancelled.catch(() => {});
+              };
+              if (signal?.aborted) {
+                cancelPrompt();
+              } else {
+                signal?.addEventListener("abort", cancelPrompt, { once: true });
+              }
+              const settle = () => {
+                scope.onRecordSaved = undefined;
+                clearTimeout(deadline);
+                deadline = undefined;
+                signal?.removeEventListener("abort", cancelPrompt);
+                release();
+                this.scheduleIdleReap(input.handle, generation);
+              };
+              void turn.result.then(settle, settle);
+              return { command, turn };
+            }),
+          ),
+        );
+      }),
+    );
 
     return {
       requestId: input.requestId,

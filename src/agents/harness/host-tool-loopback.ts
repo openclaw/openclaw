@@ -15,6 +15,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -89,6 +90,23 @@ export type HarnessToolLoopbackOptions = Readonly<{
   excludedTools?: readonly string[];
 }>;
 
+/** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
+export type HarnessToolLoopbackSelection = "plugin" | "openclaw";
+
+function isSelectedTool(
+  tool: Parameters<typeof getPluginToolMeta>[0],
+  selection: HarnessToolLoopbackSelection | undefined,
+) {
+  if (selection === undefined) {
+    return true;
+  }
+  if (selection === "openclaw") {
+    return isAutomationsToolName(tool.name);
+  }
+  const meta = getPluginToolMeta(tool);
+  return meta !== undefined && meta.mcp === undefined;
+}
+
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
@@ -98,8 +116,9 @@ export type HarnessToolLoopback = Readonly<{
 }>;
 
 export async function openHarnessToolLoopback(params: {
-  attempt: AgentHarnessHostAttempt;
+  attempt: AgentHarnessHostAttempt & Partial<Pick<RunCliAgentParams, "sessionEntry" | "storePath">>;
   config: OpenClawConfig | undefined;
+  selection?: HarnessToolLoopbackSelection;
   assertActive: () => void;
   signal: AbortSignal | undefined;
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
@@ -241,9 +260,14 @@ export async function openHarnessToolLoopback(params: {
     assertActive();
     const tools = projection.tools.filter(
       (tool) =>
+        isSelectedTool(tool, params.selection) &&
         !isAgentToolRunPolicyDenied(tool) &&
         (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
     );
+    if (params.selection !== undefined && tools.length === 0) {
+      releaseAll();
+      return undefined;
+    }
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,

@@ -15,6 +15,7 @@ import {
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -611,6 +612,30 @@ export async function tryDispatchAcpReplyCore(
       },
       isActive: isTurnActive,
     });
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext: turnAdmission,
+      runId: requestId,
+      config: params.cfg,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+      storePath: participantTarget.storePath,
+      workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
+      toolsAllow: params.toolsAllow,
+      inputProvenance: params.ctx.InputProvenance,
+      requester: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        accountId: effectiveDispatchAccountId,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        threadId: params.ctx.MessageThreadId,
+        senderId: params.ctx.SenderId,
+        senderName: params.ctx.SenderName,
+        senderUsername: params.ctx.SenderUsername,
+        senderE164: params.ctx.SenderE164,
+      },
+      isActive: isTurnActive,
+    });
     // ACP can act before its terminal transcript arrives. Consume accepted input
     // before submission while leaving final assistant/outcome persistence below.
     await persistInput?.();
@@ -651,6 +676,7 @@ export async function tryDispatchAcpReplyCore(
       },
       onElicitation,
       approvals,
+      toolLoopback,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({
