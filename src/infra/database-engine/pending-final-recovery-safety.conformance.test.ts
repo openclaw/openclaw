@@ -117,13 +117,11 @@ describe(`${engine} pending-final transport receipt safety`, () => {
     }
   }
 
-  async function prepare(
-    options: {
-      refreshSuccessor?: boolean;
-      payloads?: Array<{ text: string }>;
-      second?: boolean;
-    } = {},
-  ) {
+  async function prepare(options: {
+    refreshSuccessor?: boolean;
+    payloads?: Array<{ text: string }>;
+    second?: boolean;
+  }) {
     const payloads = options.payloads ?? [{ text: "final output" }];
     const context = { channel: "matrix", to: "!original:example", threadId: "original-thread" };
     const agent = withEngineStoreAdmission(() => {
