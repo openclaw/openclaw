@@ -7,10 +7,6 @@ const { persistAbortTargetEntryMock, abortSessionRunTargetWithOutcomeMock } = vi
   abortSessionRunTargetWithOutcomeMock: vi.fn(),
 }));
 
-vi.mock("../../globals.js", () => ({
-  logVerbose: vi.fn(),
-}));
-
 vi.mock("./abort-operation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./abort-operation.js")>()),
   captureChannelSessionStop: vi.fn((params: { key?: string; sessionId?: string }) => params),
