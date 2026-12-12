@@ -208,8 +208,8 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !participantControl &&
-    (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
+    previous.source.kind !== "gateway" &&
+    (!fresh || !previous.source.snapshot.openclawIdPrincipal)
   ) {
     return params.capture;
   }
@@ -261,6 +261,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     };
   }
   if (!controlOnly) {
+    if (!fresh) {
+      throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+    }
     throw new TypeError(
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
     );

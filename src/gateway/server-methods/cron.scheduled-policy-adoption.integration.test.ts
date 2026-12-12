@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import {
   bindCronManagementGrant,
@@ -33,6 +34,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveScheduledRequester } from "../../cron/execution-context.js";
+import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
@@ -182,6 +184,38 @@ function createFixture() {
   });
   return { storePath, service, context, makeJob };
 }
+
+it("keeps the saved sign-in for resume but denies a channel owner’s new prompt", async () => {
+  const { service, context, makeJob } = createFixture();
+  const { snapshot } = createTestCronOperatorSource(sessionKey).source;
+  const job = await service.add(makeJob({ enabled: false, owner: undefined }), {
+    operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "run", snapshot },
+  });
+  await withAgentManagement(async (identity, management) => {
+    const client = createSyntheticPluginRuntimeClient({
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "gateway-owner",
+        scopes: ["operator.admin"],
+        channelOwner: { channelId: "discord", accountId, senderId: "owner-1" },
+      }),
+    });
+    const update = async (patch: CronJobPatch) => {
+      client.internal = {
+        ...client.internal,
+        agentRuntimeIdentity: { ...identity, cronManagementGrant: management.mint("cron.update") },
+      };
+      const response = await callCron(context, "cron.update", { id: job.id, patch }, { client });
+      return expectDefined(response.mock.calls[0], "update response");
+    };
+    const edit = await update({ payload: { kind: "agentTurn", message: "Changed" } });
+    expect.soft(edit[2]?.message).toMatch(/sign-in.*Automations/);
+    expect((await update({ enabled: true }))[0]).toBe(true);
+  });
+  const saved = expectDefined(await service.readJob(job.id), "resumed job");
+  expect(saved.enabled).toBe(true);
+  expect(saved.payload).toEqual(job.payload);
+  expect(saved.operatorSource).toEqual(job.operatorSource);
+});
 
 it.each([
   "owner",

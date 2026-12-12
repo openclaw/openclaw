@@ -485,6 +485,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        const editor = client?.internal?.operatorRunAuthority;
+        const cannotRefresh =
+          !takingOwnership &&
+          sealed?.source.kind === "gateway" &&
+          editor &&
+          !editor.recoverySnapshot;
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -494,7 +500,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
-            retainExecutionSource: keepExecutionSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource || cannotRefresh ? true : undefined,
             scriptExecutionUnchanged:
               currentJob.operatorSource &&
               !takingOwnership &&
@@ -507,9 +513,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             // the verified human’s own bounded Gateway source.
             captureIndependentOperatorSource:
               takingOwnership ||
-              (personalEdit &&
-                !currentJob.owner?.sessionKey &&
-                client?.internal?.operatorRunAuthority?.recoverySnapshot)
+              (personalEdit && !currentJob.owner?.sessionKey && editor?.recoverySnapshot)
                 ? true
                 : undefined,
           },
