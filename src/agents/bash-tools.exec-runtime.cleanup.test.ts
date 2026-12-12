@@ -1,8 +1,14 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
-import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
+import type {
+  ManagedRun,
+  ProcessExtinctionResult,
+  ReleasedProcess,
+  RunExit,
+  SpawnInput,
+} from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
@@ -381,6 +387,57 @@ it.each([
 );
 
 const descendantCleanupFailure = "service child cleanup did not complete before its hard deadline";
+
+it("settles Stop uncertainty when cancellation races retained survivor registration", async () => {
+  const identity = { runId: "late-retained-stop", sessionId: "late-retained-stop" };
+  const entered = createDeferred();
+  const survivors = createDeferred<ReleasedProcess[] | undefined>();
+  const extinction = createDeferred<ProcessExtinctionResult>();
+  let uncertain = true;
+  queueRun(async () => createRunExit(), "root output", {
+    releasesOnRootExit: true,
+    waitForSurvivors: () => {
+      entered.resolve();
+      return survivors.promise;
+    },
+    waitForStop: async () =>
+      uncertain ? { status: "uncertain", reason: "denied" } : { status: "stopped" },
+    waitForExtinction: () => extinction.promise,
+  });
+  await withExecRequestTurn({ identity }, async () => {
+    const owners = captureExecRequestOwners(identity)!;
+    const run = await runTestExecProcess({ requestOwners: owners });
+    try {
+      await entered.promise;
+      const stop = captureExecRequestCancellation(identity);
+      expect(stop.cancel()).toBe(true);
+      const joined = expect(stop.settle()).rejects.toThrow(
+        "command cleanup could not be confirmed",
+      );
+      survivors.resolve([]);
+      await expect(
+        withTestTimeout(
+          run.promise,
+          15_000,
+          "Exec completion incorrectly waits for retained extinction",
+        ),
+      ).resolves.toMatchObject({ status: "failed", failureKind: "runtime-error" });
+      await joined;
+      expect(run.session.requestCleanup?.active).toBe(true);
+      expect(run.session.finalizationFailed).not.toBe(true);
+      expect(owners.some((owner) => owner.cleanupUncertain)).toBe(true);
+      uncertain = false;
+      const retry = captureExecRequestCancellation(identity);
+      expect(retry.cancel()).toBe(false);
+      await expect(retry.settle()).resolves.toBeUndefined();
+      expect(owners.every((owner) => !owner.cleanupUncertain)).toBe(true);
+    } finally {
+      survivors.resolve([]);
+      extinction.resolve();
+      await run.promise;
+    }
+  });
+}, 20_000);
 
 const unconfirmedCleanupNote = expect.stringContaining("OpenClaw could not confirm");
 
