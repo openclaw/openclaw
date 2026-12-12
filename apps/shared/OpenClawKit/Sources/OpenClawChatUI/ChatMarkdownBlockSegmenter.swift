@@ -287,6 +287,9 @@ enum ChatMarkdownBlockSegmenter {
         findingCheckpoint: Bool,
         boundary: inout CheckpointBoundary?) -> [ChatMarkdownBlock]
     {
+        if markdown.first?.isLetter == true, !markdown.utf8.contains(0x0A), !markdown.utf8.contains(0x0D) {
+            return [.prose(markdown)]
+        }
         let (source, document) = self.parsedSourcePreservingDisclosureReferences(markdown)
         let mathResult = self.mathExtractions(
             source: source,
