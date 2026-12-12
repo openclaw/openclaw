@@ -2164,11 +2164,12 @@ export async function runAcpHarnessAttempt(params: {
       }
       return written.result;
     };
+    const toolMessages: AgentMessage[] = [];
     for (const { message, idempotencyKey } of toolCalls.transcript(
       { api: input.model.api, provider: input.provider, modelId: input.modelId },
       requestId,
     )) {
-      await append(message, idempotencyKey, "tool");
+      toolMessages.push((await append(message, idempotencyKey, "tool")).message);
     }
     const finalizeHookRunner = getAgentHarnessHookRunner();
     const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
@@ -2194,7 +2195,7 @@ export async function runAcpHarnessAttempt(params: {
           ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
           stopHookActive: false,
           lastAssistantMessage: text,
-          messages: [...messages, assistant],
+          messages: [...messages, ...toolMessages, assistant],
         },
         ctx: hookContext,
         hookRunner: finalizeHookRunner,
