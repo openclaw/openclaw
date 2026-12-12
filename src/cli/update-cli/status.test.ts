@@ -167,6 +167,7 @@ it.each([
   ["stable", "active"],
   ["stable", "offline"],
   ["stable", "deduplicated"],
+  ["stable", "rejected"],
   ["unknown", "normal"],
   ["unknown", "notice"],
   ["unknown", "trial"],
@@ -198,6 +199,9 @@ it.each([
       fetchOk: null,
     };
     vi.spyOn(updateCheck, "checkUpdateStatus").mockImplementation(async (options) => {
+      if (mode === "rejected") {
+        throw new Error(git.error);
+      }
       options.resolveRegistryChannel?.({ installKind: "git", git });
       return { root: git.root, installKind: "git", packageManager: "pnpm", git };
     });
@@ -259,7 +263,10 @@ it.each([
     }
     expect(await jsonStatus()).toMatchObject({
       channel: { value: channel === "unknown" ? null : channel },
-      update: { git: { error: git.error }, error: { status: "failed", message: git.error } },
+      update: {
+        ...(mode === "rejected" ? {} : { git: { error: git.error } }),
+        error: { status: "failed", message: git.error },
+      },
       availability: { available: false },
     });
     const output = await textStatus();

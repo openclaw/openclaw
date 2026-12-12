@@ -303,6 +303,7 @@ async function inspectUpdateStatus(
   const currentSha = git?.sha;
   const preferredTarget =
     update.installKind === "git" &&
+    !update.error &&
     git &&
     currentSha &&
     git.dirty === false &&
@@ -568,6 +569,10 @@ async function inspectUpdateStatus(
     (releaseStatus?.trial && ["pending", "trial", "restoring"].includes(releaseStatus.trial.phase)
       ? `release ${releaseStatus.trial.version} · ${releaseStatus.trial.phase}`
       : undefined);
+  const inspectionErrorDisplayed =
+    Boolean(update.error) &&
+    (channelDisplaysInspectionError ||
+      (releaseSummary === undefined && !activeRun && !progressUnavailable));
   const updateLine =
     releaseSummary ??
     (channelDisplaysInspectionError
@@ -706,9 +711,9 @@ async function inspectUpdateStatus(
   }
   for (const error of inspectionErrors) {
     if (
-      channelDisplaysInspectionError &&
-      channelError !== undefined &&
-      error.message === safeMessage(channelError)
+      inspectionErrorDisplayed &&
+      update.error &&
+      error.message === safeMessage(update.error.message)
     ) {
       continue;
     }
@@ -716,11 +721,7 @@ async function inspectUpdateStatus(
   }
   // Resident and active-run summaries take precedence in the Update row, but
   // must not hide an independently failed inspection.
-  if (
-    update.error &&
-    !channelDisplaysInspectionError &&
-    (releaseSummary !== undefined || activeRun || progressUnavailable)
-  ) {
+  if (update.error && !inspectionErrorDisplayed) {
     const message = safeMessage(update.error.message);
     if (!inspectionErrors.some((error) => error.message === message)) {
       printWarning(`Update inspection unavailable: ${message}`);

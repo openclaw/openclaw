@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
+  recordCommandProcessFailure,
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
@@ -336,9 +338,33 @@ export function requireGitUpdateIdentity(
   );
 }
 
+/** Join owned reads before prioritizing cleanup uncertainty and cancellation. */
+async function settleGitObservations<T extends readonly unknown[]>(
+  preparations: T,
+  signal?: AbortSignal,
+) {
+  const observations = await Promise.allSettled(preparations);
+  const failures = observations.flatMap((observation) =>
+    observation.status === "rejected" ? [observation.reason as unknown] : [],
+  );
+  const cleanupFailure = failures.find(hasCommandProcessCleanupError);
+  if (cleanupFailure !== undefined) {
+    throw toErrorObject(cleanupFailure, "Git inspection cleanup failed");
+  }
+  signal?.throwIfAborted();
+  const controlFailure = failures.find(
+    (failure) =>
+      isAbortError(failure) || readCommandProcessFailure(failure)?.termination === "signal",
+  );
+  if (controlFailure !== undefined) {
+    throw toErrorObject(controlFailure, "Git inspection interrupted");
+  }
+  return observations;
+}
+
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
-  // Keep cancellation non-throwing until parallel probes join. Public discovery
-  // boundaries then raise the owner signal without leaving sibling Git processes behind.
+  // Avoid new processes after cancellation; callers join every already-started read
+  // before propagating control failures or using partial observations.
   if (options.signal?.aborted) {
     return null;
   }
@@ -348,7 +374,22 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
     operation: "update.inspect",
     env: { GIT_OPTIONAL_LOCKS: "0" },
     killProcessTree: true,
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    options.signal?.throwIfAborted();
+    if (isAbortError(error) || readCommandProcessFailure(error)?.termination === "signal") {
+      throw error;
+    }
+    return null;
+  });
+  if (result?.termination === "signal") {
+    throw recordCommandProcessFailure(
+      createGitCommandError("Git update inspection", result),
+      result,
+    );
+  }
   if (result?.termination === "timeout" && args[0] !== "fetch") {
     onGitProbeTimeout?.(result.timeoutMs);
   }
@@ -359,14 +400,16 @@ async function readGitUpdateIdentity(
   root: string,
   options: GitUpdateOptions = {},
 ): Promise<NonNullable<UpdateInstallIdentity["git"]>> {
-  const [branch, tag] = await Promise.all(
+  const commandOptions = { ...options, timeoutMs: options.timeoutMs ?? 6000 };
+  const [branchObservation, tagObservation] = await settleGitObservations(
     [
-      ["rev-parse", "--abbrev-ref", "HEAD"],
-      ["describe", "--tags", "--exact-match"],
-    ].map((args) =>
-      runUpdateGitCommand(root, args, { ...options, timeoutMs: options.timeoutMs ?? 6000 }),
-    ),
+      runUpdateGitCommand(root, ["rev-parse", "--abbrev-ref", "HEAD"], commandOptions),
+      runUpdateGitCommand(root, ["describe", "--tags", "--exact-match"], commandOptions),
+    ] as const,
+    options.signal,
   );
+  const branch = branchObservation.status === "fulfilled" ? branchObservation.value : null;
+  const tag = tagObservation.status === "fulfilled" ? tagObservation.value : null;
   try {
     for (const result of [branch, tag]) {
       if (result) {
@@ -447,27 +490,15 @@ async function checkGitUpdateStatus(params: {
   };
   let identity: NonNullable<UpdateInstallIdentity["git"]> | undefined;
   try {
-    const observations = await Promise.allSettled([
-      params.identity,
-      runGit("rev-parse", "HEAD"),
-      runGit("show", "-s", "--format=%ct", "HEAD"),
-      runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
-    ] as const);
-    const failures = observations.flatMap((observation) =>
-      observation.status === "rejected" ? [observation.reason as unknown] : [],
+    const observations = await settleGitObservations(
+      [
+        params.identity,
+        runGit("rev-parse", "HEAD"),
+        runGit("show", "-s", "--format=%ct", "HEAD"),
+        runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
+      ] as const,
+      params.signal,
     );
-    const cleanupFailure = failures.find(hasCommandProcessCleanupError);
-    if (cleanupFailure !== undefined) {
-      throw cleanupFailure;
-    }
-    params.signal?.throwIfAborted();
-    const controlFailure = failures.find(
-      (failure) =>
-        isAbortError(failure) || readCommandProcessFailure(failure)?.termination === "signal",
-    );
-    if (controlFailure !== undefined) {
-      throw controlFailure;
-    }
     const [identityResult, shaResult, commitAtResult, dirtyResult] = observations;
     identity =
       identityResult.status === "fulfilled"
@@ -986,7 +1017,7 @@ export async function checkUpdateStatus(params: {
         : fetchRegistry(registryChannel)
       : undefined;
   });
-  const [git, deps, registry] = await settleCurrentReadPreparations([
+  const preparations = [
     identity
       ? checkGitUpdateStatus({
           root,
@@ -1003,9 +1034,11 @@ export async function checkUpdateStatus(params: {
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),
     registryPromise,
-  ]);
-
-  params.signal?.throwIfAborted();
+  ] as const;
+  // Prioritize lifecycle failures only after all owned reads settle. Reawaiting
+  // the same promises preserves ordinary result typing without starting new work.
+  await settleGitObservations(preparations, params.signal);
+  const [git, deps, registry] = await settleCurrentReadPreparations(preparations);
 
   return {
     root,

@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -275,6 +276,114 @@ it.for([
     }
   },
 );
+
+it.for([
+  { lateProbe: "HEAD", cancel: false },
+  { lateProbe: "HEAD", cancel: true },
+  { lateProbe: "describe", cancel: false },
+] as const)(
+  "joins Git reads and preserves late cleanup over an early abort (%j)",
+  async ({ lateProbe, cancel }, { repo }) => {
+    const started = createDeferred();
+    const release = createDeferred();
+    const controller = new AbortController();
+    const abort = cancel
+      ? new Error("operator cancelled inspection")
+      : new DOMException("inspection aborted", "AbortError");
+    const cleanup = new CommandProcessCleanupError();
+    let failures = 0;
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const late =
+        lateProbe === "HEAD"
+          ? argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")
+          : argv.includes("describe");
+      if (late) {
+        started.resolve();
+        await release.promise;
+        failures += 1;
+        throw cleanup;
+      }
+      if (argv.includes("--abbrev-ref")) {
+        await started.promise;
+        if (cancel) {
+          controller.abort(abort);
+        }
+        throw abort;
+      }
+      return actual(argv, options);
+    });
+    const settled = vi.fn();
+    const outcome = inspectStatus(repo, { signal: controller.signal })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(settled);
+    try {
+      await started.promise;
+      await nextEventLoopTurn();
+      expect(settled).not.toHaveBeenCalled();
+      release.resolve();
+      await expect(outcome).resolves.toBe(cleanup);
+      expect(failures).toBe(1);
+    } finally {
+      release.resolve();
+      await outcome;
+    }
+  },
+);
+
+it("preserves native signal outcomes from the initial Git reads", async ({ repo }) => {
+  const actual = processExec.runCommandWithTimeout;
+  let reached = false;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    if (argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")) {
+      reached = true;
+      return Promise.resolve(
+        createCommandResult({ code: null, signal: "SIGTERM", termination: "signal" }),
+      );
+    }
+    return actual(argv, options);
+  });
+  const failure = await inspectStatus(repo).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(reached).toBe(true);
+  expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal" });
+});
+
+it("does not start Git reads for a cancelled inspection", async ({ repo }) => {
+  const controller = new AbortController();
+  const reason = new Error("inspection already cancelled");
+  controller.abort(reason);
+  const commands = vi.spyOn(processExec, "runCommandWithTimeout");
+  await expect(inspectStatus(repo, { signal: controller.signal })).rejects.toBe(reason);
+  expect(commands).not.toHaveBeenCalled();
+});
+
+it("keeps ordinary failed Git reads as partial observations", async ({ repo }) => {
+  const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+  const actual = processExec.runCommandWithTimeout;
+  let reached = false;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    if (argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")) {
+      reached = true;
+      return Promise.reject(new Error("ordinary unavailable observation"));
+    }
+    return actual(argv, options);
+  });
+  const status = await inspectStatus(repo);
+  expect(reached).toBe(true);
+  expect(status.git).toMatchObject({
+    sha: null,
+    commitAtMs,
+    dirty: false,
+    identityKnown: true,
+    error: expect.stringContaining("Git HEAD could not be inspected"),
+  });
+});
 
 it("starts worktree inspection before Git identity resolves", async ({ repo: root }) => {
   const { started, release, commands } = holdGit(

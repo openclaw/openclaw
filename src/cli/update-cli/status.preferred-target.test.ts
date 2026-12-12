@@ -228,9 +228,13 @@ it.each(["checkout", "linked", "bare"] as const)(
     expect(await fs.readFile(marker)).toEqual(markerBefore);
     const observe = processExec.runCommandWithTimeout;
     let failedIdentity = false;
+    let targetQueries = 0;
     const identityFailure = vi
       .spyOn(processExec, "runCommandWithTimeout")
       .mockImplementation((argv, options) => {
+        if (argv.includes("ls-remote")) {
+          targetQueries += 1;
+        }
         if (argv.includes("describe")) {
           failedIdentity = true;
           return Promise.reject(new Error("fixture identity unavailable"));
@@ -255,6 +259,7 @@ it.each(["checkout", "linked", "bare"] as const)(
         });
         expect(status.update.git).not.toHaveProperty("identityKnown");
         expect(status).not.toHaveProperty("update.git.preferredTarget");
+        expect(targetQueries).toBe(0);
         if (!owned) {
           expect(status.update.git.error).toContain("forwarding marker");
         }
