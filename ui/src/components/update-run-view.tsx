@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
@@ -10,7 +10,6 @@ import {
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
-import { createInterval } from "../lib/reactive/timers.ts";
 import "../styles/update-run-view.css";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
@@ -126,10 +125,10 @@ export function UpdateRunView(props: {
   serving?: UpdateRunServingIdentity;
 }) {
   const [nowMs, setNowMs] = createSignal(Date.now());
-  createInterval(
-    () => setNowMs(Date.now()),
-    () => (props.run?.status === "running" ? 1000 : undefined),
-  );
+  onSettled(() => {
+    const timer = setInterval(() => props.run?.status === "running" && setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
   // The restarting phase begins when the restart is scheduled, while the old Gateway still
   // serves. Only a connection that saw an earlier phase and never dropped proves it has not
   // restarted yet; a fresh view or any disconnect keeps the neutral restart copy.
