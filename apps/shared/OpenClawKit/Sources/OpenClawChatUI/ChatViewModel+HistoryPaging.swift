@@ -225,7 +225,7 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
+    nonisolated static func historySourceIdentity(for message: OpenClawChatMessage) -> String? {
         if let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) { return "id:\(id)" }
         if let seq = message.sourceMetadata?.seq, seq > 0 { return "seq:\(seq)" }
         return nil
