@@ -50,7 +50,7 @@ import {
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
-import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import { collectToolPolicyFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -1016,7 +1016,7 @@ export async function runSecurityAuditCore(
     }),
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
-  findings.push(...collectElevatedFindings(cfg));
+  findings.push(...collectToolPolicyFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)

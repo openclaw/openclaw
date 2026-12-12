@@ -1,6 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { formatNodeSecurityWarning } from "../../node-version.mjs";
 import type { OpenClawConfig } from "../config/config.js";
+import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
 export function collectNodeRuntimeSecurityFindings(): SecurityAuditFinding[] {
@@ -50,4 +51,8 @@ export function collectElevatedFindings(cfg: OpenClawConfig): SecurityAuditFindi
   }
 
   return findings;
+}
+
+export function collectToolPolicyFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+  return [...collectElevatedFindings(cfg), ...collectGlobalAndAgentToolsBySenderFindings(cfg)];
 }
