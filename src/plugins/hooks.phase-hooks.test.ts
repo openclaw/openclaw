@@ -602,7 +602,9 @@ describe("before_prompt_build dispatch", () => {
           registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
           handler: async (_event, ctx) => {
             if (!ctx.hookInvocation?.cacheOnly) {
-              await new Promise<void>((resolve) => setTimeout(resolve, 400));
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 400);
+              });
             }
             return { appendSystemContext: "Pinned index" };
           },
@@ -625,7 +627,12 @@ describe("before_prompt_build dispatch", () => {
     );
     try {
       const budget = new ProjectMemoryBudget();
-      const recall = budget.run(() => new Promise<void>((resolve) => setTimeout(resolve, 300)));
+      const recall = budget.run(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 300);
+          }),
+      );
       await vi.advanceTimersByTimeAsync(300);
       await recall;
       const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
