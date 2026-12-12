@@ -110,8 +110,8 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     label: "New session",
     name: "sessions_create",
     description: orchestrator
-      ? "On a direct request from the owner in their own chat, start a top-level session as that owner by default. The worker uses its own permissions. Otherwise this chat's limits apply. Supply message to start work or omit it for an idle session. Use the returned sessionKey for follow-ups."
-      : "Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork. Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.",
+      ? `On a direct request from the owner in their own top-level chat, start a top-level session as that owner by default. The worker uses its own permissions. Otherwise, or with asUser set to false, the following rules apply. ${spawn.description}`
+      : spawn.description,
     parameters: orchestrator ? OrchestratorSessionsCreateToolSchema : SessionsCreateToolSchema,
     prepareArguments(args) {
       if (!grant && asOptionalRecord(args)?.asUser === true) {

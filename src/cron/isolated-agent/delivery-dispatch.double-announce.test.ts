@@ -7,7 +7,9 @@ import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
+import { receiptFenceForTest } from "../store/run-receipt-store.test-support.js";
 
 const directCronCompletionRetention = {
   idPrefix: "cron-direct-delivery:v1:",
@@ -169,6 +171,21 @@ const childResult = vi.mocked(waitForDescendantSubagentResult);
 const childSummary = vi.mocked(waitForDescendantSubagentSummary);
 const childFallback = vi.mocked(readDescendantSubagentFallbackReply);
 
+function withRunReceipt(params: DispatchCronDeliveryParams): DispatchCronDeliveryParams {
+  params.job.state ??= {};
+  params.deliveryAttemptFence = receiptFenceForTest({
+    receiptId: "test-cron-run-receipt",
+    storeKey: "test-cron-store",
+    jobId: params.job.id,
+    agentId: params.agentId,
+    startedAtMs: params.runStartedAt,
+    configRevision: "test-revision",
+    ownerPid: process.pid,
+    ownerStartTime: null,
+  });
+  return params;
+}
+
 function outboundDeliveryCall(callIndex = 0) {
   const call = send.mock.calls[callIndex];
   if (!call) {
@@ -238,12 +255,18 @@ function expectSessionDeleted() {
 describe("dispatchCronDelivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliverOutboundPayloadsMock.mockReset().mockImplementation(async (delivery) => {
-      for (const payload of delivery.payloads) {
-        delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
-      }
-      return [{ channel: "telegram", messageId: "delivered-report" }];
-    });
+    deliverOutboundPayloadsMock
+      .mockReset()
+      .mockImplementation(async (delivery: InternalDeliverOutboundPayloadsParams) => {
+        const results = delivery.payloads.map((payload, index) => {
+          delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
+          const result = { channel: delivery.channel, messageId: `delivered-report-${index}` };
+          delivery.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+          return result;
+        });
+        delivery.onDeliveryBatch?.(true);
+        return results;
+      });
     vi.spyOn(deliveryQueueSqlite, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
@@ -365,7 +388,7 @@ describe("dispatchCronDelivery", () => {
       if (bestEffort) {
         send.mockRejectedValueOnce(new Error("send rejected"));
       } else {
-        send.mockImplementationOnce(async (delivery) => {
+        send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
           delivery.onPayloadDeliveryOutcome?.({
             index: 0,
             status: "suppressed",
@@ -723,14 +746,18 @@ describe("dispatchCronDelivery", () => {
       mediaUrl: "file:///tmp/voice.mp3",
       mediaUrls: ["file:///tmp/chart.png", "file:///tmp/narration.ogg"],
     };
-    send.mockImplementationOnce(async (delivery) => {
+    send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
       delivery.onDeliveredPayload?.({
         text: "",
         hookContent: "Briefing",
         audioAsVoice: true,
         mediaUrls: [...speech.mediaUrls, speech.mediaUrl],
       });
-      return [{ channel: "telegram", messageId: "spoken-report" }];
+      const results = [{ channel: "telegram", messageId: "spoken-report" }];
+      const outcome = { index: 0, status: "sent" as const, results };
+      delivery.onPayloadDeliveryOutcome?.(outcome);
+      delivery.onDeliveryBatch?.(true);
+      return results;
     });
     maybeApplyTtsToPayloadMock.mockResolvedValue(speech);
     const params = makeBaseParams({ synthesizedText: "[[tts]] Briefing", runStartedAt: 1_000 });
@@ -953,6 +980,9 @@ describe("dispatchCronDelivery", () => {
   it.each(["live", "stale"] as const)(
     "settles a competing cron delivery whose pending owner is %s",
     async (owner) => {
+      const params = withRunReceipt(
+        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
+      );
       send.mockRejectedValueOnce(new Error("Stable delivery intent is already queued"));
       const status = vi
         .mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
@@ -968,11 +998,13 @@ describe("dispatchCronDelivery", () => {
           },
         });
       if (owner === "live") {
-        status.mockResolvedValueOnce({ status: "completed", pendingEntry: null });
+        status.mockResolvedValueOnce({
+          status: "completed",
+          pendingEntry: null,
+          cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
+        });
       }
-      const state = await dispatchCronDelivery(
-        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
-      );
+      const state = await dispatchCronDelivery(params);
       expect(state.delivered).toBe(owner !== "stale");
       expect(state.deliveryAttempted).toBe(true);
       expect(deliverOutboundPayloads).toHaveBeenCalledOnce();
@@ -1014,9 +1046,6 @@ describe("dispatchCronDelivery", () => {
   );
 
   it("keeps regenerated signed media URLs on the same durable cron intent", async () => {
-    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
-      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
-      .mockResolvedValueOnce({ status: "completed", pendingEntry: null });
     const params = structuredParams(
       [
         {
@@ -1027,6 +1056,14 @@ describe("dispatchCronDelivery", () => {
       "Signed media report.",
     );
     params.runStartedAt = 1_000;
+    withRunReceipt(params);
+    vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
+      .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
+      .mockResolvedValueOnce({
+        status: "completed",
+        pendingEntry: null,
+        cronRunReceipt: params.deliveryAttemptFence?.standingGrantAuthority?.handle,
+      });
     expect((await dispatchCronDelivery(params)).delivered).toBe(true);
     params.deliveryPayloads = [
       { text: "Signed media report.", mediaUrl: "https://example.com/report.png?signature=second" },

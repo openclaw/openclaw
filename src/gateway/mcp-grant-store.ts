@@ -226,6 +226,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   /** Effective attempt authority, including plugin-owned timeout and cancellation. */
   assertCaptureCurrent?: () => void;
+  admissionClosed?: AbortSignal;
   toolAuth?: McpLoopbackToolAuth;
 };
 
@@ -320,6 +321,7 @@ export function mintMcpLoopbackClientGrant(
     | "owner"
     | "activeCaptureKey"
     | "assertCaptureCurrent"
+    | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
     | "skillsSnapshot"
@@ -419,6 +421,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   captureKey: string;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
+  admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
 }): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
   const captureKey = params.captureKey.trim();
@@ -435,6 +438,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
+    admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
       ...(grant.context.nativeCronCreatorToolAllowlist !== undefined
@@ -490,6 +494,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveGrant
   } = grant;
   replaceMcpLoopbackClientGrant(inactiveGrant);
@@ -520,6 +525,7 @@ export function transferMcpLoopbackClientGrant(params: {
   const {
     activeCaptureKey: _activeCaptureKey,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveSource
   } = source;
   clientGrantsByToken.set(params.targetToken, {
@@ -574,6 +580,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     grant.runtimeOwnerToken !== runtimeOwnerToken ||
     !admittedRunContext ||
     !delegatedAuthority ||
+    grant.admissionClosed?.aborted ||
     !grant.activeCaptureKey ||
     grant.activeCaptureKey !== captureKey
   ) {
