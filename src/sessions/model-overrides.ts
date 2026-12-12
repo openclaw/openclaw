@@ -131,6 +131,11 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
   }
 
+  // Choosing a model again, even the current one, retries a declined Fast.
+  if (entry.fastModeDeclined) {
+    delete entry.fastModeDeclined;
+    updated = true;
+  }
   if (updated) {
     if ((selectionUpdated || profileUpdated) && params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;
