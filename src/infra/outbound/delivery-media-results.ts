@@ -8,7 +8,7 @@ export type RoutedDeliveryEvidence = {
   media?: readonly MediaSendResult[];
   files?: readonly string[];
   textOnly?: boolean;
-  captionMissing?: boolean;
+  caption?: "missing" | "rejected";
 };
 
 export const mediaResultsByOutcome = new WeakMap<

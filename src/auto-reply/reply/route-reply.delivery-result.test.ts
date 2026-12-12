@@ -157,6 +157,8 @@ describe("routeReply delivery result", () => {
 
   it.each([
     ["cancelled_by_message_sending_hook", { suppressed: true }],
+    ["cancelled_by_reply_payload_sending_hook", { suppressed: true }],
+    ["empty_after_reply_payload_sending_hook", { suppressed: true }],
     ["empty_after_message_sending_hook", { suppressed: true }],
     ["adapter_returned_no_send", { suppressed: true }],
     ["adapter_returned_no_identity", { ambiguous: true }],
@@ -184,8 +186,10 @@ describe("routeReply delivery result", () => {
           status: "pending",
           route: expect.objectContaining({ channel: "telegram", to: "chat-1" }),
         });
-      } else {
+      } else if (reason === "adapter_returned_no_send") {
         expect(onFinalDelivery).not.toHaveBeenCalled();
+      } else {
+        expect(onFinalDelivery).toHaveBeenCalledExactlyOnceWith({ status: "rejected" });
       }
     },
   );

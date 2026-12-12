@@ -194,12 +194,21 @@ describe("prepared reply routing", () => {
     "fallback",
     "permanent-group",
     "opaque-group",
+    "unknown-scope",
+    "refused-album",
+    "refused-caption",
+    "receipt-other-room",
     "album-caption",
     "no-id-other",
     "no-id-matching",
   ] as const)("retains physical evidence after %s", async (mode) => {
     const files = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
-    const permanent = mode === "permanent-group" || mode === "opaque-group";
+    const permanent =
+      mode === "permanent-group" ||
+      mode === "opaque-group" ||
+      mode === "unknown-scope" ||
+      mode === "refused-album" ||
+      mode === "refused-caption";
     const album = mode === "album-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
     if (permanent) {
@@ -222,14 +231,26 @@ describe("prepared reply routing", () => {
       for (const result of results) {
         await onDeliveryResult?.(result);
       }
+      const receipt = createMessageReceiptFromOutboundResults({
+        results:
+          mode === "receipt-other-room"
+            ? [{ ...accepted, roomId: "!other:example.invalid" }]
+            : results,
+        kind: "media",
+      });
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: results.map((result) => result.messageId),
         visibleReplySent: true,
-        content: mode === "split-caption" || album ? "" : caption,
-        receipt:
-          mode === "opaque-group"
-            ? undefined
-            : createMessageReceiptFromOutboundResults({ results, kind: "media" }),
+        content: mode === "split-caption" || mode === "refused-caption" || album ? "" : caption,
+        attemptedMediaCount:
+          mode === "refused-caption"
+            ? 1
+            : mode === "refused-album"
+              ? 3
+              : mode === "permanent-group"
+                ? 2
+                : undefined,
+        receipt: mode === "opaque-group" ? undefined : receipt,
       });
     };
     const sent: string[] = [];
@@ -257,7 +278,7 @@ describe("prepared reply routing", () => {
         return accepted;
       },
       sendPayload:
-        mode === "group" || album || permanent
+        mode === "group" || mode === "receipt-other-room" || album || permanent
           ? async ({ onDeliveryResult }) => first(onDeliveryResult)
           : undefined,
       sendMedia:
@@ -315,20 +336,28 @@ describe("prepared reply routing", () => {
         return;
       }
       expect(result.ok).toBe(false);
-      if (mode === "opaque-group") {
+      if (mode === "opaque-group" || mode === "unknown-scope") {
         expect(evidence).toEqual({ status: "rejected" });
         return;
       }
       const expected = {
         "split-caption": [room],
         "album-caption": [room, room],
+        "receipt-other-room": [undefined, undefined],
         fallback: [],
         reorder: [undefined, room],
         "permanent-group": [room, "rejected", undefined],
+        "refused-album": [room, "rejected", "rejected"],
+        "refused-caption": [room, undefined, undefined],
         group: [room, undefined],
       };
       expect(evidence).toMatchObject({
-        route: mode === "split-caption" || album ? undefined : room,
+        route:
+          mode === "refused-caption"
+            ? "rejected"
+            : mode === "split-caption" || mode === "receipt-other-room" || album
+              ? undefined
+              : room,
         mediaRoutes: expected[mode],
       });
     } finally {
