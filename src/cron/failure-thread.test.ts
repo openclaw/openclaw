@@ -16,11 +16,9 @@ import {
 } from "./service.test-harness.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service/failure-alerts.js";
-import { applyJobPatch } from "./service/jobs.js";
 import type { DeferredCronNotifications } from "./service/state.js";
 import { deliveryToJson } from "./store/delivery-codec.js";
-import { projectCronJobThroughStorageCodec } from "./store/row-codec.js";
-import type { CronDelivery, CronJob } from "./types.js";
+import type { CronDelivery, CronJob, CronJobPatch } from "./types.js";
 
 const target = { channel: "telegram", to: "-100123456789" };
 const route = { ...target, threadId: 41 };
@@ -37,31 +35,35 @@ const alert = (
 describe("failure destination threads", () => {
   const { makeStorePath } = createCronStoreHarness();
 
+  async function update(job: CronJob, patch: CronJobPatch, cronConfig: CronConfig = {}) {
+    const { storePath } = await makeStorePath();
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const cron = new CronService(
+      cronTestDeps({
+        storePath,
+        cronEnabled: false,
+        defaultAgentId: "main",
+        cronConfig,
+        resolveOriginDeliveryContext: ({ sessionKey }) =>
+          sessionKey === `agent:main:telegram:group:${target.to}` ? target : undefined,
+      }),
+    );
+    return await cron.update(job.id, patch);
+  }
+
   it.each([
     [target.to, 41],
     ["-1002222222222", 77],
   ] as const)(
     "routes failures when making a remembered Telegram recipient explicit: %s",
     async (chat, threadId) => {
-      const { storePath } = await makeStorePath();
-      const sessionKey = `agent:main:telegram:group:${target.to}`;
       const job = makeCronJob({
-        sessionKey,
+        sessionKey: `agent:main:telegram:group:${target.to}`,
         delivery: { mode: "announce", channel: "telegram" },
         failureAlert: { threadId: 41 },
       });
-      await writeCronStoreSnapshot({ storePath, jobs: [job] });
-      const cron = new CronService(
-        cronTestDeps({
-          storePath,
-          cronEnabled: false,
-          defaultAgentId: "main",
-          resolveOriginDeliveryContext: ({ sessionKey: key }) =>
-            key === sessionKey ? target : undefined,
-        }),
-      );
       const to = `telegram:${chat}`;
-      const updated = await cron.update(job.id, { delivery: { to, threadId: 77 } });
+      const updated = await update(job, { delivery: { to, threadId: 77 } });
       expect(alert({}, updated)).toMatchObject({ to, threadId });
     },
   );
@@ -130,61 +132,70 @@ describe("failure destination threads", () => {
     [`telegram:${target.to}`, {}, 41],
   ] as const)(
     "routes inherited failure alerts after moving to %s with %j",
-    (to, patch, threadId) => {
+    async (to, patch, threadId) => {
       const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
-      applyJobPatch(job, { delivery: { to, threadId: 77 }, ...patch });
-      expect(alert({}, job)).toMatchObject({ to, threadId });
+      const updated = await update(job, { delivery: { to, threadId: 77 }, ...patch });
+      expect(alert({}, updated)).toMatchObject({ to, threadId });
     },
   );
 
   it.each([
     [{ failureAlert: { threadId: 99 } }, {}],
     [{}, { accountId: "other-bot" }],
-  ] as const)("keeps the new topic over other routing fields %j %j", (cronConfig, fields) => {
+  ] as const)("keeps the new topic over other routing fields %j %j", async (cronConfig, fields) => {
     const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41, ...fields } });
     const to = "telegram:-1002222222222";
-    applyJobPatch(job, { delivery: { to, threadId: 77 } }, { cronConfig });
-    expect(alert(cronConfig, job)).toMatchObject({ to, threadId: 77, ...fields });
+    const updated = await update(job, { delivery: { to, threadId: 77 } }, cronConfig);
+    expect(alert(cronConfig, updated)).toMatchObject({ to, threadId: 77, ...fields });
   });
 
-  it("does not copy an announcement topic to a separately selected failure chat", () => {
+  it("does not copy an announcement topic to a separately selected failure chat", async () => {
     const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
     const failureDestination = { channel: "telegram", to: "-1003333333333" };
-    applyJobPatch(job, { delivery: { to: "-1002222222222", threadId: 77, failureDestination } });
-    expect(alert({}, job)).toMatchObject({ ...failureDestination, threadId: undefined });
+    const updated = await update(job, {
+      delivery: { to: "-1002222222222", threadId: 77, failureDestination },
+    });
+    expect(alert({}, updated)).toMatchObject({ ...failureDestination, threadId: undefined });
   });
 
-  it("uses the new topic when announcements resume after a move", () => {
+  it("uses the new topic when announcements resume after a move", async () => {
     const job = makeCronJob({
       delivery: { ...primary, mode: "none" },
       failureAlert: { threadId: 41 },
     });
     const to = "-1002222222222";
-    applyJobPatch(job, { delivery: { to, threadId: 77 } });
-    applyJobPatch(job, { delivery: { mode: "announce" } });
-    expect(alert({}, job)).toMatchObject({ to, threadId: 77 });
+    const updated = await update(job, { delivery: { to, threadId: 77 } });
+    const resumed = await update(updated, { delivery: { mode: "announce" } });
+    expect(alert({}, resumed)).toMatchObject({ to, threadId: 77 });
   });
 
-  it("follows the configured announcement destination after the explicit route is cleared", () => {
+  it("follows the configured announcement destination after the explicit route is cleared", async () => {
     const delivery = { channel: "telegram", to: "-1002222222222", threadId: 77 };
     const cronConfig = { delivery };
     const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
-    applyJobPatch(job, { delivery: { channel: null, to: null, threadId: null } }, { cronConfig });
-    expect(alert(cronConfig, projectCronJobThroughStorageCodec(job))).toMatchObject(delivery);
+    const updated = await update(
+      job,
+      { delivery: { channel: null, to: null, threadId: null } },
+      cronConfig,
+    );
+    expect(alert(cronConfig, updated)).toMatchObject(delivery);
   });
 
   it.each([
     ["telegram:-1002222222222:topic:77", undefined, {}],
     ["telegram:-1002222222222", 99, { channel: "telegram" }],
-  ] as const)("follows the next topic after moving to %s", (to, threadId, fields) => {
+  ] as const)("follows the next topic after moving to %s", async (to, threadId, fields) => {
     const cronConfig = { failureAlert: { channel: "telegram", threadId: 99 } };
     const job = makeCronJob({ delivery: primary, failureAlert: { ...fields, threadId: 41 } });
-    applyJobPatch(job, { delivery: threadId == null ? { to } : { to, threadId } }, { cronConfig });
-    const stored = projectCronJobThroughStorageCodec(job);
-    expect(alert(cronConfig, stored)).toMatchObject({ to, threadId });
+    const updated = await update(
+      job,
+      { delivery: threadId == null ? { to } : { to, threadId } },
+      cronConfig,
+    );
+    expect(alert(cronConfig, updated)).toMatchObject({ to, threadId });
     const delivery = { to: "telegram:-1003333333333", threadId: 88 };
-    applyJobPatch(stored, { delivery }, { cronConfig });
-    expect(alert(cronConfig, projectCronJobThroughStorageCodec(stored))).toMatchObject(delivery);
+    const moved = await update(updated, { delivery }, cronConfig);
+    expect(alert(cronConfig, moved)).toMatchObject(delivery);
   });
 
   it.each([
@@ -192,42 +203,44 @@ describe("failure destination threads", () => {
     ["telegram:-1002222222222", 77, "clear"],
     ["telegram:-1002222222222:topic:77", undefined, "alert"],
     ["telegram:-1002222222222", undefined, "destination"],
-  ] as const)("keeps a direct alert after moving to %s with topic %s", (to, threadId, layer) => {
-    const job = makeCronJob({
-      owner: { sessionKey: "agent:main:main" },
-      delivery: layer === "alert" ? primary : { ...primary, failureDestination: { threadId: 40 } },
-      failureAlert: layer === "destination" ? undefined : { threadId: 41 },
-      state: { consecutiveErrors: 1 },
-    });
-    applyJobPatch(job, {
-      delivery: {
-        to,
-        ...(threadId == null ? {} : { threadId }),
-        ...(layer === "clear" ? { failureDestination: { threadId: null } } : {}),
-      },
-    });
-    const stored = projectCronJobThroughStorageCodec(job);
-    expect(alert({}, stored)).toMatchObject({ to, threadId });
-    expect(toPublicCronJob(stored)).not.toHaveProperty("directFailureAlert");
-    applyJobPatch(stored, { delivery: { channel: "slack", to: "C123" } });
-    const moved = projectCronJobThroughStorageCodec(stored);
-    const deferredNotifications: DeferredCronNotifications = [];
-    finalizeCronFailureNotifications(
-      { deps: { nowMs: Date.now, log: createNoopLogger() } },
-      {
-        job: moved,
-        alertConfig: alert({}, moved),
-        result: { status: "error", startedAt: Date.now() },
-        completionStatus: "failed",
-        deferredNotifications,
-      },
-    );
-    expect(deferredNotifications).toMatchObject([
-      { kind: "failure-alert", route: { channel: "slack", to: "C123", threadId: undefined } },
-    ]);
-    applyJobPatch(moved, { failureAlert: null });
-    expect(moved.directFailureAlert).toBeUndefined();
-  });
+  ] as const)(
+    "keeps a direct alert after moving to %s with topic %s",
+    async (to, threadId, layer) => {
+      const job = makeCronJob({
+        owner: { sessionKey: "agent:main:main" },
+        delivery:
+          layer === "alert" ? primary : { ...primary, failureDestination: { threadId: 40 } },
+        failureAlert: layer === "destination" ? undefined : { threadId: 41 },
+        state: { consecutiveErrors: 1 },
+      });
+      const updated = await update(job, {
+        delivery: {
+          to,
+          ...(threadId == null ? {} : { threadId }),
+          ...(layer === "clear" ? { failureDestination: { threadId: null } } : {}),
+        },
+      });
+      expect(alert({}, updated)).toMatchObject({ to, threadId });
+      expect(toPublicCronJob(updated)).not.toHaveProperty("directFailureAlert");
+      const moved = await update(updated, { delivery: { channel: "slack", to: "C123" } });
+      const deferredNotifications: DeferredCronNotifications = [];
+      finalizeCronFailureNotifications(
+        { deps: { nowMs: Date.now, log: createNoopLogger() } },
+        {
+          job: moved,
+          alertConfig: alert({}, moved),
+          result: { status: "error", startedAt: Date.now() },
+          completionStatus: "failed",
+          deferredNotifications,
+        },
+      );
+      expect(deferredNotifications).toMatchObject([
+        { kind: "failure-alert", route: { channel: "slack", to: "C123", threadId: undefined } },
+      ]);
+      const cleared = await update(moved, { failureAlert: null });
+      expect(cleared.directFailureAlert).toBeUndefined();
+    },
+  );
 
   it("normalizes, merges and persists explicit threads and clears", () => {
     const patch = normalizeCronJobPatch({ delivery: { failureDestination: { threadId: " 41 " } } });

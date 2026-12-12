@@ -4,7 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
@@ -27,11 +26,11 @@ import type {
   CronToolsAllowProvenance,
 } from "../types.js";
 import {
-  canKeepRecipientThread,
+  applyFailureThreadMove,
+  type FailureThreadMove,
   mergeCronDelivery,
   mergeCronFailureAlert,
 } from "./delivery-merge.js";
-import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -329,80 +328,6 @@ export function createJob(
   return job;
 }
 
-export function hasStoredFailureThread(job: CronStoredJob) {
-  return (
-    Boolean(job.failureAlert && job.failureAlert.threadId != null) ||
-    job.delivery?.failureDestination?.threadId != null
-  );
-}
-
-function retargetFailureThreads(
-  previous: CronStoredJob,
-  job: CronStoredJob,
-  patch: CronJobPatch,
-  deps: { cronConfig?: CronConfig; defaultAgentId?: string; rememberedDelivery?: DeliveryContext },
-) {
-  const route = (source: CronStoredJob, nested: boolean) =>
-    resolveFailureAlert(
-      { deps },
-      {
-        ...source,
-        delivery:
-          source.delivery?.mode === "none"
-            ? { ...source.delivery, mode: "announce" }
-            : source.delivery,
-        failureAlert: nested ? {} : source.failureAlert,
-      },
-    );
-  const moved = (nested: boolean) => {
-    const before = route(previous, nested);
-    const after = route(job, nested);
-    if (before?.mode !== "announce" || after?.mode !== "announce" || !after.to) {
-      return false;
-    }
-    const remembered = before.to ? undefined : deps.rememberedDelivery;
-    const channel = before.channel === "last" ? (remembered?.channel ?? "last") : before.channel;
-    const to = before.to ?? (channel === remembered?.channel ? remembered?.to : undefined);
-    const nextChannel = after.channel === "last" ? (remembered?.channel ?? "last") : after.channel;
-    return (
-      channel !== nextChannel || !to || !canKeepRecipientThread(to, after.to, channel, "failure")
-    );
-  };
-  const alert = job.failureAlert;
-  const destination = job.delivery?.failureDestination;
-  const moveDestination =
-    destination &&
-    !destination.to &&
-    destination.threadId != null &&
-    !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
-    moved(true);
-  const moveAlert =
-    alert &&
-    !alert.to &&
-    alert.threadId != null &&
-    !(patch.failureAlert && "threadId" in patch.failureAlert) &&
-    moved(false);
-  if (!moveDestination && !moveAlert) {
-    return;
-  }
-  if (moveDestination && job.delivery) {
-    const { threadId: _threadId, ...rest } = destination;
-    job.delivery.failureDestination = Object.keys(rest).length ? rest : undefined;
-  }
-  if (moveAlert) {
-    job.failureAlert = mergeCronFailureAlert(alert, { threadId: null });
-  }
-  if (
-    job.failureAlert !== false &&
-    !job.failureAlert?.to &&
-    job.failureAlert?.threadId == null &&
-    !job.delivery?.failureDestination?.to &&
-    job.delivery?.failureDestination?.threadId == null
-  ) {
-    job.directFailureAlert = true;
-  }
-}
-
 /** Applies a public cron patch in-place, preserving omitted nested fields and validating the result. */
 export function applyJobPatch(
   job: CronStoredJob,
@@ -411,7 +336,7 @@ export function applyJobPatch(
     defaultAgentId?: string;
     scheduleValidationNowMs?: number;
     cronConfig?: CronConfig;
-    rememberedDelivery?: DeliveryContext;
+    failureThreadMove?: FailureThreadMove;
     scheduledToolPolicy?: CronScheduledToolPolicy | null;
     toolsAllowProvenance?: CronToolsAllowProvenance;
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -423,10 +348,6 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const previousRoute =
-    hasStoredFailureThread(job) && (patch.delivery || "agentId" in patch || "sessionKey" in patch)
-      ? { ...job }
-      : undefined;
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -616,8 +537,8 @@ export function applyJobPatch(
   ) {
     delete job.directFailureAlert;
   }
-  if (previousRoute) {
-    retargetFailureThreads(previousRoute, job, patch, opts ?? {});
+  if (opts?.failureThreadMove) {
+    applyFailureThreadMove(job, opts.failureThreadMove);
   }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;

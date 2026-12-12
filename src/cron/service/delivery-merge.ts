@@ -10,6 +10,7 @@ import type {
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
+  CronStoredJob,
 } from "../types.js";
 
 export function clearRetargetedCronDeliveryAccount(
@@ -207,6 +208,28 @@ export function mergeCronDelivery(
   }
 
   return next;
+}
+
+export type FailureThreadMove = { alert: boolean; destination: boolean };
+
+export function applyFailureThreadMove(job: CronStoredJob, move: FailureThreadMove) {
+  const destination = job.delivery?.failureDestination;
+  if (move.destination && destination && job.delivery) {
+    const { threadId: _threadId, ...rest } = destination;
+    job.delivery.failureDestination = Object.keys(rest).length ? rest : undefined;
+  }
+  if (move.alert) {
+    job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId: null });
+  }
+  if (
+    job.failureAlert !== false &&
+    !job.failureAlert?.to &&
+    job.failureAlert?.threadId == null &&
+    !job.delivery?.failureDestination?.to &&
+    job.delivery?.failureDestination?.threadId == null
+  ) {
+    job.directFailureAlert = true;
+  }
 }
 
 export function mergeCronFailureAlert(
