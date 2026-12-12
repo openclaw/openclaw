@@ -44,10 +44,12 @@ const runtimeServiceMocks = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Scheduler tests must not deliver owed inbox rows.
 vi.mock("../sessions/session-inbox.js", () => ({
   drainAllSessionInboxes: runtimeServiceMocks.drainAllSessionInboxes,
 }));
 
+// mock-isolation: Importing the deliverer would register it against real Gateway state.
 vi.mock("../agents/subagents/subagent-completion-inbox.js", () => ({}));
 
 // mock-isolation: Scheduler tests do not inspect or warm host database files.

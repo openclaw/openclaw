@@ -56,6 +56,7 @@ vi.mock("../../runtime-plugins.js", async () => {
   };
 });
 vi.mock("../announce/subagent-announce-output.js", { spy: true });
+// mock-isolation: Records completion delivery instead of waking a real requester model.
 vi.mock("../../../sessions/session-inbox.js", async (importOriginal) =>
   (
     await import("../subagent-completion-inbox.test-support.js")

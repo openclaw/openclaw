@@ -22,6 +22,7 @@ import {
   assertSubagentRegistryWriteOutcomeKnown,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 /** A drain refusal retries only while the same unfinished owner still holds the row. */
@@ -84,9 +85,11 @@ export const finalizeSubagentCleanup = async (
       assertSubagentRegistryWriteSourceCurrent(stateContext);
       return context.isCleanupAttemptCurrent(entry, cleanupGeneration);
     },
-    // An armed yield batch or an owed completion keeps the requester wake.
+    // An armed yield batch or an owed completion keeps the requester wake; a live requester
+    // turn that claims the child drains its inbox when it ends.
     skipRequesterSettleWake:
-      !completionOwed && entry.requesterSettleWake?.requesterYieldBatch !== true,
+      (!completionOwed || isClaimedByLiveRequesterTurn(entry)) &&
+      entry.requesterSettleWake?.requesterYieldBatch !== true,
     finalizeDelivery: (draft) => {
       clearSubagentPendingDelivery(draft);
       const delivery = ensureDeliveryState(draft);

@@ -386,7 +386,7 @@ export function scheduleRequesterSettleWake(
             evaluation.evaluated = entry;
             releasePreparation();
             // A member paused for a continuation keeps its cohort wake until it finishes.
-            if (!admittedBatch.some((member) => member.runId === entry.runId)) {
+            if (!admittedBatch.some((member) => isSameSubagentRunOwner(member, entry))) {
               return;
             }
             // An owed row keeps the wake armed; the inbox retry or the sweeper delivers it.

@@ -459,9 +459,8 @@ export async function drainSubagentCompletionInboxForChild(
       : drain(),
   );
   const open = await listOpenSessionInboxRows(subagentCompletionInboxTarget(entry));
-  return !open.some(
-    (row) => row.kind === "subagent_completion" && readCompletionPayload(row).runId === entry.runId,
-  );
+  const owner = `subagent:${entry.runId}:`;
+  return !open.some((row) => row.idempotencyKey.startsWith(owner));
 }
 
 registerSessionInboxDeliverer("subagent_completion", deliverSubagentCompletions);

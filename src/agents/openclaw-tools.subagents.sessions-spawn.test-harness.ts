@@ -221,7 +221,12 @@ export async function getSessionsSpawnTool(opts: CreateOpenClawToolsOpts) {
   const persistence = await import("./subagents/registry/subagent-registry-persistence.js");
   vi.mocked(persistence.restoreSubagentRunsFromDisk).mockResolvedValue(0);
   if (!persistenceStubInstalled) {
-    await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });
+    // Finished rows evict their payload from memory; readers reload it from the store.
+    const { saveSubagentRegistryChangesToSqlite } =
+      await import("./subagents/registry/subagent-registry-state.fixture.test-support.js");
+    await configureMockSubagentRegistryPersistence({
+      persistRegistryRows: saveSubagentRegistryChangesToSqlite,
+    });
     persistenceStubInstalled = true;
     const { subscribeSubagentRunChanges } =
       await import("./subagents/registry/subagent-registry-publication.js");
@@ -412,7 +417,10 @@ vi.mock("../config/config.js", () => ({
   resolveGatewayPort: () => 18789,
 }));
 
+// mock-isolation: Session store reads stay in memory; only the store path is real so spawn and cleanup agree.
 vi.mock("../config/sessions.js", async () => ({
+  resolveSessionStorePathCore: (await import("../config/sessions/paths.js"))
+    .resolveSessionStorePathCore,
   isPerAgentSessionStoreConfig: (await import("../config/sessions/session-store-config.js"))
     .isPerAgentSessionStoreConfig,
   isConfiguredSessionStoreAgentId: (cfg: SessionsSpawnTestConfig, agentId: string) =>
@@ -429,7 +437,6 @@ vi.mock("../config/sessions.js", async () => ({
     agentId: string;
   }) => `agent:${params.agentId}:${params.cfg?.session?.mainKey ?? "main"}`,
   resolveExistingAgentSessionStoreTargetsSync: () => [],
-  resolveSessionStorePathCore: () => sessionStorePath,
   updateSessionStore: async (
     _storePath: string,
     mutator: (store: typeof hoisted.sessionStore) => void | Promise<void>,

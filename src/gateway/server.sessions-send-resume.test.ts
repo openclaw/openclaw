@@ -74,6 +74,7 @@ afterAll(async () => {
   await server.close();
 });
 
+// mock-isolation: Records completion delivery instead of waking a real requester model.
 vi.mock("../sessions/session-inbox.js", async (importOriginal) =>
   (
     await import("../agents/subagents/subagent-completion-inbox.test-support.js")

@@ -37,6 +37,7 @@ import {
   resetSubagentRegistryForTests,
 } from "./subagent-registry.test-helpers.js";
 
+// mock-isolation: Records completion delivery instead of waking a real requester model.
 vi.mock("../../../sessions/session-inbox.js", async (importOriginal) =>
   (
     await import("../subagent-completion-inbox.test-support.js")

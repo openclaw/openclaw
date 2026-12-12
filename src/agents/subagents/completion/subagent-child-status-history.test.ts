@@ -21,7 +21,6 @@ import {
   seedSubagentCompletionOwner,
   settleRequesterCompletionBatch,
 } from "./subagent-completion-admission.test-helpers.js";
-import { subagentTerminalTransition } from "./subagent-terminal-transition.js";
 
 afterEach(() => subagentRuns.clear());
 
