@@ -30,6 +30,7 @@ const INTERRUPTED_NETWORK_ERROR_RE =
   /\beconnrefused\b|\beconnreset\b|\beconnaborted\b|\benetreset\b|\behostunreach\b|\behostdown\b|\benetunreach\b|\bepipe\b|\bsocket hang up\b|\bconnection refused\b|\bconnection reset\b|\bconnection aborted\b|\bnetwork is unreachable\b|\bhost is unreachable\b|\bfetch failed\b|\bconnection error\b|\bnetwork request failed\b/i;
 const SANDBOX_BLOCKED_RE =
   /\bapproval is required\b|\bapproval timed out\b|\bapproval was denied\b|\bblocked by sandbox\b|\bsandbox\b.*\b(?:blocked|denied|forbidden|disabled|not allowed)\b|\bexec denied\s*\(/i;
+const MCP_AUTHORIZATION_UNAVAILABLE_RE = /MCP authorization state is temporarily unavailable/i;
 const OAUTH_FAILURE_PATTERNS = [
   [/\boauth refresh call\b.*\bexceeded hard timeout\b/i, "refresh_timeout"],
   [/\bcallback_timeout\b/i, "callback_timeout"],
@@ -81,6 +82,12 @@ export function classifyProviderRuntimeFailureKind(
   const hasStructuredErrorSignal = Boolean(normalizedSignal.code || normalizedSignal.errorType);
   if (!message && typeof status !== "number" && !hasStructuredErrorSignal) {
     return "empty_response" as const;
+  }
+  if (
+    normalizedSignal.code === "MCP_AUTHORIZATION_UNAVAILABLE" ||
+    (message && MCP_AUTHORIZATION_UNAVAILABLE_RE.test(message))
+  ) {
+    return "auth_unavailable" as const;
   }
   if (
     normalizedSignal.code === "refresh_contention" ||

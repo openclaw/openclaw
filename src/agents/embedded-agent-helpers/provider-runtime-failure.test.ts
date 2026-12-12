@@ -48,6 +48,21 @@ describe("classifyProviderRuntimeFailureKind", () => {
       "OAuth token refresh failed for openai: file lock timeout for /tmp/agent/auth-profiles.json. Please try again or re-authenticate.",
       "auth_refresh",
     ],
+    [
+      {
+        code: "MCP_AUTHORIZATION_UNAVAILABLE",
+        message: "MCP authorization state is temporarily unavailable",
+      },
+      "auth_unavailable",
+    ],
+    ["MCP authorization state is temporarily unavailable", "auth_unavailable"],
+    [
+      {
+        code: "MCP_AUTHORIZATION_RETIRED",
+        message: "MCP authorization was disconnected or replaced",
+      },
+      "unclassified",
+    ],
     ["ValidationException: invalid signature on thinking block", "replay_invalid"],
   ] as const)("classifies %j as %s", (signal, kind) => {
     expectKind(signal).toBe(kind);

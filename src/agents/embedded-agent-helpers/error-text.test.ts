@@ -54,6 +54,16 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     expect(formatAssistantErrorText(makeAssistantMessageFixture({ errorMessage }))).toBe(expected);
   });
 
+  it("asks for a retry when the account authorization is temporarily unavailable", () => {
+    const message = makeAssistantMessageFixture({
+      errorMessage: "MCP authorization state is temporarily unavailable",
+      errorCode: "MCP_AUTHORIZATION_UNAVAILABLE",
+    });
+    expect(formatUserFacingAssistantErrorText(message)).toBe(
+      "The account's authorization is still settling. Try again in a moment.",
+    );
+  });
+
   it("names the next step when the provider rejected earlier history", () => {
     const errorMessage =
       '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}';
