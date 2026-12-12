@@ -818,6 +818,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     setArchivePageSize: archive.setPageSize,
     ...rowReads.createSessionRowModelFactsReader({
       rows: () => rows.values(),
+      rowsForKey: (key) => matching({ key }),
       onFactsChange: revisions.onFactsChange,
       lookup,
       dirty,
