@@ -20,7 +20,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
-import { SUBAGENT_SESSION_RUN_TTL_MS } from "./subagent-registry-work-index.js";
+import { SUBAGENT_SESSION_RUN_TTL_MS, isKeepRunRetained } from "./subagent-registry-work-index.js";
 import type {
   ContextEngineSubagentEndedParams,
   SubagentRunRecord,
@@ -224,10 +224,7 @@ export function createSubagentSweepContext(
       }
       return;
     }
-    if (
-      isSessionCleanupDeferred(entry) ||
-      (!entry.archiveAtMs && entry.cleanup === "keep" && entry.spawnMode !== "session")
-    ) {
+    if (isSessionCleanupDeferred(entry) || (!entry.archiveAtMs && isKeepRunRetained(entry))) {
       return;
     }
     if (!entry.archiveAtMs) {

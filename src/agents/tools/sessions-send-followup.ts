@@ -6,6 +6,7 @@ import {
 } from "../accepted-session-spawn.js";
 import { withFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import { isSubagentChildVisible } from "../subagents/registry/subagent-child-visibility.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -203,6 +204,12 @@ export async function dispatchSessionsSendFollowup(
             );
           }
         } else {
+          const childVisible = await isSubagentChildVisible(
+            childSessionKey,
+            params.sessionStoreTarget.agentId,
+          );
+          const spawnMode =
+            childVisible === undefined ? "session" : childVisible ? "session" : "run";
           await registerSubagentRun(
             {
               runId: start.runId,
@@ -219,7 +226,8 @@ export async function dispatchSessionsSendFollowup(
               // The completion receipt names the child as its session does.
               label: options.targetSession?.label,
               cleanup: "keep",
-              spawnMode: "session",
+              spawnMode,
+              followupReceipt: true,
               expectsCompletionMessage: Boolean(completionTurn),
               completionTarget: completionTurn ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,

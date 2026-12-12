@@ -11,6 +11,11 @@ import {
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import {
+  resetSubagentRegistryForTests,
+  seedSubagentRunForReadTest,
+} from "../subagents/registry/subagent-registry.test-helpers.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
 import {
   dispatchSessionsSendFollowup,
@@ -26,6 +31,22 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   profile: vi.fn(),
   release: vi.fn(),
+  registerSubagentRun: vi.fn(async () => {}),
+  bindings: vi.fn(async (): Promise<unknown[]> => []),
+  visibleSpawned: vi.fn(() => false),
+}));
+vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>()),
+  listSessionBindingsBySessionAsync: mocks.bindings,
+}));
+vi.mock("../subagents/spawn/subagent-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../subagents/spawn/subagent-capabilities.js")>()),
+  isVisibleSpawnedSession: mocks.visibleSpawned,
+}));
+// mock-isolation: capture the registration the follow-up producer emits; the prior-run lookup stays real.
+vi.mock("../subagents/registry/subagent-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../subagents/registry/subagent-registry.js")>()),
+  registerSubagentRun: mocks.registerSubagentRun,
 }));
 vi.mock("../../config/config.js", () => ({ getRuntimeConfig: mocks.config }));
 vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
@@ -34,7 +55,8 @@ vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
 vi.mock("../../gateway/session-sharing-preparation.js", () => ({
   prepareSessionMutationFacts: mocks.prepare,
 }));
-vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
+vi.mock("../../plugins/runtime/gateway-request-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/runtime/gateway-request-scope.js")>()),
   getPluginRuntimeGatewayRequestScope: () => ({ client: mocks.client() }),
 }));
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
@@ -252,6 +274,152 @@ describe("followup retained session authorization", () => {
       start.mockRestore();
     }
   });
+
+  it.each([
+    {
+      name: "hidden child with no prior row",
+      prior: undefined,
+      bound: false,
+      dashboard: false,
+      inactiveBinding: false,
+      expected: "run",
+    },
+    {
+      name: "hidden child with a pre-fix session receipt",
+      prior: "session",
+      bound: false,
+      dashboard: false,
+      inactiveBinding: false,
+      expected: "run",
+    },
+    {
+      name: "thread-bound child whose session row was swept",
+      prior: undefined,
+      bound: true,
+      dashboard: false,
+      inactiveBinding: false,
+      expected: "session",
+    },
+    {
+      name: "visible dashboard child",
+      prior: undefined,
+      bound: false,
+      dashboard: true,
+      inactiveBinding: false,
+      expected: "session",
+    },
+    {
+      name: "child with only an inactive binding",
+      prior: undefined,
+      bound: false,
+      dashboard: false,
+      inactiveBinding: true,
+      expected: "run",
+    },
+  ] as const)(
+    "registers a $expected follow-up receipt for a $name",
+    async ({ prior, bound, dashboard, expected, inactiveBinding }) => {
+      await resetSubagentRegistryForTests({ persist: false });
+      const childKey = dashboard ? "agent:main:dashboard:child" : input.targetSessionKey;
+      mocks.bindings.mockResolvedValue(
+        bound || inactiveBinding ? [{ status: inactiveBinding ? "ended" : "active" }] : [],
+      );
+      mocks.visibleSpawned.mockReturnValue(dashboard);
+      if (dashboard) {
+        const worker = facts.get(input.targetSessionKey)!;
+        facts.set(childKey, {
+          membership: new Set(worker.membership),
+          target: {
+            ...worker.target!,
+            canonicalKey: childKey,
+            storeKey: childKey,
+            storeKeys: [childKey],
+          },
+        });
+      }
+      if (prior) {
+        seedSubagentRunForReadTest({
+          runId: "prior-child-run",
+          childSessionKey: childKey,
+          childAgentId: "main",
+          requesterSessionKey: input.requesterSessionKey,
+          requesterDisplayKey: input.requesterSessionKey,
+          requesterStorePath: "/synthetic/agent.sqlite",
+          controllerStorePath: "/synthetic/agent.sqlite",
+          task: "First task",
+          cleanup: "keep",
+          spawnMode: prior,
+          createdAt: 1,
+          startedAt: 1,
+          endedAt: 2,
+          outcome: { status: "ok" },
+        });
+      }
+      const activeDelivery = vi
+        .spyOn(sendDelivery, "trySessionsSendActiveRunDelivery")
+        .mockResolvedValue({});
+      const start = vi.spyOn(sendDelivery, "startSessionsSendAgentRun").mockResolvedValue({
+        ok: true,
+        runId: input.runId,
+        targetDisposition: "queued",
+      });
+      try {
+        const result = await dispatchSessionsSendFollowup(
+          {
+            cfg: mocks.config(),
+            callGateway: async () => {
+              throw new Error("Unexpected transport call");
+            },
+            runId: input.runId,
+            sessionKey: childKey,
+            sessionStoreTarget: storageTarget(childKey),
+            sendParams: {
+              agentId: "main",
+              message: "followup",
+              inputProvenance: {
+                kind: "inter_session",
+                sourceSessionKey: input.requesterSessionKey,
+              },
+              sourceReplyDeliveryMode: "message_tool_only",
+            },
+          },
+          {
+            ...input,
+            callGateway: async () => {
+              throw new Error("Unexpected transport call");
+            },
+            displayKey: input.targetSessionKey,
+            replyTimeoutMs: 0,
+            replyMode: "one-way",
+            requesterSession: { sessionId: "requester-id", lifecycleRevision: "one" },
+          },
+          {
+            message: "followup",
+            ownChild: true,
+            nativeChild: true,
+            requesterSessionKey: input.requesterSessionKey,
+            requesterAgentId: "main",
+            requesterTurnRunId: "requester-turn",
+            targetSession: { sessionId: `${input.targetSessionKey}-id`, lifecycleRevision: "one" },
+          },
+        );
+        expect(result.start.ok).toBe(true);
+        expect(mocks.registerSubagentRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runId: input.runId,
+            spawnMode: expected,
+            followupReceipt: true,
+          }),
+          expect.anything(),
+        );
+        result.completion?.close();
+      } finally {
+        activeDelivery.mockRestore();
+        start.mockRestore();
+        subagentRuns.clear();
+      }
+    },
+  );
 
   it("retains admitted access after membership changes", async () => {
     const request = await prepare();

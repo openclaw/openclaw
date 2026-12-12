@@ -1449,4 +1449,57 @@ describe("subagent registry seam flow", () => {
       });
     }
   });
+
+  it("sweeps settled follow-up receipts but retains original keep-mode spawn rows", async () => {
+    const now = Date.now();
+    for (const kind of ["receipt", "spawn"] as const) {
+      await mod.addSubagentRunForTests({
+        runId: `run-${kind}-retention`,
+        childSessionKey: `agent:main:subagent:${kind}-retention`,
+        childSessionIdentity: {
+          sessionId: `session-${kind}-retention`,
+          lifecycleRevision: `revision-${kind}-retention`,
+        },
+        controllerSessionKey: "agent:main:session:parent",
+        requesterSessionKey: "agent:main:session:parent",
+        requesterDisplayKey: "parent",
+        spawnMode: "run",
+        cleanup: "keep",
+        delivery: { status: "delivered" },
+        ...(kind === "receipt" ? { followupReceipt: true as const } : {}),
+        agentDir: `/tmp/agent-${kind}-retention`,
+        workspaceDir: `/tmp/workspace-${kind}-retention`,
+        createdAt: now - 20_000,
+        startedAt: now - 10_000,
+        sessionStartedAt: now - 10_000,
+        accumulatedRuntimeMs: 0,
+        endedAt: now - 8_000,
+        outcome: { status: "ok", startedAt: now - 10_000, endedAt: now - 8_000, elapsedMs: 2_000 },
+        cleanupHandled: true,
+        cleanupCompletedAt: now - 6 * 60_000,
+      });
+    }
+    const settleRootWork = observeRootWork();
+    try {
+      await mod.testing.sweepOnceForTests();
+    } finally {
+      await settleRootWork();
+    }
+    await waitForFast(() =>
+      expect(
+        findRequesterRun("run-receipt-retention", "agent:main:session:parent"),
+      ).toBeUndefined(),
+    );
+    expect(mocks.resolveContextEngine).toHaveBeenCalledWith(mocks.getRuntimeConfig(), {
+      agentDir: "/tmp/agent-receipt-retention",
+      workspaceDir: "/tmp/workspace-receipt-retention",
+      initialize: mocks.ensureContextEnginesInitialized,
+    });
+    expect(mocks.resolveContextEngine).not.toHaveBeenCalledWith(mocks.getRuntimeConfig(), {
+      agentDir: "/tmp/agent-spawn-retention",
+      workspaceDir: "/tmp/workspace-spawn-retention",
+      initialize: mocks.ensureContextEnginesInitialized,
+    });
+    expect(findRequesterRun("run-spawn-retention", "agent:main:session:parent")).toBeDefined();
+  });
 });
