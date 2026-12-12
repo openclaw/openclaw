@@ -23,9 +23,12 @@ import {
 // hook that a disabled-account credential fix must keep from throwing.
 const DISABLED_REF = { source: "file", provider: "local", id: "/off" } as const;
 
-function config(accounts: Record<string, unknown>): OpenClawConfig {
+function config(
+  accounts: Record<string, unknown>,
+  channelDefaults: Record<string, unknown> = {},
+): OpenClawConfig {
   return {
-    channels: { telegram: { accounts } },
+    channels: { telegram: { ...channelDefaults, accounts } },
     secrets: { providers: { local: { source: "file", path: "/tmp/telegram-secrets.json" } } },
   } as OpenClawConfig;
 }
@@ -73,6 +76,26 @@ describe("telegram account retirement skips disabled credentials", () => {
     ).resolves.toBeUndefined();
     // The token stays configured by the stopped account, so its limiter is kept.
     expect(getOrCreateAccountThrottler("111:aaaa")).toBe(stoppedThrottler);
+  });
+
+  it("stops an account when a disabled sibling inherits the channel-level SecretRef", async () => {
+    // `middle` has no botToken of its own, so it falls back to the unresolved
+    // channels.telegram.botToken; the scan reaches it before `zulu`.
+    const cfg = config(
+      {
+        default: { botToken: "111:aaaa" },
+        middle: { enabled: false },
+        zulu: { botToken: "222:zzzz" },
+      },
+      { botToken: DISABLED_REF },
+    );
+    setTelegramRuntime(createPluginRuntimeMock({ config: { current: () => cfg } }));
+    const stoppedThrottler = getOrCreateAccountThrottler("222:zzzz");
+
+    await expect(
+      releaseStoppedTelegramAccountResources({ token: "222:zzzz", accountId: "zulu" }),
+    ).resolves.toBeUndefined();
+    expect(getOrCreateAccountThrottler("222:zzzz")).toBe(stoppedThrottler);
   });
 
   it("removes an account without resolving another disabled account's SecretRef", async () => {
