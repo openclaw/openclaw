@@ -821,6 +821,35 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     }
   });
 
+  it("awaits no spawning run for a child paused for a message once its running peer is cancelled", () => {
+    subagentRuns.clear();
+    try {
+      const running = makeRun("run-running");
+      running.execution = { status: "running", startedAt: 1_000 };
+      const paused = makeRun("run-paused");
+      paused.execution = { status: "terminal", startedAt: 1_000, endedAt: 2_000 };
+      paused.pauseReason = "sessions_yield";
+      paused.waitForMessage = true;
+      paused.delivery = { status: "pending" };
+      for (const entry of [running, paused]) {
+        subagentRuns.set(entry.runId, entry);
+      }
+      const awaited = () =>
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        });
+      expect(awaited()).toEqual(new Set([REQUESTER_TURN]));
+      subagentRuns.set(running.runId, {
+        ...running,
+        killIntent: { requestedAt: 3_000, reason: "stop" },
+      });
+      expect(awaited()).toEqual(new Set());
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
   it.each(["delivered", "in_progress", "running", "delete"] as const)(
     "durably freezes a %s yielded batch before scheduling",
     async (kind) => {

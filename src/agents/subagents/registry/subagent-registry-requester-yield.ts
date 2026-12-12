@@ -284,7 +284,8 @@ export function listUnsettledRequesterChildrenInRuns(params: {
 /**
  * Requester runs that spawned the children a yield of this session waits on, read from that
  * roster. Once the spawning turn yields, its run moves from each child to the frozen batch
- * wake. Undefined when a child has no recorded spawning run or no completion owner.
+ * wake. Undefined when a child has no recorded spawning run or no completion owner. A child
+ * paused for a message resumes nothing until one arrives, so it awaits no spawning run.
  */
 export function listAwaitedSubagentSpawningRunIds(params: {
   requesterSessionKey: string;
@@ -296,6 +297,9 @@ export function listAwaitedSubagentSpawningRunIds(params: {
     const entry = subagentRuns.get(child.runId);
     if (!entry || subagentRuns.isCompletionAuthorityRetired(entry)) {
       return undefined;
+    }
+    if (child.state === "paused") {
+      continue;
     }
     const wake = entry.requesterSettleWake;
     const runId =
