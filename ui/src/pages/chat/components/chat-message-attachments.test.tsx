@@ -600,8 +600,7 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "unsupported-format",
       label: "settings.toml",
-      reason:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+      reason: "This file type can’t be attached here. Ask the agent for a different format.",
     },
     {
       code: "file-too-large",
@@ -611,7 +610,7 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "invalid-reference",
       label: "Media not attached",
-      reason: "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+      reason: "OpenClaw couldn’t attach the file from that location.",
     },
   ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
     draw(
