@@ -9,6 +9,7 @@ import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
@@ -40,6 +41,7 @@ import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
   reserveDeliveryAttempt,
@@ -118,6 +120,52 @@ describe("durable outbound queue delivery", () => {
       producerClaimId,
       attemptCount: 1,
     });
+  });
+
+  it("keeps a retained delivery pending when its best-effort pre-send marker fails", async () => {
+    const deliveryIntentId = "cron-direct-delivery:v1:before-send";
+    const sendMatrix = vi.fn(async (_to: string, text: string) => ({ messageId: text }));
+    const status = () =>
+      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir);
+    const recover = () =>
+      drainMatrixReconnect({
+        stateDir: tmpDir,
+        deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
+      });
+    const marker = vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted");
+    try {
+      marker.mockRejectedValueOnce(new Error("marker unavailable"));
+      const result = await sendDurableMessageBatchCore({
+        cfg: {},
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "first" }, { text: "second" }],
+        deps: { matrix: sendMatrix },
+        deliveryIntentId,
+        bestEffort: true,
+        reusePendingDeliveryIntent: true,
+        durability: "best_effort",
+        completionRetention: boundedCronCompletionRetention,
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        stage: "queue",
+        payloadOutcomes: [{ index: 0, status: "failed", stage: "queue", sentBeforeError: false }],
+      });
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+      marker.mockRejectedValueOnce(new Error("marker unavailable"));
+      await recover();
+      expect(marker).toHaveBeenCalledTimes(2);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+    } finally {
+      marker.mockRestore();
+    }
+
+    await recover();
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["first", "second"]);
+    expect(status()).toBe("completed");
   });
 
   it("retains permanent receipts when stable delivery is intentionally suppressed", async () => {
