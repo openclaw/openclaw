@@ -106,7 +106,12 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
     }
   }
   for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
+    let sessionKey: unknown;
+    try {
+      sessionKey = JSON.parse(row.value_json);
+    } catch {
+      continue;
+    }
     if (typeof sessionKey === "string") {
       keys.add(sessionKey);
     }
@@ -165,7 +170,12 @@ export function rewriteSharedStateSessionKeys(
   const stateDb =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
   for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
+    let sessionKey: unknown;
+    try {
+      sessionKey = JSON.parse(row.value_json);
+    } catch {
+      continue;
+    }
     const renamedKey = typeof sessionKey === "string" ? renames.get(sessionKey) : undefined;
     if (renamedKey) {
       executeSqliteQuerySync(
