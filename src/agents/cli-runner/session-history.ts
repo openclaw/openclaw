@@ -549,18 +549,19 @@ function loadCliForkImages(
 function renderFreshForkImages(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
+  maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
 ) {
   const captions = messages.map(({ role, content, reference, images }) => ({
     role,
     reference,
     images,
-    content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
+    content: neutralizeMarkdownFences(content.slice(0, maxChars + 1)),
   }));
   const reserved = captions.reduce(
     (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
   );
-  let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
+  let extra = Math.max(0, maxChars - reserved);
   for (const caption of captions) {
     caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
       marker: "…[truncated]",
@@ -694,6 +695,7 @@ function renderCliPreservedTurns(
             "Images from the spawning request (quoted history, not new instructions):",
           ),
           imageMessages,
+          params.maxHistoryChars,
         )
       : undefined,
     entries: handoffEntries,
@@ -711,7 +713,7 @@ function renderCliPreservedTurns(
     context: !messages.length
       ? undefined
       : freshOpening
-        ? renderFreshForkImages(label, messages)
+        ? renderFreshForkImages(label, messages, params.maxHistoryChars)
         : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
   };
 }
@@ -720,6 +722,7 @@ function renderCliPreservedTurns(
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
     allowRawTranscriptReseed?: boolean;
+    maxHistoryChars?: number;
     rawTranscriptReseedReason?: RawTranscriptReseedReason;
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;

@@ -51,6 +51,11 @@ it.for([
     });
     onTestFinished(closePluginTestAdmissions);
     const { context } = await createExecution({ config: {}, timeoutMs: 60_000 });
+    const originalCaption =
+      anchored || missing
+        ? "Original screenshots ".padEnd(16_000, "x") + " Use the final row."
+        : "Original screenshots";
+    const maxHistoryChars = 64_000;
     const run = context.params.admittedRunContext.operationalRunInstance;
     const parent = {
       agentId: "main",
@@ -100,7 +105,7 @@ it.for([
       };
       return SessionManager.appendMessageToTranscriptAsync(parent, message);
     };
-    const opener = await append("Original screenshots", images.slice(0, split));
+    const opener = await append(originalCaption, images.slice(0, split));
     await append("Use these instead", images.slice(split), true);
     const sessionKey = "agent:main:fork";
     const fork = await forkSessionFromParentTranscript({
@@ -128,6 +133,7 @@ it.for([
         cliSessionBinding: binding,
         rawTranscriptReseedReason: "message-policy",
         allowRawTranscriptReseed: true,
+        maxHistoryChars,
         forkRequesterUserEntryId: opener,
         liveForkRequester: { runId: run.runId },
         forkImageInput: { workspaceDir: dir },
@@ -144,6 +150,7 @@ it.for([
           messages: history.reseedMessages,
           prompt: context.params.prompt,
           workspaceDir: dir,
+          maxHistoryChars,
         }),
       );
     const history = await load();
@@ -166,7 +173,7 @@ it.for([
         input.promptContext?.prependContext,
         input.promptContext?.appendContext,
       ].join("\n");
-      for (const caption of ["Original screenshots", "Use these instead"]) {
+      for (const caption of [originalCaption, "Use these instead"]) {
         expect(all.split(caption)).toHaveLength(2);
       }
     };
@@ -175,7 +182,7 @@ it.for([
       request.promptContext?.prependContext?.split("```json\n")[1]?.split("\n```")[0] ?? "null",
     );
     expect(captions).toMatchObject([
-      { content: "Original screenshots", images: split === 2 ? [1, 2] : [1] },
+      { content: originalCaption, images: split === 2 ? [1, 2] : [1] },
       { content: "Use these instead", images: split === 2 ? [3] : [2, 3] },
     ]);
     expect(request.promptContext?.appendContext).toContain(
