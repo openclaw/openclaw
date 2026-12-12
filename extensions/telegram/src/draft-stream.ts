@@ -33,6 +33,7 @@ import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
+import { isTelegramMessageAlreadyDeletedError } from "./send-context.js";
 import {
   planTelegramTextDeliveryPages,
   type TelegramTextDeliveryPage,
@@ -626,25 +627,36 @@ export function createTelegramDraftStream(params: {
   // dwell (so a preview is never flashed), and at least `minDelayMs` — a
   // reposition passes a small floor so the NEW message has landed below before
   // the old one disappears, keeping the viewport anchored instead of jumping.
+  const failedPreviewDeletes = new Set<number>();
   const scheduleDetachedDelete = (
     messageId: number,
     visibleSince: number | undefined,
     minDelayMs = 0,
   ) => {
-    const runDelete = async () => {
+    const runDelete = async (retry: boolean) => {
       try {
-        const deleted = await params.api.deleteMessage(chatId, messageId);
-        if (!deleted) {
-          params.warn?.(
-            `telegram stream preview cleanup was not confirmed (chat=${chatId}, message=${messageId})`,
-          );
-          return;
-        }
-        if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
-          replyTargetState = { kind: "available" };
+        if (!(await params.api.deleteMessage(chatId, messageId))) {
+          throw new Error("deletion not confirmed");
         }
       } catch (err) {
-        params.warn?.(`telegram stream preview cleanup failed: ${formatErrorMessage(err)}`);
+        if (!isTelegramMessageAlreadyDeletedError(err)) {
+          params.warn?.(
+            `telegram stream preview cleanup failed (chat=${chatId}, message=${messageId}): ${formatErrorMessage(err)}`,
+          );
+          const rateLimited = isTelegramRateLimitError(err);
+          if (!rateLimited && isTelegramClientRejection(err)) {
+            return;
+          }
+          if (retry && !rateLimited) {
+            setTimeout(() => void runDelete(false), MIN_PREVIEW_DWELL_MS);
+          } else {
+            failedPreviewDeletes.add(messageId);
+          }
+          return;
+        }
+      }
+      if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
+        replyTargetState = { kind: "available" };
       }
     };
     const elapsedMs =
@@ -652,10 +664,10 @@ export function createTelegramDraftStream(params: {
     const remainingDwellMs = Math.max(0, MIN_PREVIEW_DWELL_MS - elapsedMs);
     const delayMs = Math.max(remainingDwellMs, minDelayMs);
     if (delayMs <= 0) {
-      void runDelete();
+      void runDelete(true);
     } else {
       setTimeout(() => {
-        void runDelete();
+        void runDelete(true);
       }, delayMs);
     }
   };
@@ -675,6 +687,11 @@ export function createTelegramDraftStream(params: {
   };
 
   const clear = async () => {
+    const retryIds = [...failedPreviewDeletes];
+    failedPreviewDeletes.clear();
+    for (const messageId of retryIds) {
+      scheduleDetachedDelete(messageId, undefined);
+    }
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
     const messageId = await takeMessageIdAfterStop({

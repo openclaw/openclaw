@@ -374,6 +374,7 @@ describe("Goal queue custody", () => {
     const token = mintReplyMessageActionTurnCapability(
       { followupRun: queued, sessionCtx, opts: { runId } },
       runId,
+      new AbortController().signal,
     );
     try {
       const lookup = { token, agentId: "main", runId, sessionKey: "agent:main:goal" };

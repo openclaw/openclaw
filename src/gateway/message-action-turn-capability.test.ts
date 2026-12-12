@@ -129,12 +129,50 @@ describe("message action turn capability", () => {
     expect(second?.toolContext?.hasRepliedRef?.value).toBe(true);
   });
 
-  it("expires and revokes capabilities fail closed", () => {
+  it("attributes rejected invocations without restoring authority", () => {
     const expired = issue({ nowMs: 1000, ttlMs: 1000 });
-    expect(resolveCapability({ ...expired, nowMs: 2000 })).toBeUndefined();
+    const revoked = issue({ runId: "run-2" });
+    const active = issue({});
+    revokeCapability(revoked.token);
+    for (const [lookup, reason] of [
+      [expired, "expired"],
+      [revoked, "revoked"],
+      [{ ...active, token: "never-issued" }, "missing"],
+      [{ ...active, runId: "different-run" }, "identity mismatch"],
+    ] as const) {
+      const record = vi.fn();
+      const authority = createMessageToolTurnAuthority({ ...lookup, getConfig: () => ({}) });
+      expect(() => authority.beginInvocation("send", record)).toThrow(
+        `no longer active (${reason})`,
+      );
+      expect(record).toHaveBeenCalledWith(reason);
+      expect(authority.assertCurrent).toThrow(`no longer active (${reason})`);
+      expect(resolveCapability(lookup)).toBeUndefined();
+    }
+    expect(resolveCapability(active)).toBeDefined();
+  });
 
-    const revoked = issue({ runId: "run-2", sessionKey: "session-2" });
-    expect(revokeCapability(revoked.token)).toBe(true);
-    expect(resolveCapability(revoked)).toBeUndefined();
+  it("preserves active turns at capacity and reclaims abandoned slots at the safety ceiling", () => {
+    const nowMs = Date.now();
+    const ceiling = nowMs + 24 * 60 * 60_000;
+    const tokens: string[] = [];
+    try {
+      for (let i = 0; i < 4096; i++) {
+        tokens.push(mintCapability({ ...identity, expiresWithRun: true, nowMs }));
+      }
+      expect(() => mintCapability({ ...identity, nowMs: ceiling - 1 })).toThrow("registry is full");
+      expect(
+        resolveCapability({ ...identity, token: tokens[0], nowMs: ceiling - 1 }),
+      ).toBeDefined();
+      tokens.push(mintCapability({ ...identity, nowMs: ceiling }));
+      expect(revokeCapability(tokens[0])).toBe(false);
+      expect(
+        resolveCapability({ ...identity, token: tokens.at(-1), nowMs: ceiling }),
+      ).toBeDefined();
+    } finally {
+      for (const token of tokens) {
+        revokeCapability(token);
+      }
+    }
   });
 });

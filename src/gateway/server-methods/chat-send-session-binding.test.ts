@@ -785,6 +785,7 @@ it.each(
               },
             },
             executionRunId,
+            new AbortController().signal,
           );
           expect(token).toBeTruthy();
           expect(

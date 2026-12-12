@@ -27,7 +27,6 @@ import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority
 const DEFAULT_TTL_MS = 15 * 60_000;
 const MAX_TTL_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_CAPABILITIES = 4096;
-const RUN_LIFETIME_EXPIRES_AT_MS = Number.MAX_SAFE_INTEGER;
 const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 
 /** Host-only scheduled grant; never serialized or passed to channel plugins. */
@@ -126,11 +125,40 @@ type MessageActionTurnCapability = AgentRuntimeMessageActionContext & {
   agentId: string;
   runId: string;
   sessionKey: string;
+  abortSignal?: AbortSignal;
   currentPromptReaction?: CurrentPromptReaction;
   promptReactionBinding?: PromptReactionBinding;
 } & MessageActionAuthorization;
 
 const capabilitiesByToken = new Map<string, MessageActionTurnCapability>();
+type RetiredReason = "expired" | "revoked";
+export type MessageActionTurnInactiveReason = RetiredReason | "missing" | "identity mismatch";
+const retiredByToken = new Map<string, RetiredReason>();
+
+function retireCapability(token: string, reason: RetiredReason): boolean {
+  if (!capabilitiesByToken.delete(token)) {
+    return false;
+  }
+  retiredByToken.set(token, reason);
+  pruneMapToMaxSize(retiredByToken, MAX_ACTIVE_CAPABILITIES);
+  return true;
+}
+
+function retirementReason(
+  capability: MessageActionTurnCapability,
+  nowMs: number,
+): RetiredReason | undefined {
+  return capability.abortSignal?.aborted
+    ? "revoked"
+    : nowMs >= capability.expiresAtMs
+      ? "expired"
+      : undefined;
+}
+
+export function inactiveMessageActionTurnError(reason: MessageActionTurnInactiveReason): Error {
+  return new Error(`message action turn capability is no longer active (${reason})`);
+}
+
 const invocationConfig = new AsyncLocalStorage<{
   token: string;
   resolve: () => OpenClawConfig;
@@ -164,7 +192,6 @@ function resolveTtlMs(value: number | undefined): number {
   return Math.min(Math.trunc(value), MAX_TTL_MS);
 }
 
-/** Mirrors agent timeout semantics while leaving unlimited runs to explicit revocation. */
 export function resolveMessageActionTurnCapabilityLifetime(
   timeoutMs: number,
 ): { expiresWithRun: true } | { ttlMs: number } {
@@ -197,10 +224,11 @@ function copyToolContext(
   };
 }
 
-function sweepExpiredMessageActionTurnCapabilities(nowMs: number): void {
+function sweepInactiveMessageActionTurnCapabilities(nowMs: number): void {
   for (const [token, capability] of capabilitiesByToken) {
-    if (nowMs >= capability.expiresAtMs) {
-      capabilitiesByToken.delete(token);
+    const reason = retirementReason(capability, nowMs);
+    if (reason) {
+      retireCapability(token, reason);
     }
   }
 }
@@ -215,6 +243,7 @@ type MessageActionTurnInput = {
     source: UserTurnPromptReactionSource;
     recorder: UserTurnTranscriptRecorder;
   };
+  abortSignal?: AbortSignal;
   expiresWithRun?: boolean;
   ttlMs?: number;
   nowMs?: number;
@@ -233,19 +262,19 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     throw new Error("message action turn capability requires agent, run, and session identity");
   }
   const nowMs = params.nowMs ?? Date.now();
-  sweepExpiredMessageActionTurnCapabilities(nowMs);
-  // A bounded fail-closed store prevents abandoned long-running turns from
-  // growing process memory without creating a second persistent state path.
-  pruneMapToMaxSize(capabilitiesByToken, MAX_ACTIVE_CAPABILITIES - 1);
+  sweepInactiveMessageActionTurnCapabilities(nowMs);
+  params.abortSignal?.throwIfAborted();
+  if (capabilitiesByToken.size >= MAX_ACTIVE_CAPABILITIES) {
+    throw new Error("message action turn capability registry is full");
+  }
   const token = randomBytes(32).toString("base64url");
   const capability: MessageActionTurnCapability = {
+    abortSignal: params.abortSignal,
     channelReadSource: params.channelReadSource,
     agentId,
     runId,
     sessionKey,
-    expiresAtMs: params.expiresWithRun
-      ? RUN_LIFETIME_EXPIRES_AT_MS
-      : nowMs + resolveTtlMs(params.ttlMs),
+    expiresAtMs: nowMs + (params.expiresWithRun ? MAX_TTL_MS : resolveTtlMs(params.ttlMs)),
     sessionId: normalizeOptionalString(params.sessionId),
     sourceReplySessionKey: normalizeOptionalString(params.sourceReplySessionKey),
     requesterAccountId: normalizeOptionalString(params.requesterAccountId),
@@ -256,8 +285,12 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     toolContext: copyToolContext(params.toolContext),
   };
   const assertActive = () => {
-    if (capabilitiesByToken.get(token) !== capability || Date.now() >= capability.expiresAtMs) {
-      throw new Error("message action turn capability is no longer active");
+    const reason =
+      capabilitiesByToken.get(token) === capability
+        ? retirementReason(capability, Date.now())
+        : (retiredByToken.get(token) ?? "missing");
+    if (reason) {
+      throw inactiveMessageActionTurnError(reason);
     }
   };
   const scheduled = params.scheduled;
@@ -355,18 +388,22 @@ type MessageActionTurnCapabilityLookup = {
 
 function resolveStoredMessageActionTurnCapability(
   params: MessageActionTurnCapabilityLookup,
+  onInactive?: (reason: MessageActionTurnInactiveReason) => void,
 ): MessageActionTurnCapability | undefined {
   const token = params.token?.trim();
   if (!token) {
+    onInactive?.("missing");
     return undefined;
   }
   const capability = capabilitiesByToken.get(token);
   if (!capability) {
+    onInactive?.(retiredByToken.get(token) ?? "missing");
     return undefined;
   }
-  const nowMs = params.nowMs ?? Date.now();
-  if (nowMs >= capability.expiresAtMs) {
-    capabilitiesByToken.delete(token);
+  const reason = retirementReason(capability, params.nowMs ?? Date.now());
+  if (reason) {
+    retireCapability(token, reason);
+    onInactive?.(reason);
     return undefined;
   }
   if (
@@ -375,6 +412,7 @@ function resolveStoredMessageActionTurnCapability(
     capability.sessionKey !== params.sessionKey.trim() ||
     (capability.sessionId && capability.sessionId !== normalizeOptionalString(params.sessionId))
   ) {
+    onInactive?.("identity mismatch");
     return undefined;
   }
   return capability;
@@ -431,8 +469,9 @@ function copyMessageActionTurnContext(
 /** Redeems private authority only in the host that owns the opaque capability. */
 export function resolveMessageActionTurnAuthorization(
   params: MessageActionTurnCapabilityLookup,
+  onInactive?: (reason: MessageActionTurnInactiveReason) => void,
 ): (AgentRuntimeMessageActionContext & MessageActionAuthorization) | undefined {
-  const capability = resolveStoredMessageActionTurnCapability(params);
+  const capability = resolveStoredMessageActionTurnCapability(params, onInactive);
   return capability
     ? {
         ...copyMessageActionTurnContext(capability),
@@ -495,5 +534,5 @@ export function resolveCurrentPromptReaction(
 }
 
 export function revokeMessageActionTurnCapability(token: string | undefined): boolean {
-  return token ? capabilitiesByToken.delete(token) : false;
+  return token ? retireCapability(token, "revoked") : false;
 }

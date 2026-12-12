@@ -5,6 +5,8 @@ import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import * as exec from "./agent-runner-execution.test-support.js";
+import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue/enqueue.js";
+import { clearFollowupQueue } from "./queue/state.js";
 
 const state = await exec.setupAgentRunnerExecutionTestState();
 const executeChannelTurn = await exec.getExecuteAgentTurnForTest();
@@ -148,3 +150,57 @@ it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)
     expect(resolveCapability(embeddedToken)).toBeUndefined();
   },
 );
+
+it("keeps the foreground forum turn authorized through long work with a queued follow-up", async () => {
+  const key = "agent:main:telegram:group:-100123:topic:42";
+  const turn = channelTurn();
+  turn.sessionKey = key;
+  Object.assign(turn.followupRun.run, {
+    sessionKey: key,
+    timeoutMs: 120 * 60_000,
+    messageProvider: "telegram",
+  });
+  Object.assign(turn.followupRun, {
+    originatingChannel: "telegram",
+    originatingTo: "-100123",
+    originatingThreadId: 42,
+  });
+  Object.assign(turn.sessionCtx, {
+    Provider: "telegram",
+    To: "-100123",
+    ChatType: "group",
+    MessageThreadId: 42,
+  });
+  const abort = new AbortController();
+  let token: string | undefined;
+  let afterWork: ReturnType<typeof resolveCapability>;
+  let wrongTopic: ReturnType<typeof resolveCapability>;
+  let afterAbort: ReturnType<typeof resolveCapability>;
+  let queueDepth: number | undefined;
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  try {
+    state.runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
+      token = run.messageActionTurnCapability;
+      const queued = { ...turn.followupRun, prompt: "Follow-up", messageId: "next" };
+      enqueueFollowupRun(key, queued, { mode: "followup" });
+      clock.mockReturnValue(started + 172 * 60_000);
+      queueDepth = getFollowupQueueDepth(key);
+      wrongTopic = resolveCapability(token, key.replace("42", "43"));
+      afterWork = resolveCapability(token, key);
+      abort.abort();
+      afterAbort = resolveCapability(token, key);
+      return { payloads: [], meta: {} };
+    });
+    await executeChannelTurn({ ...turn, opts: { runId, abortSignal: abort.signal } });
+    expect(queueDepth).toBe(1);
+    expect(afterWork).toMatchObject({ toolContext: { currentChannelProvider: "telegram" } });
+    expect(wrongTopic).toBeUndefined();
+    expect(abort.signal.aborted).toBe(true);
+    expect(afterAbort).toBeUndefined();
+    expect(resolveCapability(token, key)).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+    clearFollowupQueue(key, "reset");
+  }
+});

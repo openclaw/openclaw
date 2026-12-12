@@ -133,7 +133,8 @@ describe("agent-runner-utils", () => {
     it("mints host-only dashboard authority for the original admitted identity", () => {
       const turn = makeTurn();
       const now = Date.now();
-      const token = mintReplyMessageActionTurnCapability(turn, source.runId);
+      const controller = new AbortController();
+      const token = mintReplyMessageActionTurnCapability(turn, source.runId, controller.signal);
       const lookup = { ...source, token };
       const clock = vi
         .spyOn(Date, "now")
@@ -151,6 +152,9 @@ describe("agent-runner-utils", () => {
         expect(resolveMessageActionTurnCapability(lookup)).not.toHaveProperty(
           "assertDashboardReadCurrent",
         );
+        controller.abort();
+        expect(resolveMessageActionTurnAuthorization(lookup)).toBeUndefined();
+        expect(authority?.assertDashboardReadCurrent).toThrow("no longer active (revoked)");
       } finally {
         clock.mockRestore();
         revokeMessageActionTurnCapability(token);
@@ -173,6 +177,7 @@ describe("agent-runner-utils", () => {
         const token = mintReplyMessageActionTurnCapability(
           candidate,
           candidate.opts?.runId ?? source.runId,
+          new AbortController().signal,
         );
         revokeMessageActionTurnCapability(token);
         expect(token).toBeUndefined();
@@ -183,7 +188,11 @@ describe("agent-runner-utils", () => {
     it("keeps native Discord context when dashboard options are present", () => {
       const turn = makeTurn();
       turn.sessionCtx = { Provider: "discord", To: "channel:123", AccountId: "work" };
-      const token = mintReplyMessageActionTurnCapability(turn, source.runId);
+      const token = mintReplyMessageActionTurnCapability(
+        turn,
+        source.runId,
+        new AbortController().signal,
+      );
       try {
         const authority = resolveMessageActionTurnAuthorization({ ...source, token });
         expect(authority).toMatchObject({

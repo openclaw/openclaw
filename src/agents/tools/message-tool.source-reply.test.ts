@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mintReplyMessageActionTurnCapability } from "../../auto-reply/reply/agent-runner-utils.js";
+import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/types.adapters.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
@@ -8,6 +10,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import * as messageActionRunner from "../../infra/outbound/message-action-runner.js";
 import {
   directOutbound,
@@ -18,8 +21,10 @@ import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
 import { loadWebMedia } from "../../media/web-media.js";
 import { resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import type { MessageToolOptions } from "./message-tool-execution.types.js";
 
@@ -154,6 +159,89 @@ describe("completion source-reply authority", () => {
           ],
         ]);
         expect(result.details).toHaveProperty("messageDelivery.sourceReplyDelivered", true);
+      }
+    });
+  });
+
+  it("delivers a long-running forum reply only to its admitted topic", async () => {
+    await withOpenClawTestState({ layout: "state-only", prefix: "long-forum-reply-" }, async () => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      const chatId = "-1001234567890";
+      const sessionKey = `agent:main:telegram:group:${chatId}:topic:42`;
+      const runId = "long-forum-run";
+      const config = { channels: { telegram: { botToken: "test-token" } } };
+      setRuntimeConfigSnapshot(config);
+      const send = vi.fn(async () => jsonResult({ ok: true, messageId: "100", chatId }));
+      const plugin: ChannelPlugin = {
+        ...telegramPlugin,
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          supportsAction: ({ action }) => action === "send",
+          resolveExecutionMode: () => "local",
+          handleAction: async (ctx) => {
+            ctx.assertDirectAdapterHandoff?.();
+            await ctx.onPlatformSendDispatch?.();
+            expect(ctx.params.to ?? ctx.params.target).toContain(chatId);
+            expect(String(ctx.params.threadId)).toBe("42");
+            return send();
+          },
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const followupRun = createTestFollowupRun({
+        sessionKey,
+        messageProvider: "telegram",
+        agentAccountId: "default",
+        timeoutMs: 120 * 60_000,
+        config,
+      });
+      const token = mintReplyMessageActionTurnCapability(
+        {
+          followupRun,
+          sessionCtx: {
+            Provider: "telegram",
+            ChatType: "group",
+            To: chatId,
+            MessageThreadId: 42,
+            MessageSid: "1",
+          },
+        },
+        runId,
+        new AbortController().signal,
+      );
+      try {
+        expect(token).toBeDefined();
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 172 * 60_000);
+        const tool = createMessageTool({
+          ...source,
+          config,
+          runId,
+          agentId: "main",
+          agentSessionKey: sessionKey,
+          sessionId: followupRun.run.sessionId,
+          currentChannelProvider: "telegram",
+          currentChannelId: chatId,
+          currentThreadTs: "42",
+          currentMessageId: "1",
+          messageActionTurnCapability: token,
+        });
+        const reply = { action: "send", final: true, message: "Finished" };
+        await expect(tool.execute("wrong-topic", { ...reply, threadId: "43" })).rejects.toThrow(
+          "another thread",
+        );
+        const result = await tool.execute("source", { ...reply, threadId: "42" });
+        expect(result.details, JSON.stringify(result.details)).toHaveProperty(
+          "messageDelivery.sourceReplyDelivered",
+          true,
+        );
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        revokeMessageActionTurnCapability(token);
       }
     });
   });

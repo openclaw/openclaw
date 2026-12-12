@@ -178,6 +178,7 @@ function mintTurn(
       },
     },
     executionRunId,
+    new AbortController().signal,
   );
 }
 
