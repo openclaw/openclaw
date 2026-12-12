@@ -393,7 +393,11 @@ export function buildGatewayCronService(params: {
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
         job,
-        text: redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
+        // A silent reply keeps its summary (e.g. stderr) for run history, never for delivery.
+        text:
+          result.replyDisposition === "silent"
+            ? undefined
+            : redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
         suppressionReason: result.replyDisposition === "silent" ? "silent" : undefined,
         diagnostics: result.diagnostics,
         runStartedAtMs: job.state.runningAtMs,
