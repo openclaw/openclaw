@@ -23,6 +23,28 @@ import {
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
 
+const THREAD_ID_PARAM_KEYS = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
+const TARGET_PARAM_KEYS = ["target", "to", "channelId"];
+
+/**
+ * Reads an id parameter as the string the core readers take. Provider readers may accept numbers
+ * (Telegram's chat and thread readers do), but only an exact integer names one conversation or
+ * thread; rounding any other number would act on one the caller did not name.
+ */
+function readExactIdParam(
+  action: ChannelMessageActionName,
+  key: string,
+  value: unknown,
+): string | undefined {
+  if (typeof value !== "number") {
+    return normalizeOptionalString(value);
+  }
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Action ${action} received a numeric ${key} that is not an exact id.`);
+  }
+  return String(value);
+}
+
 export function resolveImplicitMessageActionTarget(
   toolContext: ChannelThreadingToolContext | undefined,
   action?: ChannelMessageActionName,
@@ -56,6 +78,24 @@ export function normalizeMessageActionInput(params: {
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
+  const { action, toolContext } = params;
+  // Shared param readers also accept each key's snake_case form, and provider handlers may
+  // read `messageThreadId` before `threadId` (Telegram does). Fold every spelling into one
+  // string `threadId` (core reads only strings) so cross-context policy, core delivery and
+  // the provider all judge one thread. Compare them before the alias fold below drops
+  // `thread_id`, or a conflicting spelling would be discarded instead of rejected.
+  const threadIds = new Set(
+    THREAD_ID_PARAM_KEYS.map((key) => readExactIdParam(action, key, normalizedArgs[key])),
+  );
+  threadIds.delete(undefined);
+  // An explicit null threadId opts out of threading, so any other spelling contradicts it.
+  if (threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null)) {
+    throw new Error(`Action ${action} received conflicting thread id values.`);
+  }
+  const [threadId] = threadIds;
+  if (threadId && normalizedArgs.threadId !== threadId) {
+    normalizedArgs.threadId = threadId;
+  }
   // Parameter readers accept these spellings too. Normalize them before target
   // precedence can discard a canonical field and expose its fallback again.
   for (const [key, alias] of [
@@ -70,7 +110,12 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  const { action, toolContext } = params;
+  // The target fold below reads only strings, so numeric ids join the same contract.
+  for (const key of TARGET_PARAM_KEYS) {
+    if (typeof normalizedArgs[key] === "number") {
+      normalizedArgs[key] = readExactIdParam(action, key, normalizedArgs[key]);
+    }
+  }
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
   const inferredChannel =
     explicitChannel || normalizeMessageChannel(toolContext?.currentChannelProvider) || "";

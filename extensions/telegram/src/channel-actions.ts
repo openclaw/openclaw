@@ -12,7 +12,12 @@ import type {
 } from "openclaw/plugin-sdk/channel-contract";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asNonArrayRecord,
+  normalizeOptionalString,
+  normalizeOptionalStringifiedId,
+  readStringValue,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { Type } from "typebox";
 import { inspectTelegramAccount } from "./account-inspect.js";
@@ -25,8 +30,42 @@ import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
 import { readTelegramMessageEffectId } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { normalizeTelegramLookupTarget, parseTelegramTarget } from "./targets.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
+
+// readTelegramChatId reads these spellings ahead of the canonical target (core already folds
+// channelId into it). Forum topic actions have no provider-side chat binding, so declaring them
+// lets normalization and the shared cross-context guard judge the chat the handler will use.
+const TELEGRAM_NATIVE_CHAT_TARGET_ALIASES = ["chatId", "chat_id", "channel_id"];
+const forumTopicTargetAliases = {
+  aliases: TELEGRAM_NATIVE_CHAT_TARGET_ALIASES,
+  deliveryTargetAliases: TELEGRAM_NATIVE_CHAT_TARGET_ALIASES,
+  resolveDeliveryTarget: resolveForumTopicDeliveryTarget,
+};
+
+const telegramChatKey = (raw: string) =>
+  normalizeTelegramLookupTarget(parseTelegramTarget(raw).chatId);
+
+// A target may carry the topic ("-100123:topic:42") beside a bare chat alias ("-100123"). The
+// handler takes its chat from the alias and its topic from the thread id, which policy also reads,
+// so compare chats here. Returning undefined leaves a different chat to core's conflict check.
+function resolveForumTopicDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  const target =
+    normalizeOptionalString(args.target) ??
+    normalizeOptionalString(args.to) ??
+    normalizeOptionalString(args.channelId);
+  const chats = new Set(
+    TELEGRAM_NATIVE_CHAT_TARGET_ALIASES.map((alias) => normalizeOptionalStringifiedId(args[alias])),
+  );
+  chats.delete(undefined);
+  const [chat] = chats;
+  if (!target || !chat || chats.size > 1) {
+    return undefined;
+  }
+  const chatKey = telegramChatKey(chat);
+  return chatKey !== undefined && chatKey === telegramChatKey(target) ? target : undefined;
+}
 
 async function handleTelegramRuntimeAction(
   ...args: Parameters<typeof import("./action-runtime.js").handleTelegramAction>
@@ -212,6 +251,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     react: { aliases: ["messageId"], deliveryTargetAliases: [] },
     edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
+    "topic-create": forumTopicTargetAliases,
+    "topic-edit": forumTopicTargetAliases,
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);

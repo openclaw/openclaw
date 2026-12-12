@@ -44,14 +44,15 @@ describe("normalizeMessageActionInput", () => {
       to: "C2",
       threadId: "T2",
     });
+    // Conflicting thread spellings are rejected below; an agreeing alias still folds away.
     const canonical = normalize({
       target: "C1",
       channelId: "C2",
       channel_id: "C3",
-      threadId: null,
+      threadId: "T3",
       thread_id: "T3",
     });
-    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: null });
+    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: "T3" });
     expect(canonical).not.toHaveProperty("channelId");
     expect(canonical).not.toHaveProperty("channel_id");
     expect(canonical).not.toHaveProperty("thread_id");
@@ -107,6 +108,28 @@ describe("normalizeMessageActionInput", () => {
       { target: "chat_id:42", to: "chat_id:42", chatId: 42 },
       [],
     ],
+    [makeInput("send", { target: "channel:C1", messageThreadId: 99 }), { threadId: "99" }, []],
+    [makeInput("send", { target: "channel:C1", message_thread_id: 99 }), { threadId: "99" }, []],
+    [makeInput("send", { target: "channel:C1", thread_id: "99" }), { threadId: "99" }, []],
+    [makeInput("send", { target: "channel:C1", threadId: 99 }), { threadId: "99" }, []],
+    [
+      makeInput("send", { target: "channel:C1", threadId: "99", messageThreadId: 99 }),
+      { threadId: "99" },
+      [],
+    ],
+    // Numeric ids join the string target contract instead of reaching a provider reader.
+    [
+      makeInput("topic-create", { target: "-1001234567890", channelId: -1009999999999 }),
+      { target: "-1001234567890", to: "-1001234567890" },
+      ["channelId"],
+    ],
+    [
+      makeInput("topic-create", { channelId: -1009999999999 }),
+      { target: "-1009999999999", to: "-1009999999999" },
+      ["channelId"],
+    ],
+    [makeInput("send", { to: -1009999999999 }), { to: "-1009999999999" }, []],
+    [makeInput("send", { target: -1009999999999 }), { to: "-1009999999999" }, []],
   ])("normalizes message action input for %j", (input, expected, absent) => {
     const normalized = normalizeMessageActionInput(input);
     expect(normalized).toMatchObject(expected);
@@ -164,6 +187,34 @@ describe("normalizeMessageActionInput", () => {
         },
       }),
     ).toThrow(/conflicting target and delivery alias/);
+  });
+
+  // Rounding would name another conversation or topic than the caller asked for.
+  it.each<Record<string, unknown>>([
+    { channelId: 2 ** 60 },
+    { to: 1.5 },
+    { target: "-1001234567890", threadId: 42.5 },
+    { target: "-1001234567890", thread_id: 42.5 },
+    { target: "-1001234567890", messageThreadId: 42.5 },
+    { target: "-1001234567890", message_thread_id: 2 ** 60 },
+  ])("rejects a numeric id that is not exact %j", (idArgs) => {
+    expect(() => normalizeMessageActionInput(makeInput("topic-create", idArgs))).toThrow(
+      /that is not an exact id/,
+    );
+  });
+
+  it.each<Record<string, unknown>>([
+    { threadId: "42", messageThreadId: "99" },
+    { threadId: "42", message_thread_id: "99" },
+    { thread_id: "42", messageThreadId: "99" },
+    { threadId: null, message_thread_id: "99" },
+    // The snake_case alias fold must not discard the contradicting spelling first.
+    { threadId: "42", thread_id: "99" },
+    { threadId: null, thread_id: "99" },
+  ])("rejects conflicting thread id spellings %j", (threadArgs) => {
+    expect(() =>
+      normalizeMessageActionInput(makeInput("send", { target: "channel:C1", ...threadArgs })),
+    ).toThrow(/conflicting thread id values/);
   });
 
   it("allows a trusted direct operator to use an opaque resource without a conversation", () => {

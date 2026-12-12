@@ -121,6 +121,7 @@ import {
   buildTelegramConversationId,
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
+  resolveTelegramCurrentChannelId,
   resolveTelegramDeliveryTarget,
   resolveTelegramTargetThread,
 } from "./topic-conversation.js";
@@ -859,15 +860,7 @@ export const telegramPlugin = createChatChannelPlugin({
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
     resolveAutoThreadId: resolveTelegramAutoThreadId,
-    resolveCurrentChannelId: ({ to, threadId }) => {
-      if (threadId == null) {
-        return to;
-      }
-      const parsed = parseTelegramTarget(to);
-      return parsed.messageThreadId != null || parsed.directMessagesTopicId != null
-        ? to
-        : `${to}:topic:${threadId}`;
-    },
+    resolveCurrentChannelId: resolveTelegramCurrentChannelId,
   },
   outbound: telegramChannelOutbound,
 });
