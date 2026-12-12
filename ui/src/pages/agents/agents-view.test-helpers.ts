@@ -111,6 +111,7 @@ export function createAgentViewTestProps(
     },
     agentFiles: {
       listRead: null,
+      listLoading: false,
       ...inertAgentFileControls,
     },
     agentIdentityById: {},

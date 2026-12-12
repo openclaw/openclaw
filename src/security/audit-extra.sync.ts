@@ -411,7 +411,6 @@ export function collectHooksHardeningFindings(
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;
-  const defaultSessionKey = normalizeOptionalString(cfg.hooks?.defaultSessionKey) ?? "";
   const allowedAgentIds = resolveAllowedAgentIds(cfg.hooks?.allowedAgentIds);
   const allowedPrefixes = Array.isArray(cfg.hooks?.allowedSessionKeyPrefixes)
     ? cfg.hooks.allowedSessionKeyPrefixes
@@ -419,17 +418,6 @@ export function collectHooksHardeningFindings(
         .filter((prefix) => prefix.length > 0)
     : [];
   const remoteExposure = isGatewayRemotelyExposed(cfg);
-
-  if (!defaultSessionKey) {
-    findings.push({
-      checkId: "hooks.default_session_key_unset",
-      severity: "warn",
-      title: "hooks.defaultSessionKey is not configured",
-      detail:
-        "Hook agent runs without explicit sessionKey use generated per-request keys. Set hooks.defaultSessionKey to keep hook ingress scoped to a known session.",
-      remediation: 'Set hooks.defaultSessionKey (for example, "hook:ingress").',
-    });
-  }
 
   if (allowedAgentIds === undefined) {
     findings.push({
