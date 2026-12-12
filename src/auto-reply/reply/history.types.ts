@@ -1,16 +1,10 @@
 import type { MediaFact } from "../../media/media-facts.js";
 
-export type ChannelStructuredContextEntry = {
+export type HistoryStructuredContextEntry = {
   label: string;
   source?: string;
   type?: string;
   payload: unknown;
-  /** Keeps this provider-owned window independent of bounded canonical transcript enrichment. */
-  sessionTranscriptMode?: "preserve";
-  /** Internal exact-id hints for canonical transcript/live-cache deduplication. */
-  sessionTranscriptDedupeMessageIds?: string[];
-  /** Internal visible-text hints for legacy assistant rows without transcript ids. */
-  sessionTranscriptAssistantTextDedupeKeys?: string[];
 };
 
 export type HistoryEntry = {
@@ -19,7 +13,7 @@ export type HistoryEntry = {
   timestamp?: number;
   messageId?: string;
   media?: HistoryMediaEntry[];
-  structuredContext?: ChannelStructuredContextEntry[];
+  structuredContext?: HistoryStructuredContextEntry[];
 };
 
 export type HistoryMediaEntry = Pick<

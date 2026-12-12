@@ -605,7 +605,13 @@ export function buildInboundUserContext(
         if (!line || !entry.structuredContext?.length) {
           return line;
         }
-        return line + " " + formatContextJson(entry.structuredContext);
+        const context = entry.structuredContext.map(({ label, source, type, payload }) => ({
+          label,
+          source,
+          type,
+          payload,
+        }));
+        return line + " " + formatContextJson(context);
       };
       const line = formatLine(entry.body);
       if (
