@@ -20,7 +20,10 @@ import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 /** Warm settled text only; media resources and recovered messages keep their visible lifecycle. */
 export function prewarmGroupedMessage(
   message: unknown,
-  opts: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "skillCommands">,
+  opts: Pick<
+    GroupedMessageOptions,
+    "onOpenImage" | "fetchLinkFavicon" | "skillCommands" | "pluginReferences"
+  >,
   mode: MarkdownPrewarmMode = "cold-fragment",
 ): boolean {
   const role = asNullableRecord(message)?.role;
@@ -88,7 +91,10 @@ export function createTranscriptRowPrewarmer() {
     let position = 0;
     const prewarm = (
       message: unknown,
-      options: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "skillCommands">,
+      options: Pick<
+        GroupedMessageOptions,
+        "onOpenImage" | "fetchLinkFavicon" | "skillCommands" | "pluginReferences"
+      >,
     ) => {
       const currentMode = mode === "fragment" && position >= 8 ? "cold-fragment" : mode;
       if (position++ < progress.next) {

@@ -281,7 +281,7 @@ export function messageMarkdownRenderOptions(
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
-    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
+    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands" | "pluginReferences"
   >,
 ): MarkdownRenderOptions {
   return {
@@ -291,6 +291,7 @@ export function messageMarkdownRenderOptions(
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
     fileLinks: true,
     humanMentions: markdown === preparation.displayMarkdown ? preparation.humanMentions : undefined,
+    pluginReferences: role === "user" ? opts.pluginReferences : undefined,
     skillReferences: transcriptSkillReferences(
       markdown,
       role === "user" ? opts.skillCommands : undefined,

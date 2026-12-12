@@ -2,7 +2,7 @@ import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { resolveThinkingCommandArgOptionsForSession } from "../../../lib/chat/thinking.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import type { ComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
-import type { HumanMentionMenu } from "./chat-composer-mention-menu-state.ts";
+import type { HumanMentionMenu, HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import {
   getActiveSkillMenuOptionId,
   getActiveSkillMenuOptionLabel,
@@ -45,25 +45,29 @@ export function resolveComposerMenus(
   slash: SlashMenuState,
   mention: HumanMentionMenu,
   emoji: ComposerEmojiMenu,
+  mentionHost?: HumanMentionMenuHost,
 ) {
   const skillMenuVisible = commandsVisible && isSkillMenuVisible(skill);
   const slashMenuVisible = commandsVisible && isSlashMenuVisible(slash);
-  const inlineMenu = emoji.open ? emoji : mention.open ? mention : null;
   return {
     skillMenuVisible,
     slashMenuVisible,
     mentionMenuVisible: mention.open,
     menuVisible: skillMenuVisible || slashMenuVisible || mention.open || emoji.open,
-    activeMenuOptionId: inlineMenu
-      ? inlineMenu.activeId(paneId)
-      : skillMenuVisible
-        ? getActiveSkillMenuOptionId(skill, paneId)
-        : getActiveSlashMenuOptionId(slash, paneId),
-    activeMenuOptionLabel: inlineMenu
-      ? inlineMenu.activeLabel()
-      : skillMenuVisible
-        ? getActiveSkillMenuOptionLabel(skill)
-        : getActiveSlashMenuOptionLabel(slash),
+    activeMenuOptionId: emoji.open
+      ? emoji.activeId(paneId)
+      : mention.open
+        ? mention.activeId(paneId, mentionHost)
+        : skillMenuVisible
+          ? getActiveSkillMenuOptionId(skill, paneId)
+          : getActiveSlashMenuOptionId(slash, paneId),
+    activeMenuOptionLabel: emoji.open
+      ? emoji.activeLabel()
+      : mention.open
+        ? mention.activeLabel(mentionHost)
+        : skillMenuVisible
+          ? getActiveSkillMenuOptionLabel(skill)
+          : getActiveSlashMenuOptionLabel(slash),
     menuListboxId: paneDomId(
       paneId,
       emoji.open

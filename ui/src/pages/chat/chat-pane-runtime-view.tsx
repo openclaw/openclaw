@@ -325,6 +325,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       });
       runtime.mountPanelActions();
       runtime.mountToolIcons(() => gateway.read().snapshot);
+      runtime.mountPluginReferences(() => gateway.read().snapshot);
       const progressScope = createMemo(
         () => {
           gateway.read();

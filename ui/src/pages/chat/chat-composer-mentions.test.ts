@@ -4,10 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { showMentionInviteDialog } from "../../components/openclaw-id/mention-invite-dialog.tsx";
+import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   composerFixture,
   mention,
+  mentionablePlugins,
   people,
+  pluginEntry,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
 import { findPrimaryButton } from "./chat-composer.test-support.ts";
@@ -565,4 +568,148 @@ it("invites a typed email from the picker and mentions their placeholder with se
     expect.objectContaining({ query: "Pe" }),
     { timeoutMs: 15_000 },
   );
+});
+
+describe("chat plugin mentions", () => {
+  const groups = (view: ReturnType<typeof composerFixture>) =>
+    Array.from(view.container.querySelectorAll('[role="presentation"]')).map((node) =>
+      node.textContent?.trim(),
+    );
+  const optionNames = (view: ReturnType<typeof composerFixture>) =>
+    Array.from(view.options()).map(
+      (option) => option.querySelector(".slash-menu-name")?.textContent,
+    );
+  const fixture = (draft = "", mentions: readonly HumanMention[] = []) =>
+    composerFixture("chat", draft, mentions, undefined, false, false, {
+      plugins: mentionablePlugins,
+    });
+
+  it("lists People and Plugins at the start of the draft, excluding non-chat plugins", async () => {
+    const view = fixture();
+    await view.search("@");
+    expect(groups(view)).toEqual(["People", "Plugins"]);
+    expect(optionNames(view)).toEqual(["Alex", "Alex", "Calendar Plus", "Canvas"]);
+    expect(Array.from(view.options()).map((option) => option.id.split("-mention-")[1])).toEqual([
+      "option-0",
+      "option-1",
+      "option-2",
+      "option-3",
+    ]);
+    expect(view.container.querySelectorAll(".mention-menu .plugins-tile--fallback")).toHaveLength(
+      2,
+    );
+    expect(view.container.textContent).toContain("@calendar-plus");
+    expect(view.query('[role="listbox"]')?.getAttribute("aria-label")).toBe("Mention a person");
+  });
+
+  it("filters plugins by the typed query and requests the catalog once", async () => {
+    const view = fixture();
+    await view.search("@ca");
+    expect(optionNames(view)).toEqual(["Alex", "Alex", "Calendar Plus", "Canvas"]);
+    await view.search("@canv");
+    expect(optionNames(view)).toEqual(["Alex", "Alex", "Canvas"]);
+    expect(view.pluginsRequest).toHaveBeenCalledTimes(1);
+    expect(view.pluginsRequest).toHaveBeenCalledWith("plugins.list", {}, { timeoutMs: 15_000 });
+  });
+
+  it("shows only People for a mid-sentence @ and never reads the plugin catalog", async () => {
+    const view = fixture();
+    await view.search("Please ask @");
+    expect(optionNames(view)).toEqual(["Alex", "Alex"]);
+    expect(groups(view)).toEqual([]);
+    expect(view.pluginsRequest).not.toHaveBeenCalled();
+  });
+
+  it("offers plugins alone when people are unavailable", async () => {
+    const view = fixture();
+    view.setUnsupported();
+    await view.search("@can");
+    expect(view.request).not.toHaveBeenCalled();
+    expect(optionNames(view)).toEqual(["Canvas"]);
+    expect(groups(view)).toEqual(["Plugins"]);
+    await view.search("hello @can");
+    expect(view.query('[role="listbox"]')).toBeNull();
+  });
+
+  it("selects across groups by keyboard and inserts a clean @id without a human mention", async () => {
+    const view = fixture();
+    await view.search("@");
+    const textarea = view.query<HTMLTextAreaElement>("textarea")!;
+    view.key("ArrowDown");
+    view.key("ArrowDown");
+    expect(view.query('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Calendar Plus",
+    );
+    expect(textarea.getAttribute("aria-activedescendant")).toBe(
+      view.query('[role="option"][aria-selected="true"]')?.id,
+    );
+    view.key("ArrowDown");
+    view.key("Tab");
+    await vi.advanceTimersByTimeAsync(0);
+    view.expectValue("@canvas ", []);
+    expect(view.query('[role="listbox"]')).toBeNull();
+    expect(textarea).toMatchObject({ selectionStart: 8, selectionEnd: 8 });
+    expect(view.send).not.toHaveBeenCalled();
+  });
+
+  it("wraps from the last plugin back to the first person", async () => {
+    const view = fixture();
+    await view.search("@");
+    view.key("ArrowUp");
+    expect(view.query('[role="option"][aria-selected="true"]')?.textContent).toContain("Canvas");
+    view.key("ArrowDown");
+    expect(view.query('[role="option"][aria-selected="true"]')?.textContent).toContain("Alex");
+  });
+
+  it("selects a plugin by pointer", async () => {
+    const view = fixture();
+    await view.search("@calendar");
+    view.options()[2]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    view.expectValue("@calendar-plus ", []);
+  });
+
+  it("shifts existing human mentions without adding one for the plugin", async () => {
+    const view = fixture("cc @Alex", [mention("profile-alex-online", 3, 8)]);
+    await view.search("@cc @Alex", { start: 0, caret: 1, data: "@" });
+    expect(optionNames(view)).toContain("Canvas");
+    const canvas = Array.from(view.options()).find((option) =>
+      option.textContent?.includes("Canvas"),
+    );
+    canvas!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    view.expectValue("@canvas  @Alex", [mention("profile-alex-online", 9, 14)]);
+  });
+
+  it("refetches plugins only when the owner key changes", async () => {
+    const view = fixture();
+    await view.search("@");
+    view.key("Escape");
+    await view.search("@c");
+    expect(view.pluginsRequest).toHaveBeenCalledTimes(1);
+    view.key("Escape");
+    view.replacePluginOwner();
+    await view.search("@ca");
+    expect(view.pluginsRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps people usable when the plugin catalog fails", async () => {
+    const view = fixture();
+    view.pluginsRequest.mockRejectedValue(new Error("plugins unavailable"));
+    await view.search("@");
+    expect(optionNames(view)).toEqual(["Alex", "Alex"]);
+    expect(groups(view)).toEqual([]);
+    expect(view.container.textContent).not.toContain("plugins unavailable");
+    view.key("Enter");
+    expect(view.value().mentions).toEqual([mention("profile-alex-online", 0, 5)]);
+  });
+
+  it("shows no plugins when none are chat-mentionable", async () => {
+    const view = composerFixture("chat", "", [], undefined, false, false, {
+      plugins: [pluginEntry("model-host", { category: "provider" })],
+    });
+    await view.search("@");
+    expect(optionNames(view)).toEqual(["Alex", "Alex"]);
+    expect(groups(view)).toEqual([]);
+  });
 });

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type { ToolCallGroup } from "../../../../../src/chat/tool-call-grouping.js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
+import type { MarkdownPluginReference } from "../../../components/markdown-render-options.ts";
 import type { BoardProvider } from "../../../lib/board/provider.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
@@ -40,6 +41,8 @@ export type ActivityOperationProps = {
 
 export type MessageRenderOptions = {
   skillCommands?: readonly SlashCommandDef[];
+  /** Mentionable plugins whose leading `@id` renders as a pill in user messages. */
+  pluginReferences?: readonly MarkdownPluginReference[];
   /** Links a handoff's child sessions; absent where this pane cannot open sessions. */
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;

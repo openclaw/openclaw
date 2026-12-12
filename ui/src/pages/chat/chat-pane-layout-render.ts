@@ -6,9 +6,11 @@ import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
+import type { MarkdownPluginReference } from "../../components/markdown-render-options.ts";
 import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
@@ -20,6 +22,7 @@ import { filesJump, type createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
 import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
+import { createChatPluginReferences } from "./chat-plugin-references.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
@@ -92,6 +95,27 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   }
 
   private toolIcons?: PluginToolIcons;
+  protected pluginReferences?: () => readonly MarkdownPluginReference[] | undefined;
+
+  mountPluginReferences(readGateway: () => unknown): void {
+    this.pluginReferences = createChatPluginReferences(() => {
+      readGateway();
+      const gateway = this.context.gateway;
+      const snapshot = gateway.snapshot;
+      return this.state?.connected &&
+        snapshot.client &&
+        !this.history.catalogHost &&
+        canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
+        ? {
+            client: snapshot.client,
+            ownerKey: JSON.stringify([
+              gateway.connectionRevision,
+              snapshot.pluginCapabilities?.generation ?? null,
+            ]),
+          }
+        : undefined;
+    });
+  }
 
   mountToolIcons(readGateway: () => unknown): void {
     this.toolIcons = createChatToolIcons(() => {
