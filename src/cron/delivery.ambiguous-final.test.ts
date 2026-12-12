@@ -51,7 +51,11 @@ function connectionResetAfterWrite() {
 
 describe("automation results after an ambiguous transport failure", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
+  let storePath: string;
+  let job: ReturnType<typeof makeJob>;
   beforeEach(() => {
+    storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
+    job = makeJob({ kind: "agentTurn", message: "Summarize the overnight backups" });
     onDeliveryReceipt.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
   });
@@ -97,7 +101,6 @@ describe("automation results after an ambiguous transport failure", () => {
     return { visible, routed, attempts: () => attempts };
   }
 
-  const job = makeJob({ kind: "agentTurn", message: "Summarize the overnight backups" });
   const onDeliveryReceipt = vi.fn();
   const send = (
     completion: boolean,
@@ -126,6 +129,29 @@ describe("automation results after an ambiguous transport failure", () => {
           }
         : {}),
     });
+
+  function connectionRefused() {
+    return new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined });
+  }
+
+  async function saveAndClaimRun(startedAt: number) {
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
+    if (job.state.runningAtMs !== undefined) {
+      job.state.runningReceiptId = handle.receiptId;
+      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+    }
+    return handle;
+  }
+
+  function recover() {
+    return recoverPendingDeliveries({
+      cfg: {},
+      stateDir: fixtures.tmpDir(),
+      deliver: deliverOutboundPayloadsInternal,
+      log: { info() {}, warn() {}, error() {} },
+    });
+  }
 
   function receiptFence(
     handle: ReturnType<typeof claimCronRunReceiptForTest>,
@@ -171,9 +197,7 @@ describe("automation results after an ambiguous transport failure", () => {
   it("does not call an incomplete live result delivered or replay its accepted part", async () => {
     const channel = register(0, connectionResetAfterWrite, true);
     job.agentId = "main";
-    const fence = receiptFence(
-      claimCronRunReceiptForTest(path.join(fixtures.tmpDir(), "cron", "jobs.json"), job, 1000),
-    );
+    const fence = receiptFence(claimCronRunReceiptForTest(storePath, job, 1000));
     await expect(withoutWaiting(send(true, fence))).rejects.toThrow();
     const repeated = await withoutWaiting(send(true, fence)).catch(() => undefined);
     expect(repeated?.status).not.toBe("sent");
@@ -188,10 +212,7 @@ describe("automation results after an ambiguous transport failure", () => {
   });
 
   it("keeps every retry of a send that provably never left", async () => {
-    const channel = register(
-      3,
-      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-    );
+    const channel = register(3, connectionRefused);
     const result = await withoutWaiting(send(true));
     expect(result.status).toBe("sent");
     expect(channel.attempts()).toBe(4);
@@ -210,7 +231,6 @@ describe("automation results after an ambiguous transport failure", () => {
     "removed",
     "inline-recovery",
   ] as const)("settles only its own live run without replay: %s", async (ordering) => {
-    const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
     const otherStore = path.join(fixtures.tmpDir(), "other-cron", "jobs.json");
     const startedAt = Date.now();
     const startup = ordering.includes("startup") || ordering === "legacy";
@@ -232,16 +252,11 @@ describe("automation results after an ambiguous transport failure", () => {
           lastDeliveryStatus: "unknown",
           lastDeliveryError: "Destination unavailable",
         };
-    await saveCronStore(storePath, { version: 1, jobs: [job] });
     if (combined) {
       await saveCronStore(otherStore, { version: 1, jobs: [structuredClone(job)] });
     }
     const otherBefore = combined ? await loadCronStore(otherStore) : undefined;
-    const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-    if (startup) {
-      job.state.runningReceiptId = handle.receiptId;
-      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
-    }
+    const handle = await saveAndClaimRun(startedAt);
     const fence = receiptFence(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
     let foreignBefore: Awaited<ReturnType<typeof loadCronStore>> | undefined;
@@ -254,10 +269,7 @@ describe("automation results after an ambiguous transport failure", () => {
         vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
       };
     }
-    const channel = register(
-      4,
-      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-    );
+    const channel = register(4, connectionRefused);
     try {
       await expect(withoutWaiting(send(true, legacy ? null : fence))).rejects.toThrow(
         "connect ECONNREFUSED",
@@ -312,13 +324,6 @@ describe("automation results after an ambiguous transport failure", () => {
         expect(before?.state.lastDeliveryStatus).toBe("unknown");
       }
       vi.setSystemTime(Date.now() + 600_001);
-      const recover = () =>
-        recoverPendingDeliveries({
-          cfg: {},
-          stateDir: fixtures.tmpDir(),
-          deliver: deliverOutboundPayloadsInternal,
-          log: { info() {}, warn() {}, error() {} },
-        });
       if (combined) {
         const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
         if (!pending) {
@@ -393,7 +398,6 @@ describe("automation results after an ambiguous transport failure", () => {
     "operator-disabled-at",
     "retargeted-live-before-finalization",
   ] as const)("retains confirmed live delivery only for the admitted job: %s", async (ordering) => {
-    const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
     const startedAt = Date.now();
     const disabled = ordering === "operator-disabled-at";
     const live = ordering === "retargeted-live-before-finalization";
@@ -422,17 +426,9 @@ describe("automation results after an ambiguous transport failure", () => {
           lastDeliveryStatus: "not-delivered",
           lastDeliveryError: "Destination unavailable",
         };
-    await saveCronStore(storePath, { version: 1, jobs: [job] });
-    const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-    if (adopted) {
-      job.state.runningReceiptId = handle.receiptId;
-      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
-    }
+    const handle = await saveAndClaimRun(startedAt);
     const captured = structuredClone(job);
-    const channel = register(
-      live ? 0 : 4,
-      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-    );
+    const channel = register(live ? 0 : 4, connectionRefused);
     if (live) {
       expect(await send(true, receiptFence(handle))).toMatchObject({ status: "sent" });
     } else {
@@ -464,14 +460,7 @@ describe("automation results after an ambiguous transport failure", () => {
       }
       vi.setSystemTime(Date.now() + 600_001);
       if (!live) {
-        expect(
-          await recoverPendingDeliveries({
-            cfg: {},
-            stateDir: fixtures.tmpDir(),
-            deliver: deliverOutboundPayloadsInternal,
-            log: { info() {}, warn() {}, error() {} },
-          }),
-        ).toMatchObject({ recovered: 1, failed: 0 });
+        expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
       expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
       if (adopted && !live) {
@@ -550,7 +539,6 @@ describe("automation results after an ambiguous transport failure", () => {
   it.each([true, false])(
     "plans alternate failure alerts from committed delivery proof: ACK=%s",
     async (acknowledged) => {
-      const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
       const startedAt = Date.now();
       job.agentId = "main";
       job.enabled = true;
@@ -559,28 +547,15 @@ describe("automation results after an ambiguous transport failure", () => {
       job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
       job.failureAlert = { channel: "matrix", to: "!alerts:example", after: 1, cooldownMs: 0 };
       job.state = { runningAtMs: startedAt };
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-      job.state.runningReceiptId = handle.receiptId;
-      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+      const handle = await saveAndClaimRun(startedAt);
       const captured = structuredClone(job);
-      const channel = register(
-        4,
-        () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-      );
+      const channel = register(4, connectionRefused);
       await expect(withoutWaiting(send(true, receiptFence(handle)))).rejects.toThrow(
         "connect ECONNREFUSED",
       );
       vi.setSystemTime(Date.now() + 600_001);
       if (acknowledged) {
-        expect(
-          await recoverPendingDeliveries({
-            cfg: {},
-            stateDir: fixtures.tmpDir(),
-            deliver: deliverOutboundPayloadsInternal,
-            log: { info() {}, warn() {}, error() {} },
-          }),
-        ).toMatchObject({ recovered: 1, failed: 0 });
+        expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
       const alertSends: Promise<void>[] = [];
       const committedAtDispatch: Array<{ deliveryStatus: unknown; notificationStatus: unknown }> =
@@ -748,7 +723,6 @@ describe("automation results after an ambiguous transport failure", () => {
   it.each(["automatic", "retargeted", "operator-disabled"] as const)(
     "source-prep once-trigger late ACK: %s",
     async (edit) => {
-      const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
       const startedAt = Date.now();
       Object.assign(job, {
         agentId: "main",
@@ -759,18 +733,11 @@ describe("automation results after an ambiguous transport failure", () => {
         delivery: { mode: "announce", channel: "matrix", to: "!room:example", bestEffort: true },
         state: { runningAtMs: startedAt },
       });
-      delete job.failureAlert;
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
-      job.state.runningReceiptId = handle.receiptId;
-      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+      const handle = await saveAndClaimRun(startedAt);
       const captured = structuredClone(job);
       const fence = receiptFence(handle);
       const marker = markCronJobActive(job.id, { agentId: "main" });
-      const channel = register(
-        4,
-        () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
-      );
+      const channel = register(4, connectionRefused);
       const deliveryState = {
         status: "not-delivered" as const,
         delivered: false,
@@ -856,14 +823,7 @@ describe("automation results after an ambiguous transport failure", () => {
           },
         });
         vi.setSystemTime(Date.now() + 600_001);
-        expect(
-          await recoverPendingDeliveries({
-            cfg: {},
-            stateDir: fixtures.tmpDir(),
-            deliver: deliverOutboundPayloadsInternal,
-            log: { info() {}, warn() {}, error() {} },
-          }),
-        ).toMatchObject({ recovered: 1, failed: 0 });
+        expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
         expect(channel.visible).toEqual(["Once-trigger result"]);
         const after = await cron.readJob(job.id);
         expect(after).toMatchObject({
@@ -886,7 +846,6 @@ describe("automation results after an ambiguous transport failure", () => {
         clearCronJobActive(job.id, marker);
         cron.stop();
         await cron.waitForIdle();
-        delete job.trigger;
       }
     },
   );
