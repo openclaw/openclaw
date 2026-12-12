@@ -447,6 +447,7 @@ export async function upgradeStateDirectory(params: {
               activeAnchors: inventory.targets
                 .filter((target) => target.engine === "postgres")
                 .map((target) => target.path),
+              databaseFiles: inventory.targets.map((target) => target.path),
               warn: log.warn,
               defer,
               deferOnly: skipMigration,

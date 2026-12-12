@@ -14,6 +14,12 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import {
+  hasUpgradeDatabaseCompanionSuffix,
+  isExcludedUpgradeBackupArtifact,
+  stripUpgradeDatabaseCompanionSuffix,
+  UPGRADE_DATABASE_COMPANIONS,
+} from "./state-upgrade-artifacts.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
 
 type RestoreFile = { readonly live: string; readonly preimage: string | null };
@@ -30,8 +36,26 @@ export type StateUpgradeRestore = {
   existing: RestoreManifest | undefined;
 };
 export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
-const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
 const log = createSubsystemLogger("state/upgrade");
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
+
+function classifySqliteHeader(filePath: string): "sqlite" | "non-sqlite" | "unreadable" {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const header = Buffer.allocUnsafe(SQLITE_HEADER.length);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    return bytesRead === SQLITE_HEADER.length && header.equals(SQLITE_HEADER)
+      ? "sqlite"
+      : "non-sqlite";
+  } catch {
+    return "unreadable";
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+  }
+}
 
 function invalid(file: string, cause?: unknown): Error {
   return new Error(
@@ -207,7 +231,7 @@ export async function publishStateUpgradeRestore(
     if (!fs.existsSync(target.path)) {
       const family = [target.path];
       if (target.engine !== "file") {
-        for (const suffix of COMPANIONS) {
+        for (const suffix of UPGRADE_DATABASE_COMPANIONS) {
           family.push(`${target.path}${suffix}`);
         }
       }
@@ -236,7 +260,9 @@ export async function publishStateUpgradeRestore(
       if (
         !files.has(target.path) ||
         (target.engine !== "file" &&
-          COMPANIONS.some((suffix) => files.get(`${target.path}${suffix}`)?.preimage !== null))
+          UPGRADE_DATABASE_COMPANIONS.some(
+            (suffix) => files.get(`${target.path}${suffix}`)?.preimage !== null,
+          ))
       ) {
         throw new Error(
           "The update's immutable restore manifest does not cover this migration plan. Run openclaw triage before retrying.",
@@ -298,7 +324,7 @@ export async function publishStateUpgradeRestore(
       `Recovery image copied: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
     );
     if (target.engine !== "file") {
-      for (const suffix of COMPANIONS) {
+      for (const suffix of UPGRADE_DATABASE_COMPANIONS) {
         files.push({ live: `${live}${suffix}`, preimage: null });
       }
     }
@@ -339,36 +365,70 @@ export async function pruneGenerations(
   options: {
     config: OpenClawConfig;
     activeAnchors: string[];
+    databaseFiles?: readonly string[];
     warn: (message: string) => void;
     defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
     deferOnly?: boolean;
   },
 ): Promise<string[]> {
   const databases = new Set(options.activeAnchors);
+  const companionStores = new Set([...databases, ...(options.databaseFiles ?? [])]);
   if (options.deferOnly && databases.size > 0) {
     return [];
   }
   let keep: Set<string> | undefined;
   // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
   // untyped images are SQLite files and can be removed without opening them.
+  const listEligibleCompanions = (
+    directory: string,
+    name: string,
+    generation: string,
+    entryNames: ReadonlySet<string>,
+    retainedSet: ReadonlySet<string> | undefined,
+  ): Array<{ absolute: string; identity: fs.Stats }> => {
+    const found: Array<{ absolute: string; identity: fs.Stats }> = [];
+    for (const suffix of UPGRADE_DATABASE_COMPANIONS) {
+      const companionName = `${name}${suffix}`;
+      if (!entryNames.has(companionName)) {
+        continue;
+      }
+      const companionPath = path.join(directory, companionName);
+      if (retainedSet?.has(companionPath) || retainedSet?.has(`${generation}${suffix}`)) {
+        continue;
+      }
+      try {
+        const companionIdentity = fs.lstatSync(companionPath);
+        if (companionIdentity.isFile() && classifySqliteHeader(companionPath) === "non-sqlite") {
+          found.push({ absolute: companionPath, identity: companionIdentity });
+        }
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+      }
+    }
+    return found;
+  };
   const generations: Array<{
+    directory: string;
+    name: string;
     absolute: string;
+    generation: string;
     retained: boolean;
     database: boolean;
+    supportsCompanions: boolean;
     identity: fs.Stats;
+    companions: Array<{ absolute: string; identity: fs.Stats }>;
   }> = [];
   for (const directory of new Set([...ownedFiles].map((file) => path.dirname(file)))) {
     if (!fs.existsSync(directory)) {
       continue;
     }
-    for (const name of fs.readdirSync(directory)) {
+    const entries = fs.readdirSync(directory);
+    const entryNames = new Set(entries);
+    for (const name of entries) {
       const match = /^(.*)\.pre-([^/]+)$/u.exec(name);
-      if (
-        !match ||
-        /\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-/u.test(
-          name,
-        )
-      ) {
+      if (!match) {
         continue;
       }
       const [, original, generation] = match;
@@ -377,16 +437,55 @@ export async function pruneGenerations(
       if (!ownedFiles.has(live)) {
         continue;
       }
-      const identity = fs.lstatSync(absolute);
-      if (identity.isFile()) {
-        keep ??= new Set([keepVersion, ...pinnedVersions()]);
-        generations.push({
-          absolute,
-          retained: keep.has(generation!) || keep.has(absolute),
-          database: databases.has(live) && !/\.tmp-\d+$/u.test(generation!),
-          identity,
-        });
+      keep ??= new Set([keepVersion, ...pinnedVersions()]);
+      const retained = keep.has(generation!) || keep.has(absolute);
+      const baseName = stripUpgradeDatabaseCompanionSuffix(name);
+      if (
+        !retained &&
+        (isExcludedUpgradeBackupArtifact(name) ||
+          name.endsWith(".bak") ||
+          isExcludedUpgradeBackupArtifact(baseName) ||
+          baseName.endsWith(".bak"))
+      ) {
+        continue;
       }
+      const identity = fs.lstatSync(absolute);
+      if (!identity.isFile()) {
+        continue;
+      }
+      if (!retained && hasUpgradeDatabaseCompanionSuffix(name)) {
+        const headerKind = classifySqliteHeader(absolute);
+        if (headerKind === "unreadable") {
+          options.warn(
+            `Unreadable upgrade artifact ${path.relative(root, absolute)} was kept during pruning. Run openclaw doctor to inspect retained recovery data.`,
+          );
+          continue;
+        }
+        if (headerKind === "non-sqlite") {
+          continue;
+        }
+      }
+      const hasCompanionEntry = UPGRADE_DATABASE_COMPANIONS.some((suffix) =>
+        entryNames.has(`${name}${suffix}`),
+      );
+      const supportsCompanions =
+        companionStores.has(live) ||
+        live.endsWith(".sqlite") ||
+        (hasCompanionEntry && classifySqliteHeader(absolute) === "sqlite");
+      generations.push({
+        directory,
+        name,
+        absolute,
+        generation: generation!,
+        retained,
+        database: databases.has(live) && !/\.tmp-\d+$/u.test(generation!),
+        supportsCompanions,
+        identity,
+        companions:
+          !retained && supportsCompanions
+            ? listEligibleCompanions(directory, name, generation!, entryNames, keep)
+            : [],
+      });
     }
   }
   const retainedAnchors = [
@@ -405,7 +504,44 @@ export async function pruneGenerations(
   const remove = async (signal?: AbortSignal) => {
     const removed: string[] = [];
     let freedBytes = 0;
-    for (const { absolute, database, identity } of obsolete) {
+    const sameFile = (current: fs.Stats, expected: fs.Stats) =>
+      current.isFile() && current.dev === expected.dev && current.ino === expected.ino;
+    const unlinkDeferred = async (
+      filePath: string,
+      expected: fs.Stats,
+      requireNonSqlite: boolean,
+    ): Promise<boolean> => {
+      signal!.throwIfAborted();
+      try {
+        const current = await fs.promises.lstat(filePath);
+        if (
+          !sameFile(current, expected) ||
+          (requireNonSqlite && classifySqliteHeader(filePath) !== "non-sqlite")
+        ) {
+          return false;
+        }
+        signal!.throwIfAborted();
+        await fs.promises.unlink(filePath);
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) {
+          return false;
+        }
+        throw error;
+      }
+      freedBytes += expected.size;
+      removed.push(path.relative(root, filePath));
+      return true;
+    };
+    for (const {
+      directory,
+      name,
+      absolute,
+      generation,
+      database,
+      supportsCompanions,
+      identity,
+      companions,
+    } of obsolete) {
       signal?.throwIfAborted();
       const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
       if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
@@ -420,24 +556,38 @@ export async function pruneGenerations(
       }
       if (signal) {
         try {
-          const current = await fs.promises.lstat(absolute);
-          // The serving owner can outlive the inventory's offline custody.
-          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+          if (!sameFile(await fs.promises.lstat(absolute), identity)) {
             continue;
           }
-          signal.throwIfAborted();
-          await fs.promises.unlink(absolute);
         } catch (error) {
           if (hasErrnoCode(error, "ENOENT")) {
             continue;
           }
           throw error;
         }
+        for (const companion of companions) {
+          await unlinkDeferred(companion.absolute, companion.identity, true);
+        }
+        await unlinkDeferred(absolute, identity, false);
       } else {
+        if (supportsCompanions) {
+          const currentEntries = new Set(fs.readdirSync(directory));
+          for (const companion of listEligibleCompanions(
+            directory,
+            name,
+            generation,
+            currentEntries,
+            keep,
+          )) {
+            fs.rmSync(companion.absolute);
+            freedBytes += companion.identity.size;
+            removed.push(path.relative(root, companion.absolute));
+          }
+        }
         fs.rmSync(absolute);
+        freedBytes += identity.size;
+        removed.push(path.relative(root, absolute));
       }
-      freedBytes += identity.size;
-      removed.push(path.relative(root, absolute));
     }
     if (removed.length > 0) {
       log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);

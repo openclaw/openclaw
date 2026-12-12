@@ -124,6 +124,187 @@ it("does not inspect partial images even beside a PostgreSQL candidate", async (
   ).toHaveLength(1);
 });
 
+it.each(["sqlite", "anchor"] as const)(
+  "preserves operator backups and companions while pruning obsolete %s images",
+  async (mode) => {
+    const root = dirs.make("state-restore-prune-");
+    const live = path.join(root, "openclaw.sqlite");
+    const nonSqliteConfig = path.join(root, "openclaw.json");
+    fs.writeFileSync(nonSqliteConfig, "{}\n");
+    {
+      using db = new DatabaseSync(live);
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE witness (value TEXT)");
+    }
+    const obsolete = `${live}.pre-old-build`;
+    fs.copyFileSync(live, obsolete);
+    const companions = ["-wal", "-shm", "-journal", ".seal"];
+    const obsoleteCompanions = ["-wal", "-shm", ".seal"].map((suffix) => `${obsolete}${suffix}`);
+    for (const file of obsoleteCompanions) {
+      fs.writeFileSync(file, "");
+    }
+    const backupSuffixes = ["", ...companions];
+    const retained = `${live}.pre-current`;
+    fs.copyFileSync(live, retained);
+    const retainedCompanions = ["-wal", "-shm", ".seal"].map((suffix) => `${retained}${suffix}`);
+    for (const file of retainedCompanions) {
+      fs.writeFileSync(file, "");
+    }
+    const preservedTextFiles = [
+      `${nonSqliteConfig}.pre-manual.bak`,
+      ...["manual.bak", "manual.scoped.bak", "startup-migration-manual.bak"].flatMap((generation) =>
+        backupSuffixes.map((suffix) => `${live}.pre-${generation}${suffix}`),
+      ),
+      ...companions.map((suffix) => `${live}.pre-other-build${suffix}`),
+    ];
+    const bytes = "not a database ".repeat(100);
+    for (const file of preservedTextFiles) {
+      fs.writeFileSync(file, bytes);
+    }
+    const removed = await pruneGenerations(
+      root,
+      "current",
+      () => [],
+      new Set([live, nonSqliteConfig]),
+      {
+        config: {},
+        activeAnchors: mode === "anchor" ? [live] : [],
+        warn: (message) => {
+          throw new Error(message);
+        },
+      },
+    );
+    expect(removed).toEqual([
+      ...obsoleteCompanions.map((file) => path.basename(file)),
+      path.basename(obsolete),
+    ]);
+    expect(fs.existsSync(obsolete)).toBe(false);
+    for (const file of obsoleteCompanions) {
+      expect(fs.existsSync(file)).toBe(false);
+    }
+    for (const file of [retained, ...retainedCompanions]) {
+      expect(fs.existsSync(file)).toBe(true);
+    }
+    for (const file of preservedTextFiles) {
+      expect(fs.readFileSync(file, "utf8")).toBe(bytes);
+    }
+  },
+);
+
+it("preserves explicitly pinned recovery images whose build ID ends with a sidecar suffix", async () => {
+  const root = dirs.make("state-restore-pinned-sidecar-");
+  const live = path.join(root, "openclaw.sqlite");
+  const configFile = path.join(root, "openclaw.json");
+  fs.writeFileSync(configFile, "{}\n");
+  {
+    using db = new DatabaseSync(live);
+    db.exec("CREATE TABLE witness (value TEXT)");
+  }
+  const obsolete = `${live}.pre-build`;
+  const pinnedBuildEndingInWal = `${live}.pre-build-wal`;
+  const obsoleteSqliteEndingInWal = `${live}.pre-old-wal`;
+  const obsoleteConfig = `${configFile}.pre-build`;
+  const pinnedConfigMixedCaseWal = `${configFile}.pre-build-WAL`;
+  fs.copyFileSync(live, obsolete);
+  fs.copyFileSync(live, pinnedBuildEndingInWal);
+  fs.copyFileSync(live, obsoleteSqliteEndingInWal);
+  fs.writeFileSync(obsoleteConfig, "{}\n");
+  fs.writeFileSync(pinnedConfigMixedCaseWal, '{"pinned":true}\n');
+  const removed = await pruneGenerations(
+    root,
+    "current",
+    () => [pinnedBuildEndingInWal, pinnedConfigMixedCaseWal],
+    new Set([live, configFile]),
+    {
+      config: {},
+      activeAnchors: [],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    },
+  );
+  expect(removed.toSorted()).toEqual(
+    [
+      path.basename(obsoleteConfig),
+      path.basename(obsolete),
+      path.basename(obsoleteSqliteEndingInWal),
+    ].toSorted(),
+  );
+  expect(fs.existsSync(obsolete)).toBe(false);
+  expect(fs.existsSync(obsoleteSqliteEndingInWal)).toBe(false);
+  expect(fs.existsSync(obsoleteConfig)).toBe(false);
+  expect(fs.existsSync(pinnedBuildEndingInWal)).toBe(true);
+  expect(fs.readFileSync(pinnedConfigMixedCaseWal, "utf8")).toBe('{"pinned":true}\n');
+});
+
+it.each(["inline", "deferred"] as const)(
+  "retires companions for registered non-.sqlite databases during %s cleanup",
+  async (mode) => {
+    const root = dirs.make("state-restore-registered-db-");
+    const live = path.join(root, "registered.db");
+    {
+      using db = new DatabaseSync(live);
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE witness (value TEXT)");
+    }
+    const obsolete = `${live}.pre-old-build`;
+    const retained = `${live}.pre-current`;
+    fs.copyFileSync(live, obsolete);
+    fs.copyFileSync(live, retained);
+    const obsoleteCompanions = ["-wal", "-shm", ".seal"].map((suffix) => `${obsolete}${suffix}`);
+    const retainedWal = `${retained}-wal`;
+    for (const file of [...obsoleteCompanions, retainedWal]) {
+      fs.writeFileSync(file, "sidecar");
+    }
+    let deferredTask: ((signal: AbortSignal) => Promise<void>) | undefined;
+    const removed = await pruneGenerations(root, "current", () => [], new Set([live]), {
+      config: {},
+      activeAnchors: [],
+      databaseFiles: [live],
+      warn: (message) => {
+        throw new Error(message);
+      },
+      defer:
+        mode === "deferred"
+          ? (cleanup) => {
+              deferredTask = cleanup;
+              return true;
+            }
+          : undefined,
+    });
+    if (mode === "deferred") {
+      expect(removed).toEqual([]);
+      expect(deferredTask).toBeDefined();
+      await deferredTask!(new AbortController().signal);
+    } else {
+      expect(removed).toEqual([
+        ...obsoleteCompanions.map((file) => path.basename(file)),
+        path.basename(obsolete),
+      ]);
+    }
+    for (const file of [obsolete, ...obsoleteCompanions]) {
+      expect(fs.existsSync(file)).toBe(false);
+    }
+    expect(fs.existsSync(retained)).toBe(true);
+    expect(fs.existsSync(retainedWal)).toBe(true);
+  },
+);
+
+it("still reports a corrupt recovery image beside a PostgreSQL candidate", async () => {
+  const f = await fixture();
+  const corrupt = `${f.file}.pre-corrupt`;
+  const bytes = "not a database ".repeat(100);
+  fs.writeFileSync(corrupt, bytes);
+  await expect(
+    pruneGenerations(f.root, f.generation, () => [], new Set([f.file]), {
+      config: {},
+      activeAnchors: [f.file],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    }),
+  ).rejects.toThrow(/file is not a database/i);
+  expect(fs.readFileSync(corrupt, "utf8")).toBe(bytes);
+});
+
 it.each(["pending", "committed", "rolled-back"] as const)(
   "does not authorize restore writes from phase %s",
   async (phase) => {
