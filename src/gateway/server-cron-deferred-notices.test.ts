@@ -112,14 +112,16 @@ it("keeps a webhook received during a run for its next paced check, not an early
         const notices = sessionPreparation!.notices;
         turns.push(notices.events.map((event) => event.text));
         notices.start();
-        if (turns.length === 1) {
+        if (turns.length <= 2) {
           await cron.deferHookWake({
             agentId: "main",
             expectedTarget,
             commitGuard: () => {},
             hookAction: "wake",
-            text: "Ready",
+            text: turns.length === 1 ? "Scheduled" : "Forced",
           });
+        }
+        if (turns.length === 1) {
           return { status: "ok", nextCheck: { delayMs: 300_000 } };
         }
         return { status: "ok" };
@@ -140,7 +142,7 @@ it("keeps a webhook received during a run for its next paced check, not an early
     await cron.run(job.id, "force");
     now += 180_000;
     await cron.run(job.id, "due");
-    expect(turns).toEqual([[], [], ["Ready"]]);
+    expect(turns).toEqual([[], [], ["Scheduled", "Forced"]]);
   } finally {
     cron.stop();
   }

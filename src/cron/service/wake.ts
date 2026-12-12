@@ -54,10 +54,9 @@ function forecastDeferredReceiverRunAt(
     return undefined;
   }
   let runAt = next;
-  if (
-    typeof job.state.runningAtMs === "number" ||
-    (isCronJobActive(job.id) && job.state.pacedNextRunAtMs !== next)
-  ) {
+  const { runningAtMs, pacedNextRunAtMs } = job.state;
+  const reserved = pacedNextRunAtMs === next && (runningAtMs === undefined || runningAtMs < next);
+  if (!reserved && (runningAtMs !== undefined || isCronJobActive(job.id))) {
     // Running jobs retain their current slot until settlement; only a later occurrence can receive.
     const future =
       job.schedule.kind === "at"
