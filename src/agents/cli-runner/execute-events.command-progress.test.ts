@@ -240,3 +240,145 @@ it.each([
     }
   },
 );
+
+it("honors toolProgressDetail for CLI tool item events while preserving commandText hiding and MCP boundaries", () => {
+  const runCase = (
+    runId: string,
+    overrides: Partial<Parameters<typeof createCliEventHandlers>[0]["context"]["params"]>,
+  ) => {
+    const baseContext = buildContext(runId);
+    const context = {
+      ...baseContext,
+      params: { ...baseContext.params, ...overrides },
+    };
+    const tracking = {
+      handleCliToolUseStart: vi.fn(),
+      handleCliToolResult: vi.fn(),
+      resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
+      resolveCliLoopbackCall: vi.fn(() => undefined),
+    } as unknown as CliToolTracking;
+    const handlers = createCliEventHandlers({
+      context,
+      toolTracking: tracking,
+      getRunState: () => ({ failed: false, error: undefined }),
+    });
+    const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
+    const dispose = onAgentEvent((event) => {
+      if (event.runId === runId) {
+        events.push(event);
+      }
+    });
+    try {
+      handlers.emitParsedToolUseStart({
+        toolCallId: "bash-titled",
+        name: "Bash",
+        kind: "tool_use",
+        args: { command: "echo test", title: "Print greeting" },
+      });
+      handlers.emitParsedToolResult({
+        toolCallId: "bash-titled",
+        name: "Bash",
+        isError: false,
+        result: "test",
+      });
+      handlers.emitParsedToolUseStart({
+        toolCallId: "mcp-ambiguous",
+        name: "mcp__openclaw__exec",
+        kind: "mcp_tool_use",
+        args: { command: "echo hidden", title: "Ambiguous command" },
+      });
+      handlers.emitParsedToolResult({
+        toolCallId: "mcp-ambiguous",
+        name: "mcp__openclaw__exec",
+        isError: false,
+        result: "ok",
+      });
+    } finally {
+      dispose();
+    }
+    const startItem = events.find(
+      (event) =>
+        event.stream === "item" &&
+        event.data.phase === "start" &&
+        event.data.toolCallId === "bash-titled",
+    )?.data;
+    const endItem = events.find(
+      (event) =>
+        event.stream === "item" &&
+        event.data.phase === "end" &&
+        event.data.toolCallId === "bash-titled",
+    )?.data;
+    const mcpEndItem = events.find(
+      (event) =>
+        event.stream === "item" &&
+        event.data.phase === "end" &&
+        event.data.toolCallId === "mcp-ambiguous",
+    )?.data;
+    return { startItem, endItem, mcpEndItem };
+  };
+
+  // Failure path fixed: agents.defaults.toolProgressDetail: "raw" surfaces raw command
+  const rawDefaults = runCase("cli-detail-raw-defaults", {
+    config: { agents: { defaults: { toolProgressDetail: "raw" } } },
+  });
+  expect(rawDefaults.startItem?.meta).toBe("print text, `echo test`");
+  expect(rawDefaults.endItem?.meta).toBe("print text, `echo test`");
+  // Ambiguous MCP execution still hides unverified command args even under raw mode
+  expect(rawDefaults.mcpEndItem?.meta).toBeUndefined();
+
+  const rawRendered = buildChannelProgressDraftLine(
+    {
+      event: "item",
+      name: rawDefaults.startItem?.name as string | undefined,
+      toolCallId: "bash-titled",
+      itemId: "tool:bash-titled",
+      itemKind: "tool",
+      status: "running",
+      title: rawDefaults.startItem?.title as string | undefined,
+      meta: rawDefaults.startItem?.meta as string | undefined,
+    },
+    { commandText: "raw", detailMode: "raw" },
+  );
+  expect(rawRendered?.text).toBe("print text, `echo test`");
+
+  // Command visibility boundary: commandText: "status" still hides raw command text
+  const statusRendered = buildChannelProgressDraftLine(
+    {
+      event: "item",
+      name: rawDefaults.startItem?.name as string | undefined,
+      toolCallId: "bash-titled",
+      itemId: "tool:bash-titled",
+      itemKind: "tool",
+      status: "running",
+      title: rawDefaults.startItem?.title as string | undefined,
+      meta: rawDefaults.startItem?.meta as string | undefined,
+    },
+    { commandText: "status", detailMode: "raw" },
+  );
+  expect(statusRendered?.text).toBe("Bash");
+
+  // Boundary: explicit runParams.toolProgressDetail overrides config defaults
+  const explicitOverride = runCase("cli-detail-explicit-override", {
+    toolProgressDetail: "explain",
+    config: { agents: { defaults: { toolProgressDetail: "raw" } } },
+  });
+  expect(explicitOverride.startItem?.meta).toBe("Print greeting");
+  expect(explicitOverride.endItem?.meta).toBe("Print greeting");
+
+  // Boundary: per-agent config override takes precedence over agents.defaults
+  const perAgentRaw = runCase("cli-detail-per-agent", {
+    agentId: "ops",
+    config: {
+      agents: {
+        defaults: { toolProgressDetail: "explain" },
+        list: [{ id: "ops", toolProgressDetail: "raw" }],
+      },
+    },
+  });
+  expect(perAgentRaw.startItem?.meta).toBe("print text, `echo test`");
+
+  // Happy path / default: unset toolProgressDetail preserves "explain" title
+  const defaultExplain = runCase("cli-detail-default", {});
+  expect(defaultExplain.startItem?.meta).toBe("Print greeting");
+  expect(defaultExplain.endItem?.meta).toBe("Print greeting");
+});

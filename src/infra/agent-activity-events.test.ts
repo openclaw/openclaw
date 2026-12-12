@@ -332,3 +332,17 @@ test("marks only unpaired history calls as provisional, including terminal unkno
     expect(entry.items[0]).not.toHaveProperty("unpairedCall");
   }
 });
+
+test("honors detailMode when projecting title-bearing exec tool activity", () => {
+  const base = {
+    toolCallId: "exec-detail-mode",
+    name: "exec",
+    phase: "start" as const,
+    args: { command: "echo test", title: "Print greeting" },
+  };
+  expect(projectAgentToolActivity(base).meta).toBe("Print greeting");
+  expect(projectAgentToolActivity({ ...base, detailMode: "explain" }).meta).toBe("Print greeting");
+  expect(projectAgentToolActivity({ ...base, detailMode: "raw" }).meta).toBe(
+    "print text, `echo test`",
+  );
+});

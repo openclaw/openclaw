@@ -8,6 +8,7 @@ import {
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import type { ToolDetailMode } from "../agents/tool-display-exec.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolCallIdentity } from "../chat/tool-call-grouping.js";
@@ -73,6 +74,7 @@ type ToolActivityInput = {
   args?: unknown;
   result?: unknown;
   meta?: string;
+  detailMode?: ToolDetailMode;
   status?: AgentItemEventStatus | "unknown";
   isError?: boolean;
   hideFromChannelProgress?: boolean;
@@ -91,7 +93,9 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
     unwrapped === input && tool.presentationName
       ? { name: tool.presentationName, args: tool.args }
       : unwrapped;
-  const display = resolveToolDisplay(call);
+  const display = resolveToolDisplay(
+    tool.detailMode ? { ...call, detailMode: tool.detailMode } : call,
+  );
   const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
   const meta =
     [

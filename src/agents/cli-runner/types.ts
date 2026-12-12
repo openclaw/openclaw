@@ -74,6 +74,7 @@ export type RunCliAgentParams = Pick<
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "toolProgressDetail"
   | "toolBindings"
 > & {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
