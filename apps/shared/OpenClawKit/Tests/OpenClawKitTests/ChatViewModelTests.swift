@@ -1127,7 +1127,8 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         if let composerCapabilityCatalogHook {
             return await composerCapabilityCatalogHook(sessionKey, agentID)
