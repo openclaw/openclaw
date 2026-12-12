@@ -303,8 +303,8 @@ openclaw backup verify --from offsite --namespace gateway 20260930T120000Z-a1b2c
 matching backup keys newest first, with plaintext and stored sizes. Without
 `--namespace`, it also lists available namespaces under `backups/` with their
 claim hostnames, helping you locate backups from another machine. `verify`
-accepts those same options and either a listed key or `latest`, which selects
-the newest timestamp in the key.
+accepts those same options and a listed key, `latest` for the newest backup,
+or `before:<timestamp>` for the newest backup strictly before a cutoff.
 Use the key relative to the namespace, without the `backups/<namespace>/` prefix.
 Remote verification downloads and decrypts into managed scratch, applies the
 same archive verification as a local file, and removes the scratch copy.
@@ -312,6 +312,30 @@ Listing, verifying, and restoring remote archives are read-only at the location;
 they neither require nor replace the namespace claim, including on a new machine.
 
 Without `--from`, `verify` and `restore` continue to accept local archive paths.
+
+### Recover the last backup before an incident
+
+If a bad change reached a Gateway at 10:00 UTC, `latest` may already include
+it. Verify the newest backup from before the change with a UTC cutoff:
+
+```bash
+openclaw backup verify --from offsite --namespace gateway before:2026-12-12T10:00:00Z --json
+```
+
+Both `verify` and `restore` accept this selector with `--from`. They compare the
+UTC time in each backup key within the selected namespace. Use whole seconds
+ending in `Z`. The `.000Z` form from `backup list --json` also works. Backups
+in the cutoff second are excluded. Ties use the same key order as `backup list`.
+
+The report includes the selected key (`remoteKey` in JSON). Pass that exact
+key to restore the backup you verified, even if the listing changes:
+
+```bash
+openclaw backup restore --from offsite --namespace gateway 20261212T095900Z-a1b2c3d4.tar.gz --target ./rehearsal
+```
+
+A cutoff selects a whole archive. If no backup qualifies or the selected
+archive fails verification, the command stops without trying another backup.
 
 ## Restore a full archive
 

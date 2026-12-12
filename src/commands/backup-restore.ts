@@ -267,6 +267,7 @@ function formatRestoreResult(result: BackupRestoreResult): string {
   return [
     terminalText`Backup archive restored to staging: ${shortenHomePath(result.targetPath)}`,
     terminalText`Verified archive: ${shortenHomePath(result.archivePath)}`,
+    ...(result.remoteKey ? [terminalText`Remote key: ${result.remoteKey}`] : []),
     terminalText`Archive root: ${result.archiveRoot}`,
     terminalText`Archive entries restored: ${result.entryCount}`,
     ...(result.postgresConnectionEnv
@@ -288,6 +289,7 @@ export async function backupRestoreCommand(
   runtime: RuntimeEnv,
   options: {
     archive: string;
+    remoteKey?: string;
     target?: string;
     json?: boolean;
     sourceEngine?: "sqlite";
@@ -385,6 +387,7 @@ export async function backupRestoreCommand(
 
   const result = {
     ...verified,
+    ...(options.remoteKey ? { remoteKey: options.remoteKey } : {}),
     targetPath,
     ...(postgresConnectionEnv === undefined ? {} : { postgresConnectionEnv }),
     warnings: [
