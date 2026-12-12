@@ -50,6 +50,7 @@ import {
   buildVerbatimGreetingInstructions,
   speakOnRealtimeBridge,
   type RealtimeCallControlResult,
+  type RealtimeCallIdleState,
 } from "./realtime-call-session-control.js";
 import {
   appendTranscriptText,
@@ -216,6 +217,7 @@ export class RealtimeCallHandler {
   private readonly pendingStreamTokens = new Map<string, PendingStreamToken>();
   private readonly activeSockets = new Set<WebSocket>();
   private readonly serverClosingSockets = new WeakSet<WebSocket>();
+  private readonly idleStateByCall = new WeakMap<CallRecord, RealtimeCallIdleState>();
   private readonly activeBridgesByCallId = new Map<string, ActiveRealtimeVoiceBridge>();
   private readonly activeTelephonyBindingsByCallId = new Map<string, RealtimeTelephonyBinding>();
   private readonly forcedConsultsByCallId = new Map<string, ForcedConsultState>();
@@ -607,6 +609,7 @@ export class RealtimeCallHandler {
           );
           return;
         }
+        this.idleStateByCall.delete(callRecord);
         console.log(
           `[voice-call] Realtime call ended callId=${callId} providerCallId=${callSid} reason=${cause}`,
         );
@@ -690,6 +693,13 @@ export class RealtimeCallHandler {
       return null;
     }
     const previousTelephonyBinding = this.activeTelephonyBindingsByCallId.get(callId);
+    let idleState = this.idleStateByCall.get(callRecord);
+    if (!idleState) {
+      idleState = {
+        callerPresent: callRecord.direction !== "outbound",
+      };
+      this.idleStateByCall.set(callRecord, idleState);
+    }
     const {
       agentId,
       instructions,
@@ -773,6 +783,7 @@ export class RealtimeCallHandler {
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
         idleHangupMs: this.config.idleHangupMs,
+        idleState,
         getSession: () => nativeConsultOwner,
         isClosed: () => sessionClosed,
         closeForInactivity: () => {
@@ -1008,7 +1019,11 @@ export class RealtimeCallHandler {
         }
         if (text.trim()) {
           outboundGreeting.claim();
-          activity.noteSpeech();
+          if (role === "user") {
+            activity.noteCallerSpeech();
+          } else {
+            activity.noteSpeech();
+          }
         }
         const timestamp = (transcriptStartedAt[role] ??= Date.now());
         const turnId = harness.ensureTurn();
@@ -1194,6 +1209,7 @@ export class RealtimeCallHandler {
           payload: { callId, providerCallId: callSid },
         });
         outboundGreeting.onReady(readySession);
+        activity.resumeCheckIn();
       },
       onError: (error) => {
         console.error("[voice-call] realtime voice error:", error.message);
@@ -1277,7 +1293,7 @@ export class RealtimeCallHandler {
       // Withhold overlapping input so neither local nor provider VAD cuts off the opening.
       if (
         outboundGreeting.isBlocked() ||
-        hostSpeech.isActive() ||
+        hostSpeech.blocksInput() ||
         audioController.isGreetingPlaying()
       ) {
         return;
