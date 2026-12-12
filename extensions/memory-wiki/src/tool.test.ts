@@ -15,7 +15,7 @@ describe("memory-wiki tools", () => {
 
     for (const input of [null, undefined]) {
       await expect(tool.execute("malformed", input)).rejects.toThrow(
-        'wiki mutation op must be one of "create_synthesis", "update_metadata"',
+        'wiki mutation op must be one of "create_synthesis", "upsert_entity", "update_metadata"',
       );
     }
   });
@@ -115,6 +115,30 @@ describe("memory-wiki tools", () => {
       }
       expect(updated.body, context).toContain("Keep this human note.");
     }
+  });
+  it("creates entities through wiki_apply", async () => {
+    const { rootDir, config } = await harness.createVault({ initialize: true });
+    const tool = createWikiApplyTool(config);
+
+    const result = await tool.execute("create-entity", {
+      op: "upsert_entity",
+      title: "Alpha Labs",
+      entityType: "organization",
+      canonicalId: "organization.alpha-labs",
+      aliases: ["Alpha"],
+      body: "Alpha routing summary.",
+      claims: [{ text: "Alpha owns routing.", confidence: 0.9 }],
+    });
+    const page = parseWikiMarkdown(
+      await fs.readFile(path.join(rootDir, "entities", "alpha-labs.md"), "utf8"),
+    );
+
+    expect(result.details).toMatchObject({ changed: true, operation: "upsert_entity" });
+    expect(page.frontmatter).toMatchObject({
+      pageType: "entity",
+      canonicalId: "organization.alpha-labs",
+      aliases: ["Alpha"],
+    });
   });
 
   it("keeps wiki pages unchanged for out-of-range claim confidence", async () => {

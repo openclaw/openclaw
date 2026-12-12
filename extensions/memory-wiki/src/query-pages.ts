@@ -13,7 +13,7 @@ import {
   type WikiSearchMode,
   type WikiSearchResult,
 } from "./query-scoring.js";
-import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
+import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
 const QUERY_PAGE_READ_CONCURRENCY = 16;
 
@@ -37,18 +37,22 @@ export type WikiPageReadScope = {
   relativePaths?: string[];
   /** Whole-vault reads skip pages an earlier candidate read already covered. */
   excludePaths?: string[];
+  /** Restrict worker-owned listing to one page kind. */
+  pageKind?: WikiPageKind;
   visibility: WikiPageVisibility | null;
 };
 
 /** What a lookup resolves on: the page's path and id. */
 export type WikiPageKey = Pick<QueryableWikiPage, "relativePath" | "id">;
+export type WikiEntityIdentity = Pick<QueryableWikiPage, "relativePath" | "id" | "canonicalId">;
 
 /** One read: list the vault, or read, parse and project an explicit list of pages. */
 export type WikiPageReadTask =
-  | { select: "list"; rootDir: string; excludePaths?: string[] }
+  | { select: "list"; rootDir: string; excludePaths?: string[]; pageKind?: WikiPageKind }
   | ({ rootDir: string; relativePaths: string[]; visibility: WikiPageVisibility | null } & (
       | { select: "search"; query: string; mode: WikiSearchMode; maxResults: number }
       | { select: "keys" }
+      | { select: "entity-identities" }
       | { select: "page" }
     ));
 
@@ -57,6 +61,7 @@ export type WikiPageReadResult =
   | { select: "list"; relativePaths: string[] }
   | { select: "search"; results: WikiSearchResult[]; readPages: number }
   | { select: "keys"; keys: WikiPageKey[]; readPages: number }
+  | { select: "entity-identities"; identities: WikiEntityIdentity[]; readPages: number }
   | { select: "page"; page: QueryableWikiPage | null }
   | { select: "refused"; code: FsSafeError["code"]; message: string };
 
@@ -66,10 +71,11 @@ type WikiPageReadCancellation = Pick<AbortSignal, "throwIfAborted">;
 /** Called between scan segments; resolves true when the scan should stop and return. */
 type WikiPageReadYield = () => Promise<boolean>;
 
-async function listWikiMarkdownFiles(rootDir: string): Promise<string[]> {
-  const files = await Promise.all(
-    WIKI_PAGE_GROUPS.map(({ dir }) => listMemoryWikiPagePaths(rootDir, dir)),
-  );
+async function listWikiMarkdownFiles(rootDir: string, pageKind?: WikiPageKind): Promise<string[]> {
+  const groups = pageKind
+    ? WIKI_PAGE_GROUPS.filter((group) => group.kind === pageKind)
+    : WIKI_PAGE_GROUPS;
+  const files = await Promise.all(groups.map(({ dir }) => listMemoryWikiPagePaths(rootDir, dir)));
   return files.flat().toSorted((left, right) => left.localeCompare(right));
 }
 
@@ -166,15 +172,16 @@ async function runWikiPageReadTask(
 ): Promise<Exclude<WikiPageReadResult, { select: "refused" }>> {
   signal?.throwIfAborted();
   if (task.select === "list") {
-    const files = await listWikiMarkdownFiles(task.rootDir);
+    const files = await listWikiMarkdownFiles(task.rootDir, task.pageKind);
     return { select: "list", relativePaths: excludeWikiPagePaths(files, task.excludePaths) };
   }
   const { relativePaths } = task;
   const visible = (page: QueryableWikiPage) =>
     isWikiPageVisible(page, task.visibility) ? page : null;
-  if (task.select === "search" || task.select === "keys") {
+  if (task.select === "search" || task.select === "keys" || task.select === "entity-identities") {
     let results: WikiSearchResult[] = [];
     const keys: WikiPageKey[] = [];
+    const identities: WikiEntityIdentity[] = [];
     let readPages = 0;
     while (readPages < relativePaths.length) {
       if (readPages > 0 && shouldYield && (await shouldYield())) {
@@ -198,7 +205,7 @@ async function runWikiPageReadTask(
         // order, as one whole-list sort does, and a page cut here already trails
         // maxResults better pages.
         results = sortWikiSearchResults([...results, ...found]).slice(0, task.maxResults);
-      } else {
+      } else if (task.select === "keys") {
         const found = await readQueryableWikiPagesByPaths(
           task.rootDir,
           segment,
@@ -206,12 +213,30 @@ async function runWikiPageReadTask(
           signal,
         );
         keys.push(...found);
+      } else {
+        const found = await readQueryableWikiPagesByPaths(
+          task.rootDir,
+          segment,
+          (page) =>
+            visible(page)?.kind === "entity"
+              ? {
+                  relativePath: page.relativePath,
+                  id: page.id,
+                  canonicalId: page.canonicalId,
+                }
+              : null,
+          signal,
+        );
+        identities.push(...found);
       }
       readPages += segment.length;
     }
-    return task.select === "search"
-      ? { select: "search", results, readPages }
-      : { select: "keys", keys, readPages };
+    if (task.select === "search") {
+      return { select: "search", results, readPages };
+    }
+    return task.select === "keys"
+      ? { select: "keys", keys, readPages }
+      : { select: "entity-identities", identities, readPages };
   }
   const pages = await readQueryableWikiPagesByPaths(
     task.rootDir,

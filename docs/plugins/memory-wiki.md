@@ -343,7 +343,7 @@ includes compact `Claim:` and `Evidence:` lines when available.
 | `wiki_status` | current vault mode and scope, resolved agent, health, Obsidian CLI availability                                                                               |
 | `wiki_search` | search wiki pages and, when configured, the shared memory corpus; accepts `mode` for person lookup, question routing, source evidence, or raw claim drilldown |
 | `wiki_get`    | read a wiki page by id/path, falling back to the shared memory corpus when shared search is enabled and the lookup misses                                     |
-| `wiki_apply`  | narrow synthesis/metadata mutations without freeform page surgery                                                                                             |
+| `wiki_apply`  | narrow entity, synthesis, and metadata mutations without freeform page surgery                                                                                |
 | `wiki_lint`   | structural checks, provenance gaps, contradictions, open questions                                                                                            |
 
 `wiki_search` has a 30-second deadline and honors turn cancellation. A timeout
@@ -635,12 +635,13 @@ openclaw wiki lint
 openclaw wiki search "alpha"
 openclaw wiki get entity.alpha
 openclaw wiki apply synthesis "Alpha Summary" --body "..." --source-id source.alpha
+openclaw wiki apply entity "Alpha Team" --entity-type team --canonical-id team.alpha
 openclaw wiki bridge import
 openclaw wiki obsidian status
 ```
 
 See [CLI: wiki](/cli/wiki) for the full command reference, including
-`wiki okf import`, `wiki apply metadata`, `wiki unsafe-local import`,
+`wiki okf import`, `wiki apply entity`, `wiki apply metadata`, `wiki unsafe-local import`,
 `wiki chatgpt import` / `wiki chatgpt rollback`, and the full `wiki obsidian`
 subcommand set.
 
@@ -670,7 +671,7 @@ Start with `isolated` mode unless you explicitly want bridge mode.
 <Step title="Use wiki_search / wiki_get when provenance matters">
 Prefer these over `memory_search` when you want wiki-specific ranking or page-level belief structure.
 </Step>
-<Step title="Use wiki_apply for narrow syntheses or metadata updates">
+<Step title="Use wiki_apply for narrow entity, synthesis, or metadata updates">
 Avoid hand-editing managed generated blocks.
 
 For `update_metadata`, supplied `claims`, `questions`, `contradictions`, and
@@ -680,6 +681,12 @@ preserve it, or pass `[]` to clear it. Empty `sourceIds` remains `[]`; clearing 
 other three lists removes their frontmatter keys. Successful results include
 `metadataListChanges` with `before`/`after` counts for each supplied list and a
 visible replacement summary, including reductions.
+
+For `upsert_entity`, supplied `aliases`, `bestUsedFor`, `notEnoughFor`,
+`relationships`, `sourceIds`, `claims`, `contradictions`, and `questions` also
+replace the complete stored list. Omit a field to preserve it, or pass `[]` to
+clear it. Omit `personCard` to preserve the existing card. Repeated upserts match
+`canonicalId`, keep the original page path and id, and preserve human Notes.
 </Step>
 <Step title="Run wiki_lint after meaningful changes">
 Catches contradictions, open questions, and provenance gaps.

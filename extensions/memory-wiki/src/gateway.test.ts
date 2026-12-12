@@ -416,7 +416,8 @@ describe("memory-wiki gateway methods", () => {
 
   it("rejects an invalid wiki.apply operation before source sync or mutation", async () => {
     const { run, respond } = await createGateway("wiki.apply");
-    const message = 'wiki mutation op must be one of "create_synthesis", "update_metadata"';
+    const message =
+      'wiki mutation op must be one of "create_synthesis", "upsert_entity", "update_metadata"';
     vi.mocked(normalizeMemoryWikiMutationInput).mockImplementationOnce(() => {
       throw new Error(message);
     });

@@ -34,6 +34,13 @@ openclaw wiki apply synthesis "Alpha Summary" \
   --body "Short synthesis body" \
   --source-id source.alpha
 
+openclaw wiki apply entity "Alpha Team" \
+  --entity-type team \
+  --canonical-id team.alpha \
+  --alias alpha \
+  --best-used-for "Alpha rollout questions" \
+  --body "Alpha owns the rollout lane."
+
 openclaw wiki apply metadata entity.alpha \
   --source-id source.alpha \
   --status review \
@@ -216,9 +223,19 @@ openclaw wiki get syntheses/alpha-summary.md --from 1 --lines 80
 Apply narrow mutations without freeform page surgery:
 
 - `apply synthesis <title>`: create or refresh a synthesis page with a managed summary body
+- `apply entity <title>`: create or refresh an entity page by stable canonical id while preserving its path and human Notes
 - `apply metadata <lookup>`: update metadata on an existing page
 
-Both accept `--source-id`, `--contradiction`, `--question` (each repeatable), `--confidence <n>` (0-1), and `--status <status>`. `apply metadata` also accepts `--clear-confidence` to remove a stored confidence value. This is the supported way to evolve wiki pages so managed generated blocks stay intact.
+All three accept `--source-id`, `--contradiction`, `--question` (each repeatable), `--confidence <n>` (0-1), and `--status <status>`. Entity upserts require `--entity-type` and `--canonical-id`; they also accept repeatable `--alias`, `--best-used-for`, and `--not-enough-for`, plus `--privacy-tier`, `--last-refreshed-at`, and an optional managed summary through `--body` or `--body-file`. `apply metadata` also accepts `--clear-confidence` to remove a stored confidence value. This is the supported way to evolve wiki pages so managed generated blocks stay intact.
+
+The `wiki_apply` agent tool accepts the same `upsert_entity` operation with structured claims, relationships, and an optional person card. Repeated upserts resolve by `canonicalId`, keep the original path and page id, and preserve human Notes.
+
+For `upsert_entity`, every supplied list is a complete replacement, including
+`aliases`, `bestUsedFor`, `notEnoughFor`, `relationships`, `sourceIds`, `claims`,
+`contradictions`, and `questions`. Omit a field to preserve its stored value, or
+pass `[]` through `wiki_apply` to clear that list. Omit `personCard` to preserve
+the existing card. The CLI's repeatable flags replace a list when supplied but
+do not expose an empty-list clear flag.
 
 For `apply metadata`, each supplied `--source-id`, `--contradiction`, or
 `--question` list replaces the entire stored list. Read the page with `wiki get`
