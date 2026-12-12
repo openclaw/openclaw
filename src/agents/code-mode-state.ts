@@ -18,7 +18,11 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { observeAgentRunApprovalWait } from "./agent-run-approval-wait.js";
-import { raceWithAbortSignal, readToolTurnHandoff } from "./agent-tools.abort.js";
+import {
+  raceWithAbortSignal,
+  readToolTurnHandoff,
+  type ToolTurnHandoffRow,
+} from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "./code-mode-control-tools.js";
 import type {
@@ -38,6 +42,7 @@ import type {
 import { createCodeModeSessionStoreAccess } from "./code-mode-session-store.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { ToolSearchRuntime } from "./tool-search-runtime.js";
+import { trackInFlightExecWork } from "./tool-search-scheduling.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
@@ -108,6 +113,7 @@ export function createCodeModeRunOwner(
   // for its final exec/wait result rather than stranding or replaying that work.
   const releaseRuntimeRefresh = captureAgentPluginRuntimeRefresh().hold();
   const runId = `cm_${randomUUID()}`;
+  const handoffRow: ToolTurnHandoffRow = {};
   const closed = new AbortController();
   // Observe approvals for the entire cell, including parked gaps.
   const approvalWait = observeAgentRunApprovalWait(ctx);
@@ -186,7 +192,7 @@ export function createCodeModeRunOwner(
       if (parked?.owner === owner) {
         // A handoff accepted between observers closes its worker and tools now,
         // but its authenticated receipt still belongs to the next wait.
-        if (readToolTurnHandoff(reason)?.owner !== owner || resumingRunIds.has(runId)) {
+        if (readToolTurnHandoff(reason)?.row !== handoffRow || resumingRunIds.has(runId)) {
           activeRuns.delete(runId);
         }
         cancelPendingBridgeStates(parked.pending);
@@ -238,6 +244,7 @@ export function createCodeModeRunOwner(
       required = true;
     },
     runId,
+    handoffRow,
     signal,
     inbox,
     results: createCodeModeResultsAccess(ctx, config),
@@ -245,7 +252,7 @@ export function createCodeModeRunOwner(
     close,
     takeHandoff(toolCallId: string) {
       const handoff = readToolTurnHandoff(signal.reason);
-      if (handoff?.owner !== owner) {
+      if (handoff?.row !== handoffRow) {
         return undefined;
       }
       handoff.toolCallId = toolCallId;
@@ -591,16 +598,21 @@ export function createPendingBridgeStates(
     const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
       state.liveness = view;
     });
-    const bridgeCall = liveness.run(() =>
-      loadCodeModeBridge().then(({ runBridgeRequest }) => {
-        // Cold loading consumes the existing call budget rather than extending it.
-        const remainingMs = deadline - performance.now();
-        if (remainingMs <= 0) {
-          throw new Error("interrupted");
-        }
-        return runBridgeRequest({ ...bridgeParams, remainingMs });
-      }),
-    );
+    const invokeBridge = () =>
+      liveness.run(() =>
+        loadCodeModeBridge().then(({ runBridgeRequest }) => {
+          const remainingMs = deadline - performance.now();
+          if (remainingMs <= 0) {
+            throw new Error("interrupted");
+          }
+          return runBridgeRequest({ ...bridgeParams, remainingMs });
+        }),
+      );
+    const isExec =
+      request.method === "callValue" &&
+      typeof request.args[0] === "string" &&
+      params.catalogProjection.byCallableName.get(request.args[0])?.id === "openclaw:core:exec";
+    const bridgeCall = isExec ? trackInFlightExecWork(invokeBridge) : invokeBridge();
     const completion = raceWithAbortSignal(bridgeCall, signal).catch(() => {
       // Canceled leases are fenced; this cannot retain an arbitrary abort reason.
       reply.settle(false, BRIDGE_CLOSED_MESSAGE);
@@ -712,7 +724,6 @@ export function storeSuspendedRun(
           ? codeModeWaitingReason(params.pending)
           : "steering",
       pendingToolCalls: pendingToolCalls(params.pending),
-      telemetry: telemetry(params.runtime),
     },
     {},
     params.runtime.hasNetworkContent(),
@@ -737,7 +748,6 @@ export function codeModeAbortedResult(params: {
       code: "aborted" as const,
       failurePhase: params.bridgeDispatch.started ? ("bridge" as const) : ("host" as const),
       bridgeDispatchStarted: params.bridgeDispatch.started,
-      telemetry: telemetry(params.runtime),
     },
     { error: "code mode execution aborted" },
     params.runtime.hasNetworkContent(),

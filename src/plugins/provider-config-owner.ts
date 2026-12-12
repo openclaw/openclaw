@@ -7,10 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginManifestProviderEndpoint } from "./manifest-types.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
   prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 export function hasConfiguredModelProvider(params: {
   provider: string;

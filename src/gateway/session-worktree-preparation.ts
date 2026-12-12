@@ -25,7 +25,6 @@ import {
 } from "../agents/worktrees/base-ref.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
-import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
@@ -74,6 +73,7 @@ import { resolveExplicitSessionName } from "./session-title-state.js";
 import {
   createSessionWorktreeBinding,
   prepareSessionWorktreeCwd,
+  sessionBranchSlug,
 } from "./session-worktree-binding.js";
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
@@ -317,7 +317,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(params.label ?? ""),
+      suggestedName: sessionBranchSlug(params.label),
       signal: params.signal,
       commitGuard,
       withSource,

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ModelDefinitionConfig } from "../config/types.js";
 import type {
@@ -5,6 +6,7 @@ import type {
   ConfiguredProviderRequest,
 } from "../config/types.provider-request.js";
 import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
+import { resolveGoogleToolSchemaPolicy } from "../infra/google-api-base-url.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Api, ModelRequestHeaders } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -18,6 +20,7 @@ import {
   type ProviderRequestCapability,
   type ProviderRequestTransport,
   resolveProviderRequestCapabilities,
+  resolveProviderEndpoint,
 } from "./provider-attribution.js";
 import type {
   ModelProviderRequestTransportOverrides,
@@ -722,8 +725,17 @@ export function inheritModelProviderRequestRouteFacts<TModel extends ProviderReq
   source: object,
   target: TModel,
 ): TModel {
-  return attachModelProviderRequestRouteFacts(
-    target,
-    getModelProviderRequestRouteFacts(source)?.providerMetadataOwners,
+  const owners = getModelProviderRequestRouteFacts(source)?.providerMetadataOwners;
+  const model = attachModelProviderRequestRouteFacts(target, owners);
+  const compat = isRecord(model.compat) ? model.compat : undefined;
+  const geminiToolSchema = resolveGoogleToolSchemaPolicy(
+    model,
+    compat?.toolSchemaProfile,
+    () =>
+      getModelProviderRequestRouteFacts(model)?.capabilities.endpointClass ??
+      resolveProviderEndpoint(model.baseUrl, owners).endpointClass,
   );
+  return compat?.geminiToolSchema === geminiToolSchema
+    ? model
+    : { ...model, compat: { ...compat, geminiToolSchema } };
 }
