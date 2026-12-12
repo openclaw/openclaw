@@ -162,9 +162,9 @@ registry archives use `SKILL.md`, `skill.md`, `skills.md`, and `SKILL.MD` as roo
 markers. After selecting a root, including a pinned GitHub skill directory, the
 installer renames a lone singular case variant such as `Skill.md` to `SKILL.md`
 and preserves a separate `skills.md`. A plural-only marker gets a canonical copy.
-A flat registry archive containing only an unlisted case variant is still refused
-before normalization. Conflicting singular case variants are refused before
-replacing an installed skill.
+On case-sensitive filesystems, a flat registry archive containing only an
+unlisted case variant is still refused before normalization. Conflicting singular
+case variants are refused before replacing an installed skill.
 Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
 use `@owner/<slug>` when that owner matches the recorded install; add `--global`
 if it was installed globally.
