@@ -304,6 +304,7 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true;
+    projectedHistory?: true;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -370,6 +371,7 @@ async function fixture(
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => options.toolSafe ?? true,
+          projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
@@ -531,6 +533,20 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("summarizes the full branch cold when the request carries a switch view", async () => {
+    // A switch view omits history the cut replaces, so the summary does not extend the request.
+    const plain = await fixture({ boundary: false });
+    await plain.submit();
+    const [normal] = requests;
+    requests = [];
+    replies = ["summary"];
+    const f = await fixture({ projectedHistory: true });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]!.messages.slice(0, -1)).not.toEqual(normal!.messages);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {

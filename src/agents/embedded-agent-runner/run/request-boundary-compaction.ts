@@ -114,6 +114,11 @@ export function createRequestBoundaryCompaction(params: {
   runId?: string;
   /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
   isToolBoundarySafe?: () => boolean;
+  /**
+   * The request history is a switch view of the branch: the warm request lacks history the
+   * cut would replace, so only the full-source cold summary may commit.
+   */
+  projectedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -462,7 +467,7 @@ export function createRequestBoundaryCompaction(params: {
       : requestOptions;
     // A request over the window cannot carry the warm summary; the cold variant serves it.
     await compact(
-      overWindow
+      overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
             // The provider admits input plus the requested output. A warm request that

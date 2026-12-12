@@ -276,7 +276,7 @@ it("publishes restored assistant history without rehashing it on later model req
 });
 
 it("rebuilds the switch view for a cache-read fork under its source session", async () => {
-  const run = async (fork: Record<string, unknown>) => {
+  const run = async (fork: Record<string, unknown>, tools: string[] = []) => {
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
@@ -289,7 +289,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
     });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-      capabilityToolNames: new Set<string>(),
+      capabilityToolNames: new Set(tools),
     });
     Object.assign(fixture.input.attempt, {
       sessionKey: "agent:main:fork-1",
@@ -309,9 +309,17 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     storePath: "/tmp/s11-hierarchy/sessions.json",
   };
   const heldGet = vi.spyOn(promptCacheKeepWarmState.held, "get");
-  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true, sourceTarget } });
+  const pin = { prefix: "pinned", tools: [{ name: "sessions_history" }] };
+  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true, sourceTarget, pin } });
   expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
   expect(prewarm.length).toBeLessThan(81);
+  // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
+  const foreground = await run({ sessionKey: "agent:main:main", sessionPersistence: undefined }, [
+    "sessions_history",
+  ]);
+  expect(JSON.stringify(foreground[0])).toContain("sessions_history");
+  expect(prewarm[0]).toEqual(foreground[0]);
+  expect(prewarm.length).toBe(foreground.length);
   expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
   // An idle summary (cached reply) and other detached forks read the whole history.
   expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);

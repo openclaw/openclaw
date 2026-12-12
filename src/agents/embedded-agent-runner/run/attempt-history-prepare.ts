@@ -124,6 +124,8 @@ export async function prepareEmbeddedAttemptHistory(
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
   let activeTurn: typeof activeSession.messages | undefined;
   let explicitChatFork = false;
+  // The request carries a switch view, not the branch a compaction cut replaces.
+  let projectedHistory = false;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -381,11 +383,19 @@ export async function prepareEmbeddedAttemptHistory(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
           resolveMaxActiveTranscriptBytes(attempt.config),
         ),
-        pointer: () => ({
-          sessionKey,
-          historyTool: capabilityToolNames.has("sessions_history"),
-          searchTool: capabilityToolNames.has("sessions_search"),
-        }),
+        pointer: () => {
+          // A prewarm executes no tool; its source's pinned tools decide the lookup guidance,
+          // so it renders the pointer and stubs its source's turns cached.
+          const pin = cacheReadFork ? attempt.sessionForkRequest?.pin : undefined;
+          const lookupTools = pin
+            ? new Set(pin.tools.map((tool) => tool.name))
+            : capabilityToolNames;
+          return {
+            sessionKey,
+            historyTool: lookupTools.has("sessions_history"),
+            searchTool: lookupTools.has("sessions_search"),
+          };
+        },
         checkpoint,
         entryId: (message) => {
           if (!entryIds) {
@@ -404,6 +414,7 @@ export async function prepareEmbeddedAttemptHistory(
       });
       if (view) {
         limited = view.messages;
+        projectedHistory = true;
         if (view.switched) {
           log.info(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
@@ -482,5 +493,9 @@ export async function prepareEmbeddedAttemptHistory(
   if (systemPrompt !== systemPromptText) {
     setSystemPrompt(systemPrompt);
   }
-  return { ...prepared, ...(explicitChatFork ? { explicitChatFork: true as const } : {}) };
+  return {
+    ...prepared,
+    ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
+    ...(projectedHistory ? { projectedHistory: true as const } : {}),
+  };
 }
