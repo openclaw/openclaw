@@ -224,18 +224,19 @@ Plugins whose manifests don't declare media types appear separately.
 These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
 Run `openclaw infer audio providers` to see providers on this host.
 
-| Provider id  | Plugin                                      | Availability                                                    | Manifest default model          |
-| ------------ | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
-| `clawrouter` | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
-| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
-| `deepinfra`  | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
-| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
-| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
-| `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
-| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
-| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
-| `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
-| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
+| Provider id         | Plugin                                                    | Availability                                                            | Manifest default model          |
+| ------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------- |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                                    | `gpt-4o-transcribe`             |
+| `deepgram`          | [deepgram](/plugins/reference/deepgram)                   | Included in OpenClaw                                                    | `nova-3`                        |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution)         | `openai/whisper-large-v3-turbo` |
+| `elevenlabs`        | [elevenlabs](/plugins/reference/elevenlabs)               | Included in OpenClaw                                                    | `scribe_v2`                     |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                                    | `gemini-3-flash-preview`        |
+| `groq`              | [groq](/plugins/reference/groq)                           | [Install separately](/plugins/reference/groq#distribution)              | `whisper-large-v3-turbo`        |
+| `mistral`           | [mistral](/plugins/reference/mistral)                     | [Install separately](/plugins/reference/mistral#distribution)           | `voxtral-mini-latest`           |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    | `gpt-transcribe`                |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    | `openai/whisper-large-v3-turbo` |
+| `vercel-ai-gateway` | [vercel-ai-gateway](/plugins/reference/vercel-ai-gateway) | [Install separately](/plugins/reference/vercel-ai-gateway#distribution) | `openai/gpt-transcribe`         |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                                    | Not declared                    |
 
 <!-- openclaw-plugin-inventory:audio-end -->
 
