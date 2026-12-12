@@ -27,7 +27,10 @@ import {
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSpeedModelRef,
+} from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import {
@@ -61,6 +64,7 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../sessions/auth-profile-preservation.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
 import { normalizeSendPolicy } from "../sessions/send-policy.js";
 import {
@@ -70,6 +74,7 @@ import {
   sessionAgentStatusExpiresAt,
   SESSION_AGENT_STATUS_MAX_TTL_MINUTES,
 } from "../sessions/session-agent-status.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
@@ -77,7 +82,6 @@ import {
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
-import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
 import { applySessionExecutionSettings } from "./session-execution-settings.js";
 import {
   isAgentSessionModelPatchOrigin,
@@ -102,11 +106,14 @@ type SessionPatchProjectionParams = {
   storeKey: string;
   agentId?: string;
   patch: SessionsPatchParams;
+  /** Set only by the authenticated explicit-selection owner, never by wire input. */
+  recordFullAccessConsent?: boolean;
   /** Canonical root prepared by the trusted create path; never accepted from public patches. */
   preparedSessionRoot?: string;
   /** Trusted catalog runtime must own selection checks before the new row is persisted. */
   preparedAgentRuntime?: string;
   archivedBy?: SessionEntry["archivedBy"];
+  deferredSelfSnooze?: ChatRef;
   /** Exact harness owner authorized to project its new reserved session row. */
   authorizedAgentHarnessId?: string;
   personalModelSelection?: UserModelAccountSelection;
@@ -353,13 +360,8 @@ function* projectSessionPatchSteps(
     }
   }
 
-  if (patch.snoozedUntil !== undefined && patch.snoozedUntil !== null) {
-    const protectedError = resolveProtectedSessionVisibilityError(cfg, storeKey, "snooze");
-    if (protectedError) {
-      return { ok: false, error: protectedError };
-    }
-  }
   const lifecycleFlagsError = applySessionPatchLifecycleFlags({
+    cfg,
     patch,
     next,
     existingEntry: params.existingEntry,
@@ -480,7 +482,7 @@ function* projectSessionPatchSteps(
     return invalid(preferenceError);
   }
 
-  const executionError = applySessionExecutionSettings(next, patch);
+  const executionError = applySessionExecutionSettings(next, patch, params.recordFullAccessConsent);
   if (executionError) {
     return invalid(executionError);
   }
@@ -497,12 +499,17 @@ function* projectSessionPatchSteps(
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
     const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     // A session with no previous model has nothing to revert to.
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
         ? { ...next.modelFallback, ts: Math.max(now, next.modelFallback.ts + 1) }
         : previousModel &&
-          createAgentPatchedSessionModelFallback({ ...previousModel, entry: next, ts: now })
+          createAgentPatchedSessionModelFallback({
+            ...previousModel,
+            entry: { ...next, fastMode: existing?.fastMode },
+            ts: now,
+          })
       : undefined;
     if (!statusModelPatch) {
       delete next.modelFallback;
@@ -649,6 +656,14 @@ function* projectSessionPatchSteps(
         delete next.liveModelSwitchPending;
       }
     }
+    if (
+      raw !== undefined &&
+      patch.fastMode === undefined &&
+      speedModel &&
+      !sameModelRoute(speedModel, selection)
+    ) {
+      delete next.fastMode;
+    }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
     }
@@ -713,6 +728,7 @@ function* projectSessionPatchSteps(
     delete next.contextTokens;
     delete next.contextTokensSource;
     delete next.contextBudgetStatus;
+    delete next.promptCacheExpiresAt;
     next.liveModelSwitchPending = true;
   }
 

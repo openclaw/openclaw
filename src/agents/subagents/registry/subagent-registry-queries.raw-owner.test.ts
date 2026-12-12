@@ -121,27 +121,28 @@ it.each(["none", "running", "pending"] as const)(
   },
 );
 
-it("does not block completion admission on a delivered descendant's unfinished cleanup", () => {
-  const parent = makeRun({
-    runId: "parent",
-    childSessionKey: "agent:main:subagent:parent",
-    endedAt: Date.now(),
-  });
-  const child = makeRun({
-    runId: "delivered-child",
-    requesterSessionKey: parent.childSessionKey,
-    childSessionKey: "agent:main:subagent:delivered-child",
-    endedAt: Date.now() - 1_000,
+it("scopes pending descendants to the selected child branches", () => {
+  const now = Date.now();
+  const worker = "agent:main:subagent:worker";
+  const settled = makeRun({
+    runId: "settled-own",
+    requesterSessionKey: worker,
+    childSessionKey: "agent:main:subagent:settled-own",
+    endedAt: now - 1_000,
     delivery: { status: "delivered" },
-    cleanupHandled: false,
-    cleanupCompletedAt: undefined,
   });
-  const runs = toRunMap(parent, child);
-  const index = indexRuns({ runs });
-  expect(countActiveRuns(runs, parent.requesterSessionKey)).toBe(0);
-  // Session deletion still waits for cleanup; completion admission does not.
-  expect(index.countPendingDescendantRuns(parent.childSessionKey)).toBe(1);
-  expect(
-    index.countPendingDescendantRuns(parent.childSessionKey, { excludeSettledDelivery: true }),
-  ).toBe(0);
+  const followup = makeRun({
+    runId: "followup",
+    requesterSessionKey: worker,
+    childSessionKey: "agent:main:subagent:followup",
+    createdAt: now - 500,
+    startedAt: now - 500,
+    delivery: { status: "pending" },
+  });
+  const index = indexRuns({ runs: toRunMap(settled, followup) });
+  const count = (childSessionKeys?: string[]) =>
+    index.countPendingDescendantRuns(worker, { excludeSettledDelivery: true, childSessionKeys });
+  expect([count(), count([settled.childSessionKey]), count([followup.childSessionKey])]).toEqual([
+    1, 0, 1,
+  ]);
 });

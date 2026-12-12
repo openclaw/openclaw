@@ -80,7 +80,9 @@ async function templateClawHubConnection(
   // to another administrator who happens to connect to the same Gateway.
   const token =
     (await readPersonalTemplateClawHubToken(target)) ??
-    (target.profileId === GATEWAY_OWNER_PROFILE_ID ? await resolveClawHubAuthToken() : undefined);
+    (target.profileId === GATEWAY_OWNER_PROFILE_ID
+      ? await resolveClawHubAuthToken(target.baseUrl)
+      : undefined);
   assertCurrent();
   return { token, baseUrl: target.baseUrl };
 }
@@ -538,8 +540,14 @@ export const templatesDraftsHandlers: GatewayRequestHandlers = {
           sourceSessionKey: params.sourceSessionKey,
           draftId: params.draftId,
           assertCurrent: () => {
-            authority.assertCurrent();
-            source.authorization?.assertCurrent();
+            // Request lifetime only; administrator policy was admitted when sign-in started.
+            if (!hasCurrentPersonalGatewaySource(options.client, context)) {
+              throw new TemplateProjectError(
+                "human_required",
+                "Create, review, and publish Templates from the OpenClaw app while connected as an administrator.",
+              );
+            }
+            options.sessionMutationCommitGuard?.();
             if (resolveClawHubBaseUrl() !== identity.baseUrl) {
               throw new TemplateProjectError(
                 "clawhub_registry_changed",

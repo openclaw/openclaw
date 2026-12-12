@@ -49,7 +49,7 @@ import {
   withStableDeliveryPreparation,
   type StableDeliveryPreparationOwner,
 } from "./delivery-queue-preparation.js";
-import { isOrdinaryFinalText } from "./delivery-queue-recovery-policy.js";
+import { isOrdinaryFinalText, resolveMaxRetries } from "./delivery-queue-recovery-policy.js";
 import { recoverLiveFinalDelivery, withActiveDeliveryClaim } from "./delivery-queue-recovery.js";
 import {
   findDeliveryIntentOwner,
@@ -85,6 +85,7 @@ export async function runOutboundDelivery(
   return await runOutboundDeliveryInternal({
     ...params,
     conversationDeliveryTarget: undefined,
+    onDeliveryBatch: undefined,
     sessionGeneration: undefined,
     deliveryQueueStateContext: undefined,
   });
@@ -579,6 +580,8 @@ async function runOutboundDeliveryWithQueue(
         queueOwner.claimId = producerClaimId;
       }
       let claimedDeliveryParams = deliveryParams;
+      // A caller's own retry of a proven-unsent attempt keeps the row's normal budget.
+      let maxAttempts = FINAL_TEXT_RECOVERY_MAX_ATTEMPTS;
       if (queued?.created !== true) {
         const queuedEntry = await loadPendingDelivery(
           queueId,
@@ -589,6 +592,7 @@ async function runOutboundDeliveryWithQueue(
           throw new Error(`Delivery platform claim was lost: ${queueId}`);
         }
         claimedDeliveryParams = restoreQueuedDeliveryCustody(deliveryParams, queuedEntry);
+        maxAttempts = resolveMaxRetries(queuedEntry);
       }
       if (claimedDeliveryParams.retryAmbiguousFinalText !== true) {
         return await deliverWithProducerLease(
@@ -604,7 +608,7 @@ async function runOutboundDeliveryWithQueue(
       try {
         const reservation = await reserveDeliveryAttempt(
           queueId,
-          FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
+          maxAttempts,
           params.deliveryQueueStateDir,
           producerClaimId,
           params.deliveryQueueStateContext,
@@ -662,6 +666,14 @@ async function runOutboundDeliveryWithQueue(
                         await recoveryParams.onPlatformSendDispatch?.();
                         await claimedDeliveryParams.onPlatformSendDispatch?.();
                       },
+                      onDeliveryResult: async (result) => {
+                        await recoveryParams.onDeliveryResult?.(result);
+                        await claimedDeliveryParams.onDeliveryResult?.(result);
+                      },
+                      onDeliveredPayload: claimedDeliveryParams.onDeliveredPayload,
+                      transcriptRoute: claimedDeliveryParams.transcriptRoute,
+                      onTranscriptDiagnostic: claimedDeliveryParams.onTranscriptDiagnostic,
+                      assertTranscriptCurrent: claimedDeliveryParams.assertTranscriptCurrent,
                       onError: (retryError, payload) => {
                         finalError = [retryError, payload];
                       },

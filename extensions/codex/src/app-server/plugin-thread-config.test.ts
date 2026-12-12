@@ -2506,7 +2506,6 @@ function createReadyCalendarRequest() {
     throw new Error(`unexpected request ${method}`);
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("missing configured plugins", () => {
   it.each([

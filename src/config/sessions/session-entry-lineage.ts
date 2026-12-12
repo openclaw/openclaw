@@ -1,11 +1,29 @@
+import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import type { SessionEntry } from "./types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
+import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+
+/** Host-only lineage for the user entry copied when a tool call forks its requester. */
+export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
+  forkRequesterUserEntryId?: string;
+};
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
 export function sessionEntryForkedFromParent(
   entry: Pick<SessionEntry, "forkedFromParent" | "forkSource"> | undefined,
 ): boolean {
   return entry?.forkSource !== undefined || entry?.forkedFromParent === true;
+}
+
+/** Direct operator forks and the channel /fork command; automatic thread inheritance is not a chat fork. */
+export function isExplicitChatFork(
+  key: string,
+  via: SessionEntry["createdVia"],
+  spawnDepth: number | undefined,
+): boolean {
+  return (
+    !spawnDepth && (via === "operator" || (via === "channel" && /^agent:[^:]+:fork:/u.test(key)))
+  );
 }
 
 type SessionParentLink = Pick<
@@ -24,6 +42,7 @@ type SpawnAuthorityReceipt = Pick<
 
 type InheritedSessionToolPolicy = Pick<
   SessionEntry,
+  | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "delegatedOperatorSource"
@@ -31,6 +50,22 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
 >;
+
+/** Each inherited constraint still applies when a scheduled occurrence adds its own. */
+export function inheritTelegramPostingLimits(
+  parent: Pick<SessionEntry, "inheritedTelegramPostingRestrictions"> | undefined,
+  occurrence?: { telegramPostingRestrictions?: readonly TelegramPostingRestriction[] },
+) {
+  const inherited = parent?.inheritedTelegramPostingRestrictions;
+  const scheduled = occurrence?.telegramPostingRestrictions;
+  if (!inherited?.length || !scheduled?.length) {
+    return inherited?.length ? inherited : scheduled;
+  }
+  return [
+    ...inherited,
+    ...scheduled.filter((rule) => !inherited.some((prior) => isDeepStrictEqual(rule, prior))),
+  ];
+}
 
 /** Keep the frozen requester policy and its provenance together across session generations. */
 export function preserveSessionInheritedToolPolicy(
@@ -49,20 +84,31 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }
       : {}),
+    ...(entry?.inheritedTelegramPostingRestrictions
+      ? { inheritedTelegramPostingRestrictions: entry.inheritedTelegramPostingRestrictions }
+      : {}),
     ...(entry?.inheritedToolAllow ? { inheritedToolAllow: [...entry.inheritedToolAllow] } : {}),
     ...(entry?.inheritedToolDeny ? { inheritedToolDeny: [...entry.inheritedToolDeny] } : {}),
   };
 }
 
 /** A logical child retains its original constraints through reset and stale full-row writes. */
-export function preserveSessionDelegatedOperatorSource<T extends SessionEntry>(
+export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   next: T,
   previous: SessionEntry | undefined,
 ): T {
-  if (previous?.delegatedOperatorSource === undefined) {
+  if (!previous?.delegatedOperatorSource && !previous?.inheritedTelegramPostingRestrictions) {
     return next;
   }
-  return { ...next, delegatedOperatorSource: previous.delegatedOperatorSource };
+  return {
+    ...next,
+    ...(previous.delegatedOperatorSource && {
+      delegatedOperatorSource: previous.delegatedOperatorSource,
+    }),
+    ...(previous.inheritedTelegramPostingRestrictions && {
+      inheritedTelegramPostingRestrictions: previous.inheritedTelegramPostingRestrictions,
+    }),
+  };
 }
 
 /**

@@ -61,7 +61,10 @@ function startMediaRequest(
 ) {
   const response = makeMockHttpResponse();
   const { res } = response;
-  res.req.url = `/__openclaw__/assistant-media?${mode}=1&source=${encodeURIComponent(filePath)}&${ticket ? `mediaTicket=${encodeURIComponent(ticket)}` : "token=test-token"}`;
+  res.req.url = `/__openclaw__/assistant-media?${mode}=1&source=${encodeURIComponent(filePath)}${ticket ? `&mediaTicket=${encodeURIComponent(ticket)}` : ""}`;
+  if (!ticket) {
+    res.req.headers.authorization = "Bearer test-token";
+  }
   res.req.method = "GET";
   Object.defineProperty(res.req.socket, "remoteAddress", { value: "127.0.0.1" });
   const handled = handleControlUiAssistantMediaRequest(res.req, res, {

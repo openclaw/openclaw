@@ -15,6 +15,7 @@ type PreparationPhase =
   | "mutationWait"
   | "workspaceWait"
   | "capacityWait"
+  | "capacityReclamation"
   | "repository"
   | "sources"
   | "sourceRelease"
@@ -28,7 +29,6 @@ type PreparationPhase =
   | "diskAdmission"
   | "registration"
   | "registrationInspect"
-  | "registrationMetadata"
   | "commitPrepare"
   | "cloneEstimate"
   | "indexLocate"
@@ -87,6 +87,7 @@ type TemplateDetails = {
     | "status-malformed"
     | "dirty"
     | "head-mismatch";
+  checkoutPolicyComponent?: string;
   refreshErrorClass?:
     | "exit-nonzero"
     | "timeout"

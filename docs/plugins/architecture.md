@@ -146,7 +146,7 @@ Gateway startup and reload yield to the event loop between plugin registrations 
 
 The llama.cpp plugin follows this split for setup, server management, embeddings, image descriptions, and streaming. Registration exposes its capabilities and embedding index identities immediately; the corresponding asynchronous operation loads its implementation on first use.
 
-Web-provider discovery honors exact prepared generations, including empty selections. It reuses an ordinary request-owned registry when it covers the selected providers; otherwise an empty result requires a complete inspected manifest inventory. Partial capability callbacks retain discovery of undeclared providers. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
+Web-provider discovery inside a Gateway turn answers from the turn's prepared generation, including empty selections; hosts without a generation (CLI, Doctor, secrets preparation) load only the candidate plugins. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
 
 ### Plugin metadata snapshot and lookup table
 
@@ -235,7 +235,7 @@ A delivery-enabled requester continuation refused at its initial runtime acquisi
 
 While admitted work drains, ordinary model catalog, auth-status, and chat metadata reads continue using the active publication. Catalog refresh work, downloaded catalog adoption, and new execution still wait. Published facts retire when resource replacement begins; an admitted-work timeout keeps those facts available without rebuilding them. An unfinished startup publication still follows its existing cancellation and recovery path.
 
-Session lists wait for replacement provider policy when the previous runtime has retired. Disconnecting a reader cancels only that reader’s wait; other readers and the reload continue. Lists resume with the published replacement catalog and never invoke retired provider callbacks.
+Session lists never wait for a provider reload. They answer from the retained catalog; a retired provider's thinking policy refuses the call, so that provider's sessions briefly show base thinking levels. When the replacement catalog publishes, every row refreshes with its policy.
 
 Queued replies refused during plugin replacement wait for that replacement to settle while retaining FIFO custody. Source cancellation, mailbox cancellation, and Gateway shutdown release the replacement wait. Every pre-execution retry yields for at least 250 ms before releasing its claim, including errors without a replacement promise, then rechecks live authority. Deferred durable input keeps an in-flight deduplication receipt until adoption or terminal consumption. A replay arriving before the old source finishes cleanup backs off from one second up to the channel retry cap without spending its failure budget for up to 30 minutes. After that, ordinary attempt and age limits apply, so a stuck source cannot hold its lane invisibly forever. A retained dead-letter row can coexist with an original source that finishes later; the wait budget does not cancel that source. A queued runner failure before adoption abandons its source so durable ingress can retry it. Channel shutdown can return unexecuted durable input to ingress for the replacement channel to reclaim. A failed reload can resume the original instance. If the plugin stays disabled, the source records abandonment and remains durable for re-enablement; it does not keep an in-process retry loop alive.
 
@@ -418,6 +418,9 @@ generation receipt. Unchanged warm startup reuses those facts. Added, removed, o
 changed companions require admission again. If a recorded capture directory is
 missing, fresh admission reads the installed package without promoting the missing
 capture's identities. This also applies to post-update Doctor with older updaters.
+If a package swap removes the host targeted by a retained capture's link, the
+next admission creates a replacement namespace for the current host. It leaves
+the previous host link unchanged so it resolves again if the old package returns.
 Ctime-only uncertainty is resolved
 with a bounded rehash, including ordinary companion files whose inodes another
 capture retains or releases. First-read metadata stamps from Windows security

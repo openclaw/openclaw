@@ -45,6 +45,7 @@ const SessionsPatchMutationProperties = {
   ),
   ttlMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })),
   archived: Type.Optional(Type.Boolean()),
+  requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
   /** Independent sidebar placement without changing origin or execution ownership. */
   sidebarRoot: Type.Optional(Type.Boolean()),
@@ -137,9 +138,13 @@ export const SessionPermissionNarrowingPatchFields = [
 export const SessionsPatchParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  /** Ordinary single Restore may compare the archived occurrence before recreating a checkout. */
+  expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   /** Reject the mutation if the session was reset or replaced before it commits. */
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  /** null asserts a legacy row with no recorded lifecycle revision. */
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -165,7 +170,8 @@ export const SessionsPatchManyTargetSchema = closedObject({
   ...SessionOrganizationExpectations,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  /** null asserts a legacy row with no recorded lifecycle revision. */
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -189,6 +195,7 @@ export const SessionsPatchManyResultSchema = closedObject({
     Type.Union([
       closedObject({
         ok: Type.Literal(true),
+        archiveUndoToken: Type.Optional(NonEmptyString),
         ...SessionsPatchManyOutcomeIdentitySchema,
       }),
       closedObject({

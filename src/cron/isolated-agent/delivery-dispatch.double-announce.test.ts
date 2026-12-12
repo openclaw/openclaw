@@ -7,6 +7,7 @@ import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
 
 const directCronCompletionRetention = {
@@ -238,12 +239,18 @@ function expectSessionDeleted() {
 describe("dispatchCronDelivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliverOutboundPayloadsMock.mockReset().mockImplementation(async (delivery) => {
-      for (const payload of delivery.payloads) {
-        delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
-      }
-      return [{ channel: "telegram", messageId: "delivered-report" }];
-    });
+    deliverOutboundPayloadsMock
+      .mockReset()
+      .mockImplementation(async (delivery: InternalDeliverOutboundPayloadsParams) => {
+        const results = delivery.payloads.map((payload, index) => {
+          delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
+          const result = { channel: delivery.channel, messageId: `delivered-report-${index}` };
+          delivery.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+          return result;
+        });
+        delivery.onDeliveryBatch?.(true);
+        return results;
+      });
     vi.spyOn(deliveryQueueSqlite, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
@@ -365,7 +372,7 @@ describe("dispatchCronDelivery", () => {
       if (bestEffort) {
         send.mockRejectedValueOnce(new Error("send rejected"));
       } else {
-        send.mockImplementationOnce(async (delivery) => {
+        send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
           delivery.onPayloadDeliveryOutcome?.({
             index: 0,
             status: "suppressed",
@@ -386,35 +393,6 @@ describe("dispatchCronDelivery", () => {
       }
     },
   );
-
-  const report = "Report ready";
-  type Payloads = DispatchCronDeliveryParams["deliveryPayloads"];
-  it.each<[string, Payloads, string, Payloads]>([
-    ["textless", [{ text: "   " }, {}], report, [{ text: report }]],
-    [
-      "metadata-only",
-      [{ text: "   ", channelData: buttons }],
-      report,
-      [
-        { text: report },
-        {
-          text: "   ",
-          fallbackText: { text: report, replacesPayloadIndex: 0 },
-          channelData: buttons,
-        },
-      ],
-    ],
-    [
-      "literal metadata text",
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-      SILENT_REPLY_TOKEN,
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-    ],
-  ])("normalizes %s direct payloads", async (_name, input, summary, output) => {
-    expectDelivered(await dispatchCronDelivery(structuredParams(input, summary)));
-    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: output });
-  });
 
   it.each([true, false])(
     "preserves the completed parent synthesis over settled children with bestEffort=%s",
@@ -752,14 +730,18 @@ describe("dispatchCronDelivery", () => {
       mediaUrl: "file:///tmp/voice.mp3",
       mediaUrls: ["file:///tmp/chart.png", "file:///tmp/narration.ogg"],
     };
-    send.mockImplementationOnce(async (delivery) => {
+    send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
       delivery.onDeliveredPayload?.({
         text: "",
         hookContent: "Briefing",
         audioAsVoice: true,
         mediaUrls: [...speech.mediaUrls, speech.mediaUrl],
       });
-      return [{ channel: "telegram", messageId: "spoken-report" }];
+      const results = [{ channel: "telegram", messageId: "spoken-report" }];
+      const outcome = { index: 0, status: "sent" as const, results };
+      delivery.onPayloadDeliveryOutcome?.(outcome);
+      delivery.onDeliveryBatch?.(true);
+      return results;
     });
     maybeApplyTtsToPayloadMock.mockResolvedValue(speech);
     const params = makeBaseParams({ synthesizedText: "[[tts]] Briefing", runStartedAt: 1_000 });
@@ -796,6 +778,27 @@ describe("dispatchCronDelivery", () => {
       payloads: [{ mediaUrl: "https://example.com/image.png", text: "All done\n\nNO_REPLY" }],
     });
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["08:00", true],
+    ["12:00", false],
+  ] as const)("measures one-shot lateness after quiet hours at %s", async (time, delivered) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`2026-03-18T${time}:00Z`));
+    const params = makeBaseParams({ synthesizedText: "Morning reminder." });
+    params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
+    params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
+    params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
+    params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
+    const state = await dispatchCronDelivery(params);
+    expect(state.delivered).toBe(delivered);
+    if (delivered) {
+      expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
+    } else {
+      expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(state.deliveryError).toContain("skipping stale delivery");
+    }
   });
 
   it("suppresses a late cron start without deleting its session", async () => {
@@ -1438,4 +1441,3 @@ describe("dispatchCronDelivery", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

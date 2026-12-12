@@ -33,7 +33,8 @@ export function createMediaModelPolicyFixture(
     },
     modelPolicy: prepareOperatorModelPolicy({
       cfg,
-      policy: { sourceAgent: "main" },
+      // The configured primary is denied; the configured fallback is a source text model.
+      policy: { sourceAgent: "main", deny: ["test-provider/blocked"] },
       manifestPlugins: [],
     }),
   });

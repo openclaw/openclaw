@@ -232,6 +232,19 @@ it.each([{ nonce: "legacy-nonce" }, { nonce: "malformed-nonce", ts: "not-a-numbe
     );
   },
 );
+it("accepts a delayed hello within the handshake budget despite a shorter RPC deadline", async () => {
+  const onHello = vi.fn();
+  const { connection } = startProtocolHarness({
+    connectTimeoutMs: 60_000,
+    requestTimeoutMs: 30_000,
+    onHello,
+  });
+  receiveConnectChallenge(connection);
+  await vi.advanceTimersByTimeAsync(35_000);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith({ type: "hello-ok" });
+});
 it("retires device preparation that outlives the connect handshake", async () => {
   const plan = createDeferred<Record<string, never>>();
   const { first: connection } = createHandshakeClient(() => plan.promise);

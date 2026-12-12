@@ -23,6 +23,7 @@ export type PluginInstanceCall = {
   cleanup: boolean;
   ownerJoined: boolean;
   ownerLifetime?: true;
+  joinedByServiceStop?: true;
 };
 
 export type PluginInstanceConsumerState = {
@@ -41,6 +42,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   toolRegistrationComplete: boolean;
   runConsumer<T>(consume: () => T): T;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
+  markServiceSchedulerCall(): void;
   adopt<T>(value: T): T;
   admitFactory(
     factory: (...args: never[]) => unknown,
@@ -119,6 +121,22 @@ export function runOutsidePluginInvocationScope<T>(run: () => T): T {
 }
 
 /** Compatibility query for callers holding a published plugin invocation context. */
+/** A refused host caller may await replacement, but never if the reload may be awaiting it. */
+export function createPluginInstanceCallRefusal(
+  pluginId: string,
+  accepting: boolean,
+  settled: Promise<void> | undefined,
+): PluginInstanceUnavailableError {
+  const replacement =
+    settled &&
+    !accepting &&
+    !pluginInstanceInvocation.getStore() &&
+    !currentPluginWorkHoldsPendingReplacement()
+      ? settled
+      : undefined;
+  return new PluginInstanceUnavailableError(pluginId, replacement);
+}
+
 export function currentPluginWorkHoldsPendingReplacement(): boolean {
   return (
     currentPluginWorkPendingReplacements().length > 0 ||

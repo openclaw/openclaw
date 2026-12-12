@@ -5,17 +5,10 @@ description: "Author OpenClaw Docker E2E and live provider Docker lanes."
 
 # OpenClaw Docker E2E Authoring
 
-Use this when adding or changing Docker E2E lanes, release-path Docker tests,
-or live-provider Docker proof.
-
 ## Lane Choice
 
-- Deterministic Docker: fake the dependency/server and assert the exact runtime
-  contract crossing the boundary.
-- Live Docker: use real provider credentials/model only when user-visible
-  behavior needs the real service.
-- Prefer both when they prove different risks: deterministic for byte/payload
-  routing, live for actual provider behavior.
+- Use a fake server for deterministic byte and payload routing checks.
+- Use real credentials and models only for behavior that needs the provider. Run both lanes when they cover different risks.
 
 ## Authoring Rules
 
@@ -25,7 +18,7 @@ or live-provider Docker proof.
   paths read-only.
 - Fake servers should log boundary requests as JSONL and clients should assert
   the real dependency payload, not just process success.
-- Add the package script and `scripts/lib/docker-e2e-scenarios.mjs` lane in the
+- Add the package script and `scripts/lib/docker-e2e-scenarios.mts` lane in the
   same change.
 - If a lane installs a plugin from npm, default the spec via env so published
   and local override paths are both testable.
@@ -57,8 +50,8 @@ pnpm exec oxfmt --write <changed files>
 node --check <new .mjs files>
 bash -n <new .sh files>
 node scripts/run-vitest.mjs test/scripts/docker-e2e-plan.test.ts
-OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:<lane>
+pnpm test:docker:<lane>
 ```
 
 For real-provider lanes, run the matching live Docker script after deterministic
-Docker is green. Finish with `$autoreview` before commit/PR.
+Docker is green. For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).

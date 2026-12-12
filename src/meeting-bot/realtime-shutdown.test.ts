@@ -1,6 +1,5 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type {
@@ -8,7 +7,7 @@ import type {
   RealtimeVoiceProviderPlugin,
 } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { convertPcmToMulaw8k } from "../talk/audio-codec.js";
+import { convertPcmToMulaw8k, resamplePcm } from "../talk/audio-codec.js";
 import { makeBridge } from "../talk/session-runtime.test-support.js";
 import {
   createOpenClawTestState,
@@ -21,6 +20,8 @@ import * as audioFormat from "./realtime-audio-format.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 import { startMeetingRealtimeEngine } from "./realtime-engine.js";
 
+type AgentTurnParams = Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0];
+
 let state: OpenClawTestState;
 const spokenResult = {
   success: true,
@@ -32,10 +33,12 @@ const spokenResult = {
 async function createFixture(
   engine: "transcription" | "voice" = "transcription",
   inputAudioIsolated = false,
+  providerConfig: { audioFormat?: string } = {},
 ) {
   const sessionKey = "agent:main:subagent:test-meeting:meeting-1";
   let entry: SessionEntry = { sessionId: "synthetic-consult", updatedAt: 1 };
-  const runEmbeddedAgent = vi.fn(async (_params: RunEmbeddedAgentParams) => ({
+  // Meeting consults run as agent turns of the consult session.
+  const runAgentTurn = vi.fn(async (_params: AgentTurnParams) => ({
     payloads: [{ text: "The synthetic answer." }],
     meta: {},
   }));
@@ -64,7 +67,7 @@ async function createFixture(
           return entry;
         },
       },
-      runEmbeddedAgent,
+      runCommandFromIngress: runAgentTurn,
     },
     tts: { textToSpeechTelephony },
   } as unknown as PluginRuntime;
@@ -104,7 +107,7 @@ async function createFixture(
   const common = {
     config: {
       chrome: { audioFormat: "pcm16-24khz" as const },
-      realtime: { strategy: "agent", provider: "test", providers: { test: {} } },
+      realtime: { strategy: "agent", provider: "test", providers: { test: providerConfig } },
     },
     fullConfig: {},
     runtime,
@@ -151,7 +154,7 @@ async function createFixture(
   }
   return {
     handle,
-    runEmbeddedAgent,
+    runAgentTurn,
     textToSpeechTelephony,
     writeOutput: transport.writeOutput,
     sendUserMessage,
@@ -189,8 +192,8 @@ describe("meeting shutdown", () => {
     await state.cleanup();
   });
 
-  it("sends partitioned PCM through its final sample before closing transcription", async () => {
-    const fixture = await createFixture();
+  it.each([undefined, "pcm_8000"])("drains split capture as %s", async (format) => {
+    const fixture = await createFixture("transcription", false, { audioFormat: format });
     const pcm = Buffer.alloc(384 * 2);
     for (let i = 0; i < 384; i++) {
       pcm.writeInt16LE(((i % 32) - 16) * 700, i * 2);
@@ -206,7 +209,7 @@ describe("meeting shutdown", () => {
     fixture.inputAudio(pcm);
     await fixture.handle.stop();
     expect(Buffer.concat(fixture.sendAudio.mock.calls.map(([audio]) => audio))).toEqual(
-      convertPcmToMulaw8k(pcm, 24_000),
+      format === "pcm_8000" ? resamplePcm(pcm, 24_000, 8_000) : convertPcmToMulaw8k(pcm, 24_000),
     );
     expect(fixture.closeProvider).toHaveBeenCalledOnce();
     expect(fixture.sendAudio.mock.invocationCallOrder.at(-1)).toBeLessThan(
@@ -233,7 +236,7 @@ describe("meeting shutdown", () => {
       const playbackStarted = createDeferredCore();
       const secondRunStarted = createDeferredCore();
       const answer = "The synthetic project is ready.";
-      fixture.runEmbeddedAgent
+      fixture.runAgentTurn
         .mockResolvedValueOnce({ payloads: [{ text: answer }], meta: {} })
         .mockImplementationOnce(async () => {
           secondRunStarted.resolve();
@@ -247,7 +250,7 @@ describe("meeting shutdown", () => {
         fixture.transcript("Please give me a project status update.");
         await vi.advanceTimersByTimeAsync(900);
         await playbackStarted.promise;
-        expect(fixture.runEmbeddedAgent).toHaveBeenCalledOnce();
+        expect(fixture.runAgentTurn).toHaveBeenCalledOnce();
         expect(fixture.writeOutput).toHaveBeenCalledOnce();
         fixture.inputAudio(Buffer.alloc(960, 1));
         fixture.transcript(answer);
@@ -256,7 +259,7 @@ describe("meeting shutdown", () => {
         if (isolated) {
           await secondRunStarted.promise;
         }
-        expect(fixture.runEmbeddedAgent).toHaveBeenCalledTimes(isolated ? 2 : 1);
+        expect(fixture.runAgentTurn).toHaveBeenCalledTimes(isolated ? 2 : 1);
         expect(fixture.handle.getHealth().suppressedInputBytes).toBe(isolated ? 0 : 960);
       } finally {
         playback.resolve();
@@ -282,8 +285,8 @@ describe("meeting shutdown", () => {
         await vi.advanceTimersByTimeAsync(900);
         await delivered.promise;
         await setImmediate();
-        expect(fixture.runEmbeddedAgent).toHaveBeenCalledOnce();
-        const run = fixture.runEmbeddedAgent.mock.calls[0]?.[0];
+        expect(fixture.runAgentTurn).toHaveBeenCalledOnce();
+        const run = fixture.runAgentTurn.mock.calls[0]?.[0];
         expect(run?.abortSignal?.aborted).toBe(false);
         expect(
           engine === "transcription" ? fixture.textToSpeechTelephony : fixture.sendUserMessage,
@@ -301,10 +304,10 @@ describe("meeting shutdown", () => {
     ["voice", "fatal"],
   ] as const)("cancels the generic agent run from %s %s", async (engine, shutdown) => {
     const fixture = await createFixture(engine);
-    const started = createDeferredCore<RunEmbeddedAgentParams>();
+    const started = createDeferredCore<AgentTurnParams>();
     const settled = createDeferredCore();
-    const result = createDeferredCore<Awaited<ReturnType<typeof fixture.runEmbeddedAgent>>>();
-    fixture.runEmbeddedAgent.mockImplementationOnce((params) => {
+    const result = createDeferredCore<Awaited<ReturnType<typeof fixture.runAgentTurn>>>();
+    fixture.runAgentTurn.mockImplementationOnce((params) => {
       const abort = () => {
         result.reject(params.abortSignal?.reason);
       };

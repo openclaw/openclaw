@@ -3,6 +3,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -10,6 +11,7 @@ import { client as mockClient, createGatewayHarness } from "../app/overlays-acce
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
 import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
+import { readCronInventory } from "../lib/cron/inventory.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
 import {
   admitStoredChatComposerQueueItemResult,
@@ -27,6 +29,7 @@ import {
 import {
   createStore,
   cronPage,
+  eventJob,
   inventoryRequest,
   startAuthenticatedStore,
   type CompactCronPage,
@@ -385,6 +388,86 @@ describe("sidebar attention source publication", () => {
     expect(loadDismissals(key)).toEqual({ openClawIdRecoveryUse: ["existing"] });
   });
 
+  it("retries temporary automation errors but retires missing jobs across connections", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const retry = vi.fn();
+    const request = respond({
+      "cron.list": () => cronPage("archive"),
+      "models.authStatus": () => emptyAuth(),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "cron.acknowledgeFailure": (params) => {
+        const id = isRecord(params) ? params.id : undefined;
+        if (id === "retry") {
+          retry();
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
+        }
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Automation not found",
+          details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
+        });
+      },
+    });
+    const harness = gateway(request, true);
+    const key = resolveSidebarAttentionKey(harness.gateway)!;
+    const deferredKey = deferredCronFailurePrefix(key) + "deleted-deferred";
+    localStorage.setItem(key, JSON.stringify({ cronFailed: ["deleted-legacy", "retry"] }));
+    localStorage.setItem(deferredKey, "17");
+    store = activate(harness);
+
+    await waitForFast(() => expect(localStorage.getItem(deferredKey)).toBeNull());
+    expect(loadDismissals(key).cronFailed).toEqual(["retry"]);
+    store.dispose();
+    store = activate(harness);
+    await waitForFast(() => expect(retry).toHaveBeenCalledTimes(2));
+    expect(request.mock.calls.filter(([method]) => method === "cron.acknowledgeFailure")).toEqual([
+      ["cron.acknowledgeFailure", { id: "deleted-legacy", adopt: true }],
+      ["cron.acknowledgeFailure", { id: "retry", adopt: true }],
+      ["cron.acknowledgeFailure", { id: "deleted-deferred", failedAtMs: 17 }],
+      ["cron.acknowledgeFailure", { id: "retry", adopt: true }],
+    ]);
+  });
+
+  it.each([
+    { name: "clears both saved records", newerTimestamp: null },
+    { name: "keeps a newer deferred timestamp", newerTimestamp: "23" },
+  ])("$name when both storage forms refer to a missing automation", async ({ newerTimestamp }) => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const acknowledgement = pending({ acknowledgedAtMs: 17 });
+    const request = respond({
+      "cron.list": () => cronPage("archive"),
+      "models.authStatus": () => emptyAuth(),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "cron.acknowledgeFailure": () => acknowledgement.promise,
+    });
+    const harness = gateway(request, true);
+    const key = resolveSidebarAttentionKey(harness.gateway)!;
+    const id = "deleted-overlap";
+    const deferredKey = deferredCronFailurePrefix(key) + id;
+    localStorage.setItem(key, JSON.stringify({ cronFailed: [id] }));
+    localStorage.setItem(deferredKey, "17");
+    store = activate(harness);
+
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", { id, failedAtMs: 17 }),
+    );
+    if (newerTimestamp !== null) {
+      localStorage.setItem(deferredKey, newerTimestamp);
+    }
+    acknowledgement.reject(
+      new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "Automation not found",
+        details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
+      }),
+    );
+
+    await waitForFast(() => {
+      expect(loadDismissals(key).cronFailed).toBeUndefined();
+      expect(localStorage.getItem(deferredKey)).toBe(newerTimestamp);
+    });
+  });
+
   it("keeps a saved account dismissal while its auth status is unavailable", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("localStorage", createStorageMock());
@@ -436,30 +519,6 @@ describe("sidebar attention source publication", () => {
     expect(store.hasFailedAutomation).toBe(false);
     otherAccount.resolve(cronPage("bob"));
     await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
-  });
-
-  it("retires only the current account's scope-upgrade snooze before the Inbox mounts", () => {
-    vi.stubGlobal("localStorage", createStorageMock());
-    const alice = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","alice"]';
-    const bob = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","bob"]';
-    const dismissal = { kind: "scopeUpgrade" as const, signature: "available" };
-    dismissSidebarAttention(alice, dismissal);
-    dismissSidebarAttention(bob, dismissal);
-    const legacyKey = "openclaw.control.sidebarAttention.v1:ws://gateway.test";
-    const legacy = JSON.stringify({ scopeUpgrade: ["unknown-owner"] });
-    localStorage.setItem(legacyKey, legacy);
-    const harness = gateway(async () => ({}));
-    harness.update({
-      selfUser: { id: "alice", name: "Alice" },
-      hello: {
-        ...harness.gateway.snapshot.hello!,
-        auth: { role: "operator", scopes: ["operator.admin"] },
-      },
-    });
-    store = createStore(harness.gateway);
-    expect(loadDismissals(alice)).toEqual({});
-    expect(loadDismissals(bob)).toEqual({ scopeUpgrade: ["available"] });
-    expect(localStorage.getItem(legacyKey)).toBe(legacy);
   });
 
   it("shows a finishing restart over a dismissed run and keeps that dismissal for later", async () => {
@@ -624,6 +683,191 @@ describe("sidebar attention source publication", () => {
     await waitForFast(() => expect(store?.hasFailedAutomation).toBe(false));
     expectCalls(request, 2);
     expectCalls(request, 1, ["models.authStatus"]);
+  });
+
+  it("reads scoped failure membership without sorting display rows for each table page", async () => {
+    const names = vi.fn();
+    const jobs = Array.from({ length: 201 }, (_, index) => {
+      const id = `job-${index}`;
+      const job = cronPage(id, index === 200 ? "error" : "ok").jobs[0]!;
+      return Object.defineProperty(job, "name", {
+        get() {
+          names();
+          return id;
+        },
+      });
+    });
+    const offsets: number[] = [];
+    const request = inventoryRequest((params) => {
+      const offset = isRecord(params) ? Number(params.offset) : 0;
+      offsets.push(offset);
+      return {
+        jobs: jobs.slice(offset, offset + 200),
+        snapshotRevision: "membership",
+        total: jobs.length,
+        limit: 200,
+        offset,
+        hasMore: offset === 0,
+        nextOffset: offset === 0 ? 200 : null,
+      };
+    });
+    store = startAuthenticatedStore(request).attention;
+    await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+    expect(offsets).toEqual([0, 200]);
+    expect(names).not.toHaveBeenCalled();
+  });
+
+  it.each([{ job: null }, { job: {} }])(
+    "keeps the last failure and retries if a later page contains a malformed job ($job)",
+    async ({ job }) => {
+      vi.useFakeTimers();
+      const offsets: number[] = [];
+      const request = inventoryRequest((params) => {
+        const offset = isRecord(params) ? Number(params.offset) : 0;
+        offsets.push(offset);
+        if (offsets.length === 1) {
+          return cronPage("previous");
+        }
+        const page = cronPage("healthy", "ok");
+        if (offsets.length === 2) {
+          return { ...page, total: 2, hasMore: true, nextOffset: 1 };
+        }
+        if (offset === 1) {
+          return { ...page, jobs: [job], total: 2, offset };
+        }
+        return page;
+      });
+      const harness = startAuthenticatedStore(request);
+      store = harness.attention;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.hasFailedAutomation).toBe(true);
+
+      harness.emitEvent("cron.inventory.changed", {});
+      await vi.advanceTimersByTimeAsync(50);
+      expect(offsets).toEqual([0, 0, 1]);
+      expect(store.hasFailedAutomation).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(offsets).toEqual([0, 0, 1, 0]);
+      expect(store.hasFailedAutomation).toBe(false);
+    },
+  );
+
+  it.each(["malformed", "rejected"] as const)(
+    "applies live failures after a %s superseded request",
+    async (response) => {
+      vi.useFakeTimers();
+      const previous = pending<unknown>(cronPage());
+      let reads = 0;
+      const request = inventoryRequest(() =>
+        ++reads === 1 ? previous.promise : cronPage("incident", "ok"),
+      );
+      const harness = startAuthenticatedStore(request);
+      store = harness.attention;
+      const result = Promise.allSettled([
+        readCronInventory(harness.gateway.snapshot.client!, { compact: true }),
+      ]);
+      expectCalls(request, 1);
+      harness.emitEvent("cron.inventory.changed", {});
+      if (response === "malformed") {
+        previous.resolve({ ...cronPage("obsolete"), jobs: [null] });
+      } else {
+        previous.reject(new Error("inventory unavailable"));
+      }
+      await vi.advanceTimersByTimeAsync(50);
+      if (response === "malformed") {
+        expect(await result).toMatchObject([
+          { status: "fulfilled", value: { jobs: [{ id: "incident" }] } },
+        ]);
+      } else {
+        expect(await result).toMatchObject([{ status: "rejected" }]);
+      }
+      expectCalls(request, 2);
+      expect(store.hasFailedAutomation).toBe(false);
+      const job = eventJob();
+      harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+      expect(store.hasFailedAutomation).toBe(true);
+      expectCalls(request, 2);
+    },
+  );
+
+  it.each(["blocked", "needs_attention"] as const)(
+    "projects %s from scoped inventory and clears it on meaningful recovery or removal",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const lastMeaningfulResult = { outcome, summary: "Source access required", atMs: 10 };
+      const request = inventoryRequest(() => {
+        const page = cronPage("incident", "ok");
+        page.jobs[0]!.lastMeaningfulResult = lastMeaningfulResult;
+        return page;
+      });
+      const harness = startAuthenticatedStore(request);
+      store = harness.attention;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.hasFailedAutomation).toBe(true);
+      const publish = (job: ReturnType<typeof eventJob>, action = "finished") =>
+        harness.emitEvent("cron", { action, jobId: job.id, job });
+      const quiet = eventJob({
+        state: { lastRunStatus: "ok", lastRunAtMs: 20, lastMeaningfulResult },
+      });
+      publish(quiet);
+      publish({ ...quiet, state: { ...quiet.state, lastRunAtMs: 30 } });
+      expect(store.hasFailedAutomation).toBe(true);
+      publish({ ...quiet, enabled: false }, "scheduled");
+      expect(store.hasFailedAutomation).toBe(false);
+      publish(quiet, "scheduled");
+      expect(store.hasFailedAutomation).toBe(true);
+      for (const recovered of ["progress", "done"] as const) {
+        publish({
+          ...quiet,
+          state: {
+            lastRunStatus: "ok",
+            lastMeaningfulResult: { outcome: recovered, summary: "Source processed", atMs: 40 },
+          },
+        });
+        expect(store.hasFailedAutomation).toBe(false);
+        publish({ ...quiet, id: "outside-inventory" });
+        expect(store.hasFailedAutomation).toBe(false);
+        publish(quiet);
+        expect(store.hasFailedAutomation).toBe(true);
+      }
+      publish(quiet, "removed");
+      publish(quiet);
+      expect(store.hasFailedAutomation).toBe(false);
+      expectCalls(request, 1);
+    },
+  );
+
+  it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
+    vi.useFakeTimers();
+    const request = inventoryRequest(() => {
+      const page = cronPage("disk", "ok");
+      page.jobs[0]!.scriptOffer = { tokensPerRun: 15_900 };
+      return page;
+    });
+    const harness = startAuthenticatedStore(request);
+    const attention = harness.attention;
+    store = attention;
+    await vi.advanceTimersByTimeAsync(0);
+    const offers = () => attention.entries.filter((entry) => entry.type === "attention");
+    expect(offers()).toMatchObject([
+      {
+        label: "disk",
+        detail: "Can run as a script and save about 15.9k tokens per run",
+        action: { kind: "navigate", routeId: "cron", search: "?job=disk" },
+      },
+    ]);
+    const job = eventJob({ id: "disk", name: "disk", state: { lastRunStatus: "ok" } });
+    harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    expect(offers()).toEqual([]);
+    harness.emitEvent("cron", {
+      action: "finished",
+      jobId: job.id,
+      job: { ...job, state: { ...job.state, scriptOffer: {} } },
+    });
+    expect(offers()).toHaveLength(1);
+    attention.dismiss({ kind: "automationScriptOffer", signature: "disk" });
+    expect(offers()).toEqual([]);
   });
 
   it("keeps the indicator while a replacement inventory is only partially loaded", async () => {

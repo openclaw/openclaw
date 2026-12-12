@@ -3,7 +3,7 @@ import type { RealtimeTranscriptionProviderPlugin } from "../plugins/types.js";
 import type { RealtimeTranscriptionSession } from "../realtime-transcription/provider-types.js";
 import {
   convertMeetingTtsAudioForBridge,
-  createMeetingCaptureMulawEncoder,
+  createMeetingCapture8kEncoder,
 } from "./realtime-audio-format.js";
 import {
   createMeetingRealtimeHarness,
@@ -27,16 +27,16 @@ export async function startMeetingAgentRealtimeEngine(
   let sttSession: RealtimeTranscriptionSession | null = null;
   let realtimeReady = false;
   let ttsQueue = Promise.resolve();
-  const inputEncoder =
-    params.config.chrome.audioFormat === "pcm16-24khz"
-      ? createMeetingCaptureMulawEncoder()
-      : undefined;
   const agentLogScope = params.logPrefix ? `${params.logPrefix} agent` : "agent";
   const resolved = await resolveMeetingRealtimeTranscriptionProvider({
     config: params.config,
     fullConfig: params.fullConfig,
     providers: params.providers,
   });
+  const inputEncoder = createMeetingCapture8kEncoder(
+    params.config.chrome.audioFormat,
+    resolved.providerConfig.audioFormat === "pcm_8000" ? "pcm16" : "mulaw",
+  );
   params.logger.info(
     formatMeetingAgentAudioModelLog({
       logScope: params.platform.logScope,

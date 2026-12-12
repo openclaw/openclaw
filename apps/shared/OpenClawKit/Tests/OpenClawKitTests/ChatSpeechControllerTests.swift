@@ -44,16 +44,31 @@ private struct SpeechHarness {
     let controller: OpenClawChatSpeechController
     let clipPlayer: GatedClipPlayer
     let localSpeaker: RecordingLocalSpeaker
+    let creations: CreationCounts
+
+    @MainActor
+    final class CreationCounts {
+        var clips = 0
+        var local = 0
+    }
 
     init(synthesize: @escaping OpenClawChatSpeechSynthesis) {
         let clipPlayer = GatedClipPlayer()
         let localSpeaker = RecordingLocalSpeaker()
         self.clipPlayer = clipPlayer
         self.localSpeaker = localSpeaker
+        let creations = CreationCounts()
+        self.creations = creations
         self.controller = OpenClawChatSpeechController(
             synthesize: synthesize,
-            clipPlayer: clipPlayer,
-            localSpeech: localSpeaker,
+            makeClipPlayer: {
+                creations.clips += 1
+                return clipPlayer
+            },
+            makeLocalSpeech: {
+                creations.local += 1
+                return localSpeaker
+            },
             playbackCoordinator: ChatMediaPlaybackCoordinator())
     }
 }
@@ -75,6 +90,17 @@ private func waitForPhase(
 @MainActor
 @Suite("OpenClawChatSpeechController")
 struct ChatSpeechControllerTests {
+    @Test func `construction and stop do not request either playback backend`() {
+        let harness = SpeechHarness { _ in OpenClawChatSpeechClip(data: Data([1])) }
+        #expect(harness.creations.clips == 0)
+        #expect(harness.creations.local == 0)
+        harness.controller.stop()
+        harness.controller.toggle(messageID: UUID(), text: " ")
+        #expect(harness.creations.clips == 0)
+        #expect(harness.creations.local == 0)
+        #expect(harness.clipPlayer.stopCount == 0)
+    }
+
     @Test func `plays gateway clip and returns to idle`() async {
         let clip = OpenClawChatSpeechClip(
             data: Data([9, 9, 9]),
@@ -88,6 +114,8 @@ struct ChatSpeechControllerTests {
         #expect(harness.controller.phase == .preparing(messageID))
         #expect(await waitForPhase(harness.controller, .speaking(messageID)))
         #expect(harness.clipPlayer.playedClips == [clip])
+        #expect(harness.creations.clips == 1)
+        #expect(harness.creations.local == 0)
 
         harness.clipPlayer.resolve(true)
         #expect(await waitForPhase(harness.controller, .idle))
@@ -102,6 +130,8 @@ struct ChatSpeechControllerTests {
         harness.controller.toggle(messageID: messageID, text: "Read me aloud")
         #expect(await waitForPhase(harness.controller, .idle))
         #expect(harness.localSpeaker.spokenTexts == ["Read me aloud"])
+        #expect(harness.creations.clips == 0)
+        #expect(harness.creations.local == 1)
         #expect(harness.clipPlayer.playedClips.isEmpty)
     }
 
@@ -117,6 +147,8 @@ struct ChatSpeechControllerTests {
         harness.clipPlayer.resolve(false)
         #expect(await waitForPhase(harness.controller, .idle))
         #expect(harness.localSpeaker.spokenTexts == ["Broken clip"])
+        #expect(harness.creations.clips == 1)
+        #expect(harness.creations.local == 1)
     }
 
     @Test func `toggle while active stops without fallback`() async {
@@ -136,6 +168,7 @@ struct ChatSpeechControllerTests {
             await Task.yield()
         }
         #expect(harness.localSpeaker.spokenTexts.isEmpty)
+        #expect(harness.creations.local == 0)
     }
 
     @Test func `starting another message supersedes the first`() async {
@@ -151,6 +184,8 @@ struct ChatSpeechControllerTests {
         #expect(await waitForPhase(harness.controller, .speaking(second)))
         #expect(harness.controller.isActive(second))
         #expect(!harness.controller.isActive(first))
+        #expect(harness.creations.clips == 1)
+        #expect(harness.creations.local == 0)
 
         harness.clipPlayer.resolve(true)
         #expect(await waitForPhase(harness.controller, .idle))
