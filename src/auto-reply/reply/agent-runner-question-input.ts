@@ -146,7 +146,7 @@ export async function runReplyQuestionInput(
               detail
                 ? `The answer was not accepted: ${detail}.`
                 : "The answer was not accepted because a question is still unanswered."
-            } The question is still open, so reply again and answer every question by number or question id.`,
+            } The question is still open. Reply with the answer itself. For multiple questions, send one message with one answer per line in the order shown.`,
             isError: true,
           }),
         };

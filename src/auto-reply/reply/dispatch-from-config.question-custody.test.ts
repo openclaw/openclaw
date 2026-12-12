@@ -361,7 +361,7 @@ describe("question custody", () => {
           "question-response-rejected",
         );
         expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
-          expect.objectContaining({ text: expect.stringContaining("still open") }),
+          expect.objectContaining({ text: expect.stringContaining("one answer per line") }),
         );
         await expectPendingQuestionAnswerClaimable(fixture.operation.key, true);
         expect(broker.get({ id: questionId }).question).toMatchObject({ status: "pending" });
@@ -375,7 +375,7 @@ describe("question custody", () => {
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
         expect(onResolved).not.toHaveBeenCalled();
 
-        await answerQuestion("1: Lisbon\n2: 2000", "complete-answer");
+        await answerQuestion("Lisbon\n2000", "complete-answer");
         const answered = {
           status: "answered",
           answers: { answers: { destination: ["Lisbon"], budget: ["2000"] } },
@@ -391,7 +391,7 @@ describe("question custody", () => {
         expect(replyResolver).toHaveBeenCalledTimes(2);
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
 
-        await answerQuestion("1: Lisbon\n2: 2000", "complete-answer");
+        await answerQuestion("Lisbon\n2000", "complete-answer");
         expect(replyResolver).toHaveBeenCalledTimes(2);
         expect(onResolved).toHaveBeenCalledOnce();
         expect(onResumed).toHaveBeenCalledOnce();
