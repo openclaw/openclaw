@@ -150,6 +150,9 @@ describe("agent exec command composition", () => {
         isolationSubject?: SandboxIsolationSubject;
         backend?: string;
         prefix?: string;
+        workdir?: string;
+        daemonId?: string;
+        binds?: string[];
       } = {},
     ) =>
       resolveSandboxWorkspaceLayoutPaths({
@@ -158,8 +161,14 @@ describe("agent exec command composition", () => {
           workspaceAccess: "rw",
           workspaceRoot: root,
           backend: options.backend ?? "docker",
-          docker: { containerPrefix: options.prefix ?? "test-" },
+          docker: {
+            containerPrefix: options.prefix ?? "test-",
+            workdir: options.workdir ?? "/workspace",
+            binds: options.binds,
+            tmpfs: ["/tmp"],
+          },
         },
+        dockerDaemonId: options.daemonId ?? "local",
         rawSessionKey: "agent:main:exec",
         workspaceDir: options.workspaceDir ?? cwd,
         isolationSubject: options.isolationSubject,
@@ -178,8 +187,13 @@ describe("agent exec command composition", () => {
           expect(skills("agent", { isolationSubject })).toContain(privateRoot);
           if (!stateDir) {
             const source = skills("agent");
+            expect(skills("agent", { workdir: "/srv/work" })).not.toBe(source);
+            expect(skills("agent", { binds: ["/data:/data:ro"] })).not.toBe(source);
+            expect(skills("agent", { daemonId: "other" })).not.toBe(source);
+            expect(skills("agent", { backend: "Docker", workdir: "/workspace/" })).toBe(source);
+            expect(skills("agent", { daemonId: "" })).toContain(privateRoot);
             expect(skills("agent", { prefix: "other-" })).not.toBe(source);
-            expect(skills("agent", { backend: "podman" })).not.toBe(source);
+            expect(skills("agent", { backend: "podman" })).toContain(privateRoot);
             expect(skills("agent", { backend: "ssh", workspaceDir: parent })).toContain(
               privateRoot,
             );

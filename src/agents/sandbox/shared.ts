@@ -5,11 +5,13 @@ import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
-import { isLocalSandboxWorkspaceBackend } from "./config.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
-import { resolveMaterializedSandboxSkillsWorkspaceDir } from "./workspace-mounts.js";
+import {
+  normalizeMountContainerPath,
+  resolveMaterializedSandboxSkillsWorkspaceDir,
+} from "./workspace-mounts.js";
 
 const WORKSPACE_SCOPE_SUFFIX_RE = /:workspace:[a-f0-9]{32}$/i;
 const WORKSPACE_RUNTIME_SLUG_RE = /^workspace-[a-f0-9]{32}$/i;
@@ -107,8 +109,9 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot"> & {
     backend?: SandboxConfig["backend"];
-    docker?: Pick<SandboxConfig["docker"], "containerPrefix">;
+    docker?: Pick<SandboxConfig["docker"], "containerPrefix" | "workdir" | "binds" | "tmpfs">;
   };
+  dockerDaemonId?: string;
   rawSessionKey: string;
   agentId?: string;
   isolationSubject?: SandboxIsolationSubject;
@@ -133,29 +136,29 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
   const { backend, docker, scope, workspaceAccess } = params.cfg;
   const reusableRoot =
-    backend &&
-    isLocalSandboxWorkspaceBackend(backend) &&
-    docker &&
+    params.dockerDaemonId &&
+    normalizeLowercaseStringOrEmpty(backend) === "docker" &&
     workspaceAccess === "rw" &&
     scope !== "session" &&
     params.isolationSubject?.kind !== "session"
       ? REUSABLE_SANDBOX_STATE_DIR
       : undefined;
-  const skillsRoot = path.join(reusableRoot ?? STATE_DIR, "sandbox", "skills-workspaces");
-  const materializedSkillsRoot = reusableRoot
-    ? path.join(
-        skillsRoot,
-        "agent-exec",
-        hashTextSha256(
-          JSON.stringify([backend, docker?.containerPrefix, scopeKey, workspaceDir]),
-        ).slice(0, 32),
-      )
-    : resolveSandboxWorkspaceDir(skillsRoot, scopeKey);
-  const skillsWorkspaceDir =
-    params.cfg.workspaceAccess === "rw"
-      ? resolveMaterializedSandboxSkillsWorkspaceDir(materializedSkillsRoot)
-      : sandboxWorkspaceDir;
-  if (reusableRoot) {
+  let skillsWorkspaceDir = sandboxWorkspaceDir;
+  if (reusableRoot && docker) {
+    const owner = hashTextSha256(
+      JSON.stringify([
+        params.dockerDaemonId,
+        docker.containerPrefix,
+        scopeKey,
+        workspaceDir,
+        normalizeMountContainerPath(docker.workdir),
+        docker.binds,
+        docker.tmpfs,
+      ]),
+    ).slice(0, 32);
+    skillsWorkspaceDir = resolveMaterializedSandboxSkillsWorkspaceDir(
+      path.join(reusableRoot, "sandbox", "skills-workspaces", "agent-exec", owner),
+    );
     const workspace = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
     const skills = resolveSandboxHostPathViaExistingAncestor(skillsWorkspaceDir);
     if (isPathInside(workspace, skills) || isPathInside(skills, workspace)) {
@@ -163,6 +166,10 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
         "Cannot mount reusable sandbox skills inside the writable workspace. Use a separate --cwd or a --state-dir outside the workspace.",
       );
     }
+  } else if (workspaceAccess === "rw") {
+    skillsWorkspaceDir = resolveMaterializedSandboxSkillsWorkspaceDir(
+      resolveSandboxWorkspaceDir(path.join(STATE_DIR, "sandbox", "skills-workspaces"), scopeKey),
+    );
   }
 
   return {

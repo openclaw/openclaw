@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { REUSABLE_SANDBOX_STATE_DIR } from "../../config/paths.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AGENT_GIT_SANDBOX_BIN } from "../../infra/agent-git-shim.js";
@@ -34,12 +35,18 @@ import {
   timeWorktreePreparationPhase,
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendFactory,
+  getSandboxBackendWorkdirResolver,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
+import { createDockerSandboxBackend } from "./docker-backend.js";
+import { captureDockerPersistentTarget } from "./docker-persistent-target.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
@@ -256,6 +263,15 @@ async function resolveSandboxContextWithAuthority(
               })()
             : undefined;
           phases.mark("attempt.setup.sandbox.layout");
+          const dockerTarget =
+            REUSABLE_SANDBOX_STATE_DIR &&
+            cfg.workspaceAccess === "rw" &&
+            cfg.scope !== "session" &&
+            runtime.isolationSubject?.kind !== "session" &&
+            getSandboxBackendFactory(cfg.backend) === createDockerSandboxBackend
+              ? ((await captureDockerPersistentTarget()) ?? null)
+              : undefined;
+          ownedParams.assertCurrent?.();
           const {
             agentWorkspaceDir,
             scopeKey,
@@ -264,7 +280,12 @@ async function resolveSandboxContextWithAuthority(
             skillsWorkspaceDir,
             workspaceDir,
           } = await timeWorktreePreparationPhase("workspaceLayout", () =>
-            ensureSandboxWorkspaceLayout(ownedParams, selected, guard, lifetime),
+            ensureSandboxWorkspaceLayout(
+              { ...ownedParams, dockerDaemonId: dockerTarget?.daemonId },
+              selected,
+              guard,
+              lifetime,
+            ),
           );
           localWorkspace?.assertCurrent();
           if (cfg.backend === "docker" || cfg.backend === "podman") {
@@ -352,6 +373,7 @@ async function resolveSandboxContextWithAuthority(
               operatorAuthority,
               githubIdentity,
               guard,
+              dockerTarget,
             );
           };
 

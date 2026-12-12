@@ -48,6 +48,7 @@ import { bindSandboxInputStager, createSandboxInputStager } from "./input-stagin
 import { resolveSandboxContainerOnlyMounts } from "./mount-plan.js";
 import {
   bindSandboxPersistentExecCapability,
+  type DockerPersistentExecTarget,
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
@@ -70,6 +71,7 @@ async function createContainerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
+  preparedTarget?: DockerPersistentExecTarget | null,
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
   const assertCurrent = () => params.assertRuntimeCurrent?.();
@@ -79,7 +81,10 @@ async function createContainerSandboxBackend(
       "Podman sandboxing does not support browser sandboxes. Install Docker and select the docker backend, or disable sandbox.browser.enabled.",
     );
   }
-  const dockerTarget = engine.id === "docker" ? await captureDockerPersistentTarget() : undefined;
+  const dockerTarget =
+    engine.id === "docker" && preparedTarget === undefined
+      ? await captureDockerPersistentTarget()
+      : preparedTarget;
   assertCurrent();
   const configuredEngine = {
     ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : engine),
@@ -474,6 +479,7 @@ export async function createDockerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
+  preparedTarget?: DockerPersistentExecTarget | null,
 ): Promise<SandboxBackendHandle> {
   return await createContainerSandboxBackend(
     DOCKER_SANDBOX_ENGINE,
@@ -481,6 +487,7 @@ export async function createDockerSandboxBackend(
     operatorAuthority,
     githubIdentity,
     stateGuard,
+    preparedTarget,
   );
 }
 

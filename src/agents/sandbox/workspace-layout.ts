@@ -25,6 +25,7 @@ export async function ensureSandboxWorkspaceLayout(
   params: {
     config?: OpenClawConfig;
     workspaceDir?: string;
+    dockerDaemonId?: string;
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
     assertCurrent?: () => void;
@@ -49,6 +50,7 @@ export async function ensureSandboxWorkspaceLayout(
   const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
     resolveSandboxWorkspaceLayoutPaths({
       cfg,
+      dockerDaemonId: params.dockerDaemonId,
       rawSessionKey,
       agentId: runtime.agentId,
       isolationSubject:
@@ -119,7 +121,8 @@ export async function ensureSandboxWorkspaceLayout(
       const skillUsagePaths = await syncWorkspaceSkills({
         sourceWorkspaceDir: agentWorkspaceDir,
         targetWorkspaceDir,
-        readOnlyTarget: cfg.backend === "docker" || cfg.backend === "podman",
+        readOnlyTarget:
+          Boolean(params.dockerDaemonId) || cfg.backend === "docker" || cfg.backend === "podman",
         config,
         agentId,
         eligibility,
