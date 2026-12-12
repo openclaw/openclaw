@@ -180,6 +180,7 @@ describe("agent harness host capability", () => {
       expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
       expect(await render("user")).toEqual(initial);
@@ -398,6 +399,8 @@ describe("agent harness host capability", () => {
         sessionKey: "agent:main:session-1",
         channelId: "chat-1",
       }),
+      undefined,
+      expect.anything(),
     );
 
     const forgedRequest = {

@@ -6,7 +6,11 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
+import {
+  resolveFollowupDeliveryPayloads,
+  resolveFollowupPayloadContext,
+} from "./followup-delivery-payloads.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
 
 const { slackThreading } = vi.hoisted(() => ({
   slackThreading: {
@@ -46,6 +50,48 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 });
 
 describe("resolveFollowupDeliveryPayloads", () => {
+  it.each(["off", "first", "all"] as const)(
+    "prepares untargeted queued quotes using the current message and %s mode",
+    async (mode) => {
+      const turn = createTurn();
+      Object.assign(turn.queued, {
+        messageId: "103",
+        originatingChannel: "telegram",
+        originatingReplyToId: "50",
+        originatingReplyToMode: mode,
+      });
+      turn.queued.run.messageProvider = "telegram";
+      turn.queued.prepareQueuedOriginReply = (payload) => payload;
+      const replies = await resolveFollowupDeliveryPayloads({
+        ...resolveFollowupPayloadContext(turn),
+        payloads: [{ text: answer }, { text: "second" }],
+      });
+      expect(replies.map((reply) => reply.replyToId)).toEqual(
+        mode === "off"
+          ? [undefined, undefined]
+          : mode === "first"
+            ? ["103", undefined]
+            : ["103", "103"],
+      );
+      for (const payload of [
+        { text: answer, replyToCurrent: false },
+        { text: "[[reply_to:75]] " + answer },
+      ]) {
+        const [reply] = await resolveFollowupDeliveryPayloads({
+          ...resolveFollowupPayloadContext(turn),
+          payloads: [payload],
+        });
+        expect(reply?.replyToId).toBe(payload.replyToCurrent === false ? undefined : "75");
+      }
+      turn.queued.originatingReplyThreading = { implicitCurrentMessage: "deny" };
+      const [unthreadedReply] = await resolveFollowupDeliveryPayloads({
+        ...resolveFollowupPayloadContext(turn),
+        payloads: [{ text: answer }],
+      });
+      expect(unthreadedReply?.replyToId).toBeUndefined();
+    },
+  );
+
   it.each([
     { payload: { text: answer }, expectedReply: undefined },
     { payload: { text: answer, isStatusNotice: true }, expectedReply: threadId },

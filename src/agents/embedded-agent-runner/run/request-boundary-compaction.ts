@@ -36,6 +36,7 @@ import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { getProviderPromptState } from "../provider-prompt-state.js";
 import {
   estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
@@ -256,6 +257,11 @@ export function createRequestBoundaryCompaction(params: {
           summaryLength: compacted.result.summary.length,
           sessionFile: params.session.sessionFile ?? "",
         });
+      }
+      if (params.runId && !idle) {
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
+          context.messages,
+        );
       }
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
