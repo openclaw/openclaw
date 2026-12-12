@@ -47,7 +47,9 @@ vi.mock("../../infra/outbound/channel-selection.runtime.js", () => ({
 }));
 
 // mock-isolation: Resolve delivery targets from scenario fixtures, not host channel state.
-vi.mock("../../infra/outbound/targets.runtime.js", () => ({ resolveOutboundTarget: vi.fn() }));
+vi.mock("../../infra/outbound/targets.runtime.js", () => ({
+  resolveOutboundTarget: vi.fn(),
+}));
 const mockedModuleIds = [
   "../../config/sessions/delivery-info.js",
   "../../config/sessions/session-entry-read-runtime.js",
@@ -105,7 +107,11 @@ function plugin(
 ) {
   const label = id.charAt(0).toUpperCase() + id.slice(1);
   return {
-    ...createOutboundTestPlugin({ id, outbound: createStubOutbound(label), ...options }),
+    ...createOutboundTestPlugin({
+      id,
+      outbound: createStubOutbound(label),
+      ...options,
+    }),
     ...overrides,
   };
 }
@@ -113,14 +119,20 @@ function plugin(
 beforeEach(() => {
   resetPluginRuntimeStateForTest();
   extractDeliveryInfoMock.mockReset();
-  extractDeliveryInfoMock.mockReturnValue({ deliveryContext: undefined, threadId: undefined });
+  extractDeliveryInfoMock.mockReturnValue({
+    deliveryContext: undefined,
+    threadId: undefined,
+  });
   vi.mocked(resolveOutboundTarget).mockReset();
   sessionEntries.clear();
   setPlugins(
     plugin("forum", { messaging: forumMessagingForTest }),
     plugin("telegram", { messaging: telegramMessaging }),
     {
-      ...createOutboundTestPlugin({ id: "alpha", outbound: createStubOutbound("Alpha", true) }),
+      ...createOutboundTestPlugin({
+        id: "alpha",
+        outbound: createStubOutbound("Alpha", true),
+      }),
       config: {
         listAccountIds: () => [],
         resolveAccount: () => ({}),
@@ -134,7 +146,12 @@ beforeEach(() => {
 afterEach(() => resetPluginRuntimeStateForTest());
 
 function makeCfg(overrides?: Partial<OpenClawConfig>): OpenClawConfig {
-  return { bindings: [], channels: {}, session: { store: "/tmp/test-store.json" }, ...overrides };
+  return {
+    bindings: [],
+    channels: {},
+    session: { store: "/tmp/test-store.json" },
+    ...overrides,
+  };
 }
 
 function setPlugins(...plugins: ReturnType<typeof createOutboundTestPlugin>[]) {
@@ -153,7 +170,10 @@ function expectTargetError(
   result: Awaited<ReturnType<typeof resolveDeliveryTarget>>,
   text: string,
 ) {
-  expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(text) } });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining(text) },
+  });
 }
 
 const AGENT_ID = "agent-b";
@@ -184,11 +204,18 @@ describe("resolveDeliveryTarget", () => {
       const resolveRoute = vi.fn(forumMessagingForTest.resolveOutboundSessionRoute!);
       setPlugins(
         plugin("forum", {
-          messaging: { ...forumMessagingForTest, resolveOutboundSessionRoute: resolveRoute },
+          messaging: {
+            ...forumMessagingForTest,
+            resolveOutboundSessionRoute: resolveRoute,
+          },
         }),
       );
       const sessionKey = `agent:${AGENT_ID}:source`;
-      setSessionEntry(sessionKey, { channel: "forum", to: "room:default", threadId });
+      setSessionEntry(sessionKey, {
+        channel: "forum",
+        to: "room:default",
+        threadId,
+      });
       const result = await resolveTarget({ channel: "forum", to, sessionKey }, makeCfg(), {
         dryRun: true,
         inheritSessionThread,
@@ -226,19 +253,33 @@ describe("resolveDeliveryTarget", () => {
   it("applies allowFrom rerouting to dry-run delivery previews", async () => {
     setLastSessionEntry({ channel: "alpha", to: "room-denied" });
 
-    const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
-    const result = await resolveTarget({ channel: "last" }, cfg, { dryRun: true });
+    const cfg = makeCfg({
+      channels: { alpha: { allowFrom: ["room-allowed"] } },
+    });
+    const result = await resolveTarget({ channel: "last" }, cfg, {
+      dryRun: true,
+    });
 
-    expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
+    expect(result).toMatchObject({
+      ok: true,
+      channel: "alpha",
+      to: "room-allowed",
+    });
   });
 
   it("retains native allowFrom recovery for current alerts without a captured source", async () => {
     const sessionKey = `agent:${AGENT_ID}:conversation`;
     setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
     const alert = { channel: "last" } as const;
-    const job = makeCronJob({ agentId: AGENT_ID, sessionTarget: "current", sessionKey });
+    const job = makeCronJob({
+      agentId: AGENT_ID,
+      sessionTarget: "current",
+      sessionKey,
+    });
     const session = resolveCronFailureAlertSessionRoute(job, AGENT_ID, alert);
-    const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+    const cfg = makeCfg({
+      channels: { alpha: { allowFrom: ["room-allowed"] } },
+    });
     expect(
       await resolveTarget(
         { ...alert, sessionKey: session.sessionKey, sessionTarget: "current" },
@@ -255,19 +296,27 @@ describe("resolveDeliveryTarget", () => {
         const channel = plugin("alpha");
         setPlugins({
           ...channel,
-          config: { ...channel.config, resolveAllowFrom: () => ["room-allowed"] },
+          config: {
+            ...channel.config,
+            resolveAllowFrom: () => ["room-allowed"],
+          },
           outbound: {
             ...createStubOutbound("Alpha"),
             resolveTarget: ({ to, mode }) =>
               to
-                ? { ok: true, to: mode === "implicit" ? "room-allowed" : to.trim() }
+                ? {
+                    ok: true,
+                    to: mode === "implicit" ? "room-allowed" : to.trim(),
+                  }
                 : { ok: false, error: new Error("missing test target") },
           },
         });
       }
       const sessionKey = `agent:${AGENT_ID}:conversation`;
       setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
-      const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+      const cfg = makeCfg({
+        channels: { alpha: { allowFrom: ["room-allowed"] } },
+      });
       expect(
         await resolveTarget({ channel: "last", sessionKey }, cfg, {
           boundConversationKey: sessionKey,
@@ -296,7 +345,11 @@ describe("resolveDeliveryTarget", () => {
       makeCfg({ session: { store: "/tmp/test-store.json", scope: "global" } }),
       { boundConversationKey: "global" },
     );
-    expect(resolved).toMatchObject({ ok: true, channel: "alpha", to: "room-global" });
+    expect(resolved).toMatchObject({
+      ok: true,
+      channel: "alpha",
+      to: "room-global",
+    });
   });
 
   const accountCases = [
@@ -331,8 +384,14 @@ describe("resolveDeliveryTarget", () => {
         plugin(
           "forum",
           {
-            outbound: { deliveryMode: "gateway", resolveTarget: resolveOutbound },
-            messaging: { ...forumMessagingForTest, resolveOutboundSessionRoute: resolveRoute },
+            outbound: {
+              deliveryMode: "gateway",
+              resolveTarget: resolveOutbound,
+            },
+            messaging: {
+              ...forumMessagingForTest,
+              resolveOutboundSessionRoute: resolveRoute,
+            },
           },
           {
             config: {
@@ -358,7 +417,12 @@ describe("resolveDeliveryTarget", () => {
       }
       const cfg = makeCfg({
         bindings: bound
-          ? [{ agentId: AGENT_ID, match: { channel: "forum", accountId: "bound-account" } }]
+          ? [
+              {
+                agentId: AGENT_ID,
+                match: { channel: "forum", accountId: "bound-account" },
+              },
+            ]
           : [],
       });
       const expected =
@@ -398,10 +462,15 @@ describe("resolveDeliveryTarget", () => {
         stage === "directory"
           ? plugin(
               "alpha",
-              { messaging: { targetPrefixes: ["alpha"] }, capabilities: { chatTypes: ["group"] } },
+              {
+                messaging: { targetPrefixes: ["alpha"] },
+                capabilities: { chatTypes: ["group"] },
+              },
               { directory: { listGroups: async () => fail() } },
             )
-          : plugin("alpha", { outbound: { deliveryMode: "gateway", resolveTarget: fail } });
+          : plugin("alpha", {
+              outbound: { deliveryMode: "gateway", resolveTarget: fail },
+            });
       setPlugins(fixture);
       expectTargetError(
         await resolveTarget({
@@ -434,11 +503,19 @@ describe("resolveDeliveryTarget", () => {
 
     const result = await resolveTarget({ channel: "telegram", to: "current" });
 
-    expect(result).toMatchObject({ ok: true, to: "-1002458651455", threadId: undefined });
+    expect(result).toMatchObject({
+      ok: true,
+      to: "-1002458651455",
+      threadId: undefined,
+    });
   });
 
   it("ignores stale previous-route parse failures for explicit cron targets", async () => {
-    setLastSessionEntry({ channel: "alpha", to: "bad:stored:target", threadId: "old-thread" });
+    setLastSessionEntry({
+      channel: "alpha",
+      to: "bad:stored:target",
+      threadId: "old-thread",
+    });
     setPlugins(
       plugin("alpha", {
         messaging: {
@@ -463,14 +540,24 @@ describe("resolveDeliveryTarget", () => {
       }),
     );
 
-    const result = await resolveTarget({ channel: "alpha", to: "alpha:room-a" });
+    const result = await resolveTarget({
+      channel: "alpha",
+      to: "alpha:room-a",
+    });
 
-    expect(result).toMatchObject({ ok: true, to: "room-a", threadId: undefined });
+    expect(result).toMatchObject({
+      ok: true,
+      to: "room-a",
+      threadId: undefined,
+    });
   });
 
   it("falls back to the runtime target resolver when the channel plugin is not already loaded", async () => {
     setPlugins(plugin("alpha"));
-    vi.mocked(resolveOutboundTarget).mockResolvedValueOnce({ ok: true, to: "room:default" });
+    vi.mocked(resolveOutboundTarget).mockResolvedValueOnce({
+      ok: true,
+      to: "room:default",
+    });
 
     expect(await resolveTarget(DEFAULT_TARGET)).toMatchObject({
       ok: true,
@@ -481,13 +568,21 @@ describe("resolveDeliveryTarget", () => {
   });
 
   it("returns an unresolved target when the shared prefix guard rejects the explicit target", async () => {
-    const resolveOutbound = vi.fn(() => ({ ok: true as const, to: "telegram:1234567890" }));
+    const resolveOutbound = vi.fn(() => ({
+      ok: true as const,
+      to: "telegram:1234567890",
+    }));
     setPlugins(
-      plugin("alpha", { outbound: { deliveryMode: "gateway", resolveTarget: resolveOutbound } }),
+      plugin("alpha", {
+        outbound: { deliveryMode: "gateway", resolveTarget: resolveOutbound },
+      }),
       plugin("telegram", { messaging: telegramMessagingForTest }),
     );
 
-    const result = await resolveTarget({ channel: "alpha", to: "telegram:1234567890" });
+    const result = await resolveTarget({
+      channel: "alpha",
+      to: "telegram:1234567890",
+    });
 
     expectTargetError(result, "belongs to telegram, not alpha");
     expect(resolveOutbound).not.toHaveBeenCalled();
@@ -505,9 +600,20 @@ describe("resolveDeliveryTarget", () => {
   );
 
   it("does not carry a Telegram topic threadId to a bare explicit group target", async () => {
-    setLastSessionEntry({ channel: "telegram", to: "-100200300:topic:77", threadId: "77" });
-    const result = await resolveTarget({ channel: "telegram", to: "-100200300" });
-    expect(result).toMatchObject({ ok: true, to: "-100200300", threadId: undefined });
+    setLastSessionEntry({
+      channel: "telegram",
+      to: "-100200300:topic:77",
+      threadId: "77",
+    });
+    const result = await resolveTarget({
+      channel: "telegram",
+      to: "-100200300",
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      to: "-100200300",
+      threadId: undefined,
+    });
   });
 
   it("prefers stored deliveryContext lookup over exact session-store entries", async () => {
@@ -568,5 +674,28 @@ describe("resolveDeliveryTarget", () => {
     });
 
     expect(result).toMatchObject({ ok: true, to: "63448508", threadId: "42" });
+  });
+
+  it("does not inherit unrelated main session lastChannel when sessionTarget is current without explicit external target", async () => {
+    setLastSessionEntry({ channel: "telegram", to: "123456" });
+    const result = await resolveTarget({
+      sessionTarget: "current",
+      sessionKey: `agent:${AGENT_ID}:main`,
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("preserves creating conversation native route when sessionTarget is current and source is native channel", async () => {
+    const telegramSessionKey = `agent:${AGENT_ID}:telegram:direct:123456`;
+    setSessionEntry(telegramSessionKey, { channel: "telegram", to: "123456" });
+    const result = await resolveTarget({
+      sessionTarget: "current",
+      sessionKey: telegramSessionKey,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      channel: "telegram",
+      to: "123456",
+    });
   });
 });

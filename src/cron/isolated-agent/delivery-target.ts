@@ -14,7 +14,11 @@ import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { tryResolveLoadedOutboundTarget } from "../../infra/outbound/targets-loaded.js";
 import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
-import { buildAgentMainSessionKey, normalizeAccountId } from "../../routing/session-key.js";
+import {
+  buildAgentMainSessionKey,
+  normalizeAccountId,
+  parseSessionDeliveryRoute,
+} from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -196,7 +200,9 @@ export async function resolveDeliveryTarget(
         ).prepareChatLease(
           chatRef({
             agentId,
-            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+            storePath: resolveSessionStorePathCore(cfg.session?.store, {
+              agentId,
+            }),
             sessionKey: source.sessionKey,
           }),
         ));
@@ -239,9 +245,18 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
-  // A missing creating conversation cannot inherit another conversation's shared route.
+  const effectiveSessionKey = threadSessionKey ?? rawSessionKey;
+  const sourceHasNativeRoute = Boolean(
+    effectiveSessionKey && parseSessionDeliveryRoute(effectiveSessionKey),
+  );
+  // A conversation-bound job without an explicit external target completes in its
+  // creating conversation and must not inherit unrelated external routes from session history.
   const main =
-    hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
+    hasConversationCompletion &&
+    (usedSharedMainFallback ||
+      (!hasExplicitCronDeliveryTarget(jobPayload) && !sourceHasNativeRoute))
+      ? undefined
+      : sessionContext.main;
 
   if (jobPayload.target === "owner") {
     const resolved = await deliveryTargetRuntime.resolveProactiveDeliveryTargetWithSessionRoute({
@@ -256,7 +271,10 @@ export async function resolveDeliveryTarget(
         directPolicy: jobPayload.directPolicy,
       },
     });
-    const to = stripSelectedProviderPrefix({ channel: resolved.channel, to: resolved.to });
+    const to = stripSelectedProviderPrefix({
+      channel: resolved.channel,
+      to: resolved.to,
+    });
     return resolved.channel !== "none" && to
       ? {
           ok: true,
@@ -333,8 +351,16 @@ export async function resolveDeliveryTarget(
   let accountId = explicitAccountId ?? resolved.accountId;
   if (!accountId && channel) {
     accountId =
-      deliveryTargetRuntime.resolveFirstBoundAccountId({ cfg, channelId: channel, agentId }) ??
-      deliveryTargetRuntime.resolveChannelDefaultAccountIdForDelivery({ cfg, channel, agentId });
+      deliveryTargetRuntime.resolveFirstBoundAccountId({
+        cfg,
+        channelId: channel,
+        agentId,
+      }) ??
+      deliveryTargetRuntime.resolveChannelDefaultAccountIdForDelivery({
+        cfg,
+        channel,
+        agentId,
+      });
   }
 
   if (!channel) {
@@ -370,7 +396,11 @@ export async function resolveDeliveryTarget(
     const channelPlugin = getLoadedChannelPluginForRead(channel);
     const resolvedAccountId = normalizeAccountId(accountId);
     const configuredAllowFromRaw = channelPlugin
-      ? await resolveChannelAllowFrom({ plugin: channelPlugin, cfg, accountId: resolvedAccountId })
+      ? await resolveChannelAllowFrom({
+          plugin: channelPlugin,
+          cfg,
+          accountId: resolvedAccountId,
+        })
       : undefined;
     const configuredAllowFrom = configuredAllowFromRaw
       ? mapAllowFromEntries(configuredAllowFromRaw)
@@ -585,7 +615,12 @@ export async function resolveDeliveryTarget(
   const sessionRoute =
     route && route.threadId === threadId
       ? route
-      : await resolveRoute({ accountId, target: toCandidate, resolvedTarget, threadId });
+      : await resolveRoute({
+          accountId,
+          target: toCandidate,
+          resolvedTarget,
+          threadId,
+        });
   if (
     jobPayload.directPolicy === "block" &&
     (resolvedTarget.kind === "user" ||
