@@ -138,7 +138,7 @@ async function activate() {
         return;
       }
       if (outcome.code !== 0) {
-        // Doctor warnings (for example gateway.mode unset) must not stop the container command from starting.
+        // Doctor warnings (for example gateway.mode unset) must not block the container command.
         console.error(`OpenClaw doctor exited ${outcome.code ?? 1}; starting the command anyway.`);
       }
     } finally {
