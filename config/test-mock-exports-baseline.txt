@@ -771,7 +771,6 @@
 ["extensions/slack/src/monitor/events/messages.test.ts","../../draft-message-boundaries.js","e52bdad47a41dd39f800d5b33a3422b7f430184160b1974492c6063fed7fecfb",1]
 ["extensions/slack/src/monitor/events/messages.test.ts","openclaw/plugin-sdk/system-event-runtime","b23c5321a4b7536efa9da547180d0e8f40037e0c79888b23c9210187fff2628a",1]
 ["extensions/slack/src/monitor/events/reactions.test.ts","openclaw/plugin-sdk/system-event-runtime","9286c36bf5b0af4b61f9305253dfeeeea15c8c96d29689b0cc33a7d6302f1ff8",1]
-["extensions/slack/src/monitor/media.test.ts","./media.runtime.js","30166333bfaf79800c2e49a66741fedf520e19f489c146e7a47f71a7f3e99152",1]
 ["extensions/slack/src/monitor/message-handler.debounce-policy.test.ts","./message-handler/pipeline.runtime.js","c5209026a8425c4c7929c6d690e03475571eb3c4e15ef686ea1efddbfe5b2111",1]
 ["extensions/slack/src/monitor/message-handler.import-cancellation.test.ts","./message-handler/pipeline.runtime.js","ec34b73919a3320e2d68a63810a734c48fc56d3a2a8fdc51309e1e3c205ebe7c",1]
 ["extensions/slack/src/monitor/message-handler.test.ts","./thread-resolution.js","734bc4e8d879e3d00bf7bd3eb08f8468861948d850acbf2c2892e7c85c7692c6",1]
