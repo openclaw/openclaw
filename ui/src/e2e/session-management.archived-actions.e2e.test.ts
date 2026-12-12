@@ -197,7 +197,7 @@ suite.define(() => {
         .toBe(true);
       await expectVersionAuthority(activePane, viewport.label === "mobile", true);
       const archivedPublication = await openChatPublication(activePane);
-      await ui.expectCount(ui.button(archivedPublication, publicationLabel, false), 0);
+      await ui.expectCount(ui.button(archivedPublication, "Create PR", false), 0);
       await closeChatDetails(activePane);
 
       await userBubble.evaluate((element) => {
