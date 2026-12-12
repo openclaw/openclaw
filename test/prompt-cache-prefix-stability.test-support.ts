@@ -562,6 +562,7 @@ export function usePrefixStabilityJourney() {
             true,
           );
           expect(steerInput).toMatch(/STEER-INPUT[\s\S]*STEER-DOC-BODY/);
+          expect(steerInput.match(/\[media attached: /gu)).toHaveLength(1);
           expect(steerInput).not.toContain("slow-finished");
         } finally {
           await fs.writeFile(steerGate, "");
