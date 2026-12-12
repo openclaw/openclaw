@@ -199,7 +199,7 @@ if (!gatewayRun) {
     let owned = readOwnTrial(stored);
     if (!stored || owned) {
       try {
-        followLegacySlot();
+        followLegacySlot(true);
       } catch (error) {
         console.warn("openclaw: starting the current release. Check the old installation link and its directory permissions before restarting: " + error.message);
         owned = null;

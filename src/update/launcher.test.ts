@@ -299,6 +299,13 @@ describe("resident update launcher", () => {
     ]);
     await output(run.child, "READY", run.stdout);
     expect((await fs.readFile(marker, "utf8")).trim()).toBe(launcher);
+    run.child.kill("SIGTERM");
+    await run.exited;
+    const otherLauncher = path.join(path.dirname(prefix), "other-install", "openclaw-launcher.mjs");
+    await fs.writeFile(marker, otherLauncher + "\n");
+    const retry = start(launcher);
+    await output(retry.child, "READY", retry.stdout);
+    expect((await fs.readFile(marker, "utf8")).trim()).toBe(otherLauncher);
     if (!switching) {
       expect(await fs.realpath(legacy)).toBe(path.join(prefix, "releases/old/openclaw"));
       return;

@@ -15,7 +15,7 @@ function switchLink(target) {
     }
   }
 }
-function followLegacySlot() {
+function followLegacySlot(attachCheckout = false) {
   const legacySlot = path.join(prefix, "lib", "node_modules", "openclaw");
   if (fs.lstatSync(legacySlot, { throwIfNoEntry: false })?.isSymbolicLink()) {
     const selected = path.resolve(path.dirname(legacySlot), fs.readlinkSync(legacySlot));
@@ -30,6 +30,7 @@ function followLegacySlot() {
       }
       fs.renameSync(temporary, legacySlot);
     }
+    if (!attachCheckout) return;
     try {
       const release = fs.realpathSync(slot);
       const gitdir = fs.readFileSync(path.join(release, ".git"), "utf8").trim().match(/^gitdir: (.+)$/)?.[1];
@@ -41,7 +42,7 @@ function followLegacySlot() {
         const forwarding = path.join(prefix, "openclaw-launcher.mjs") + "\n";
         let current;
         try { current = fs.readFileSync(marker, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
-        if (current !== forwarding) fs.writeFileSync(marker, forwarding);
+        if (current === undefined) fs.writeFileSync(marker, forwarding, { flag: "wx" });
       }
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
