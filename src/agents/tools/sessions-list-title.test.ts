@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { writeAcpSessionMetaForMigration } from "../../acp/runtime/session-meta.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
@@ -11,6 +12,8 @@ import {
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { coreGatewayHandlers } from "../../gateway/server-methods/core-handlers.js";
+import { prepareGatewayRequestHandler } from "../../gateway/server-methods/lazy-core-handlers.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -32,7 +35,15 @@ import { VALID_CONFIG } from "./sessions-list.test-support.js";
 type FixtureRow = {
   row: Partial<GatewaySessionListRow> & { subject?: string };
   transcript?: boolean;
+  acp?: boolean;
+  retired?: boolean;
 };
+
+beforeAll(async () => {
+  await prepareGatewayRequestHandler(
+    expectDefined(coreGatewayHandlers["chat.history"], "history handler"),
+  );
+});
 
 afterEach(() => memorySessionActorOwners.reset());
 
@@ -46,15 +57,24 @@ async function withInventory(
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const owner = ensureProfileForEmail("inventory-title-owner@example.test");
     const viewer = ensureProfileForEmail("inventory-title-reader@example.test");
+    const historical = definitions.some(({ acp, retired }) => acp || retired);
     const cfg: OpenClawConfig = {
       ...VALID_CONFIG,
+      ...(historical
+        ? {
+            tools: {
+              sessions: { visibility: "all" as const },
+              agentToAgent: { enabled: true, allow: ["*"] },
+            },
+          }
+        : {}),
       agents: { entries: { main: {}, other: {} } },
       gateway: {
         roles: {
           default: "reader",
           definitions: {
             reader: {
-              agents: ["main", "other"],
+              agents: historical ? ["*"] : ["main", "other"],
               sessions: { others: "view" },
               scopes: ["operator.read"],
             },
@@ -68,7 +88,7 @@ async function withInventory(
       sessionKey: row.key ?? `agent:main:dashboard:inventory-${index}`,
       sessionId: row.sessionId ?? `inventory-${index}`,
     }));
-    for (const [index, { row, transcript }] of definitions.entries()) {
+    for (const [index, { row, transcript, acp }] of definitions.entries()) {
       const scope = scopes[index]!;
       const entry: SessionEntry = {
         sessionId: scope.sessionId,
@@ -84,6 +104,19 @@ async function withInventory(
         await replaceSessionEntry(scope, entry);
       } else {
         replaceSessionEntrySync(scope, entry);
+      }
+      if (acp) {
+        writeAcpSessionMetaForMigration({
+          sessionKey: scope.sessionKey,
+          meta: {
+            backend: "fixture",
+            agent: scope.agentId,
+            runtimeSessionName: "historical",
+            mode: "persistent",
+            state: "idle",
+            lastActivityAt: 1,
+          },
+        });
       }
       if (!transcript) {
         continue;
@@ -143,6 +176,7 @@ async function withInventory(
                 async () =>
                   (
                     await tool.execute("inventory-titles", {
+                      ...(historical ? { messageLimit: 3, archived: "all" } : {}),
                       includeDerivedTitles: true,
                       includeLastMessage,
                       limit: definitions.length,
@@ -221,6 +255,54 @@ test("keeps the first 100 tool session identities when named titles skip hydrati
         undefined,
       ]);
       expect(readSessionIds()).toEqual(["inventory-100"]);
+    },
+  );
+});
+
+test("reads historical unconfigured agent previews from their physical store owner", async () => {
+  await withInventory(
+    [
+      {
+        row: {
+          key: "agent:retired:acp:12345678-0aaa-4000-8000-000000000009",
+          agentId: "retired",
+        },
+        acp: true,
+        transcript: true,
+      },
+    ],
+    async ({ render }) => {
+      const result = await render(true);
+      expect(result.sessions).toHaveLength(1);
+      expect(result.sessions[0]?.lastMessagePreview).toBe("Preview 0.");
+      expect(JSON.stringify(result.sessions[0]?.messages)).toContain("Preview 0.");
+    },
+  );
+});
+
+test("reads retired native agent history without breaking enriched inventory", async () => {
+  await withInventory(
+    [
+      { row: {}, transcript: true },
+      {
+        row: {
+          key: "agent:retired:subagent:12345678-0aaa-4000-8000-000000000009",
+          agentId: "retired",
+        },
+        retired: true,
+        transcript: true,
+      },
+    ],
+    async ({ render }) => {
+      const result = await render(true);
+      expect(result.sessions.map((row) => row.key)).toEqual([
+        "agent:main:dashboard:inventory-0",
+        "agent:retired:subagent:12345678-0aaa-4000-8000-000000000009",
+      ]);
+      expect(result.sessions[1]?.lastMessagePreview).toBe("Preview 1.");
+      expect(JSON.stringify(result.sessions[1]?.messages)).toContain("Preview 1.");
+      expect(result.sessions[0]?.lastMessagePreview).toBe("Preview 0.");
+      expect(JSON.stringify(result.sessions[0]?.messages)).toContain("Preview 0.");
     },
   );
 });
