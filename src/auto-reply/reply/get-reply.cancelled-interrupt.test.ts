@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -5,6 +6,9 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import * as usage from "../../infra/session-cost-usage-aggregation.js";
+import { acquireUsageLock } from "../../infra/session-cost-usage-cache.fixtures.test-support.js";
+import { createUsageTranscriptEntry } from "../../infra/session-cost-usage-fixtures.test-support.js";
 import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -67,24 +71,57 @@ async function setupReply(mode: "interrupt" | "followup") {
   });
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
-  return cfg;
+  return { cfg, state };
 }
 
+function sdkMessage(body = "/usage cost") {
+  return finalizeInboundContext({
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    SessionKey: "agent:main:dashboard:usage",
+    Body: body,
+    CommandAuthorized: true,
+  });
+}
+
+it("keeps known totals with a warning when a selected archive disappears", async () => {
+  const { cfg, state } = await setupReply("followup");
+  const entry = createUsageTranscriptEntry(10, { cost: 1, timestamp: new Date().toISOString() });
+  const write = (name: string) =>
+    state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
+  await write("kept");
+  const report = async () => {
+    const reply = await getSdkReply(sdkMessage(), undefined, cfg);
+    return (Array.isArray(reply) ? reply[0] : reply)?.text;
+  };
+  expect(await report()).toContain("Last 30d $1.00");
+  await using lock = await acquireUsageLock("main");
+  const archive = await write("removed");
+  const refresh = usage.refreshCostUsageCacheForAgent;
+  let removed = false;
+  using _ = vi.spyOn(usage, "refreshCostUsageCacheForAgent").mockImplementation(async (params) => {
+    const result = await refresh(params);
+    if (result === "busy" && params.sessionFiles?.includes(archive) && !removed) {
+      await fs.rm(archive);
+      removed = true;
+      await lock.release();
+    }
+    return result;
+  });
+  const text = await report();
+  expect(removed).toBe(true);
+  expect(text).toContain("Last 30d $1.00");
+  expect(text).toContain("Usage totals may be incomplete");
+});
+
 it("returns the direct SDK reply while a cost report is pending", async () => {
-  const cfg = await setupReply("followup");
-  const message = (body: string) =>
-    finalizeInboundContext({
-      Provider: "webchat",
-      Surface: "webchat",
-      ChatType: "direct",
-      SessionKey: "agent:main:dashboard:pending-cost",
-      Body: body,
-    });
-  const cost = await prepareReplySourceInput(message("/usage cost"), cfg, undefined);
+  const { cfg } = await setupReply("followup");
+  const cost = await prepareReplySourceInput(sdkMessage(), cfg, undefined);
   try {
     releaseReplyInputLane(cost.options);
     expect(cost.input?.phase).toBe("replying");
-    const reply = await getSdkReply(message("What is next?"), undefined, cfg);
+    const reply = await getSdkReply(sdkMessage("What is next?"), undefined, cfg);
     expect(Array.isArray(reply) ? reply[0] : reply).toMatchObject({
       text: "Synthetic provider result",
     });
@@ -94,7 +131,7 @@ it("returns the direct SDK reply while a cost report is pending", async () => {
 });
 
 it("preserves a queued successor when interrupt input is canceled during runtime preparation", async () => {
-  const cfg = await setupReply("interrupt");
+  const { cfg } = await setupReply("interrupt");
   const sessionKey = "agent:main:dashboard:cancelled-interrupt";
   const queuedCancellation = new AbortController();
   const admission = {

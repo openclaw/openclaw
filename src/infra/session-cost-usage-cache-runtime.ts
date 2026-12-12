@@ -31,6 +31,7 @@ import type {
 } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
+  MissingUsageTranscriptsError,
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
   runUsageCostWorker,
@@ -324,20 +325,41 @@ export async function runUsageReportAfterRefresh<
       sessionActor: prepared.sessionActor,
     });
   };
-  await flushPendingUsageCostRefresh(prepared, undefined, remaining());
+  const signal = getAsyncWorkSignal();
+  const flush = async (files?: string[]) => {
+    try {
+      await flushPendingUsageCostRefresh(prepared, files, remaining());
+      return true;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof MissingUsageTranscriptsError)) {
+        throw error;
+      }
+      return false;
+    }
+  };
+  const published = await flush();
   const first = await run();
+  signal?.throwIfAborted();
+  if (!published && first.kind === "summary" && first.summary.cacheStatus) {
+    first.summary.cacheStatus.status = "partial";
+    return first;
+  }
   const refresh = request(first);
   if (!refresh) {
     return first;
   }
   if (first.staleSessionFiles.length) {
-    await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());
+    if (!(await flush(first.staleSessionFiles))) {
+      return first;
+    }
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
     await waitForUsageCostPublication(refresh.completion, remaining());
   } else {
     return first;
   }
   const second = await run();
+  signal?.throwIfAborted();
   request(second);
   return second;
 }
@@ -910,6 +932,14 @@ async function runQueuedUsageCostRefresh(
           }
           state.runningSessionFiles = new Set();
           continue;
+        }
+        if (error instanceof MissingUsageTranscriptsError) {
+          for (const file of error.sessionFiles) {
+            state.readingSessionFiles.get(file)?.reject(error);
+            state.readingSessionFiles.delete(file);
+            state.dirtySessionFiles.delete(file);
+            state.pendingRebuildRows.delete(file);
+          }
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
           return;

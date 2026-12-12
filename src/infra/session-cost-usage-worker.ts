@@ -1,6 +1,5 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   isSessionArchiveDecodeError,
@@ -376,8 +375,11 @@ export async function executeUsageCostWorker(
     : [];
 
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
+  if (operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length) {
+    return {
+      kind: "missing-transcripts",
+      sessionFiles: operation.sessionFiles.filter((_, index) => !selectedFiles[index]),
+    };
   }
   const sources = operation.sessionFiles
     ? []
