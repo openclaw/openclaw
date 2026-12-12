@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { parseBuffer } from "music-metadata";
 // Matrix tests cover send plugin behavior.
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
@@ -52,6 +53,8 @@ const { resolveTextChunkLimitMock, resolveMarkdownTableModeMock } = vi.hoisted((
 const chunkMarkdownTextWithModeMock = vi.fn<
   (text: string, limit?: number, mode?: unknown) => string[]
 >((text) => (text ? [text] : []));
+
+vi.mock("music-metadata", { spy: true });
 
 vi.mock("openclaw/plugin-sdk/plugin-config-runtime", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/plugin-config-runtime")>(
@@ -472,7 +475,7 @@ describe("sendMessageMatrix media", () => {
       mediaTicks: 26_624,
       edits: [24_000, 25_200],
       voice: false,
-      duration: 555,
+      duration: 525,
     },
     { name: "unedited AAC", mediaTicks: 14_336, edits: [undefined], voice: false, duration: 299 },
   ])("reports the duration of $name", async ({ mediaTicks, edits, voice, duration }) => {
@@ -491,6 +494,37 @@ describe("sendMessageMatrix media", () => {
     expect(content).toMatchObject({ msgtype: "m.audio", info: { duration } });
     expect(content["org.matrix.msc1767.audio"]).toEqual(voice ? { duration } : undefined);
   });
+
+  it.each([
+    { docType: "matroska", fileName: "clip.mkv", contentType: "video/x-matroska" },
+    { docType: "webm", fileName: "clip.webm", contentType: "video/webm" },
+  ])(
+    "reports the full presentation duration of $docType video",
+    async ({ docType, fileName, contentType }) => {
+      // The parser's block-derived duration coverage lives in music-metadata.
+      vi.mocked(parseBuffer).mockResolvedValueOnce({
+        format: {
+          container: `EBML/${docType}`,
+          duration: 0.04,
+          containerDuration: 0.1,
+          tagTypes: [],
+          trackInfo: [],
+        },
+        native: {},
+        common: {},
+        quality: { warnings: [] },
+      });
+      loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+        buffer: Buffer.from(docType),
+        fileName,
+        contentType,
+        kind: "video",
+      });
+      mediaKindFromMimeMock.mockReturnValue("video");
+      await send("", { mediaUrl: fileName });
+      expect(sentContent()).toMatchObject({ msgtype: "m.video", info: { duration: 100 } });
+    },
+  );
 
   it.each([false, true])(
     "uses the correct image and thumbnail payload (encrypted=%s)",
