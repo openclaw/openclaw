@@ -229,6 +229,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     (ContinuationChainSource & { inputTokens?: number; outputTokens?: number }) | undefined
   >;
   invalidateSessionEntry: (sessionKey: string) => void;
+  onBracketElectionUnresolved?: () => void;
 }): Promise<{
   findings: string;
   skipAnnounceDelivery: boolean;
@@ -415,6 +416,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         bracketElectionResolved = true;
       } else {
         bracketElectionUnresolved = true;
+        params.onBracketElectionUnresolved?.();
       }
       // A pending ambiguous row may be this bracket: hold the completion as for an elected one.
       originDelegateFlowStatus = (
@@ -453,6 +455,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         bracketDrainArmed = true;
       } else {
         originDelegateFlowStatus = staged.status;
+        bracketElectionResolved = true;
         enqueueSystemEvent(
           `[continuation:delegate-staged-post-compaction] Bracket delegate staged for post-compaction release: ${signal.task}`,
           withContinuationOwner(
@@ -461,7 +464,6 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
           ),
         );
       }
-      bracketElectionResolved = true;
     } else {
       const childChainHop = parseContinuationChainHop(params.task) ?? 0;
       const nextChainHop = childChainHop + 1;
@@ -477,7 +479,6 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             ? `[subagent-chain-hop] Chain length ${nextChainHop} > ${config.maxChainLength}, rejecting hop from ${params.childSessionKey}`
             : `[subagent-chain-hop] Cost cap exceeded (${parentChainTokens} > ${config.costCapTokens}), rejecting hop from ${params.childSessionKey}`,
         );
-        bracketElectionResolved = true;
       } else if (
         await rejectOwnedCrossSessionTargeting({
           crossSessionTargeting: config.crossSessionTargeting,
@@ -495,8 +496,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
           task: signal.task,
         })
       ) {
-        // Policy rejection already emitted its visible outcome; no flow is admitted.
-        bracketElectionResolved = true;
+        // Policy rejection already emitted its visible outcome; no durable bracket record exists.
       } else {
         const admitted = await enqueuePendingDelegate(params.childSessionKey, bracketIntent, {
           recordId: bracketRecordId,
@@ -510,6 +510,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
           bracketDrainArmed = true;
         } else {
           originDelegateFlowStatus = admitted.status;
+          bracketElectionResolved = true;
           const shouldDrainBracketNow =
             delayMs === 0 || accounting.childChainTokensToFold > 0 || toolDelegates.length === 0;
           if (shouldDrainBracketNow) {
@@ -536,7 +537,6 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             bracketDrainArmed = true;
           }
         }
-        bracketElectionResolved = true;
       }
     }
   }
