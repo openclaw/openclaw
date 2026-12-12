@@ -507,7 +507,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         ],
       ],
       nativeCommandGuidanceLines,
-      delegateToolHint(availableTools),
+      params.continuationEnabled && delegateToolHint(presentationTools),
       acpHarnessSpawnAllowed && [
         'Work "in Claude Code/Cursor/Gemini/OpenCode" means ACP: `sessions_spawn(runtime:"acp")`, with `agentId` unless `acp.defaultAgent` is set. Without a thread-capable channel, use one-shot `mode:"run"` and claim no binding. Never use a local subagent or PTY for it.',
       ],
@@ -698,7 +698,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     // Watched sessions change rarely but per-session; keep them below the cache
     // boundary so the shared stable prefix stays byte-identical across sessions.
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
-    continuation: () => buildContinuationLines(params, isMinimal, availableTools),
+    continuation: () => buildContinuationLines(params, isMinimal, presentationTools),
     runtime: () => [
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,

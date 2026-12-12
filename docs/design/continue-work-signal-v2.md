@@ -651,8 +651,8 @@ The routing distinction matters. Spawned sub-agents run with `deliver: false` an
 
 The system prompt branches on tool availability in `src/agents/system-prompt.ts`:
 
-- when tools are present, the prompt teaches the tool path first and labels response tokens as fallback;
-- when tools are absent, the prompt teaches response tokens only;
+- the shared guide teaches callable controls first and shows only their matching response-token fallbacks. Compaction has no text directive. A listed but non-callable tool does not enable its hint or directive;
+- embedded children get one continuation guide built from their callable tools, not a second copy from their launch envelope. Standalone child envelopes retain their depth-qualified text fallback. These presentation rules do not change which reply runners parse tokens;
 - each visible continuation tool gets a core `## Tooling` slot beside `sessions_yield`, with a one-line action (`src/agents/system-prompt-tool-list.ts`). Like `sessions_yield`, `continue_work` and `continue_delegate` are `catalogMode: "direct-only"`, so Tool Search (on by default) and Code Mode never catalog them: they stay direct provider tools with their `## Tooling` slots and never appear under `### Deferred Tool Schemas`.
 
 This keeps the agent’s taught interface aligned with the actual capability surface.

@@ -36,6 +36,7 @@ import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js"
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
+import { stripSubagentLaunchPolicy } from "../../system-prompt-continuation.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
@@ -407,12 +408,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   }
   // The spawn envelope also serves harnesses that do not render embedded prompts.
   // Embedded sessions supply the same standing policy on launch and follow-up.
-  const persistent =
-    subagentInstructions &&
-    (extraPrompt.persistent === subagentInstructions ||
-      extraPrompt.persistent?.startsWith(`${subagentInstructions}\n\n`))
-      ? extraPrompt.persistent.slice(subagentInstructions.length).trimStart()
-      : extraPrompt.persistent;
+  const persistent = subagentInstructions
+    ? stripSubagentLaunchPolicy(extraPrompt.persistent, subagentInstructions)
+    : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
       ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]

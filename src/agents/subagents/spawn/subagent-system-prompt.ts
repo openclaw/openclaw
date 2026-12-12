@@ -10,6 +10,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../internal-runtime-context.js";
+import { subagentContinuationSections } from "../../system-prompt-continuation.js";
 
 export type SubagentCompletionMode = "collector" | "quiet" | "thread-direct" | "announce";
 
@@ -143,57 +144,12 @@ export function buildSubagentSpawnEnvelope(params: {
     );
   }
 
-  // Continuation (karmaterminal): chaining and self-continuation guidance follows the standing
-  // block after its "\n\n" boundary, which embedded prepare strips before rebuilding that block.
-  const continuationGuidance: string[] = [];
-  if (canSpawn && params.continuationEnabled) {
-    const toolPrimaryContinuation = params.toolNames?.includes("continue_delegate") === true;
-    continuationGuidance.push("## Continuation Chaining");
-    if (toolPrimaryContinuation) {
-      continuationGuidance.push(
-        "You can hand a separate check to another delegate with `continue_delegate` and choose how it returns.",
-        "The tool supports structured parameters (`task`, `delaySeconds`, `mode`, `attachments`, `attachAs`) and multi-delegate fan-out.",
-        "The typed `continue_delegate` tool can carry inline attachments into its new child workspace.",
-        "",
-        "Fallback bracket syntax (if the tool call fails or is unavailable):",
-        "  [[CONTINUE_DELEGATE: task description]]",
-        "  [[CONTINUE_DELEGATE: task +30s]]          — delayed spawn",
-        "  [[CONTINUE_DELEGATE: task | silent]]       — silent return (no channel output)",
-        "  [[CONTINUE_DELEGATE: task | silent-wake]]  — silent return + triggers parent turn",
-        "Bracket `[[CONTINUE_DELEGATE: ...]]` syntax cannot carry attachment blobs; reference an existing workspace file instead.",
-        "",
-        "Prefer the tool. Use brackets only as fallback.",
-        "The gateway handles chain tracking and depth limits.",
-        "",
-      );
-    } else {
-      continuationGuidance.push(
-        "To dispatch a follow-up sub-agent from your output, end your ENTIRE response with:",
-        "  [[CONTINUE_DELEGATE: task description]]",
-        "",
-        "Optional modifiers:",
-        "  [[CONTINUE_DELEGATE: task +30s]]          — delayed spawn",
-        "  [[CONTINUE_DELEGATE: task | silent]]       — silent return (no channel output)",
-        "  [[CONTINUE_DELEGATE: task | silent-wake]]  — silent return + triggers parent turn",
-        "Bracket `[[CONTINUE_DELEGATE: ...]]` syntax cannot carry attachment blobs; reference an existing workspace file instead.",
-        "",
-        "Use `| silent` when the result should only enrich the parent's future context.",
-        "Use `| silent-wake` when the result should enrich the parent and wake it to act.",
-        "The gateway handles chain tracking and depth limits.",
-        "",
-      );
-    }
-  }
-
-  // Teach continue_work regardless of canSpawn — any subagent with continuation
-  // enabled can elect its own next turn within the same session.
-  if (params.continuationEnabled && params.toolNames?.includes("continue_work")) {
-    continuationGuidance.push(
-      "## Self-Continuation",
-      "If your task may need another turn, `continue_work` lets you ask for it in this session. Name the next check. Chain limits still apply.",
-      "",
-    );
-  }
+  const continuation = params.continuationEnabled
+    ? subagentContinuationSections(
+        params.toolNames?.includes("continue_work") === true,
+        canSpawn ? (params.toolNames?.includes("continue_delegate") ? "tool" : "text") : undefined,
+      )
+    : [];
   // All transports consume the same envelope. Only announcing cron runs omit the
   // receipt's waiting guidance; collectors still need an explicit collection path.
   const omitAcceptedNote =
@@ -201,9 +157,9 @@ export function buildSubagentSpawnEnvelope(params: {
     params.spawnMode === "run" &&
     isCronSessionKey(params.requesterSessionKey);
   return {
-    systemPrompt: [buildSubagentStandingInstructions(params), continuationGuidance.join("\n")]
-      .filter(Boolean)
-      .join("\n\n"),
+    systemPrompt: continuation.length
+      ? `${buildSubagentStandingInstructions(params)}\n\n${continuation.join("\n\n")}\n`
+      : buildSubagentStandingInstructions(params),
     // Keep per-spawn identity after the shared system/tool prefix, with the task it describes.
     message: buildSubagentTaskMessage({
       ...params,

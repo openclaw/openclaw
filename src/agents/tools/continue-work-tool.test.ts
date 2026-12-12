@@ -162,6 +162,9 @@ describe("continue_work tool", () => {
       "Each call requests a separate future turn for a distinct check",
     );
     expect(tool.description).toContain("join that turn as a note instead");
+    expect(tool.description).toContain(
+      "Chain-length and token-cost limits can prevent another turn",
+    );
   });
 
   it("does not expose diagnostic traceparent as a model-facing parameter", () => {

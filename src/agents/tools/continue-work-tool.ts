@@ -48,7 +48,7 @@ export function createContinueWorkTool(opts: ContinueWorkToolOpts): AnyAgentTool
       "Ask for another turn in this session if you might have more to do. You can ask during this turn and keep working. No new message needed.",
       'While finishing the first comparison, ask for the next: continue_work({reason: "Try the empty-input counterexample on the second approach"}).',
       'Each call requests a separate future turn for a distinct check. For a build with no completion wake already arranged, another call could be continue_work({reason: "Check the build result", delaySeconds: 900}). No extra wake is needed just to wait for a worker that will report back.',
-      "A request is provisional. If it comes due while you're working, it can join that turn as a note instead. Decide whether the check still matters when it arrives.",
+      "A request is provisional. Chain-length and token-cost limits can prevent another turn. If it comes due while you're working, it can join that turn as a note instead. Decide whether the check still matters when it arrives.",
     ].join(" "),
     parameters: ContinueWorkToolSchema,
     execute: async (_toolCallId, args) => {
