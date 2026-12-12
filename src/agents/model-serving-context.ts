@@ -106,11 +106,18 @@ export function effectiveModelServingContextWindow(
 
 /** Project only accepted same-route evidence after authored catalog merging has finished. */
 export function applyModelServingContextLimit(
-  model: Model,
+  model: Model & { contextWindowSource?: "synthetic" },
   limits: ProviderServingContextLimits,
 ): Model & ModelWithServingContextLimit {
   const servingContextLimit = limits
     .get(model.provider)
     ?.find((limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model));
-  return servingContextLimit ? { ...model, servingContextLimit } : model;
+  if (!servingContextLimit) {
+    return model;
+  }
+  if (model.contextWindowSource === "synthetic") {
+    const { contextWindowSource: _, ...row } = model;
+    return { ...row, contextWindow: servingContextLimit.tokens, servingContextLimit };
+  }
+  return { ...model, servingContextLimit };
 }

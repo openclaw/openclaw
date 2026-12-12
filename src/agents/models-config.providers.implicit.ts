@@ -39,6 +39,7 @@ import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { mergeProviderModels, type SourceModelFields } from "./models-config.merge.js";
 import {
   buildPluginCatalogConfig,
@@ -546,7 +547,8 @@ export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<NonNullable<OpenClawConfig["models"]>["providers"]> {
   const env = params.env ?? process.env;
-  const discoveryScope = resolveImplicitProviderDiscoveryScope(params);
+  const unownedProviderIds = new Set<string>();
+  const discoveryScope = resolveImplicitProviderDiscoveryScope({ ...params, unownedProviderIds });
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
   // The runtime config has already resolved SecretRefs at its owning boundary.
   // Re-resolving source refs here would execute unrelated file/exec providers on catalog reads.
@@ -695,5 +697,50 @@ export async function resolveImplicitProviders(
       { providerConfigs, failed },
     ]) ?? [],
   );
+  if (!params.providerDiscoveryEntriesOnly && params.onProviderCatalogOutcome) {
+    for (const id of unownedProviderIds) {
+      const provider = findNormalizedProviderValue(params.explicitProviders ?? undefined, id);
+      if (
+        provider?.api !== "openai-completions" ||
+        provider.auth !== "none" ||
+        !provider.baseUrl ||
+        !provider.models?.some(
+          (model) =>
+            model.contextWindow === undefined &&
+            modelTransportRoutesPhysicallyMatch(provider, model),
+        ) ||
+        discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))
+      ) {
+        continue;
+      }
+      discoveryProviders.push({
+        id,
+        label: id,
+        auth: [],
+        catalog: {
+          async run(ctx) {
+            const { discoverOpenAICompatibleLocalModels } =
+              await import("../plugins/provider-self-hosted-discovery.js");
+            const result = await discoverOpenAICompatibleLocalModels({
+              baseUrl: provider.baseUrl,
+              label: id,
+              configuredProvider: { config: ctx.config, id, catalogDeclaration: provider },
+              env: ctx.env,
+              signal: ctx.signal,
+              rawResult: true,
+              captureServingLimits: true,
+              discoverRuntimeContext: false,
+            });
+            return {
+              provider,
+              outcomes: [
+                { provider: id, status: result.kind === "success" ? "ready" : "unavailable" },
+              ],
+            };
+          },
+        },
+      });
+    }
+  }
   return resolvePluginImplicitProviders(context, discoveryProviders, preparedStaticConfigs);
 }

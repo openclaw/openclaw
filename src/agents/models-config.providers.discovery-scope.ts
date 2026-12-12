@@ -13,6 +13,7 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   env?: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners">;
   providerDiscoveryProviderIds?: readonly string[];
+  unownedProviderIds?: Set<string>;
 }): ProviderDiscoveryScope | undefined {
   const { config, workspaceDir, pluginMetadataSnapshot } = params;
   const env = params.env ?? process.env;
@@ -68,6 +69,9 @@ export function resolveImplicitProviderDiscoveryScope(params: {
       metadataOwners.size > 0
         ? [...metadataOwners].toSorted((left, right) => left.localeCompare(right))
         : (resolveOwningPluginIdsForProviderRef({ provider: id, config, workspaceDir, env }) ?? []);
+    if (owners.length === 0) {
+      params.unownedProviderIds?.add(id);
+    }
     for (const pluginId of owners.length > 0 ? owners : [id]) {
       const ownedProviderIds = providerIdsByPluginId.get(pluginId) ?? [];
       if (!ownedProviderIds.includes(id)) {

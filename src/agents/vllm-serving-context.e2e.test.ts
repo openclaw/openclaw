@@ -8,6 +8,7 @@ import { resolveCompactionContextTokenBudget } from "./embedded-agent-runner/com
 import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
+import { collectPreparedModelRuntimeProviderIds } from "./prepared-model-runtime.configured.js";
 import { prepareWorkspaceBuildGroup } from "./prepared-model-runtime.facts.js";
 import { prepareFullCatalogFacts } from "./prepared-model-runtime.full-catalog.js";
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
@@ -109,7 +110,11 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     };
     const facts = prepared.agentFacts[0]!;
     const acquire = async (cfg = config, refresh = false) => {
-      const current = { ...facts, input: { ...input, config: cfg } };
+      const current = {
+        ...facts,
+        input: { ...input, config: cfg },
+        providerIds: collectPreparedModelRuntimeProviderIds(cfg, {}, true),
+      };
       // The native plugin loader compiles a cold core copy; HTTP discovery stays bounded.
       const source = await prepareAgentCatalogSource(
         current,
@@ -205,6 +210,17 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     const manual = { ...config, agents: { defaults: { model: "vllm/upper" } } };
     expectBudget(await acquire(manual, true), "upper", 131_072, manual);
     expect(requests).toHaveLength(4); // Explicit/manual configuration never probes.
+
+    served = 524_288;
+    const custom = {
+      api: vllm.api,
+      auth: "none" as const,
+      baseUrl,
+      models: [model("upper", { contextWindow: undefined }), model("lower")],
+    };
+    const live = await acquire({ models: { providers: { custom } } }, true);
+    expect(live.templateModelRegistry.find("custom", "upper")?.contextWindow).toBe(524_288);
+    expect(live.templateModelRegistry.find("custom", "lower")?.contextWindow).toBe(131_072);
   } finally {
     try {
       await cleanupPrepared?.();

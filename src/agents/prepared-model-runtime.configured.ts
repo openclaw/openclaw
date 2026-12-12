@@ -106,7 +106,10 @@ export function collectPreparedModelRuntimeProviderIds(
       addProviderId(providerId);
     }
     for (const [providerId, providerConfig] of Object.entries(config.models?.providers ?? {})) {
-      if (hasConfiguredSecretInput(providerConfig.apiKey)) {
+      if (
+        hasConfiguredSecretInput(providerConfig.apiKey) ||
+        (providerConfig.auth === "none" && providerConfig.api === "openai-completions")
+      ) {
         addProviderId(providerId);
       }
     }
