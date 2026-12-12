@@ -276,6 +276,25 @@ describe("openrouter video generation provider", () => {
     ]);
   });
 
+  it("keeps reference images out of the frame budget", async () => {
+    const model = "test/one-frame";
+    mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
+    const provider = buildOpenRouterVideoGenerationProvider();
+    const limit = async (inputImageRoles: string[]) => {
+      const capabilities = await provider.resolveModelCapabilities?.({
+        provider: "openrouter",
+        model,
+        cfg: customConfig(),
+        inputImageRoles,
+      });
+      return capabilities?.imageToVideo?.maxInputImages;
+    };
+
+    expect(await limit(["reference_image", "reference_image"])).toBeGreaterThanOrEqual(2);
+    expect(await limit(["first_frame", "reference_image"])).toBe(1);
+    expect(await limit(["first_frame", "last_frame"])).toBe(1);
+  });
+
   it("does not cache malformed catalog envelopes", async () => {
     fetchMock.mockResolvedValueOnce(releasedJson({}));
     mockCatalog([{ id: "google/veo-3.1", name: "Veo 3.1" }]);
