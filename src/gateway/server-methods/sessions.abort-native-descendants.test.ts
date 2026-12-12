@@ -85,9 +85,7 @@ function parentRun(route: string, overrides: Parameters<typeof createActiveRun>[
 
 function chatAbort(
   context: ReturnType<typeof abortContext>,
-  overrides: Partial<
-    Omit<Parameters<typeof invokeChatAbortHandler>[0], "handler" | "context">
-  > = {},
+  overrides: Partial<Omit<Parameters<typeof invokeChatAbortHandler>[0], "handler" | "context">>,
 ) {
   return invokeChatAbortHandler({
     handler: handleChatAbortRequest,
