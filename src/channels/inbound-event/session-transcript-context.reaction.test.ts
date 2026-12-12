@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
+import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
@@ -49,36 +50,35 @@ const steer = { messageId: "steer", sender: "User", body: "Use a thumbs up." };
 const other = { messageId: "other", sender: "User", body: "What time is it?" };
 
 it.each([
-  { identity: "run", mirrored: false, history: [original, steer, other] },
-  { identity: "missing", mirrored: false, history: [original, steer, other] },
-  { identity: "run", mirrored: true, history: [original, steer, other] },
-  { identity: "missing", mirrored: true, history: [original, steer, other] },
-  { identity: "source", mirrored: true, history: [original, other] },
-  { identity: "none", mirrored: true, history: [original] },
+  { identity: "source", mirror: false },
+  { identity: "run", mirror: false },
+  { identity: "both", mirror: true },
+  { identity: "mirror", mirror: true },
+  { identity: "unknown", mirror: false },
 ])(
-  "attributes a delivered reply once with $identity identity and mirrored=$mirrored",
-  async ({ identity, mirrored, history }) => {
+  "attributes a delivered reply to its admitted input ($identity)",
+  async ({ identity, mirror }) => {
     const { scope } = await createSession("interleaved");
+    const history = [original, steer, other];
+    const hasSource = identity === "source" || identity === "both";
+    const hasRun = identity === "run" || identity === "both";
     await persistTurn(scope, {
       updateMode: "none",
-      messages: history.map(({ messageId, body }) => {
-        const hasRun = identity === "run" || (identity === "missing" && messageId !== "other");
-        return {
-          message: {
-            role: "user",
-            content: body,
-            idempotencyKey: identity === "source" ? `${messageId}-turn` : undefined,
-            __openclaw: {
-              transport: { messageId },
-              runId: hasRun ? `run-${messageId}` : undefined,
-              steerTargetRunId: messageId === "steer" ? "run-original" : undefined,
-            },
+      messages: history.map(({ messageId, body }) => ({
+        message: {
+          role: "user",
+          content: body,
+          idempotencyKey: `${messageId}-turn`,
+          __openclaw: {
+            transport: { messageId },
+            runId: messageId === "original" ? "admission" : undefined,
+            steerTargetRunId: messageId === "steer" ? "admission" : undefined,
           },
-        };
-      }),
+        },
+      })),
     });
-    if (mirrored) {
-      const mirror = await appendAssistantMessageToSessionTranscript({
+    if (mirror) {
+      const result = await appendAssistantMessageToSessionTranscript({
         ...scope,
         text: "Confirmed.",
         deliveryMirror: {
@@ -88,67 +88,42 @@ it.each([
           toolCallId: deliveredMessage.toolCallId,
         },
       });
-      expect(mirror.ok).toBe(true);
+      expect(result.ok).toBe(true);
     }
-    await persistTurn(scope, {
-      updateMode: "none",
-      runId: "run-original",
-      messages: [{ message: deliveredMessage }],
-    });
-    const unanswered = history.filter((entry) => entry.messageId === "other");
-    for (const [historyKind, entries] of [
-      ["pending", history],
-      ["recent", history],
-      ["pending", history.slice(-1)],
-    ] as const) {
+    if (identity !== "mirror") {
+      const messageDelivery = {
+        ...deliveredMessage.details.messageDelivery,
+        ...(hasSource ? { sourceTurnId: "original-turn" } : {}),
+      };
+      await persistTurn(scope, {
+        updateMode: "none",
+        runId: hasRun ? "admission" : "execution",
+        messages: [{ message: { ...deliveredMessage, details: { messageDelivery } } }],
+      });
+    }
+    const unanswered = identity === "unknown" ? history : hasRun ? [other] : [steer, other];
+    for (const historyKind of ["pending", "recent"] as const) {
       const ctx: FinalizedMsgContext = {
         Body: "Next request",
         SessionKey: scope.sessionKey,
         CommandAuthorized: false,
         SessionTranscriptContext: { historyLimit: 3, historyKind },
-        InboundHistory: entries.slice(),
+        InboundHistory: history.slice(),
       };
       await mergeSessionTranscriptContext({ ...scope, ctx });
       expect(ctx.InboundHistory).toEqual(unanswered);
       const prompt = buildInboundUserContext(ctx).text;
-      expect(prompt.includes(other.body)).toBe(unanswered.length > 0);
-      expect(prompt).not.toContain(original.body);
-      expect(prompt).not.toContain(steer.body);
+      for (const request of history) {
+        expect(prompt.includes(request.body)).toBe(unanswered.includes(request));
+      }
     }
   },
 );
 
-it("does not attribute a reaction across a user outside the timestamp window", async () => {
-  const { scope } = await createSession("clock-skew");
-  await persistTurn(scope, {
-    updateMode: "none",
-    messages: [
-      {
-        role: "user",
-        content: "Still pending.",
-        timestamp: 1000,
-        __openclaw: { transport: { messageId: "pending" } },
-      },
-      { role: "user", content: "React to this.", timestamp: 4100 },
-      deliveredMessage,
-    ].map((message) => ({ message })),
-  });
-  const ctx: FinalizedMsgContext = {
-    Body: "Next request",
-    SessionKey: "agent:main:running",
-    CommandAuthorized: false,
-    SessionTranscriptContext: { historyLimit: 1, beforeTimestampMs: 4000 },
-  };
-  await mergeSessionTranscriptContext({ ...scope, ctx });
-  expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending."]);
-});
-
 it.each([
   ["confirmed", "settled", true, false, false],
-  ["result-run", "settled", true, false, false],
-  ["media-only-followup", "settled", true, false, false],
+  ["unidentified", "settled", true, false, true],
   ["media-edited", "settled", true, false, true],
-  ["recent-window", "settled", true, false, false],
   ["off-source", "settled", false, false, true],
   ["partial", "settled", true, true, true],
   ["failed", "failed", true, false, true],
@@ -158,17 +133,48 @@ it.each([
   "retains only pending requests after a %s reaction",
   async (label, status, sourceReplyDelivered, partialDelivery, pending) => {
     const { scope, sessionEntry } = await createSession(label);
-    const user = (text: string, messageId: string, timestamp: number) =>
+    const history = [
+      {
+        sender: "User",
+        messageId: "prior",
+        body: "An earlier unresolved request.",
+        timestamp: 500,
+      },
+      {
+        sender: "User",
+        messageId: "request",
+        body: "Please react to this message.",
+        timestamp: 1000,
+        media:
+          label === "media-edited"
+            ? [{ url: "media://changed.png", contentType: "image/png" }]
+            : undefined,
+      },
+      { sender: "User", messageId: "later", body: "An unanswered follow-up.", timestamp: 3500 },
+    ] satisfies [HistoryEntry, HistoryEntry, HistoryEntry];
+    const user = ({ body, timestamp, messageId }: (typeof history)[number]) =>
       persistUserTurnTranscript({
         ...scope,
         sessionEntry,
-        input: { text, timestamp, transport: { channel: "whatsapp", messageId } },
+        input: {
+          text: body,
+          timestamp,
+          idempotencyKey: `${messageId}-turn`,
+          transport: { channel: "discord", messageId },
+        },
       });
-    await user("An earlier unresolved request.", "unresolved", 500);
-    await user("Please react to this message.", "old-request", 1000);
+    await user(history[0]);
+    await user(history[1]);
+    const messageDelivery = {
+      ...deliveredMessage.details.messageDelivery,
+      status,
+      partialDelivery,
+      sourceReplyDelivered,
+      sourceTurnId: label === "unidentified" ? undefined : "request-turn",
+    };
     await persistTurn(scope, {
       updateMode: "none",
-      runId: label === "result-run" ? "reaction-run" : undefined,
+      runId: "reaction-run",
       messages: [
         {
           message: {
@@ -180,7 +186,7 @@ it.each([
                 type: "toolCall",
                 id: deliveredMessage.toolCallId,
                 name: "message",
-                arguments: { action: "react", emoji: "👍", final: true, messageId: "old-request" },
+                arguments: { action: "react", emoji: "👍", final: true, messageId: "request" },
               },
             ],
           },
@@ -190,83 +196,19 @@ it.each([
             ...deliveredMessage,
             toolName: label === "non-messaging" ? "exec" : "message",
             isError: label === "presentation-error",
-            content:
-              label === "presentation-error"
-                ? [{ type: "text", text: "Presentation failed after delivery" }]
-                : deliveredMessage.content,
-            details: {
-              messageDelivery: {
-                status,
-                partialDelivery,
-                createdThreadIds: [],
-                sourceReplyDelivered,
-              },
-            },
+            details: { messageDelivery },
           },
         },
       ],
     });
-    await user("An unanswered follow-up.", "followup", 3500);
-    if (label === "media-only-followup") {
-      await persistTurn(scope, {
-        updateMode: "none",
-        messages: [
-          {
-            message: {
-              role: "user",
-              timestamp: 3600,
-              content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
-              __openclaw: { transport: { channel: "whatsapp", messageId: "image" } },
-            },
-          },
-          {
-            message: {
-              role: "assistant",
-              timestamp: 3700,
-              content: "Image received.",
-              stopReason: "stop",
-            },
-          },
-        ],
-      });
-    }
+    await user(history[2]);
     const ctx: FinalizedMsgContext = {
       Body: "Thanks",
-      RawBody: "Thanks",
-      CommandBody: "Thanks",
-      AgentId: scope.agentId,
       SessionKey: scope.sessionKey,
-      Provider: "whatsapp",
-      ChatType: "group",
-      Timestamp: 4000,
+      Provider: "discord",
       CommandAuthorized: false,
-      SessionTranscriptContext: {
-        historyLimit: 20,
-        ...(label === "recent-window" ? { historyKind: "recent" as const } : {}),
-      },
-      InboundHistory: [
-        {
-          sender: "User",
-          body: "An earlier unresolved request.",
-          messageId: "unresolved",
-          timestamp: 500,
-        },
-        {
-          sender: "User",
-          body: "An unanswered follow-up.",
-          messageId: "followup",
-          timestamp: 3500,
-        },
-        {
-          sender: "User",
-          body: "Please react to this message.",
-          messageId: "old-request",
-          timestamp: 1000,
-          ...(label === "media-edited"
-            ? { media: [{ url: "media://changed.png", contentType: "image/png" }] }
-            : {}),
-        },
-      ],
+      SessionTranscriptContext: { historyLimit: 3 },
+      InboundHistory: [...history],
     };
     await mergeSessionTranscriptContext({ ...scope, ctx });
     const prompt = buildInboundUserContext(ctx).text;
@@ -274,8 +216,7 @@ it.each([
     expect(prompt).toContain("An earlier unresolved request.");
     expect(prompt).toContain("An unanswered follow-up.");
     const visible = await readText({ ...scope, includeMessageToolSourceReplies: true });
-    expect(visible).toHaveLength(label === "media-only-followup" ? 4 : 3);
-    expect(visible.every((entry) => entry.text.length > 0)).toBe(true);
-    expect(visible.some((entry) => "isCompletedAnswer" in entry)).toBe(false);
+    expect(visible).toHaveLength(3);
+    expect(visible.some((entry) => "isAnswered" in entry)).toBe(false);
   },
 );

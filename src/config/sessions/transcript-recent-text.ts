@@ -101,6 +101,13 @@ function extractRecentConversationText(
   if (transcriptOnlyAssistant && !deliveryOnly) {
     return undefined;
   }
+  if (
+    options.includeTurnIdentity &&
+    message.role === "assistant" &&
+    isSilentAssistantTranscriptMessage(message)
+  ) {
+    return undefined;
+  }
   const upstreamUserText =
     options.preferUpstreamUserText && message.role === "user"
       ? readPreferredUpstreamUserText(message)
@@ -154,7 +161,6 @@ function extractRecentConversationText(
         (message.stopReason === "stop" &&
           message.endTurn !== false &&
           !message.errorMessage &&
-          !isSilentAssistantTranscriptMessage(message) &&
           resolveAssistantMessagePhase(message) !== "commentary" &&
           message.openclawStreamFallback === undefined &&
           message.openclawAsyncDelivery === undefined &&
@@ -186,24 +192,20 @@ export function readRecentTranscriptConversationText(
   const answers =
     options.includeTurnIdentity && !options.role ? new TranscriptAnswerMatcher() : undefined;
   let visibleMessages = 0;
-  const needsHistory = () =>
-    pending ? pending.size > 0 : visibleMessages - (answers?.pendingReplyCount ?? 0) < limit;
-  const needsMore = () => needsHistory() || Boolean(answers?.pendingReplyCount);
-  scan: for (let offset = 0; needsMore(); offset += pageSize) {
-    const bounded = pending !== undefined || !needsHistory();
-    if (bounded && (offset >= MAX_VISIBLE_MESSAGE_MAX_MESSAGES || remainingBytes <= 0)) {
-      break;
-    }
+  const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
+  scan: for (
+    let offset = 0;
+    offset < maxMessages && (pending ? pending.size > 0 : visibleMessages < limit);
+    offset += pageSize
+  ) {
     const page = readPage({
-      maxMessages: bounded
-        ? Math.min(pageSize, MAX_VISIBLE_MESSAGE_MAX_MESSAGES - offset)
-        : pageSize,
-      maxBytes: bounded ? remainingBytes : Number.MAX_SAFE_INTEGER,
+      maxMessages: Math.min(pageSize, maxMessages - offset),
+      maxBytes: pending ? remainingBytes : Number.MAX_SAFE_INTEGER,
       offset,
     });
     // Never bridge a skipped message: an omitted user may separate this answer
     // from a candidate. The byte-limited reader can also return older sparse rows.
-    const events = bounded
+    const events = pending
       ? page.events.slice(page.events.length - page.newestContiguousEventCount)
       : page.events;
     for (const event of events.toReversed()) {
@@ -218,27 +220,19 @@ export function readRecentTranscriptConversationText(
       if (pending && tooOld) {
         break scan;
       }
-      const seekingReplyOwner = !needsHistory();
-      if (seekingReplyOwner && message?.role !== "user") {
-        continue;
-      }
       const inWindow =
         !tooOld &&
         (timestamp === undefined ||
           options.beforeTimestampMs === undefined ||
           timestamp < options.beforeTimestampMs);
-      const extracted =
-        inWindow || (answers && message?.role === "user")
-          ? extractRecentConversationText(event.event, options)
-          : undefined;
+      const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
       const entry = extracted?.entry;
-      if (inWindow && message?.role === "assistant") {
-        answers?.recordMessageToolCall(message);
-      }
       if (answers && message?.role === "user") {
         answers.consumeUser(entry, message.idempotencyKey);
+      } else if (extracted?.sourceReplyMirror) {
+        answers?.recordDelivery(extracted.sourceReplyMirror.sourceTurnId, extracted.entry.runId);
       } else if (entry?.isCompletedAnswer) {
-        answers?.recordTextReply(entry.runId, extracted?.sourceReplyMirror);
+        answers?.recordTextReply(entry.runId);
       } else if (
         inWindow &&
         options.includeMessageToolSourceReplies &&
@@ -246,7 +240,7 @@ export function readRecentTranscriptConversationText(
       ) {
         answers?.recordMessageToolResult(message);
       }
-      if (inWindow && extracted && !seekingReplyOwner) {
+      if (extracted) {
         recent.push(extracted);
         if (extracted.entry.text && !extracted.entry.isAnswered) {
           visibleMessages++;
@@ -257,16 +251,17 @@ export function readRecentTranscriptConversationText(
           }
         }
       }
-      if (!needsMore()) {
+      if (pending ? pending.size === 0 : visibleMessages >= limit) {
         break scan;
       }
     }
-    remainingBytes -= page.serializedBytes;
-    if (page.newestContiguousEventCount < page.scannedMessages) {
-      break;
+    if (pending) {
+      remainingBytes -= page.serializedBytes;
+      if (remainingBytes <= 0 || page.newestContiguousEventCount < page.scannedMessages) {
+        break;
+      }
     }
     if (offset + page.scannedMessages >= page.totalMessages) {
-      answers?.resolveUnclaimedReplies();
       break;
     }
   }

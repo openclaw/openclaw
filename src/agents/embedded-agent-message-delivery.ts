@@ -13,6 +13,7 @@ import {
   readSourceReplyProgress,
   type ReplyOperation,
 } from "../sessions/session-controller.contracts.js";
+import { readConfirmedSourceReply } from "../shared/message-tool-delivery.js";
 import {
   deliveredMessageTextKey,
   getProgressPost,
@@ -105,6 +106,7 @@ function confirmedMessagePost(
 export type EmbeddedMessageDeliveryFact = {
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
+  sourceTurnId?: string;
   primaryPlatformMessageId?: string;
   deliveredTargets?: string[];
   partialDelivery: boolean;
@@ -552,6 +554,7 @@ export function hasAcceptedBroadcastDelivery(result: MessageActionResult): boole
 export function attachEmbeddedMessageDeliveryFact(
   result: AgentToolResult<unknown>,
   fact: EmbeddedMessageDeliveryFact | undefined,
+  sourceTurnId?: string,
 ): AgentToolResult<unknown> {
   const details = asOptionalRecord(result.details);
   if (!fact) {
@@ -561,10 +564,10 @@ export function attachEmbeddedMessageDeliveryFact(
     const { messageDelivery: _reserved, ...rest } = details;
     return { ...result, details: rest };
   }
-  const delivered = { ...result, details: { ...details, messageDelivery: fact } };
-  return fact.sourceReplyDelivered === true && fact.status === "settled" && !fact.partialDelivery
-    ? markFinalSourceReplyResult(delivered)
-    : delivered;
+  const confirmed = readConfirmedSourceReply(fact);
+  const messageDelivery = confirmed && sourceTurnId ? { ...fact, sourceTurnId } : fact;
+  const delivered = { ...result, details: { ...details, messageDelivery } };
+  return confirmed ? markFinalSourceReplyResult(delivered) : delivered;
 }
 
 export function isDeliveredCoreCurrentChannelWidgetResult(params: {
@@ -618,9 +621,7 @@ export function readEmbeddedMessageDeliveryFact(
   return {
     status: fact.status,
     ...(post ? { [progressPostKey]: post } : {}),
-    ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
-      ? { sourceReplyDelivered: true as const }
-      : {}),
+    ...readConfirmedSourceReply(fact),
     ...(fact.primaryPlatformMessageId
       ? { primaryPlatformMessageId: fact.primaryPlatformMessageId }
       : {}),

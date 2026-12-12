@@ -2612,6 +2612,7 @@ src/config/sessions/transcript-navigation-fields.ts
 src/config/sessions/transcript-snapshot.ts
 src/config/sessions/transcript-tree.ts
 src/shared/chat-message-content.ts
+src/shared/message-tool-delivery.ts
 src/shared/model-fallback-notice.ts
 src/shared/transcript-only-openclaw-assistant.ts
 src/shared/transcript-payload-ownership.ts
