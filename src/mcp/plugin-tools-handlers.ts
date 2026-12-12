@@ -50,10 +50,38 @@ function toMcpContentBlock(block: unknown): ContentBlock {
   return { type: "text", text: coerceChatContentText(block) };
 }
 
+function stripSchemaSymbols(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return [];
+    }
+    seen.add(value);
+    const out = value.map((item) => stripSchemaSymbols(item, seen));
+    seen.delete(value);
+    return out;
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) {
+      return {};
+    }
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") {
+        continue;
+      }
+      out[key] = stripSchemaSymbols(entry, seen);
+    }
+    seen.delete(value);
+    return out;
+  }
+  return value;
+}
+
 function resolveJsonSchemaForTool(tool: AnyAgentTool): Tool["inputSchema"] {
   const params = tool.parameters;
   if (params && typeof params === "object" && "type" in params) {
-    return ToolSchema.shape.inputSchema.parse(params);
+    return ToolSchema.shape.inputSchema.parse(stripSchemaSymbols(params));
   }
   return { type: "object", properties: {} };
 }
