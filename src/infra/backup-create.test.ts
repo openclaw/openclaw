@@ -1002,6 +1002,11 @@ describe("createBackupArchive", () => {
         output: state.path("foreign.tar.gz"),
         includeWorkspace: false,
       });
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "Archived 6 SQLite-related file entries without database consistency checks.",
+        ),
+      );
       expect(archive.warnings, JSON.stringify(archive.warnings)).toHaveLength(opaqueFiles.size);
       for (const databasePath of opaqueFiles.keys()) {
         expect(

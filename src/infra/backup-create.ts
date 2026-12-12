@@ -152,6 +152,9 @@ export type BackupCreateResult = {
   warnings?: string[];
 };
 
+export const OPAQUE_SQLITE_ARCHIVED_WARNING_PREFIX =
+  "SQLite file archived as opaque bytes without a live snapshot or integrity checks: ";
+
 async function resolveOutputPath(params: {
   output?: string;
   nowMs: number;
@@ -738,7 +741,7 @@ async function createBackupArchiveAttempt(
         .map(([sourcePath, action]) =>
           action === "skipped"
             ? `Skipped unresolvable opaque SQLite link: ${sourcePath}`
-            : `SQLite file archived as opaque bytes without a live snapshot or integrity checks: ${sourcePath}`,
+            : `${OPAQUE_SQLITE_ARCHIVED_WARNING_PREFIX}${sourcePath}`,
         ),
       ...[...skippedEntries]
         .filter(([, reason]) => reason === "vanished")
