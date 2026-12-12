@@ -186,8 +186,10 @@ it("does not publish a partial snapshot after a later malformed row", () => {
   updateRow(database.db, otherKey, "entry_json = '{'");
   closeOpenClawAgentDatabasesForTest();
   const held = open(scope);
-  expect(() => list(scope)).toThrow("openclaw doctor --fix");
-  expect(() => list(scope)).toThrow("openclaw doctor --fix");
+  // The healthy row lists without publishing the malformed sibling into the cache.
+  expect(list(scope).map(({ entry }) => entry.label)).toEqual(["before"]);
+  expect(list(scope).map(({ entry }) => entry.label)).toEqual(["before"]);
+  expect(readSessionEntryCache(held, { cache: false }).entries.has(otherKey)).toBe(false);
   for (const [key, id] of [
     [scope.sessionKey, "cold-key"],
     [otherKey, "later"],
@@ -200,6 +202,20 @@ it("does not publish a partial snapshot after a later malformed row", () => {
     );
   }
   expect(list(scope).map(({ entry }) => entry.label)).toEqual(["repaired", "repaired"]);
+});
+
+it("reads parseable uncertified rows while keeping canonical readiness pending", () => {
+  const scope = createScope({ label: "uncertified" });
+  const database = open(scope);
+  markCanonicalSessionValidationPending(database, [scope.sessionKey]);
+  updateRow(database.db, scope.sessionKey, "entry_valid = 0");
+  closeOpenClawAgentDatabasesForTest();
+
+  expect(list(scope).map(({ sessionKey }) => sessionKey)).toEqual([scope.sessionKey]);
+  expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+    sessionId: "cold-key",
+    label: "uncertified",
+  });
 });
 
 it("preserves a literal main key after the main alias changes with a warm reader", () => {

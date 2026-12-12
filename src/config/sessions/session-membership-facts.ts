@@ -11,7 +11,7 @@ import { validateDeliveryCanonicalSessionEntry } from "./session-accessor.sqlite
 import { participantRecordsBySessionKey } from "./session-accessor.sqlite-participant-projection.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import { admitCanonicalSqliteSessionRead } from "./session-canonical-key.js";
 import { readSessionMemberAccess } from "./session-member-access-facts.js";
 import type {
   SessionMembershipFact,
@@ -46,7 +46,9 @@ function readSessionMembershipRowsInDatabase(
   }
   return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
     runSqliteReadSnapshotSync(database.db, () => {
-      assertCanonicalSqliteSessionKeysCurrent(database);
+      const invalidSessionKeys = new Set(
+        admitCanonicalSqliteSessionRead(database).invalidSessionKeys,
+      );
       let entries = getSessionKysely(database.db)
         .selectFrom("session_nodes")
         .select(["session_key", "entry_json", "updated_at"])
@@ -65,13 +67,21 @@ function readSessionMembershipRowsInDatabase(
       const noParticipants: SessionParticipantProjection = {};
       const readableKeys: string[] = [];
       for (const row of executeSqliteQuerySync(database.db, entries).rows) {
+        if (invalidSessionKeys.has(row.session_key)) {
+          continue;
+        }
         const entry = parseSessionEntryJson(row, "list");
         if (!entry) {
           continue;
         }
         const internal = isInternalSessionEffectsKey(row.session_key);
         if (!internal) {
-          validateDeliveryCanonicalSessionEntry(row.session_key, entry);
+          try {
+            validateDeliveryCanonicalSessionEntry(row.session_key, entry);
+          } catch {
+            // Sharing metadata for healthy rows survives a malformed sibling session.
+            continue;
+          }
         }
         readableKeys.push(row.session_key);
         facts.set(row.session_key, [
@@ -85,6 +95,9 @@ function readSessionMembershipRowsInDatabase(
       const memberships = new Map<string, string[]>();
       const levels = new Map<string, Record<string, SessionMemberPermissionLevel>>();
       for (const row of executeSqliteQuerySync(database.db, members).rows) {
+        if (invalidSessionKeys.has(row.session_key)) {
+          continue;
+        }
         const values = memberships.get(row.session_key) ?? [];
         values.push(row.identity_id);
         memberships.set(row.session_key, values);

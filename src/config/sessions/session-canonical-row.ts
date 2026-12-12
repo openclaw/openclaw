@@ -97,6 +97,26 @@ export function validateCanonicalSessionRowEntry(
       `invalid persisted session row requires repair for ${row.session_key}`,
     );
   }
+  validateCanonicalSessionEntryFacts(row, entry);
+  return entry;
+}
+
+/**
+ * Validate a decoded entry against its persisted canonical facts without requiring a
+ * retained-window probe. Listing readers select these facts per row so one malformed
+ * sibling row cannot refuse an otherwise readable inventory.
+ */
+export function validateCanonicalSessionEntryFacts(
+  row: Pick<
+    CanonicalSessionValidationRow,
+    | "session_key"
+    | "current_session_id"
+    | "parent_session_key"
+    | "spawned_by"
+    | "fork_source_session_key"
+  >,
+  entry: SessionEntry,
+): void {
   if (
     (row.parent_session_key ?? undefined) !==
       (entry.parentSessionKey ?? entry.spawnedBy ?? undefined) ||
@@ -139,5 +159,4 @@ export function validateCanonicalSessionRowEntry(
       );
     }
   }
-  return entry;
 }

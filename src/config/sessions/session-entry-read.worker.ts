@@ -52,7 +52,6 @@ import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sql
 import { readSessionWorktreeOwnerFactsInDatabase } from "./session-accessor.sqlite-worktree-owner.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
@@ -183,7 +182,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       const read = withArtifactPreservingStateReads(() =>
         withFreshOpenClawAgentDatabaseReadOnly(
           (database) => {
-            assertCanonicalSqliteSessionKeysCurrent(database);
             return readExactSessionEntriesWithLifecycle(
               {
                 ...selection,

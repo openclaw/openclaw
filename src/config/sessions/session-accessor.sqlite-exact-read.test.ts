@@ -36,6 +36,8 @@ import { readSessionMaintenanceCapCandidates } from "./session-accessor.sqlite-m
 import { recordSessionParticipant as recordParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { readReferencedSessionIds } from "./session-accessor.sqlite-references.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
+import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
+import { readSessionEntryList } from "./session-entry-list.worker.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
 
@@ -206,6 +208,42 @@ describe("exact SQLite session reads", () => {
       expect(() => readRow(broken)).toThrow(originalError);
     },
   );
+
+  it("quarantines a malformed sibling row instead of refusing the whole agent store", () => {
+    const scope = fixture();
+    const healthy = "agent:main:healthy";
+    const broken = "agent:main:broken";
+    for (const sessionKey of [healthy, broken]) {
+      putEntry({ ...scope, sessionKey }, sessionEntry(sessionKey));
+    }
+    const database = openDatabase(scope);
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+      .run(broken);
+    // A persisted hand repair revokes canonical readiness before the next process reads it.
+    markCanonicalSessionValidationPending(database, [broken]);
+    closeOpenClawAgentDatabasesForTest();
+
+    // Healthy sibling reads and inventories stay available.
+    expect(readEntry({ ...scope, sessionKey: healthy })?.entry.sessionId).toBe(healthy);
+    expect(listEntries(scope).map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    expect(readSessionEntryCache(openDatabase(scope), { cache: false }).entries.has(broken)).toBe(
+      false,
+    );
+    const listDatabase = openDatabase(scope);
+    const page = readSessionEntryList({
+      kind: "session-entry-list",
+      database: { agentId: listDatabase.agentId, path: listDatabase.path },
+      scope: { ...scope, projection: "list" },
+    });
+    expect(page.entries.map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    expect(page.invalidSessionKeys).toEqual([broken]);
+
+    // The malformed row still reports its own repair instructions when actually read.
+    expect(() => readEntry({ ...scope, sessionKey: broken })).toThrow(
+      /invalid persisted session row requires repair for agent:main:broken.*openclaw doctor --fix/,
+    );
+  });
 
   it("reads committed entries through the companion while the cached writer has a transaction", () => {
     const scope = sessionFixture("target");

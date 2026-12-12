@@ -46,6 +46,7 @@ import {
 import { prepareChatDeliveryLease } from "./session-delivery-generation.js";
 import {
   readSessionEntriesFromStoreInWorker,
+  readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
   withSessionEntriesFromStoresInWorker,
 } from "./session-entry-read-runtime.js";
@@ -617,48 +618,139 @@ it.each(["sharing", "list"] as const)(
     }),
 );
 
-it.each(["selected", "listing"] as const)(
-  "preserves listing validation of dirty siblings in %s worker reads",
-  (mode) =>
+it("keeps healthy production reads available and reports a quarantined sibling", () =>
+  withDatabase(async (database, env) => {
+    const healthy = "agent:main:healthy-production";
+    const broken = "agent:main:broken-production";
+    for (const sessionKey of [healthy, broken]) {
+      writeSessionEntry(database, sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+    }
+    markCanonicalSessionValidationPending(database, [broken]);
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+      .run(broken);
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+
+    const healthyEntry = await readSessionEntryReadOnlyInWorker({
+      agentId: database.agentId,
+      storePath: database.path,
+      sessionKey: healthy,
+      env,
+    });
+    const quarantined: string[][] = [];
+    const summaries = await readSessionEntrySummariesInWorker({
+      agentId: database.agentId,
+      storePath: database.path,
+      env,
+      captureInvalidSessionKeys: (keys) => quarantined.push([...keys]),
+    });
+
+    expect(healthyEntry?.sessionId).toBe(healthy);
+    expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    expect(quarantined).toEqual([[broken]]);
+    await expect(
+      readSessionEntryReadOnlyInWorker({
+        agentId: database.agentId,
+        storePath: database.path,
+        sessionKey: broken,
+        env,
+      }),
+    ).rejects.toThrow(
+      /invalid persisted session row requires repair for agent:main:broken-production.*openclaw doctor --fix/,
+    );
+  }));
+
+it.each(["label", "session-id-or-key", "transcript-aliases"] as const)(
+  "refuses a quarantined row selected by %s",
+  (selector) =>
     withDatabase(async (database, env) => {
-      const sessionKey = "agent:main:selected";
-      const sibling = "agent:main:matrix:channel:!mixed:example.org";
-      for (const key of [sessionKey, sibling]) {
-        writeSessionEntry(database, key, { sessionId: key, updatedAt: 1 });
-      }
-      const read = async () =>
-        mode === "listing"
-          ? readSessionEntrySummariesInWorker({
+      const sessionKey = "agent:main:selector-quarantine";
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "selector-session",
+        updatedAt: 1,
+        label: "selector-label",
+      });
+      markCanonicalSessionValidationPending(database, [sessionKey]);
+      database.db
+        .prepare("UPDATE session_nodes SET entry_valid = -1 WHERE session_key = ?")
+        .run(sessionKey);
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+
+      const request =
+        selector === "label"
+          ? {
+              kind: "session-exact-entries" as const,
+              database: { agentId: database.agentId, path: database.path },
+              env,
+              selection: { kind: "label" as const, label: "selector-label" },
+              projection: "list" as const,
+            }
+          : selector === "session-id-or-key"
+            ? {
+                kind: "session-exact-entries" as const,
+                database: { agentId: database.agentId, path: database.path },
+                env,
+                selection: { kind: "session-id-or-key" as const, sessionIdOrKey: sessionKey },
+                projection: "list" as const,
+              }
+            : {
+                kind: "session-exact-entries" as const,
+                database: { agentId: database.agentId, path: database.path },
+                env,
+                sessionKeys: [],
+                selection: {
+                  kind: "transcript-aliases" as const,
+                  sessionIds: ["selector-session"],
+                },
+                projection: "list" as const,
+              };
+      expect(() => readExactSessionEntriesWithLifecycle(request)).toThrow(
+        /invalid persisted session row requires repair for agent:main:selector-quarantine.*openclaw doctor --fix/,
+      );
+    }),
+);
+
+it.each(["selected", "listing"] as const)("quarantines dirty siblings in %s worker reads", (mode) =>
+  withDatabase(async (database, env) => {
+    const sessionKey = "agent:main:selected";
+    const sibling = "agent:main:matrix:channel:!mixed:example.org";
+    for (const key of [sessionKey, sibling]) {
+      writeSessionEntry(database, key, { sessionId: key, updatedAt: 1 });
+    }
+    const read = async () =>
+      mode === "listing"
+        ? readSessionEntrySummariesInWorker({
+            agentId: "main",
+            storePath: database.path,
+            env,
+          })
+        : (
+            await readSessionEntriesFromStoreInWorker({
               agentId: "main",
               storePath: database.path,
               env,
+              sessionKeys: [sessionKey],
+              projection: "list",
             })
-          : (
-              await readSessionEntriesFromStoreInWorker({
-                agentId: "main",
-                storePath: database.path,
-                env,
-                sessionKeys: [sessionKey],
-                projection: "list",
-              })
-            ).entries;
-      expect(await read()).toHaveLength(mode === "listing" ? 2 : 1);
-      markCanonicalSessionValidationPending(database, [sibling]);
-      database.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
-        JSON.stringify({
-          sessionId: sibling,
-          updatedAt: 1,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "matrix", to: "!Mixed:example.org" },
-          }),
+          ).entries;
+    expect(await read()).toHaveLength(mode === "listing" ? 2 : 1);
+    markCanonicalSessionValidationPending(database, [sibling]);
+    database.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
+      JSON.stringify({
+        sessionId: sibling,
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "matrix", to: "!Mixed:example.org" },
         }),
-        sibling,
-      );
-      database.db
-        .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
-        .run(sibling);
-      await expect(read()).rejects.toThrow("non-canonical persisted row");
-    }),
+      }),
+      sibling,
+    );
+    database.db
+      .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
+      .run(sibling);
+    // The dirty sibling is quarantined; the healthy selected row remains readable.
+    await expect(read()).resolves.toHaveLength(1);
+  }),
 );
 
 it("returns only matching session summaries from the worker across key namespaces", () =>

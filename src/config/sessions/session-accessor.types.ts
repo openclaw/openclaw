@@ -89,6 +89,8 @@ export type SessionEntryListScope = Partial<
   projection?: "full" | "list";
   /** Retain the physical source assertion independently of this synchronous read. */
   captureSource?: (assertCurrent: () => void) => void;
+  /** Receive quarantined session keys omitted from this listing. */
+  captureInvalidSessionKeys?: (keys: readonly string[]) => void;
   /** Select exact persisted keys after validating the complete listing snapshot. */
   sessionKeys?: readonly string[];
   /** Set false for readers that do not consume derived participant identities or counts. */
