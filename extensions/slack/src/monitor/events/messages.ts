@@ -220,17 +220,18 @@ export function registerSlackMessageEvents(params: {
                   channelId: message.channel,
                   ts: event.message?.ts,
                 });
-                const pending = key && ctx.queuedMessages.get(key);
-                if (
-                  pending &&
-                  pending.user &&
-                  "user" in event.message &&
-                  pending.user === event.message.user
-                ) {
-                  pending.text =
-                    resolveSlackMessageText(event.message, {
-                      preserveMessageTextWhitespace: true,
-                    }) ?? pending.text;
+                const pending = key ? ctx.queuedMessages.get(key) : undefined;
+                const updated = event.message;
+                if (pending?.user && "user" in updated && pending.user === updated.user) {
+                  const revision = "edited" in updated ? updated.edited?.ts : undefined;
+                  const editedAt = Number(revision ?? event.event_ts);
+                  const text = resolveSlackMessageText(updated, {
+                    preserveMessageTextWhitespace: true,
+                  });
+                  if (text && editedAt > pending.editedAt) {
+                    pending.text = text;
+                    pending.editedAt = editedAt;
+                  }
                 }
               }
               enqueueRoutedSystemEvent(

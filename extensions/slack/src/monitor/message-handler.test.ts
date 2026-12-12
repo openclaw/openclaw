@@ -566,7 +566,8 @@ describe("createSlackMessageHandler", () => {
       },
     };
     prepareMock.mockResolvedValueOnce(prepared);
-    await testHandler({ ctx })(message);
+    const upstream = { ...lifecycle(), onSettled: vi.fn() };
+    await testHandler({ ctx })(message, { turnAdoptionLifecycle: upstream });
     await runOnFlush();
     const queuedLifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
     queuedLifecycle.onDeferred?.();
@@ -580,6 +581,7 @@ describe("createSlackMessageHandler", () => {
     await queuedLifecycle.onSettled?.();
     expect(updated).toBe("Check\nnew\n[Forwarded message from Ada]\nKeep this");
     expect(ctx.queuedMessages?.size).toBe(0);
+    expect(upstream.onSettled).toHaveBeenCalledOnce();
   });
 
   it("flushes buffered text before a table-bearing message", async () => {

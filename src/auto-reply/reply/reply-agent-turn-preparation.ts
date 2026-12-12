@@ -366,7 +366,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
         !recorder?.hasPersisted() &&
         !recorder?.getPendingInputMessage?.()
       ) {
-        lifecycle.queuedMessage = undefined;
         const signal = operation.abortSignal;
         const latest = await racePromiseWithAbortSignal(() => message.read(signal), signal).catch(
           () => undefined,
@@ -391,6 +390,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           Object.assign(queuedSource, edited);
           Object.assign(queued, edited);
         }
+        lifecycle.queuedMessage = undefined;
       }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,

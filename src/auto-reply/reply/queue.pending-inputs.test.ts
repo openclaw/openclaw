@@ -309,7 +309,7 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("executes the saved edit after a queued message retries staging", async ({ signal }) => {
+  it("keeps the queued edit across lookup and staging retries", async ({ signal }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: "BLUE", idempotencyKey: "edit:user" },
@@ -333,6 +333,10 @@ describe("followup queue durable input consumption", () => {
       },
       { agentId: "main", sessionKey, sessionId, config },
     );
+    read.mockImplementationOnce(async () => {
+      run.controllerInput!.claim!.operation!.fail("run_failed", new Error("lost admission"));
+      return "DISCARDED";
+    });
     vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
       const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
       assert(message);
@@ -351,7 +355,7 @@ describe("followup queue durable input consumption", () => {
     );
     await withinTest(run.controllerInput!.settlement.promise, signal);
     expect(stage).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(2);
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ commandBody: "GREEN BLUE", transcriptCommandBody: "GREEN BLUE" }),
     );

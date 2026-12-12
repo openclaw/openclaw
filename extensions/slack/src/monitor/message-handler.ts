@@ -15,7 +15,7 @@ import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
-import type { SlackMonitorContext } from "./context.js";
+import type { QueuedSlackMessage, SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
 import {
@@ -78,13 +78,14 @@ function slackQueuedMessage(
   if (!primary || !rawText?.startsWith(primary) || !agentText?.endsWith(rawText)) {
     return undefined;
   }
-  const rows: { user?: string; text: string }[] = [];
+  const rows: QueuedSlackMessage[] = [];
   return {
     onDeferred() {
       const pending = (ctx.queuedMessages ??= new Map());
       for (const { message } of entries) {
         rows.push({
           user: message.user,
+          editedAt: Number(message.edited?.ts ?? message.ts ?? 0),
           text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
         });
       }
@@ -347,7 +348,8 @@ export function createSlackMessageHandler(params: {
                   ? fanInChannelIngressLifecycles(entries.map((entry) => entry.buffered?.lifecycle))
                       .lifecycle
                   : undefined;
-              const turnAdoptionLifecycle = batch ?? lastLifecycle;
+              const turnAdoptionLifecycle: PreparedSlackMessage["turnAdoptionLifecycle"] =
+                batch ?? lastLifecycle;
               let visibleDrop = false;
               let settlementHandedOff = false;
               try {
@@ -422,8 +424,13 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
-                  queuedMessage,
-                  onSettled: queuedMessage?.onSettled,
+                  ...(queuedMessage && {
+                    queuedMessage,
+                    onSettled: () => {
+                      queuedMessage.onSettled();
+                      return turnAdoptionLifecycle?.onSettled?.();
+                    },
+                  }),
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
@@ -432,7 +439,7 @@ export function createSlackMessageHandler(params: {
                     await admissionLifecycle.onAdopted();
                   },
                   onDeferred: () => {
-                    turnAdoptionLifecycle?.onDeferred();
+                    turnAdoptionLifecycle?.onDeferred?.();
                     const admissionAccepted = admissionLifecycle.onDeferred();
                     if (admissionAccepted === false) {
                       return false;
