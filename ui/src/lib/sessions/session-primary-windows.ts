@@ -106,6 +106,7 @@ export function createSessionPrimaryWindows(
           : null;
       if (entry.retention === "depth") {
         entry.readGeneration += 1;
+        entry.readRevision = 0;
       }
       // Admitted requests release their entry through the same guarded owner on settlement.
       release(entry);

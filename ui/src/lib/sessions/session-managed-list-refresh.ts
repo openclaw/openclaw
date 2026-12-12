@@ -139,8 +139,11 @@ export function createSessionManagedListRefresh(
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
   const managedIsCurrent = (read: SessionListRead) =>
     readIsCurrent(read) &&
-    read.generation === read.entry.readGeneration &&
-    (!read.params.pageSize || (isPageActive() && read.entry.listeners.size > 0));
+    read.revision === read.entry.readRevision &&
+    (!read.params.pageSize ||
+      (read.generation === read.entry.readGeneration &&
+        isPageActive() &&
+        read.entry.listeners.size > 0));
 
   const acceptManaged = (
     read: SessionListRead,
