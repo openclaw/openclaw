@@ -158,11 +158,11 @@ export function createCliRuntimeModelAuthEvaluator(
       }
     }
     const runtimeAuth = { id: runtimeProvider, source: "native" as const };
-    if (normalizedRuntimeProvider === normalizedProvider) {
-      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
-    }
     const runtimeAuthMode =
       params.preparedRuntimeAuthModes?.[normalizeProviderIdForAuth(runtimeProvider)];
+    if (normalizedRuntimeProvider === normalizedProvider && typeof runtimeAuthMode !== "object") {
+      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
+    }
     if (runtimeAuthMode !== undefined) {
       // Without a forwarded account, the prepared native login owns readiness.
       return {

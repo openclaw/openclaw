@@ -331,10 +331,10 @@ function configureStatus(params: {
 }
 
 describe("modelsStatusCommand auth overview", () => {
-  it("checks the native Claude login for an Anthropic model routed through Claude CLI", async () => {
+  it("checks the native login for routed and direct Claude CLI models", async () => {
     const primary = "anthropic/claude-sonnet-4-6";
     mocks.loadConfig.mockReturnValue(
-      statusConfig(primary, [], false, {
+      statusConfig(primary, ["claude-cli/claude-opus-4-6"], false, {
         models: { [primary]: { agentRuntime: { id: "claude-cli" } } },
         utilityModel: "",
       }),
