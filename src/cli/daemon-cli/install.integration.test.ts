@@ -282,6 +282,60 @@ describe("runDaemonInstall integration", () => {
     expect(runtimeLogs.join("\n")).toContain(`Replacing missing Gateway service Node (${oldNode})`);
   });
 
+  it("resolves a recorded shell-scoped Node link before refreshing the service", async () => {
+    const hostPlatform = process.platform;
+    const { execPath: testNodeExecPath } = stubNodeRuntime();
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const entry = path.join(tempHome, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry), { recursive: true });
+    await fs.writeFile(entry, "");
+    const shellScoped = path.join(accountHome, "fnm_multishells", "4242_1764918000000");
+    await fs.mkdir(path.dirname(shellScoped), { recursive: true });
+    // A version-manager shell keeps one link per shell next to the selected installation.
+    await fs.symlink(
+      path.dirname(testNodeExecPath),
+      shellScoped,
+      hostPlatform === "win32" ? "junction" : "dir",
+    );
+    const shellNode = path.join(shellScoped, path.basename(testNodeExecPath));
+    const definitionPath = path.join(tempHome, "gateway.service");
+    const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
+      const unit = await fs.readFile(definitionPath, "utf8");
+      const execStart = unit.split("\n").find((line) => line.startsWith("ExecStart="));
+      if (!execStart) {
+        throw new Error("Missing systemd command");
+      }
+      return {
+        programArguments: parseSystemdExecStart(execStart.slice("ExecStart=".length)),
+        sourcePath: definitionPath,
+      };
+    };
+    await fs.writeFile(
+      definitionPath,
+      buildSystemdUnit({ programArguments: [shellNode, entry, "gateway"] }),
+    );
+    serviceMock.isLoaded.mockResolvedValue(true);
+    serviceMock.readCommand.mockImplementation(readDefinition);
+    serviceMock.install.mockImplementationOnce(async (plan) => {
+      if (!plan) {
+        throw new Error("Missing install plan");
+      }
+      await fs.writeFile(
+        definitionPath,
+        buildSystemdUnit({ programArguments: plan.programArguments }),
+      );
+    });
+
+    process.argv = [process.execPath, entry];
+    await runDaemonInstall({ json: true, force: true });
+
+    expect(serviceMock.install).toHaveBeenCalledOnce();
+    const refreshed = await readDefinition();
+    // The recorded link still works while its shell lives; the service must record what survives it.
+    expect(refreshed.programArguments[0]).toBe(await fs.realpath(shellNode));
+    expect(await fs.readFile(definitionPath, "utf8")).not.toContain("fnm_multishells");
+  });
+
   it.each([
     { mode: "external supervision", reason: "managed by an external supervisor" },
     { mode: "relocated home", reason: "non-default state dir or config path" },
