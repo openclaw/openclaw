@@ -15,6 +15,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.spyOn(process, "cwd").mockReturnValue(path.join(root, "work"));
     vi.stubEnv("HOME", path.join(root, "home"));
     vi.stubEnv("OPENCLAW_HOME", "");
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
@@ -48,6 +49,16 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "custom-state"));
 
     expect(shouldLoadCliDotEnv(true)).toBe(false);
+  });
+
+  it("ignores the default gateway.env for a profile selected by environment", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_PROFILE_PROBE", undefined);
+    writeHomeFile(".config/openclaw/gateway.env", "OPENCLAW_PROFILE_PROBE=from-gateway-env\n");
+
+    expect(shouldLoadCliDotEnv(true)).toBe(false);
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_PROFILE_PROBE).toBeUndefined();
   });
 
   it("does not throw when no home source resolves under an explicit state dir", () => {

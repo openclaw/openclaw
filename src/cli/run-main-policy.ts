@@ -8,7 +8,7 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
-import { deriveGlobalDotEnvPaths } from "../infra/dotenv-global-paths.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
@@ -77,14 +77,11 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
     return false;
   }
   const stateEnvPath = path.join(resolveStateDir(), ".env");
-  const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
-    stateEnvPath,
-    home: resolveEffectiveHomeDir(),
-    env: process.env,
-  });
-  return [...globalEnvPaths, ...(gatewayEnvPath ? [gatewayEnvPath] : [])].some((filePath) =>
-    existsSync(filePath),
-  );
+  if (existsSync(stateEnvPath)) {
+    return true;
+  }
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {
