@@ -612,7 +612,7 @@ it("checks a new connection draft against its conversation before saving", async
   await flush();
   expect(w.preflight).toHaveBeenCalledWith(
     "scribe_preflight",
-    { agent: "main", scribe: { readsSkills: false } },
+    { agent: "main", scribe: { readsSkills: false, mcpTools: ["crm__search"] } },
     { agentId: "main", sessionKey: "agent:main:dock:new" },
   );
   expect(writes(w.calls)).toEqual([]);

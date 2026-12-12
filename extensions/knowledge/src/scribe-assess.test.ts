@@ -41,7 +41,10 @@ it("preflights ingestion and limits the skill reader check to skill drafts", asy
   const service = createKnowledgeService(api);
   const context = operatorContext(api);
   const check = (readsSkills: boolean) =>
-    service.scribe_preflight({ agent: "main", scribe: { readsSkills } }, context);
+    service.scribe_preflight(
+      { agent: "main", scribe: { readsSkills, mcpTools: readsSkills ? [] : ["crm__search"] } },
+      context,
+    );
   await expect(check(true)).resolves.toEqual({
     missing: ["skills_read", "knowledge_scribe_checkpoint"],
   });
@@ -62,4 +65,14 @@ it("preflights ingestion and limits the skill reader check to skill drafts", asy
   );
   sandbox.sandboxed = true;
   await expect(check(false)).resolves.toEqual({ missing: ["knowledge_grep"] });
+  sandbox.sandboxed = false;
+  denied.add("crm__search");
+  await expect(check(false)).resolves.toEqual({ missing: ["crm__search"] });
+  expect(explainToolAvailability).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionKey: context.action.sessionKey,
+      pluginId: "bundle-mcp",
+      toolNames: ["crm__search"],
+    }),
+  );
 });

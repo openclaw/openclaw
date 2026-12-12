@@ -675,7 +675,13 @@ export const contract = defineFeatureContract({
           agent: text(64),
           scribe: Type.Union([
             text(64),
-            Type.Object({ readsSkills: Type.Boolean() }, { additionalProperties: false }),
+            Type.Object(
+              {
+                readsSkills: Type.Boolean(),
+                mcpTools: Type.Array(text(limits.toolIdChars), { maxItems: limits.tools }),
+              },
+              { additionalProperties: false },
+            ),
           ]),
         },
         { additionalProperties: false },

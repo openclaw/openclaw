@@ -848,12 +848,10 @@ export function createKnowledgeService(
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
-      const skillDraft = typeof input.scribe !== "string" && input.scribe.readsSkills;
+      const draft = typeof input.scribe !== "string" ? input.scribe : undefined;
       const target = {
         agentId: input.agent,
-        ...(typeof input.scribe !== "string" &&
-        context.action.agentId === input.agent &&
-        context.action.sessionKey
+        ...(draft && context.action.agentId === input.agent && context.action.sessionKey
           ? { sessionKey: context.action.sessionKey }
           : {}),
       };
@@ -866,9 +864,17 @@ export function createKnowledgeService(
           toolNames: required.knowledge,
           pluginId: "knowledge",
         }),
+        draft?.mcpTools.length
+          ? api.runtime.agent.explainToolAvailability({
+              ...target,
+              toolNames: draft.mcpTools,
+              pluginId: "bundle-mcp",
+            })
+          : { tools: [] },
       ]);
       const { sandbox } = reports[1];
-      const skillFilesUnavailable = skillDraft && (sandbox.sandboxed ?? sandbox.mode !== "off");
+      const skillFilesUnavailable =
+        draft?.readsSkills && (sandbox.sandboxed ?? sandbox.mode !== "off");
       return {
         missing: reports.flatMap((report) =>
           report.tools

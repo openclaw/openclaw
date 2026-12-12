@@ -342,7 +342,12 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
             "scribe_preflight",
             {
               agent: agentId,
-              scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
+              scribe: drafted
+                ? {
+                    readsSkills: drafted.skills.length > 0,
+                    mcpTools: drafted.tools.map((tool) => tool.id),
+                  }
+                : snapshot.scribe.id,
             },
             sessionKey ? { agentId, sessionKey } : undefined,
           );
