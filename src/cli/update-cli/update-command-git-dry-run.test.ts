@@ -126,6 +126,9 @@ it.each(["tag", "stable", "beta"] as const)(
     await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
     if (mode === "tag") {
       expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+      git(checkout, "tag", "-d", tag);
+      await resolveTarget(target);
+      expect(git(linked, "describe", "--tags", "--exact-match")).toBe(tag);
       git(source, "push", "origin", `:refs/tags/${tag}`);
       await expect(resolveTarget(target)).rejects.toThrow(tag);
     }
