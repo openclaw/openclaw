@@ -88,7 +88,8 @@ type TelegramMediaGroupInput = MediaAuthorization & {
 type BufferedMediaGroupEntry = MediaGroupEntry &
   Omit<TelegramMediaGroupInput, "ctx" | "msg"> & {
     spooledReplayParticipants: TelegramSpooledReplayDeferredParticipant[];
-    collectionClosed: ReturnType<typeof createDeferred<void>>;
+    collectionClosed: ReturnType<typeof createDeferred<"flush" | "cancel">>;
+    detachMediaAbort?: () => void;
     heartbeatTimer?: ReturnType<typeof setInterval>;
     holdDeadlineMs: number;
   };
@@ -526,7 +527,9 @@ export function createTelegramInboundMedia({
         stopHeartbeat();
         heads.set(key, entry);
         try {
-          await entry.collectionClosed.promise;
+          if ((await entry.collectionClosed.promise) === "cancel") {
+            return;
+          }
           const processing = processMediaGroup(entry).catch(() => undefined);
           // Released claims advance the queue even if a download ignores cancellation.
           await (participants.length > 0 ? Promise.race([processing, claimsSettled]) : processing);
@@ -537,13 +540,34 @@ export function createTelegramInboundMedia({
     });
   };
 
+  const removeCollection = (key: string, entry: BufferedMediaGroupEntry) => {
+    clearTimeout(entry.timer);
+    buffer.delete(key);
+    entry.detachMediaAbort?.();
+  };
+
+  const cancelCollection = (key: string, entry: BufferedMediaGroupEntry, signal: AbortSignal) => {
+    if (buffer.get(key) !== entry) {
+      return;
+    }
+    removeCollection(key, entry);
+    const error =
+      signal.reason ?? new DOMException("Telegram album collection aborted", "AbortError");
+    releaseDispatchDedupeClaims(entry.dispatchDedupeClaims, error);
+    settleSpooledReplayParticipants(entry.spooledReplayParticipants, {
+      kind: "failed-retryable",
+      error,
+    });
+    entry.collectionClosed.resolve("cancel");
+  };
+
   const settleMediaGroup = (key: string, entry: BufferedMediaGroupEntry): void | Promise<void> => {
     if (buffer.get(key) !== entry) {
       return;
     }
     const flush = () => {
-      buffer.delete(key);
-      entry.collectionClosed.resolve();
+      removeCollection(key, entry);
+      entry.collectionClosed.resolve("flush");
     };
     const participant = entry.spooledReplayParticipants.at(-1);
     if (performance.now() >= entry.holdDeadlineMs || !participant) {
@@ -565,8 +589,8 @@ export function createTelegramInboundMedia({
       if (buffer.get(key) !== entry || entry.messages.length !== messageCount) {
         return;
       }
-      clearTimeout(entry.timer);
       if (hold && performance.now() < entry.holdDeadlineMs) {
+        clearTimeout(entry.timer);
         entry.timer = setTimeout(
           () => {
             void settleMediaGroup(key, entry);
@@ -595,6 +619,24 @@ export function createTelegramInboundMedia({
         settle(false);
       },
     );
+  };
+
+  const cancelWhenUnowned = (
+    key: string,
+    entry: BufferedMediaGroupEntry,
+    participant: TelegramSpooledReplayDeferredParticipant | null,
+  ) => {
+    void participant?.task.then(() => {
+      const owners = entry.spooledReplayParticipants;
+      if (
+        !participant.abortSignal.aborted ||
+        owners.length === 0 ||
+        owners.some((owner) => !owner.isSettled())
+      ) {
+        return;
+      }
+      cancelCollection(key, entry, participant.abortSignal);
+    });
   };
 
   const handleMediaGroup = (input: TelegramMediaGroupInput): boolean => {
@@ -635,13 +677,14 @@ export function createTelegramInboundMedia({
       existing.timer = setTimeout(() => {
         void settleMediaGroup(key, existing);
       }, timeoutMs);
+      cancelWhenUnowned(key, existing, participant);
       return true;
     }
     const entry: BufferedMediaGroupEntry = {
       ...input,
       messages: [{ msg: input.msg, ctx: input.ctx }],
       spooledReplayParticipants: participant ? [participant] : [],
-      collectionClosed: createDeferred<void>(),
+      collectionClosed: createDeferred<"flush" | "cancel">(),
       holdDeadlineMs: performance.now() + MEDIA_GROUP_MAX_HOLD_MS,
       ...promptContextBoundaryOptions(
         input.promptContextMinTimestampMs,
@@ -652,6 +695,17 @@ export function createTelegramInboundMedia({
       }, timeoutMs),
     };
     buffer.set(key, entry);
+    const { mediaAbortSignal } = opts;
+    if (mediaAbortSignal) {
+      const onAbort = () => cancelCollection(key, entry, mediaAbortSignal);
+      if (mediaAbortSignal.aborted) {
+        onAbort();
+        return true;
+      }
+      mediaAbortSignal.addEventListener("abort", onAbort, { once: true });
+      entry.detachMediaAbort = () => mediaAbortSignal.removeEventListener("abort", onAbort);
+    }
+    cancelWhenUnowned(key, entry, participant);
     queueEntry(conversationKey, entry);
     return true;
   };
