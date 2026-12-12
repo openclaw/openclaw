@@ -39,42 +39,55 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return `${admission.accountId}:${admission.conversation.id}`;
   };
   const isHistoryOnlyEdit = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    msg.event.isEdit === true && msg.wasMentioned === false;
+    Boolean(msg.event.revision) && msg.wasMentioned === false;
   const matchesBufferedEdit = (
     original: WhatsAppQueuedInboundMessage,
     edit: WhatsAppQueuedInboundMessage,
   ): boolean =>
-    original.event.isEdit !== true &&
+    !original.event.revision &&
     Boolean(edit.event.id) &&
     original.event.id === edit.event.id &&
     identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
+    Boolean(msg.event.revision) || (options.shouldDebounce?.(msg) ?? true);
 
   const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
     for (const entry of entries) {
-      if (!entry.event.isEdit) {
+      if (!entry.event.revision) {
         messages.push(entry);
         continue;
       }
       const id = entry.event.id;
-      const original = messages.find((msg) => matchesBufferedEdit(msg, entry));
+      const index = messages.findIndex((msg) => matchesBufferedEdit(msg, entry));
+      const original = messages[index];
       if (original && id && entry.admission.ingress.admission === "dispatch") {
+        if (entry.event.revision === "revoke") {
+          messages.splice(index, 1);
+          cacheInboundMessageEdit(
+            original.admission.accountId,
+            original.platform.chatJid,
+            id,
+            null,
+          );
+          continue;
+        }
         original.payload = entry.payload;
         original.quote = entry.quote;
-        original.group = {
-          ...original.group,
-          mentions: entry.group?.mentions,
-          mentionText: isHistoryOnlyEdit(entry)
-            ? ""
-            : (entry.payload.commandBody ?? entry.payload.body),
-        };
-        cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, {
+        if (original.admission.conversation.kind === "group") {
+          original.group = {
+            ...original.group,
+            mentions: entry.group?.mentions,
+            mentionText: isHistoryOnlyEdit(entry)
+              ? ""
+              : (entry.payload.commandBody ?? entry.payload.body),
+          };
+        }
+        cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, {
           body: entry.payload.body,
           participant: entry.platform.senderJid,
         });
-      } else {
+      } else if (entry.admission.conversation.kind === "group") {
         await options.onMessage(entry);
       }
     }
@@ -84,7 +97,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const debouncer = createInboundDebouncer<WhatsAppQueuedInboundMessage & { debounceMs: number }>({
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
-      entry.event.isEdit &&
+      entry.event.revision &&
       (!pending ||
         (!isHistoryOnlyEdit(entry) && !pending.some((msg) => matchesBufferedEdit(msg, entry))))
         ? 0
@@ -115,11 +128,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         dispatch: async (admissionLifecycle) => {
           try {
             const orderedEntries =
-              deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
+              deliveries.some((entry) => entry.event.revision) &&
+              (deliveries.length > 1 || deliveries[0]?.admission.conversation.kind === "direct")
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
             const last = orderedEntries.at(-1);
             if (!last) {
+              await settle();
+              await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
               return;
             }
             let message: WhatsAppQueuedInboundMessage = last;
@@ -228,7 +244,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           admission.sender.id)
         : admission.conversation.id;
     const pending = pendingKeys.get(key);
-    const batchSender = pending && message.event.isEdit ? pending.senderKey : senderKey;
+    const batchSender = pending && message.event.revision ? pending.senderKey : senderKey;
     // One conversation lane orders dispatch; sender changes end the current
     // batch so payloads and attribution never combine across participants.
     if (pending && pending.senderKey !== batchSender) {

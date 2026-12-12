@@ -83,8 +83,12 @@ export function cacheInboundMessageEdit(
   accountId: string,
   remoteJid: string,
   messageId: string,
-  edit: { body: string; participant?: string },
+  edit: { body: string; participant?: string } | null,
 ): void {
+  if (!edit) {
+    getCache().delete(makeCacheKey(accountId, remoteJid, messageId));
+    return;
+  }
   cacheInboundMessageMeta(accountId, remoteJid, messageId, {
     ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
     ...edit,
