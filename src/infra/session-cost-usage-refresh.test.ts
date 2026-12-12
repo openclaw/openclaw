@@ -664,6 +664,7 @@ test.for(["refreshed", "busy"] as const)(
 test.for([
   { failure: "abort", closing: true, level: "silent" },
   { failure: "abort", closing: false, level: "warn" },
+  { failure: "memory", closing: true, level: "warn" },
   { failure: "write", closing: true, level: "warn" },
   { failure: "cleanup", closing: true, level: "warn" },
 ] as const)(
@@ -692,15 +693,15 @@ test.for([
       }
       const aborted = new DOMException("This operation was aborted", "AbortError");
       const writeFailure = new Error("usage checkpoint write failed");
-      const error =
-        failure === "abort"
-          ? aborted
-          : failure === "write"
-            ? writeFailure
-            : new AggregateError([aborted, writeFailure], aborted.message);
+      const error = {
+        abort: aborted,
+        memory: Object.assign(new Error("worker exhausted"), { code: "ERR_WORKER_OUT_OF_MEMORY" }),
+        write: writeFailure,
+        cleanup: new AggregateError([aborted, writeFailure], aborted.message),
+      }[failure];
       release.reject(error);
       await scope.runWhenIdle(() => {});
-      if (reader && failure === "abort") {
+      if (reader && (failure === "abort" || failure === "memory")) {
         expect(await reader).toMatchObject({ summaries: [null] });
       } else if (reader) {
         expect(await reader).toBe(error);

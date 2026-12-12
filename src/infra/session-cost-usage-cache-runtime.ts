@@ -866,7 +866,8 @@ async function runQueuedUsageCostRefresh(
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
-        if (signal?.aborted) {
+        const memoryFailure = isUsageCostMemoryFailure(error);
+        if (signal?.aborted && (!memoryFailure || error instanceof AggregateError)) {
           if (
             !(error instanceof AggregateError) &&
             (error === signal.reason || isAbortError(error))
@@ -879,7 +880,7 @@ async function runQueuedUsageCostRefresh(
           state.readingSessionFiles.clear();
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
-        if (isUsageCostMemoryFailure(error)) {
+        if (memoryFailure) {
           const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
           const scopeKey = memoryFailureKey(state.databasePath, state);
           // Discovery would select the same failing transcript again.
