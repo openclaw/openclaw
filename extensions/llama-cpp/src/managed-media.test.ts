@@ -4,13 +4,19 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const install = vi.hoisted(() => vi.fn());
+const offersCuda = vi.hoisted(() => vi.fn());
 
 vi.mock("./llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./llama-server-install.js")>()),
   ensureLlamaServerInstalled: install,
 }));
+vi.mock("./llama-server-cuda-probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./llama-server-cuda-probe.js")>()),
+  lookupLlamaServerCuda: offersCuda,
+}));
 
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { buildLlamaCppModel } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import {
@@ -237,4 +243,29 @@ it("refreshes a cached media model while preserving chat without inventing embed
   expect(preset).not.toContain("embedding");
   expect(fetch).not.toHaveBeenCalled();
   expect(install).not.toHaveBeenCalled();
+});
+
+it("writes the same direct I/O default for a media model in setup and at request time", async () => {
+  useSmallMediaArtifacts();
+  const [modelPath, projectorPath] = [recipe.model, recipe.projector].map((artifact) =>
+    path.join(tempRoot, artifact.fileName),
+  );
+  await Promise.all([modelPath, projectorPath].map((file) => fs.writeFile(file!, "GGUF")));
+  await fs.writeFile(presetPath, "version = 1\n");
+  offersCuda.mockReturnValue(true);
+  await withMockedPlatform("linux", async () => {
+    const candidate = await prepareMedia({
+      mediaModels: [{ id: recipe.id, path: modelPath!, projectorPath }],
+      localService,
+      port: 19438,
+    });
+    const candidatePreset = resolveLlamaCppPresetPath(candidate)!;
+    const verified = await fs.readFile(candidatePreset, "utf8");
+    expect(verified).toContain("load-on-startup = false\nload-mode = dio # OpenClaw default\n");
+    // An accepted setup serves the verified candidate preset.
+    localService.args = ["--models-preset", candidatePreset];
+    await ensureManagedLlamaServerForChat(mediaRequest());
+    expect(await fs.readFile(candidatePreset, "utf8")).toBe(verified);
+  });
+  expect(offersCuda).toHaveBeenCalledWith(command, { cwd: undefined, env: undefined });
 });

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { renameSync } from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -12,7 +13,10 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
+import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
+  hasManagedProviderLocalServices,
+} from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -31,6 +35,7 @@ import {
   resolveLlamaCppModelSource,
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
+import { lookupDirectIoDefault } from "./direct-io-default.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -78,6 +83,10 @@ const log = createSubsystemLogger("llama-cpp");
 // A new host process recovers once; in-process restarts retain that host's children.
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
 const resolvedModelArtifacts = new Map<string, ModelArtifact>(); // Presets remain request-scoped.
+const presetState = {
+  preparedDirectoryEntries: new Set<string>(),
+  preparedPaths: new Set<string>(),
+};
 type PresetRevision = {
   preset: string;
   applied?: string;
@@ -423,15 +432,96 @@ export async function ensureLlamaCppModel(params: {
   return await racePromiseWithAbortSignal(load, params.signal);
 }
 
-async function writePreset(presetPath: string, contents: string): Promise<void> {
+async function writePreset(
+  presetPath: string,
+  contents: string,
+  onlyWhileIdle = false,
+): Promise<boolean> {
   await fsp.mkdir(path.dirname(presetPath), { recursive: true });
   const temporary = `${presetPath}.tmp-${randomUUID()}`;
   try {
     await fsp.writeFile(temporary, contents, { mode: 0o600 });
-    await fsp.rename(temporary, presetPath);
+    if (onlyWhileIdle) {
+      // A caller can acquire its service while the temporary file is being written.
+      if (hasManagedProviderLocalServices()) {
+        return false;
+      }
+      // Admit the cold-only contents and publish in the same event-loop turn.
+      renameSync(temporary, presetPath);
+    } else {
+      await fsp.rename(temporary, presetPath);
+    }
+    return true;
   } finally {
     await fsp.rm(temporary, { force: true });
   }
+}
+
+// A directory entry: the device, inode and birth time of its directory, and its name. The
+// birth time tells a new directory from a removed one whose inode it reuses. It is left empty
+// when it is no generation value: zero where the filesystem records none, the change time where
+// the platform reports that in its place, as for a directory nothing has changed yet.
+async function directoryEntryIdentity(
+  presetPath: string,
+): Promise<{ entry: string; generation: string } | undefined> {
+  const dir = await fsp.stat(path.dirname(presetPath), { bigint: true }).catch(() => undefined);
+  return (
+    dir && {
+      entry: JSON.stringify([String(dir.dev), String(dir.ino), path.basename(presetPath)]),
+      generation:
+        dir.birthtimeNs === 0n || dir.birthtimeNs === dir.ctimeNs ? "" : String(dir.birthtimeNs),
+    }
+  );
+}
+
+async function rememberDirectoryEntry(presetPath: string): Promise<void> {
+  const identity = await directoryEntryIdentity(presetPath);
+  if (identity) {
+    presetState.preparedDirectoryEntries.add(identity.entry);
+    presetState.preparedDirectoryEntries.add(`${identity.entry}\0${identity.generation}`);
+  }
+}
+
+async function isTrackedPreset(presetPath: string): Promise<boolean> {
+  const routes = presetState.preparedPaths;
+  if (routes.has(presetPath)) {
+    return true;
+  }
+  if (routes.size === 0) {
+    return false;
+  }
+  // The same entry of a prepared directory, whatever the directory is called now.
+  // Without a generation value on either side, the same inode counts as the same directory.
+  const identity = await directoryEntryIdentity(presetPath);
+  const entries = presetState.preparedDirectoryEntries;
+  if (
+    identity &&
+    (identity.generation
+      ? entries.has(`${identity.entry}\0${identity.generation}`) ||
+        entries.has(`${identity.entry}\0`)
+      : entries.has(identity.entry))
+  ) {
+    return true;
+  }
+  const target = await fsp.realpath(presetPath).catch(() => undefined);
+  if (!target) {
+    return true;
+  }
+  if (routes.has(target)) {
+    return true;
+  }
+  for (const route of routes) {
+    try {
+      if ((await fsp.realpath(route)) === target) {
+        return true;
+      }
+    } catch (error) {
+      if (asOptionalRecord(error)?.code !== "ENOENT") {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 async function updatePreset(
@@ -441,6 +531,7 @@ async function updatePreset(
     initialContents?: string;
     signal?: AbortSignal;
     embeddingSha256?: string;
+    launchPreset?: string;
   },
 ): Promise<Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged">> {
   return runPresetTransition(async () => {
@@ -450,13 +541,38 @@ async function updatePreset(
       }
       throw error;
     });
-    const next = buildLlamaServerPreset(existing ?? params.initialContents, params);
-    if (next !== existing) {
-      await writePreset(presetPath, next);
+    const prepared =
+      existing !== undefined &&
+      params.defaultDirectIo === true &&
+      (await isTrackedPreset(presetPath));
+    const tracked = prepared && hasManagedProviderLocalServices();
+    const render = (routerTracked: boolean) =>
+      buildLlamaServerPreset(existing ?? params.initialContents, { ...params, routerTracked });
+    let next = render(tracked);
+    if (next !== existing && !(await writePreset(presetPath, next, prepared && !tracked))) {
+      next = render(true);
+      if (next !== existing) {
+        await writePreset(presetPath, next);
+      }
     }
     const { reconcileOrigin, chatModel } = params;
     if (!reconcileOrigin) {
       return {};
+    }
+    // A different desired revision at this origin does not retire existing leases.
+    if (process.platform === "linux") {
+      for (const route of new Set([presetPath, params.launchPreset ?? presetPath])) {
+        presetState.preparedPaths.add(route);
+        await rememberDirectoryEntry(route);
+        const physical = await fsp.realpath(route).catch(() => undefined);
+        if (physical) {
+          presetState.preparedPaths.add(physical);
+          if (physical !== route) {
+            // A file link's target is an entry of its own, also after its directory moves.
+            await rememberDirectoryEntry(physical);
+          }
+        }
+      }
     }
     const revision: PresetRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
     revision.preset = `${presetPath}\0${next}`;
@@ -804,6 +920,12 @@ export async function prepareManagedLlamaServer(params: {
   try {
     presetUpdate = await updatePreset(presetPath, {
       signal: params.signal,
+      // Preserve kernel path traversal (e.g. symlink/..) for the router's relative preset.
+      launchPreset:
+        configuredPreset && !path.isAbsolute(configuredPreset)
+          ? `${params.localService?.cwd ?? process.cwd()}${path.sep}${configuredPreset}`
+          : configuredPreset,
+      defaultDirectIo: lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
