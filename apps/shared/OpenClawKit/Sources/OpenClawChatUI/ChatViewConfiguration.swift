@@ -78,11 +78,11 @@ struct ChatNewDraftFocus: ViewModifier {
 #endif
 
 struct ChatTranscriptNoticeInset<Banner: View>: ViewModifier {
-    let error: String?
+    let error: () -> String?
     @ViewBuilder let banner: (String) -> Banner
 
     func body(content: Content) -> some View {
-        if let error = self.error {
+        if let error = self.error() {
             content.safeAreaInset(edge: .top, spacing: 0) { self.banner(error) }
         } else {
             content
