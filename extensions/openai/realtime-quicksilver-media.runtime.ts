@@ -146,10 +146,13 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
   private discardingInboundAudio = false;
   private activeInboundSsrc: number | undefined;
   private inboundRtpState: InboundRtpState = { pendingPackets: new Map() };
-  private readonly audioClock = new OpenAIQuicksilverAudioClock((skippedFrames) => {
-    this.timestamp = (this.timestamp + skippedFrames * OPUS_FRAME_SAMPLES) >>> 0;
-    this.sendNextAudioFrame();
-  });
+  private readonly audioClock = new OpenAIQuicksilverAudioClock(
+    (skippedFrames) => {
+      this.timestamp = (this.timestamp + skippedFrames * OPUS_FRAME_SAMPLES) >>> 0;
+      this.sendNextAudioFrame();
+    },
+    () => this.pendingAudio.length,
+  );
   private pendingAudio = new OpenAIQuicksilverPendingAudio();
   private pendingResampledAudio = Buffer.alloc(OUTBOUND_RESAMPLE_PREROLL_SAMPLES * 2);
   private inboundResampler = createStreamingPcmResampler(
