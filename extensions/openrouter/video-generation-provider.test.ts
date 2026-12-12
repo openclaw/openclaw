@@ -272,6 +272,7 @@ describe("openrouter video generation provider", () => {
     };
 
     expect(await limit(["reference_image", "reference_image"])).toBeGreaterThanOrEqual(2);
+    expect(await limit(["first_frame", "reference_image"])).toBe(1);
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
   });
 

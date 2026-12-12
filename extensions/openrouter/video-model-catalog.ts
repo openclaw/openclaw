@@ -68,9 +68,12 @@ function buildOpenRouterVideoModelCapabilities(
   const aspectRatios = normalizeTrimmedStringList(model.supported_aspect_ratios);
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
-  const referenceCount = inputImageRoles.filter(
+  const referencesOnly = inputImageRoles.every(
     (role) => normalizeOptionalString(role) === "reference_image",
-  ).length;
+  );
+  const maxInputImages = referencesOnly
+    ? Math.max(frameImages.length, inputImageRoles.length)
+    : frameImages.length;
   const resolutions = normalizeResolutionArray(model.supported_resolutions);
   const sizes = normalizeTrimmedStringList(model.supported_sizes);
   const allowedPassthroughParameters = normalizeTrimmedStringList(
@@ -110,7 +113,7 @@ function buildOpenRouterVideoModelCapabilities(
     imageToVideo: {
       enabled: frameImages.length > 0,
       ...modeCapabilities,
-      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length + referenceCount } : {}),
+      ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },
     videoToVideo: {
       enabled: false,
