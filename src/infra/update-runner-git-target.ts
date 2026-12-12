@@ -39,6 +39,16 @@ import { runClassifiedGitStep, runGitConfigReadStep } from "./update-runner-git-
 import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
+const RELEASE_FETCH_ARGS = ["fetch", "--no-tags", "--no-prune", "--no-prune-tags"] as const;
+const EXPLICIT_FETCH_ARGS = [
+  "--no-write-fetch-head",
+  "--no-recurse-submodules",
+  "--refmap=",
+  "--",
+] as const;
+const NON_COMMIT_TARGET =
+  "The selected Git target does not point to a commit. Check the release tag or select a known commit with openclaw update --sha.";
+
 const UNVERIFIED_GIT_CORRUPTION =
   /(?:in the commit graph file but not in the object database|probably due to repo corruption)/iu;
 const VERIFIED_GIT_CORRUPTION =
@@ -467,7 +477,6 @@ export async function fetchGitUpdateTarget(params: {
   const { channel, devTarget, name, step: targetStep, workStep, steps } = params;
   let root = params.root;
   let step = createGitStepFactory(root, targetStep);
-  let work = createGitStepFactory(root, workStep);
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
@@ -487,15 +496,21 @@ export async function fetchGitUpdateTarget(params: {
       "--batch-check=%(objectname) %(objecttype)",
     );
     const cachedTarget = await runClassifiedGitStep(
-      { ...options, input: `${devTarget.ref}\n` },
+      { ...options, input: `${devTarget.ref}^{}\n` },
       (cached) => {
         const interrupted =
           cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
+        const [object, type] = (cached.stdoutTail?.trim() ?? "").split(" ");
+        const knownObject = object !== undefined && isFullGitObjectId(object);
         const available =
           !isFailedUpdateStep(cached) &&
           !cached.signal &&
           !interrupted &&
-          cached.stdoutTail?.trim() === `${devTarget.ref.toLowerCase()} commit`;
+          knownObject &&
+          type === "commit";
+        if (!interrupted && knownObject && type !== "commit") {
+          throw new UpdatePreMutationError("git-target-lookup-failed", NON_COMMIT_TARGET);
+        }
         if (!interrupted && isFailedUpdateStep(cached)) {
           cached.advisory = {
             kind: "recoverable-maintenance",
@@ -508,6 +523,36 @@ export async function fetchGitUpdateTarget(params: {
     if (cachedTarget.interrupted || cachedTarget.available) {
       return result(cachedTarget.available);
     }
+    const source = await readGitReleaseSource({ root, channel: "stable", step });
+    if (!source?.remote) {
+      throw new UpdatePreMutationError(
+        "git-target-lookup-failed",
+        "A release remote is required to fetch the selected commit. Configure branch.main.remote or fetch the commit into this checkout, then retry openclaw update --sha.",
+      );
+    }
+    const fetched = await runStep(
+      createGitStepFactory(source.root, workStep)(
+        name,
+        ...RELEASE_FETCH_ARGS,
+        ...EXPLICIT_FETCH_ARGS,
+        source.remote,
+        devTarget.ref,
+      ),
+    );
+    if (isFailedUpdateStep(fetched)) {
+      if (
+        fetched.termination === "signal" ||
+        fetched.exitCode === 130 ||
+        fetched.exitCode === 143
+      ) {
+        return result(false);
+      }
+      throw new UpdatePreMutationError(
+        "git-target-lookup-failed",
+        "The selected commit is unavailable from the release remote. Check remote access or fetch the commit from its intended source, then retry openclaw update --sha.",
+      );
+    }
+    return { ...result(true), releaseRoot: source.root };
   }
   const source = await readGitReleaseSource({ root, channel, step, tag: params.releaseTag });
   if (!source) {
@@ -515,7 +560,7 @@ export async function fetchGitUpdateTarget(params: {
   }
   root = source.root;
   step = createGitStepFactory(root, targetStep);
-  work = createGitStepFactory(root, workStep);
+  const work = createGitStepFactory(root, workStep);
   const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
@@ -638,13 +683,8 @@ export async function fetchGitUpdateTarget(params: {
   const tags = await runStep(
     work(
       "git-fetch-tags",
-      "fetch",
-      "--no-tags",
-      "--no-prune",
-      "--no-prune-tags",
-      ...(params.releaseTag
-        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
-        : []),
+      ...RELEASE_FETCH_ARGS,
+      ...(params.releaseTag ? EXPLICIT_FETCH_ARGS : []),
       tagRemote,
       params.releaseTag ? `refs/tags/${params.releaseTag}` : "+refs/tags/*:refs/tags/*",
     ),
@@ -714,10 +754,7 @@ export async function readGitTargetCommit(params: {
     );
   }
   if (object[2] !== "commit") {
-    throw new UpdatePreMutationError(
-      "git-target-lookup-failed",
-      "The selected Git target does not point to a commit. Check the release tag or select a known commit with openclaw update --sha.",
-    );
+    throw new UpdatePreMutationError("git-target-lookup-failed", NON_COMMIT_TARGET);
   }
   return object[1]!;
 }

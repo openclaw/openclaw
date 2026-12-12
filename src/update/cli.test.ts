@@ -342,6 +342,39 @@ it("prepares one first-switch run without restarting or reopening state after tr
   expect(process.exitCode).toBe(0);
 });
 
+it.each([
+  { version: "2026.11.7-beta.1", expected: "beta", requested: undefined, stored: undefined },
+  { version: null, expected: "dev", requested: undefined, stored: undefined },
+  { version: "2026.11.7-beta.1", expected: "stable", requested: "stable", stored: undefined },
+  { version: "2026.11.7-beta.1", expected: "stable", requested: undefined, stored: "stable" },
+] as const)(
+  "uses serving facts for a local update ($version, $requested, $stored)",
+  async ({ version, expected, requested, stored }) => {
+    const servingRoot = path.join(home.home, "serving");
+    await fs.mkdir(servingRoot);
+    await runCommandWithTimeout(["git", "init", servingRoot], { timeoutMs: 10_000 });
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: servingRoot,
+      version,
+    });
+    await runReleaseUpdateCli({
+      json: true,
+      restart: false,
+      runningRoot: root,
+      channel: requested,
+      storedChannel: stored,
+    });
+    expect(prepared).toEqual([
+      expect.objectContaining({
+        runningRoot: servingRoot,
+        runningVersion: VERSION,
+        channel: expected,
+      }),
+    ]);
+    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
+  },
+);
+
 it("keeps a stable-tag checkout on stable when it updates without the Gateway", async () => {
   await runReleaseUpdateCli({ json: true, restart: false, runningRoot: root });
   expect(prepared).toEqual([expect.objectContaining({ channel: "stable" })]);

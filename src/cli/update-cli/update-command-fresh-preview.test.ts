@@ -10,6 +10,7 @@ import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-p
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { markForwarding } from "../../update/attach-launcher.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import { resolvePrefix, writeTrial } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
@@ -57,6 +58,18 @@ function prepareGitPreviewFixture() {
 }
 
 describe("update command admission with fresh state", () => {
+  it("keeps explicit Git-to-package preview outside Git serving observation", async () => {
+    const { git } = prepareGitPreviewFixture();
+    const head = git("rev-parse", "HEAD");
+    const observe = vi
+      .spyOn(installationIdentity, "readGitUpdateInstallation")
+      .mockRejectedValue(new Error("Package preview must not inspect a Git serving owner"));
+    await updateCommand({ channel: "stable", dryRun: true, json: true, restart: false });
+    expectJson({ switchToPackage: true, updateInstallKind: "package" });
+    expect(observe).not.toHaveBeenCalled();
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(fixture.databasePath)).toBe(false);
+  });
   it.each([
     { phase: "trial", cached: true },
     { phase: "trial", cached: false },

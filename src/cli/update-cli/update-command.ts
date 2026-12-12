@@ -295,7 +295,6 @@ async function updateCommandInternal(
     }
     const schemaPreflight = await preflightUpdateCommandSchemas({
       ...target,
-      runningRoot: discoveredRoot,
       callerLegacyConfigPlan: initialization?.callerLegacyConfigPlan,
       shouldRestart,
       updateStepTimeoutMs,

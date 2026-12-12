@@ -37,13 +37,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
-import {
-  assertServingReleaseSettled,
-  captureServingRelease,
-} from "../../update/serving-release.js";
-import { readTrial, resolvePrefix } from "../../update/store.js";
-import { VERSION } from "../../version.js";
+import { gitPinDowngradeRisk } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -102,7 +96,6 @@ export async function previewUpdateCommand(params: {
     params.preflight ??
     (await preflightUpdateCommandSchemas({
       ...target,
-      runningRoot: prepared.discoveredRoot,
       shouldRestart: prepared.shouldRestart,
       updateStepTimeoutMs: params.updateStepTimeoutMs,
       invocationCwd: params.invocationCwd,
@@ -115,10 +108,9 @@ export async function previewUpdateCommand(params: {
   if (preflight) {
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const currentVersion =
-      preflight.gitServingVersion !== undefined
-        ? preflight.gitServingVersion
-        : (run?.before?.version ?? target.currentVersion);
+    const currentVersion = target.gitUpdateInstallation
+      ? target.gitUpdateInstallation.version
+      : (run?.before?.version ?? target.currentVersion);
     const gitTarget = preflight.gitTarget;
     const gitDowngrade =
       target.updateInstallKind === "git" && gitTarget?.version
@@ -361,7 +353,6 @@ export async function previewUpdateCommand(params: {
 /** Record validation, then inspect package admission or Git previews before mutation. */
 export async function preflightUpdateCommandSchemas(params: {
   root: string;
-  runningRoot?: string;
   updateInstallKind: "git" | "package" | "unknown";
   switchToGit: boolean;
   shouldRestart: boolean;
@@ -395,7 +386,6 @@ export async function preflightUpdateCommandSchemas(params: {
       preflightFailures: UpdateDryRunFailure[];
       releaseTag?: string;
       releaseVersion?: string;
-      gitServingVersion?: string | null;
       gitTarget?: { version?: string; sha: string };
       service?: PreManagedServiceStop;
     }
@@ -420,25 +410,6 @@ export async function preflightUpdateCommandSchemas(params: {
       ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
       : undefined;
   let releaseVersion: string | undefined;
-  let gitServingVersion: string | null | undefined;
-  if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
-    const prefix = resolvePrefix();
-    const trial = await readTrial(prefix);
-    assertServingReleaseSettled(trial);
-    if (releaseTag) {
-      const serving = await readGitPinInstallation(root, opts.run?.env);
-      gitServingVersion = serving ? serving.version : VERSION;
-    } else {
-      const serving = await captureServingRelease({
-        runningRoot: params.runningRoot ?? root,
-        runningVersion: VERSION,
-        prefix,
-        trial: trial?.phase === "pending" ? null : trial,
-        env: process.env,
-      });
-      gitServingVersion = serving.version;
-    }
-  }
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
@@ -655,7 +626,6 @@ export async function preflightUpdateCommandSchemas(params: {
     releaseTag,
     releaseVersion,
     gitTarget,
-    gitServingVersion,
   };
 }
 

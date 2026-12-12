@@ -335,7 +335,9 @@ export async function resolveTarget(params: {
       : release?.sha);
   if (!ref) {
     throw new Error(
-      "No Git release is available for this channel. Check that the configured release remote publishes a matching release tag, or select a known commit with openclaw update --sha.",
+      params.channel === "dev"
+        ? "No Git development target is available. Configure a tracking branch or select a known commit with openclaw update --sha."
+        : "No Git release is available for this channel. Check that the configured release remote publishes a matching release tag, or select a known commit with openclaw update --sha.",
     );
   }
   const upstream = release?.sha ?? (await git(["rev-parse", "--verify", `${ref}^{commit}`]));

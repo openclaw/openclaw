@@ -11,7 +11,7 @@ import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.
 import type * as ReleaseCliModule from "../../update/cli.js";
 import {
   checkUpdateInstallationSlot,
-  readGitPinInstallation,
+  readGitUpdateInstallation,
 } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
 import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
@@ -42,7 +42,7 @@ const facts = vi.hoisted(() => ({
 const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
-const legacy = vi.hoisted(() => vi.fn(async () => {}));
+const legacy = vi.hoisted(() => vi.fn<typeof AdmittedModule.runAdmittedUpdate>(async () => {}));
 
 // Routing owns these decisions; external preparation and activation do no work in this fixture.
 vi.mock("../../update/cli.js", async (original) => ({
@@ -190,6 +190,27 @@ it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps Doctor source execution with its existing owner (resident=%s)",
+  async (resident) => {
+    facts.kind = "git";
+    facts.storedChannel = "extended-stable";
+    if (resident) {
+      await converted("lib/node_modules/openclaw");
+    }
+    const opts = { ...options(), sourceUpdate: { root: facts.root } };
+    if (resident) {
+      await expect(updateCommand(opts)).rejects.toThrow("resident launcher owns this installation");
+      expect(legacy).not.toHaveBeenCalled();
+    } else {
+      await updateCommand(opts);
+      expect(legacy).toHaveBeenCalledOnce();
+      expect(legacy.mock.calls[0]?.[0]).toMatchObject({ sourceUpdate: { root: facts.root } });
+    }
+    expect(release).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["stable", "beta"] as const)(
   "switches Git to the %s package release without the in-place installer",
   async (channel) => {
@@ -329,7 +350,7 @@ it.each(["service", "foreground"])(
   },
 );
 
-it("reads the live Git worktree's version only for pins and preserves an unreadable result", async () => {
+it("reads the live Git update worktree version and preserves an unreadable result", async () => {
   await git(facts.root, "init", "--quiet");
   facts.gateway = false;
   facts.liveRoot = facts.root;
@@ -342,7 +363,7 @@ it("reads the live Git worktree's version only for pins and preserves an unreada
     .mockRejectedValue(new Error("Gateway unavailable"));
   await checkUpdateInstallationSlot(facts.root);
   expect(probe).not.toHaveBeenCalled();
-  await expect(readGitPinInstallation(facts.root)).resolves.toMatchObject({ version: null });
+  await expect(readGitUpdateInstallation(facts.root)).resolves.toMatchObject({ version: null });
 });
 
 it.each(["missing", "existing"])(

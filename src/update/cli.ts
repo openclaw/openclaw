@@ -28,6 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
+import { resolveUpdateInstallIdentity } from "../infra/update-check.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
@@ -45,6 +46,7 @@ import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
+  readGitUpdateInstallation,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -747,9 +749,15 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
+  const installation =
+    !opts.firstDevSwitch && (await detectUpdateInstall(opts.runningRoot)).kind === "git"
+      ? await readGitUpdateInstallation(opts.runningRoot)
+      : undefined;
+  const runningRoot = installation?.root ?? opts.runningRoot;
+  const currentVersion = installation ? installation.version : VERSION;
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: opts.gitTag ? {} : { version: VERSION },
+    before: opts.gitTag ? {} : { version: currentVersion },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -759,12 +767,17 @@ async function updateWithoutGateway(
     opts.channel ??
     opts.storedChannel ??
     resolveEffectiveUpdateChannel({
-      currentVersion: VERSION,
-      ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
+      ...(installation
+        ? await resolveUpdateInstallIdentity({
+            root: runningRoot,
+            timeoutMs: requireUpdateBudget(deadline),
+          })
+        : (await resolveStartupInstallStatus(false, new AbortController().signal)).status),
+      currentVersion,
     }).channel;
   const outcome = await prepareUpdate({
     runId,
-    runningRoot: opts.runningRoot,
+    runningRoot,
     firstDevSwitch: opts.firstDevSwitch,
     runningVersion: VERSION,
     channel,

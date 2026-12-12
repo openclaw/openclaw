@@ -138,7 +138,7 @@ export async function tryRunReleaseUpdateCommand(
       }
       return false;
     };
-    if (!releaseRoute) {
+    if (opts.sourceUpdate || !releaseRoute) {
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;

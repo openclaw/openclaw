@@ -46,6 +46,12 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { readGitUpdateInstallation } from "../../update/installation-identity.js";
+import {
+  assertServingReleaseSettled,
+  captureServingRelease,
+} from "../../update/serving-release.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -252,17 +258,34 @@ export async function resolveUpdateCommandTarget(
         return undefined;
       }
 
+      const switchToPackage =
+        requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
+      let gitUpdateInstallation: Awaited<ReturnType<typeof readGitUpdateInstallation>>;
+      if (opts.dryRun && installKind === "git" && !switchToPackage && !opts.sourceUpdate) {
+        const prefix = resolvePrefix();
+        const trial = await readTrial(prefix);
+        assertServingReleaseSettled(trial);
+        const serving = await captureServingRelease({
+          runningRoot: root,
+          runningVersion: VERSION,
+          prefix,
+          trial: trial?.phase === "pending" ? null : trial,
+          env: opts.run?.env ?? process.env,
+        });
+        const observed = await readGitUpdateInstallation(root, opts.run?.env);
+        gitUpdateInstallation = observed ?? { root: serving.root, version: serving.version };
+      }
       const channel =
         (opts.sourceUpdate ? DEFAULT_GIT_CHANNEL : requestedChannel) ??
         storedChannel ??
         resolveEffectiveUpdateChannel({
-          currentVersion: VERSION,
+          currentVersion: gitUpdateInstallation ? gitUpdateInstallation.version : VERSION,
           installKind,
           git:
             installKind === "git"
               ? (
                   await resolveUpdateInstallIdentity({
-                    root: discoveredRoot,
+                    root: gitUpdateInstallation?.root ?? discoveredRoot,
                     timeoutMs: updateStepTimeoutMs,
                   })
                 ).git
@@ -280,11 +303,9 @@ export async function resolveUpdateCommandTarget(
       const switchToGit =
         installKind !== "git" &&
         (requestedChannel === "dev" || (channel === "dev" && explicitTag === null));
-      const switchToPackage =
-        requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
       updateInstallKind = switchToGit ? "git" : switchToPackage ? "package" : installKind;
       if (updateInstallKind !== "package") {
-        root = discoveredRoot;
+        root = gitUpdateInstallation?.root ?? discoveredRoot;
         managedServiceRoot = undefined;
       }
       if (updateInstallKind !== "package" && configReadFailure) {
@@ -373,7 +394,9 @@ export async function resolveUpdateCommandTarget(
         await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
       }
 
-      const currentVersion = await readPackageVersion(root);
+      const currentVersion = gitUpdateInstallation
+        ? gitUpdateInstallation.version
+        : await readPackageVersion(root);
       if (updateInstallKind === "package") {
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
@@ -722,6 +745,7 @@ export async function resolveUpdateCommandTarget(
         managedServiceNodeRunner,
         packageUpdateNodeRunner,
         devTarget,
+        ...(gitUpdateInstallation ? { gitUpdateInstallation } : {}),
       };
     });
   } catch (error) {

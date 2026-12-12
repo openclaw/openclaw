@@ -8,7 +8,6 @@ import { hasNodeErrorCode } from "../infra/path-guards.js";
 import { resolveGitReleaseCheckout } from "../infra/update-git-metadata.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { createSystemPackageOwnershipInspection } from "../infra/update-system-package-ownership.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
 /**

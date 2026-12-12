@@ -91,6 +91,38 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
+it.each([null, "2026.12.1"])(
+  "uses the locked serving version %s independently of loaded and artifact versions",
+  async (version) => {
+    const fixture = await selectedRelease();
+    await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+    await fixture.git("push", "origin", "--tags");
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockImplementation(async () => {
+      expect((await readUpdateLock())?.runId).toBe(runId);
+      return { root: fixture.serving, version };
+    });
+    const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+      ok: false,
+      reason: "fixture-build-stopped",
+      stderrTail: "Live version admitted preparation",
+    });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      runningVersion: "2099.1.1",
+      channel: "stable",
+      node,
+    });
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: version === null ? "fixture-build-stopped" : "downgrade-confirmation-required",
+    });
+    expect((await getUpdateRunAsync(runId))?.before.version).toBe(version);
+    expect(build).toHaveBeenCalledTimes(version === null ? 1 : 0);
+  },
+);
+
 it("prepares a stable correction newer than the serving legacy beta", async () => {
   const fixture = await selectedRelease({ serving: "2026.11.20.beta.1", target: "2026.11.20-2" });
   await fixture.git("tag", "v2026.11.20-2", fixture.targetSha);
@@ -678,7 +710,7 @@ describe("preparing the selected Git release", () => {
       if (scenario === "switched") {
         await fixture.git("worktree", "add", "--detach", next, fixture.targetSha);
       } else {
-        vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+        vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
           root: fixture.serving,
           version: null,
         });

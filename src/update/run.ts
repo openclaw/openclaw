@@ -57,7 +57,7 @@ import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
   gitPinDowngradeRisk,
-  readGitPinInstallation,
+  readGitUpdateInstallation,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
@@ -203,7 +203,7 @@ export async function prepareUpdate(params: {
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
       let target: UpdateTarget | undefined;
-      let owner: Awaited<ReturnType<typeof readGitPinInstallation>>;
+      let owner: Awaited<ReturnType<typeof readGitUpdateInstallation>>;
       if (pin) {
         try {
           target = await resolveTarget({
@@ -216,15 +216,22 @@ export async function prepareUpdate(params: {
         } catch (error) {
           return await noTarget(error);
         }
-        owner = await readGitPinInstallation(params.runningRoot, env);
+      }
+      if (
+        !params.firstDevSwitch &&
+        (await detectUpdateInstall(params.runningRoot)).kind === "git"
+      ) {
+        owner = await readGitUpdateInstallation(params.runningRoot, env);
+      }
+      if (pin) {
         const version = owner ? owner.version : params.runningVersion;
-        if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+        if (!pin.yes && gitPinDowngradeRisk(version, target!.version) !== false) {
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
           const decision = await requestUpdateDowngradeConfirmation({
             json: pin.json,
             currentVersion: version ?? "an unknown Gateway version",
-            targetVersion: target.version,
+            targetVersion: target!.version,
             tag: pin.tag,
             signal: controller.signal,
           }).finally(cancelDeadline);
@@ -244,7 +251,8 @@ export async function prepareUpdate(params: {
       }
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
-        runningVersion: owner?.version ?? params.runningVersion,
+        // Capture keeps artifact metadata separate from the nullable live version below.
+        runningVersion: params.runningVersion,
         prefix,
         trial: superseded ? null : trial,
         env,
@@ -417,7 +425,7 @@ export async function prepareUpdate(params: {
         target.kind === "package" &&
         install.kind === "package" &&
         isPackageTargetAlreadyCurrent({
-          currentVersion: serving.version,
+          currentVersion: servingVersion,
           targetVersion: target.version,
           target: target.spec,
         })
@@ -438,7 +446,7 @@ export async function prepareUpdate(params: {
           ? getImplicitGitDowngrade({
               channel: params.channel,
               explicit: Boolean(params.gitPin || params.tag || params.sha),
-              currentVersion: serving.version,
+              currentVersion: servingVersion,
               target,
             })
           : undefined;

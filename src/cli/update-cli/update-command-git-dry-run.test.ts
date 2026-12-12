@@ -417,6 +417,7 @@ it.each([
       managedServiceNodeRunner: undefined,
       packageUpdateNodeRunner: undefined,
       devTarget: undefined,
+      gitUpdateInstallation: { root: checkout, version: selected ? currentVersion : VERSION },
     };
     const preflight = await preflightUpdateCommandSchemas({
       ...target,

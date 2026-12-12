@@ -154,9 +154,51 @@ it.each([
     } finally {
       remoteFailure.mockRestore();
     }
+    const pinned = await commit(source, "2026.9.4");
+    await git(unrelated, "branch", "retained", "HEAD");
+    await git(checkout, "fetch", "--no-tags", "origin");
+    await git(unrelated, "branch", "-D", "retained");
+    await git(checkout, "config", "fetch.prune", "true");
+    await git(checkout, "config", "fetch.pruneTags", "true");
+    const protectedRefs = await git(checkout, "show-ref");
+    const fetchHeadPath = path.join(checkout, ".git", "FETCH_HEAD");
+    const fetchHead = await fs.readFile(fetchHeadPath, "utf8");
+    const configPath = path.join(checkout, ".git", "config");
+    const config = await fs.readFile(configPath, "utf8");
+    await expect(
+      resolveTarget({ kind: "git", checkout, channel: "dev", sha: pinned }),
+    ).resolves.toMatchObject({ sha: pinned, version: "2026.9.4" });
+    expect(await git(checkout, "show-ref")).toBe(protectedRefs);
+    expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
+    expect(await fs.readFile(configPath, "utf8")).toBe(config);
+    const missing = "0".repeat(pinned.length);
+    await expect(
+      resolveTarget({ kind: "git", checkout, channel: "dev", sha: missing }),
+    ).rejects.toThrow();
+    expect(await git(checkout, "show-ref")).toBe(protectedRefs);
+    expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
+    expect(await fs.readFile(configPath, "utf8")).toBe(config);
+
     await git(source, "tag", "-d", "v2026.9.1", "v2026.9.2", "v2026.9.2-1", "v2026.9.3-beta.1");
     await expect(resolveTarget({ kind: "git", checkout, channel })).rejects.toThrow(
       "No Git release is available for this channel.",
     );
+    const tagObject = await git(checkout, "rev-parse", "refs/tags/v2026.9.2-1");
+    await git(checkout, "remote", "remove", "upstream");
+    await git(checkout, "remote", "remove", "origin");
+    await expect(
+      resolveTarget({ kind: "git", checkout, channel: "dev", sha: tagObject }),
+    ).resolves.toMatchObject({ sha: stable, version: "2026.9.2-1" });
+    await expect(resolveTarget({ kind: "git", checkout, channel: "dev" })).rejects.toThrow(
+      "Configure a tracking branch",
+    );
   },
 );
+
+it("guides a missing development target toward tracking or an explicit commit", async () => {
+  const root = tempDirs.make("openclaw-no-dev-target-");
+  await exec("git", ["init", "--quiet", "--initial-branch=main", root]);
+  await expect(resolveTarget({ kind: "git", checkout: root, channel: "dev" })).rejects.toThrow(
+    "Configure a tracking branch",
+  );
+});
