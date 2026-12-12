@@ -294,7 +294,7 @@ export function classifyAssistantTurn(params: {
   return {
     assistant,
     visibleText,
-    hasMedia: Boolean(directives.mediaUrls?.length || directives.audioAsVoice),
+    hasMedia: Boolean(directives.mediaUrls?.length),
     silent:
       !params.attempt.textToolCallAttempt &&
       prepared.terminalReply.disposition === "silent" &&

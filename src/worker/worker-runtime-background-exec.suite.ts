@@ -513,6 +513,8 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
       | "background-tool"
       | "empty-terminal"
       | "media-text"
+      | "voice-media-text"
+      | "voice-tag-text"
       | "text"
       | "hold"
       | "process-poll"
@@ -688,29 +690,52 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
     }
     expect(workerSessions()).toHaveLength(0);
   });
-  it("keeps a media-only final after a background command without a follow-up", async () => {
-    const { gateway, launch, workspaceDir } = await setup({
-      inferencePlans: ["background-tool", "media-text", "text"],
+  it("finalizes a voice tag without media after a background command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "voice-tag-text", "text"],
     });
-    const replyFile = path.join(workspaceDir, "reply.txt");
-    await writeFile(replyFile, "media reply attachment");
     const { send, waitResults, results, close } = managedCommand();
     try {
       send(launch);
       await waitResults(1);
       expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
-      expect(workerSessions()).toHaveLength(1);
-      expect(gateway.inferenceRequests).toHaveLength(2);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
       expect(gateway.messages.at(-1)).toMatchObject({
         role: "assistant",
-        content: [{ type: "text", text: "MEDIA:./reply.txt" }],
+        content: [{ type: "text", text: "worker reply" }],
       });
-      expect(await readFile(replyFile, "utf8")).toBe("media reply attachment");
     } finally {
       await close();
     }
     expect(workerSessions()).toHaveLength(0);
   });
+  it.each(["media-text", "voice-media-text"] as const)(
+    "keeps a media-only final (%s) after a background command without a follow-up",
+    async (plan) => {
+      const { gateway, launch, workspaceDir } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const replyFile = path.join(workspaceDir, "reply.txt");
+      await writeFile(replyFile, "media reply attachment");
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        expect(workerSessions()).toHaveLength(1);
+        expect(gateway.inferenceRequests).toHaveLength(2);
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "MEDIA:./reply.txt" }],
+        });
+        expect(await readFile(replyFile, "utf8")).toBe("media reply attachment");
+      } finally {
+        await close();
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
   it("stops only a completed turn's retained requester processes in one worker", async ({
     signal,
   }) => {
