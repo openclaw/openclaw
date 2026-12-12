@@ -109,7 +109,6 @@ function createPluginBlobStoreInternal<TMetadata>(
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
   assertActive?: () => void,
-  namespaceOwner: object | undefined = assertActive,
 ): PluginBlobStoreWithReceipts<TMetadata> {
   assertActive?.();
   if (pluginId.startsWith("core:")) {
@@ -136,12 +135,13 @@ function createPluginBlobStoreInternal<TMetadata>(
   }
   const overflowPolicy = optionPolicy.resolveOverflowPolicy(options.overflowPolicy);
   const defaultTtlMs = validateTtl(options.defaultTtlMs, "open");
-  optionPolicy.assertConsistent(
-    pluginId,
-    namespace,
-    { maxEntries, maxBytesPerEntry, maxBytesPerNamespace, overflowPolicy, defaultTtlMs },
-    namespaceOwner,
-  );
+  optionPolicy.assertConsistent(pluginId, namespace, {
+    maxEntries,
+    maxBytesPerEntry,
+    maxBytesPerNamespace,
+    overflowPolicy,
+    defaultTtlMs,
+  });
 
   const scope = { pluginId, namespace, assertActive, ...(env ? { env } : {}) };
   const prepareWrite = (
@@ -223,15 +223,8 @@ export function createPluginBlobRuntimeStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   assertActive: () => void,
-  namespaceOwner: object = assertActive,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  return createPluginBlobStoreInternal<TMetadata>(
-    pluginId,
-    options,
-    undefined,
-    assertActive,
-    namespaceOwner,
-  );
+  return createPluginBlobStoreInternal<TMetadata>(pluginId, options, undefined, assertActive);
 }
 
 /** Test-only factory with an isolated state environment. */

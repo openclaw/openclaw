@@ -230,21 +230,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return {
             ...baseState,
             openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) =>
-              createPluginBlobRuntimeStore<TMetadata>(
-                pluginId,
-                options,
+              createPluginBlobRuntimeStore<TMetadata>(pluginId, options, assertRuntimeCurrent),
+            ...createPluginStateRuntimeStores(pluginId, assertRuntimeCurrent, () =>
+              capturePluginStateOperationModuleSource(
+                getPluginInstance(record),
                 assertRuntimeCurrent,
-                record,
               ),
-            ...createPluginStateRuntimeStores(
-              pluginId,
-              assertRuntimeCurrent,
-              () =>
-                capturePluginStateOperationModuleSource(
-                  getPluginInstance(record),
-                  assertRuntimeCurrent,
-                ),
-              record,
             ),
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(
               options?: Omit<Parameters<typeof createChannelIngressQueue>[0], "channelId">,

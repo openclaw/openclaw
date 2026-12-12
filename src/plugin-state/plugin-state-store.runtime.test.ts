@@ -23,6 +23,7 @@ import {
   markPluginRegistryActive,
   markPluginRegistryRetired,
   revokePluginRecord,
+  withPluginRegistryPreparationScope,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
@@ -595,6 +596,27 @@ describe("plugin-state-store.runtime", () => {
     await keyed.register("key", "A");
     await blob.register("key", new Uint8Array([1]), "A");
     const observed = await keyed.observe!("key");
+    const staged = setup("replacement-owner", "bundled", false);
+    for (const operation of [
+      async () => {
+        const candidate = staged.runtime.openKeyedStoreV2<string>({
+          ...keyedOptions,
+          maxEntries: 1,
+        });
+        await candidate.register("candidate", "eviction");
+      },
+      async () => {
+        const candidate = staged.runtime.openBlobStore<string>({ ...blobOptions, maxEntries: 1 });
+        await candidate.register("candidate", new Uint8Array([3]), "eviction");
+      },
+    ]) {
+      await expect(
+        withPluginRegistryPreparationScope(staged.registry.registry, operation),
+      ).rejects.toThrow(/incompatible options/u);
+    }
+    markPluginRegistryRetired(staged.registry.registry);
+    expect(await keyed.lookup("key")).toBe("A");
+    expect((await blob.lookup("key"))?.metadata).toBe("A");
     markPluginRegistryRetired(previous.registry.registry);
     const next = setup("replacement-owner");
     const current = next.runtime.openKeyedStoreV2<string>(keyedOptions);
@@ -660,18 +682,6 @@ describe("plugin-state-store.runtime", () => {
     expect(await current.lookup("key")).toBe("B");
     expect((await currentBlob.lookup("key"))?.metadata).toBe("B");
     expect(await sibling.lookup("key")).toBe("other");
-    markPluginRegistryRetired(next.registry.registry);
-    const upgraded = setup("replacement-owner").runtime;
-    expect(
-      await upgraded.openKeyedStoreV2<string>({ ...keyedOptions, maxEntries: 20 }).lookup("key"),
-    ).toBe("B");
-    expect(
-      (await upgraded.openBlobStore<string>({ ...blobOptions, maxEntries: 20 }).lookup("key"))
-        ?.metadata,
-    ).toBe("B");
-    expect(() => upgraded.openSyncKeyedStore({ ...keyedOptions, maxEntries: 30 })).toThrow(
-      /incompatible options/u,
-    );
   });
 
   it("fences revoked ingress reads, admission, and recovery", async ({ state }) => {

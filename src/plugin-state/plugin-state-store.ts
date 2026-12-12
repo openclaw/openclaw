@@ -141,10 +141,9 @@ function createKeyedStoreForPluginId<T>(
   assertActive?: () => void,
   moduleSource?: PluginStateOperationModuleSource,
   warningPluginId?: string,
-  namespaceOwner: object | undefined = assertActive,
 ): Required<PluginStateKeyedStore<T>> {
   assertActive?.();
-  const prepared = prepareKeyedStoreOptions(pluginId, options, namespaceOwner);
+  const prepared = prepareKeyedStoreOptions(pluginId, options);
   let legacyStore: Required<PluginStateSyncKeyedStore<T>> | undefined;
   const getLegacyStore = () =>
     (legacyStore ??= createSyncKeyedStore<T>(
@@ -460,7 +459,6 @@ export function createPluginStateRuntimeStores(
   pluginId: string,
   assertRuntimeCurrent: () => void,
   captureModuleSource?: () => PluginStateOperationModuleSource | undefined,
-  namespaceOwner: object = assertRuntimeCurrent,
 ) {
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
@@ -473,26 +471,24 @@ export function createPluginStateRuntimeStores(
         assertRuntimeCurrent,
         captureModuleSource?.(),
         pluginId,
-        namespaceOwner,
       );
     },
     openKeyedStoreV2: <T>(
       options: OpenAsyncKeyedStoreOptions,
       authority?: PluginStateActionAuthority,
-    ) => {
-      const assertCurrent = () => {
-        assertRuntimeCurrent();
-        authority?.assertCurrent();
-      };
-      assertCurrent();
-      return createAsyncKeyedStore<T>(
-        prepareKeyedStoreOptions(pluginId, options, namespaceOwner),
-        assertCurrent,
-        assertCurrent,
-        authority?.sessionEntryCurrent,
+    ) =>
+      createPluginStateKeyedStoreV2<T>(
+        pluginId,
+        options,
+        {
+          assertCurrent: () => {
+            assertRuntimeCurrent();
+            authority?.assertCurrent();
+          },
+          sessionEntryCurrent: authority?.sessionEntryCurrent,
+        },
         captureModuleSource?.(),
-      );
-    },
+      ),
     openSyncKeyedStore: <T>(options: OpenKeyedStoreOptions) => {
       warnPluginSdkDeprecation({
         pluginId,
@@ -506,7 +502,6 @@ export function createPluginStateRuntimeStores(
         true,
         pluginId,
         assertRuntimeCurrent,
-        namespaceOwner,
       );
     },
   };

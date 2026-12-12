@@ -134,11 +134,7 @@ export function prepareLookupKeys(keys: readonly string[]): string[] {
   }
   return Array.from(keys, (key) => validateKey(key, "lookup"));
 }
-export function prepareKeyedStoreOptions(
-  pluginId: string,
-  options: OpenAsyncKeyedStoreOptions,
-  owner?: object,
-) {
+export function prepareKeyedStoreOptions(pluginId: string, options: OpenAsyncKeyedStoreOptions) {
   const logicalNamespace = validateNamespace(options.namespace);
   if (options.retention === "retained") {
     if (
@@ -166,11 +162,10 @@ export function prepareKeyedStoreOptions(
   const overflowPolicy = optionPolicy.resolveOverflowPolicy(options.overflowPolicy);
   const defaultTtlMs = validateOptionalTtlMs(options.defaultTtlMs);
   const env = options.env;
-  optionPolicy.assertConsistent(
-    pluginId,
-    namespace,
-    { maxEntries, overflowPolicy, defaultTtlMs },
-    owner,
-  );
+  optionPolicy.assertConsistent(pluginId, namespace, {
+    maxEntries,
+    overflowPolicy,
+    defaultTtlMs,
+  });
   return { pluginId, namespace, maxEntries, overflowPolicy, defaultTtlMs, env };
 }

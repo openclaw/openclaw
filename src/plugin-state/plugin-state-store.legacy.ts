@@ -37,12 +37,11 @@ export function createSyncKeyedStoreForPluginId<T>(
   warn = true,
   warningPluginId?: string,
   assertActive?: () => void,
-  namespaceOwner: object | undefined = assertActive,
 ): Required<PluginStateSyncKeyedStore<T>> {
   assertActive?.();
   requireBoundedOptions(options);
   return createSyncKeyedStore<T>(
-    prepareKeyedStoreOptions(pluginId, options, namespaceOwner),
+    prepareKeyedStoreOptions(pluginId, options),
     assertActive,
     warn ? "PluginStateSyncKeyedStore" : undefined,
     warningPluginId,
