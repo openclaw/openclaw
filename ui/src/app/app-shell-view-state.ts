@@ -34,7 +34,10 @@ import {
 } from "./mobile-nav-layout.ts";
 import type { NativeHistoryState } from "./native-web-chrome.ts";
 import { isNativeEmbedHost, nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
-import type { NavigationAutoCollapse } from "./navigation-auto-collapse.ts";
+import {
+  nextNavigationAutoCollapse,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
 import {
   floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
@@ -45,6 +48,7 @@ import {
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import {
   isCustodianPanelAvailable,
+  isBrowserPanelSurfaceAvailable,
   isDesktopPanelAvailable,
   isHomePanelAvailable,
 } from "./panel-availability.ts";
@@ -76,6 +80,8 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   settingsSearchQuery: string;
   readonly storedOutboxes: ReturnType<OutboxStoreRuntime["read"]> | undefined;
   readonly viewCallbacks: ShellViewCallbacks;
+  readonly browserRestore?: { open: boolean; dock: string; width: number };
+  readonly finishBrowserRestore: () => void;
   readonly workspaceChromeVisible: boolean;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
   readonly handleNativeNewSession: () => void;
@@ -215,9 +221,31 @@ export function readShellView(host: ShellViewHost) {
     !settingsTakeover &&
     (pageSidebar === undefined ||
       (pageSidebar === "automations" && !sectionListsItems("automations")));
+  const restored = host.browserRestore;
+  const browserRestoreWidth =
+    restored?.open &&
+    restored.dock === "right" &&
+    !sessionRoute &&
+    !nativeEmbed &&
+    host.workspaceChromeVisible &&
+    ((!gatewayConnected && !gatewaySnapshot.offlineStable && !presentationScope.readyOnce) ||
+      isBrowserPanelSurfaceAvailable(gatewaySnapshot))
+      ? restored.width
+      : 0;
+  const autoCollapsed =
+    browserRestoreWidth && !mobileNavLayout
+      ? nextNavigationAutoCollapse(
+          host.navigationAutoCollapse,
+          window.innerWidth -
+            navigationSnapshot.navWidth -
+            NAVIGATION_RAIL_WIDTH -
+            browserRestoreWidth,
+          navigationSnapshot.navCollapsed,
+        ).collapsed
+      : host.navigationAutoCollapse.collapsed;
   const navCollapsed = () =>
     !nativeEmbed &&
-    (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed || navPageHidden) &&
+    (navigationSnapshot.navCollapsed || autoCollapsed || navPageHidden) &&
     !host.desktopNavigationExpanded &&
     !navDrawerOpen() &&
     !settingsTakeover;
@@ -299,10 +327,7 @@ export function readShellView(host: ShellViewHost) {
       );
     },
     get navigationCollapsedByChoice() {
-      return (
-        (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed) &&
-        !host.desktopNavigationExpanded
-      );
+      return (navigationSnapshot.navCollapsed || autoCollapsed) && !host.desktopNavigationExpanded;
     },
     sidebarAgentsMode: uiSettings.sidebarAgentsMode ?? "chip",
     sidebarLiveActivity: uiSettings.sidebarLiveActivity !== false,
@@ -404,6 +429,7 @@ export function readShellView(host: ShellViewHost) {
     nowMs: Date.now(),
     routeReady: host.routeState.routeId !== undefined || host.routeState.routeFailed,
     initialGatewayConnection,
+    browserRestoreWidth,
     workspaceChromeVisible: host.workspaceChromeVisible,
     context,
     runtime,

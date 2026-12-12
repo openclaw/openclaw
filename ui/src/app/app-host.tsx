@@ -8,6 +8,7 @@ import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { browserPanelLayout } from "../components/dock-panel-layout.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -81,6 +82,14 @@ export class ShellOwner
       .concat(this.routeOutlet?.renderedElements?.(tag) ?? []);
   }
   readonly elements: ShellOwnedElements = {};
+  browserRestore: ReturnType<typeof browserPanelLayout.load> | undefined =
+    browserPanelLayout.load();
+  readonly finishBrowserRestore = () => {
+    if (this.browserRestore) {
+      this.browserRestore = undefined;
+      this.invalidate();
+    }
+  };
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   navDrawerTrigger: HTMLElement | null = null;
   shellElement?: HTMLElement;
@@ -433,6 +442,9 @@ export class ShellOwner
     // Bridge refs precede insertion; replay only after its native listeners settle.
     queueMicrotask(() => {
       if (this.isConnected && element.isConnected) {
+        if (element === this.elements.browserPanel) {
+          this.browserRestore = undefined;
+        }
         this.invalidate();
         this.readiness?.invalidate();
       }

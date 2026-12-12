@@ -956,3 +956,20 @@ it("does not discover a fallback Home while the route shows a session recovery n
   owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
 });
+
+it("fits a restored Browser before its lazy mount without overriding manual navigation", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 1280);
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  owner.browserRestore = { open: true, dock: "right", width: 1024, height: 420 };
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: 1024, navCollapsed: true });
+  owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+  expect(readShellView(owner).navCollapsed).toBe(false);
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+  owner.routeState = { routeId: "new-session" };
+  owner.finishBrowserRestore();
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+});

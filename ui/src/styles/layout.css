@@ -61,7 +61,8 @@
       var(--oc-link-reader-reserve-bottom, 0px) + var(--oc-assistant-reserve-bottom, 0px)
   );
   --shell-dock-reserve-right: calc(
-    var(--oc-terminal-reserve-right, 0px) + var(--oc-browser-reserve-right, 0px) +
+    var(--oc-terminal-reserve-right, 0px) +
+      var(--oc-browser-reserve-right, var(--shell-browser-restore, 0px)) +
       var(--oc-link-reader-reserve-right, 0px) + var(--oc-assistant-reserve-right, 0px)
   );
   --shell-focus-duration: 200ms;
@@ -3746,6 +3747,11 @@ openclaw-tooltip.sidebar-hover-tooltip {
   transition:
     margin-bottom 0.16s ease,
     margin-right 0.16s ease;
+}
+
+.shell--browser-restore .content,
+.shell--session .content {
+  transition-property: margin-bottom;
 }
 
 /* Programmatic focus anchor (tabindex="-1") used when collapsing the sidebar

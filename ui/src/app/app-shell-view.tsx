@@ -1,6 +1,7 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { browserPanelLayout } from "../components/dock-panel-layout.ts";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -21,7 +22,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
-import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
+import { MIN_PAGE_WIDTH, setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -237,6 +238,7 @@ export function ApplicationShell(props: {
             "shell--navigation-rail": view().railAvailable,
             "shell--chat": view().chatLikeRoute,
             "shell--session": view().sessionRoute,
+            "shell--browser-restore": Boolean(view().browserRestoreWidth),
             "shell--nav-collapsed": view().navCollapsed,
             "shell--nav-page-hidden": view().navPageHidden,
             "shell--nav-page-shown": navPageShown().instant,
@@ -255,6 +257,9 @@ export function ApplicationShell(props: {
           },
         ]}
         style={{
+          "--shell-browser-restore": view().browserRestoreWidth
+            ? `clamp(${browserPanelLayout.minWidth}px, 100vw - var(--shell-nav-width) - ${MIN_PAGE_WIDTH}px, ${view().browserRestoreWidth}px)`
+            : undefined,
           "--shell-nav-expanded-width": `${view().expandedNavWidth}px`,
           "--shell-nav-rail-width": `${view().railWidth}px`,
         }}
@@ -569,6 +574,7 @@ export function ApplicationShell(props: {
         </ShellRequestedComponent>
         <Show when={!view().sessionRoute}>
           <ShellDocks
+            onBrowserError={props.host.finishBrowserRestore}
             host={props.host}
             elements={props.host.elements}
             context={view().context}

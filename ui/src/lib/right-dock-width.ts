@@ -1,4 +1,4 @@
-const MIN_PAGE_WIDTH = 480;
+export const MIN_PAGE_WIDTH = 480;
 let sidebarWidth = 0;
 
 type RightDock = {

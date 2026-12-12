@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
+import layoutStyles from "../styles/layout.css?inline";
 import browserStyles from "./browser/browser-panel.css?inline";
 import desktopStyles from "./desktop/desktop-panel.css?inline";
 
@@ -28,4 +29,40 @@ it("keeps embedded panels in flow when another panel injects shared dock styles"
       (panel) => getComputedStyle(panel).position,
     ),
   ).toEqual(["relative", "relative"]);
+});
+
+it("releases the previous page's right dock before laying out a session", () => {
+  const style = document.createElement("style");
+  style.textContent = layoutStyles;
+  const shell = document.createElement("div");
+  shell.className = "shell";
+  shell.style.width = "820px";
+  shell.style.setProperty("--oc-browser-reserve-right", "380px");
+  const content = document.createElement("main");
+  content.className = "content";
+  shell.append(content);
+  document.body.append(style, shell);
+  expect(content.offsetWidth).toBe(440);
+  shell.classList.add("shell--session");
+  shell.style.setProperty("--oc-browser-reserve-right", "0px");
+  expect(content.offsetWidth).toBe(820);
+});
+
+it("reserves the restored width immediately until the Browser publishes its own size", () => {
+  const style = document.createElement("style");
+  style.textContent = layoutStyles;
+  const shell = document.createElement("div");
+  shell.className = "shell";
+  shell.style.width = "1280px";
+  shell.style.setProperty("--shell-nav-width", "52px");
+  const content = document.createElement("main");
+  content.className = "content";
+  shell.append(content);
+  document.body.append(style, shell);
+  expect(content.offsetWidth).toBe(1280);
+  shell.classList.add("shell--browser-restore");
+  shell.style.setProperty("--shell-browser-restore", "748px");
+  expect(content.clientWidth).toBe(480);
+  shell.style.setProperty("--oc-browser-reserve-right", "648px");
+  expect(content.clientWidth).toBe(580);
 });
