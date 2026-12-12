@@ -9,7 +9,11 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
-import { installSystemdService, stageSystemdService } from "./systemd-install.js";
+import {
+  installSystemdService,
+  stageSystemdService,
+  uninstallSystemdService,
+} from "./systemd-install.js";
 
 const native = vi.hoisted(() => ({
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
@@ -96,16 +100,18 @@ it.each([
       programArguments: [...argv],
       environment: { OPENCLAW_PROFILE: profile, ...(kind && { OPENCLAW_SERVICE_KIND: kind }) },
     });
-    await expect(
-      stageSystemdService({
-        ...installArgs,
-        env: {
-          ...env,
-          OPENCLAW_PROFILE: profile,
-          OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
-        },
-      }),
-    ).rejects.toThrow("Gateway service identity could not be verified");
+    const args = {
+      ...installArgs,
+      env: {
+        ...env,
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
+      },
+    };
+    await expect(stageSystemdService(args)).rejects.toThrow("Gateway service identity");
+    if (explicit) {
+      await expect(uninstallSystemdService(args)).rejects.toThrow("Gateway service identity");
+    }
     expect(await fs.readFile(legacy, "utf8")).toBe(original);
   },
 );

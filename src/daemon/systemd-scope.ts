@@ -435,15 +435,35 @@ export async function resolveLegacySystemdGatewayUnit(
   if (installed?.unitName !== `${legacy}.service`) {
     return undefined;
   }
-  const command = await readSystemdGatewayCommand(env, installed);
+  await assertLegacySystemdGateway(env, installed, undefined, environment);
+  return installed.unitName;
+}
+
+async function assertLegacySystemdGateway(
+  env: GatewayServiceEnv,
+  installed: SystemdServiceReadTarget,
+  options?: SystemdDiscoveryOptions,
+  environment?: GatewayServiceEnv,
+): Promise<void> {
+  const command = await readSystemdGatewayCommand(env, installed, options);
   if (
     command?.primary !== "gateway" ||
     (await systemdInstallationIdentity(command.environment)) !==
       (await systemdInstallationIdentity({ ...env, ...environment }))
   ) {
     throw new Error(
-      `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
+      `Left ${installed.unitName} unchanged because its Gateway service identity could not be verified. Retry from the profile and installation that own this service.`,
     );
+  }
+  const wrapper = command.managedDefinition?.environment?.OPENCLAW_WRAPPER;
+  if (
+    wrapper &&
+    path.isAbsolute(wrapper) &&
+    isGatewayServiceEnv(command.environment) &&
+    command.programArguments[0] === wrapper &&
+    command.environment.OPENCLAW_WRAPPER === wrapper
+  ) {
+    return;
   }
   const launcher = command.runtimeScript;
   if (
@@ -458,10 +478,9 @@ export async function resolveLegacySystemdGatewayUnit(
       )) &&
     !(await fs.stat(launcher).catch(ignoreMissingPath))
   ) {
-    return installed.unitName;
+    return;
   }
   await inspectSystemdGatewayCommandLayout(command);
-  return installed.unitName;
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {
@@ -620,6 +639,16 @@ export async function findSystemdGatewayScope(
         dir === undefined
           ? resolveSystemdUnitPathForName(env, name)
           : path.posix.join(dir, unitName);
+      if (
+        scope === "user" &&
+        env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+        name.startsWith("openclaw-node-") &&
+        name === resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE)[1]
+      ) {
+        const target = { scope, unitName, unitPath } as const;
+        await assertLegacySystemdGateway(env, target, options);
+        return target;
+      }
       try {
         await fs.access(unitPath);
       } catch (error) {
@@ -665,7 +694,7 @@ export async function findSystemdGatewayInstallation(
         options?.timeoutMs && options.timeoutMs > 0
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
-      const user = await findSystemdGatewayScope(env, "user");
+      const user = await findSystemdGatewayScope(env, "user", options);
       // With a user unit present, only this profile's known system aliases compete.
       const system = await findSystemdGatewayScope(env, "system", options, !user);
       if (user) {
@@ -688,7 +717,7 @@ export async function findInstalledSystemdGatewayScope(
   options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | null> {
   return await withServiceInspectionBudget<Promise<SystemdServiceReadTarget | null>>(async () => {
-    const user = await findSystemdGatewayScope(env, "user");
+    const user = await findSystemdGatewayScope(env, "user", options);
     if (user) {
       return user;
     }

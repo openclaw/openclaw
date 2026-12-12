@@ -7,6 +7,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveGatewayNativeServiceIdentityConflict } from "./constants.js";
 import { execFileUtf8 } from "./exec-file.js";
 import {
   buildSystemdManagerPropertyOutput,
@@ -43,6 +44,7 @@ import {
 } from "./systemd-definition-mutation.js";
 import { refreshLegacySystemdServiceMetadata, stageSystemdService } from "./systemd-install.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
+import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 describe.skipIf(process.platform === "win32")("systemd definition mutation ownership", () => {
   let root: string;
@@ -268,9 +270,9 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     });
   }
 
-  async function legacyGateway(selectors = [`OPENCLAW_STATE_DIR=${stateDir}`]) {
-    env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_PROFILE: "work" };
-    const legacy = path.join(root, ".config/systemd/user/openclaw-work.service");
+  async function legacyGateway(selectors = [`OPENCLAW_STATE_DIR=${stateDir}`], profile = "work") {
+    env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_PROFILE: profile };
+    const legacy = path.join(root, `.config/systemd/user/openclaw-${profile}.service`);
     await writeFixtureFile(legacy, previousUnit);
     managerDefinition(
       legacy,
@@ -279,7 +281,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       undefined,
       false,
       ["/usr/bin/node", path.join(process.cwd(), "openclaw.mjs"), "gateway"],
-      [`HOME=${root}`, "OPENCLAW_PROFILE=work", ...selectors],
+      [`HOME=${root}`, `OPENCLAW_PROFILE=${profile}`, ...selectors],
     );
     return legacy;
   }
@@ -291,6 +293,14 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");
     expect(await read(`${legacy}.bak`)).toBe(previousUnit);
     await missing(canonical);
+  });
+
+  it("keeps a refreshed node-work Gateway eligible for managed update", async () => {
+    const legacy = await legacyGateway(undefined, "node-work");
+    await stage({ OPENCLAW_PROFILE: "node-work" });
+    const saved = parseSystemdInlineEnvironment(await read(legacy));
+    expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe("openclaw-node-work.service");
+    expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
   });
 
   it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"])(
@@ -319,28 +329,25 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     },
   );
 
-  it.each(["index.js", "other.js"])(
-    "repairs only a known missing Gateway launcher (%s)",
+  it.each(["index.js", "other.js", "wrapper"])(
+    "repairs only a known managed Gateway launcher (%s)",
     async (file) => {
       env.OPENCLAW_SYSTEMD_UNIT = "openclaw.service";
       const legacy = path.join(path.dirname(unitPath), "openclaw.service");
-      const launcher = path.join(root, "gone/openclaw/dist", file);
-      const old = `[Service]\nExecStart=/usr/bin/node ${launcher} gateway\n`;
+      const wrapper = path.join(root, "bin/openclaw-doppler");
+      const args =
+        file === "wrapper"
+          ? [wrapper, "gateway"]
+          : ["/usr/bin/node", path.join(root, "gone/openclaw/dist", file), "gateway"];
+      const old = `[Service]\nExecStart=${args.join(" ")}\nEnvironment=OPENCLAW_WRAPPER=${wrapper}\n`;
       await writeFixtureFile(legacy, old);
-      managerDefinition(
-        legacy,
-        [],
-        [],
-        undefined,
-        false,
-        ["/usr/bin/node", launcher, "gateway"],
-        [
-          `HOME=${env.HOME}`,
-          `OPENCLAW_STATE_DIR=${stateDir}`,
-          "OPENCLAW_SERVICE_MARKER=openclaw",
-          "OPENCLAW_SERVICE_KIND=gateway",
-        ],
-      );
+      managerDefinition(legacy, [], [], undefined, false, args, [
+        `HOME=${env.HOME}`,
+        `OPENCLAW_STATE_DIR=${stateDir}`,
+        `OPENCLAW_WRAPPER=${wrapper}`,
+        "OPENCLAW_SERVICE_MARKER=openclaw",
+        "OPENCLAW_SERVICE_KIND=gateway",
+      ]);
       if (file === "other.js") {
         await expect(stage()).rejects.toThrow("launcher identity is unknown");
         expect(await read(legacy)).toBe(old);

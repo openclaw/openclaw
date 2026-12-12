@@ -53,16 +53,6 @@ it.each([
   expect(resolveGatewayNativeServiceIdentityConflict(env, platform)).toBeNull();
 });
 
-it("rejects an explicit legacy alias shared with a Node host", () => {
-  const env = {
-    OPENCLAW_PROFILE: "node-work",
-    OPENCLAW_SYSTEMD_UNIT: "openclaw-node-work.service",
-  };
-  expect(resolveGatewayNativeServiceIdentityConflict(env, "linux")).toMatchObject({
-    envKey: "OPENCLAW_SYSTEMD_UNIT",
-  });
-});
-
 it("trims whitespace from profile suffixes", () => {
   expect(resolveGatewayProfileSuffix("  staging  ")).toBe("-staging");
 });
