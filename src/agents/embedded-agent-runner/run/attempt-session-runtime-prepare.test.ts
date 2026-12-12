@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -287,6 +287,10 @@ function createFixture() {
     toolBase: {
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+      runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+        config: {},
+        agentId: "main",
+      }),
     },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
@@ -328,6 +332,30 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("starts one prompt preparation per unchanged session turn while history is pending", async () => {
+    const fixture = createFixture();
+    const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
+    const preparePrompt = fixture.input.prepareSystemPrompt;
+    let promptStarts = 0;
+    const promptStartsAtHistoryCompletion: number[] = [];
+    fixture.input.prepareSystemPrompt = (...args) => {
+      promptStarts++;
+      return preparePrompt(...args);
+    };
+    mocks.prepareSessionManager.mockImplementation(async (input) => {
+      const prepared = await prepareHistory(input);
+      await nextEventLoopTurn();
+      promptStartsAtHistoryCompletion.push(promptStarts);
+      return prepared;
+    });
+    for (const runId of ["first-turn", "follow-up-turn"]) {
+      fixture.input.attempt.runId = runId;
+      await fixture.prepare();
+    }
+    expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
+    expect(promptStarts).toBe(2);
+  });
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {
@@ -506,11 +534,13 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("user")).toEqual(initial);
       native.mockImplementation(async (argv) =>
         commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
       );
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       const sandboxed = await render("event", true);
       expect(sandboxed).toEqual(initial);
@@ -537,6 +567,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         properties: { action: { enum: ["readiness"] } },
       });
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(refreshed);
       expect(await render("user")).toEqual(refreshed);

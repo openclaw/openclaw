@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   ControlUiBootstrapConfig,
   ControlUiEnvironment,
@@ -13,6 +13,7 @@ import { createContext, createGateway, createSessions } from "../test-helpers/ap
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { makeBootRoster } from "./bootstrap.test-support.ts";
 import { createApplicationConfigCapability } from "./config.ts";
 import * as documentHead from "./control-ui-document-head.ts";
@@ -42,6 +43,8 @@ async function refresh(config: ReturnType<typeof createApplicationConfigCapabili
 function expectStyle(property: string, value: string) {
   expect(root.style.getPropertyValue(property)).toBe(value);
 }
+
+beforeEach(stubImageDecodeFailure);
 
 afterEach(() => {
   vi.unstubAllGlobals();

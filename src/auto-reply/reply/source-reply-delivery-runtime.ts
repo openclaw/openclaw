@@ -16,6 +16,10 @@ type SourceReplyDeliveryProjection = {
 type SourceReplyDeliveryRuntime = {
   readonly origin: SourceReplyDeliveryModeOrigin;
   readonly currentMode: SourceReplyDeliveryMode;
+  withFixedMode: (
+    owner: SourceReplyDeliveryProjection,
+    mode: SourceReplyDeliveryMode,
+  ) => SourceReplyDeliveryRuntime;
   track: (owner: SourceReplyDeliveryProjection) => void;
   applyMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
   applyPreparedMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
@@ -129,6 +133,17 @@ export function createSourceReplyDeliveryRuntime(params: {
     origin: params.origin,
     get currentMode() {
       return currentMode;
+    },
+    withFixedMode: (owner, mode) => {
+      const fixed = createSourceReplyDeliveryRuntime({
+        ...params,
+        origin: "stable_policy",
+        initialMode: mode,
+        projections: [owner],
+        onModeResolved: undefined,
+      });
+      fixed.selectPromptComponents(owner, promptComponentByMode);
+      return fixed;
     },
     track: (owner) => projections.add(owner),
     applyMode: (owner, mode) => applyMode(owner, mode, false),

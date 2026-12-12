@@ -316,7 +316,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                 fallback={
                   <div>
                     <Show when={current().connection?.kind === "member"}>
-                      <p class="ocid-access__hint">
+                      <p class="ocid-access__hint" style={{ "overflow-wrap": "anywhere" }}>
                         {roleText("yourRole", {
                           role: roleName(memberRole(current())),
                         })}

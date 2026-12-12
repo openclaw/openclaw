@@ -7,6 +7,7 @@ import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -461,6 +462,77 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
+it("skips a complete empty source and still checkpoints the readable source", () => {
+  const empty = "agent:main:empty";
+  const readable = "agent:main:readable";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", {
+    sessions: [
+      { key: empty, updatedAt: 2000 },
+      { key: readable, updatedAt: 3000 },
+    ],
+    hasMore: false,
+  });
+  observe("knowledge_plan_conversations", {
+    pending: [empty, readable],
+    covered: [],
+    previousCursors: [{ sessionKey: empty, through: 500 }],
+  });
+  observe("sessions_history", {
+    sessionKey: empty,
+    messages: [],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  observe("sessions_history", {
+    sessionKey: readable,
+    messages: [{ timestamp: 1234 }],
+    offset: 0,
+    hasMore: false,
+  });
+  expect(() => work.publicationWindow(empty, 500)).toThrow("No complete read");
+  expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
+  expect(work.check()).toContain(readable);
+  expect(work.publicationWindow(readable, 1234)).toBe(3000);
+  observe("knowledge_finish_conversation", {
+    state: "published",
+    sessionKey: readable,
+    through: 1234,
+    items: [{ key: "checkpoint" }],
+  });
+  expect(work.check()).toBeUndefined();
+  expect(work.failure).toBeUndefined();
+});
+
+it("does not skip a terminal empty page after readable messages", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  observe("sessions_history", {
+    sessionKey: key,
+    messages: [{ timestamp: 1000 }],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: key, messages: [], offset: 1, hasMore: false });
+  expect(work.publicationWindow(key, 1000)).toBe(2000);
+  expect(work.check()).toContain("knowledge_finish_conversation");
+});
+
 it("rejects repeated Scribe success with an unread planned source", async () => {
   const key = "agent:main:unfinished";
   const work = ConversationScribeWork.fromPrompt(
@@ -482,4 +554,28 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(requests()).toBe(3);
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
+});
+
+it("returns the unread daily note to the same Memory scribe turn once", async () => {
+  const work = new MemoryScribeWork(["daily-notes"]);
+  const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
+  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
+    note.path,
+  ]);
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: { completionCheck: { unfinishedPlan: false, memoryScribe: work } },
+  });
+  const premature = work.formatReport("Scribe status: done")!;
+  const requests = mockTurns(premature, (model, context) => {
+    const followUp = JSON.stringify(context.messages.at(-1));
+    expect(followUp).toContain(note.path);
+    expect(followUp).toContain(note.sha256);
+    return respond(model, premature);
+  });
+  await session.prompt("Import my daily notes.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(2);
+  expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });

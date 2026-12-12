@@ -287,7 +287,8 @@ export async function collectPluginsTrustFindings(params: {
           (skillCommandsLikelyExposed
             ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
             : ""),
-        remediation: "Set plugins.allow to an explicit list of plugin ids you trust.",
+        remediation:
+          "Set plugins.allow to an explicit list of plugin ids you trust. A non-empty plugins.allow also restricts bundled plugins; run 'openclaw plugins list --enabled --verbose' first and include the bundled plugin ids you want to keep enabled.",
       });
     }
 

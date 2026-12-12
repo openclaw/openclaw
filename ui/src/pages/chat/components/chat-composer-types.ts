@@ -15,7 +15,7 @@ import type {
   ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
-  ChatGoalRecovery,
+  ChatGoalPending,
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
@@ -143,6 +143,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   /** Optional route that resolves the disabled reason, shown beside it. */
   disabledReasonAction?: { label: string; href: string; onNavigate: () => void };
   disabledReasonBusy?: boolean;
+  disabledReasonExpandable?: boolean;
   disabledBanner?: ChatComposerDisabledBanner;
   runError?: ChatRunError | null;
   sending: boolean;
@@ -207,6 +208,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   senderAgentAvatars?: ReplyAuthorProps["senderAgentAvatars"];
   mediaReadAllowed?: boolean;
   gatewayClient?: GatewayBrowserClient | null;
+  dictationRecovery?: import("../composer-dictation-recovery.ts").ComposerDictationRecoveryTarget;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
   realtimeTalkInputDeviceId?: string;
@@ -227,7 +229,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean;
+  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
   getSkillCommands?: SkillMenuHost["getSkillCommands"];
   onSlashCommand?: (command: string) => void;
@@ -242,6 +244,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDismissRealtimeTalkInputNotice?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
   onAbort?: () => void;
+  onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
@@ -254,7 +257,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   displayQueue?: ChatQueueDisplayItem[];
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
-  goalRecovery?: ChatGoalRecovery;
+  goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
   onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
@@ -279,6 +282,7 @@ export type ChatComposerState = {
   goalPending: Signal<ChatGoalDraftMode | null>;
   composerComposing: boolean;
   editRevision: number;
+  pendingRecallRevision: number | null;
   mentionMenu: HumanMentionMenu;
   emojiMenu: ComposerEmojiMenu;
   mentionInput?: HumanMentionInput;

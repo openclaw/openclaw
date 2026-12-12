@@ -8,6 +8,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { AgentSelectOption } from "./agent-select-types.ts";
+import type { PickerInteractionHandle } from "./select-picker-types.ts";
 import { PickerContent } from "./select-picker-view.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
@@ -27,6 +28,7 @@ type AgentSelectProps = {
   variant: "default" | "compact";
   onSelect: (value: string) => void;
   focusTargetsRef?: (readTargets: () => readonly HTMLElement[]) => void;
+  interactionRef?: (handle: PickerInteractionHandle | undefined) => void;
   identityTargetsRef?: (readTargets: () => readonly string[]) => void;
   onIdentityTargetsChange?: () => void;
 };
@@ -119,9 +121,6 @@ defineSolidBridge<AgentSelectProps>(
             .filter(Boolean)
             .join(", ")}
         >
-          <span class="oc-menu-item__check" aria-hidden="true">
-            {isSelected() ? "✓" : ""}
-          </span>
           <span class="oc-menu-item__icon">
             <Avatar option={row.option()} />
           </span>
@@ -204,6 +203,9 @@ defineSolidBridge<AgentSelectProps>(
             // Agent menus have a fixed width; no offscreen sizing rows are needed.
             windowed: () => "",
             showOptionTooltips: false,
+            get interactionRef() {
+              return props.interactionRef;
+            },
             focusRef: (handle) =>
               props.focusTargetsRef?.(() =>
                 handle.elements().filter((element) => element.tabIndex >= 0),
@@ -236,6 +238,7 @@ defineSolidBridge<AgentSelectProps>(
       variant: { default: "default", attribute: false },
       onSelect: { default: () => {}, attribute: false },
       focusTargetsRef: { default: undefined, attribute: false },
+      interactionRef: { default: undefined, attribute: false },
       identityTargetsRef: { default: undefined, attribute: false },
       onIdentityTargetsChange: { default: undefined, attribute: false },
     },

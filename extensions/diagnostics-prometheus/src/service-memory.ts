@@ -110,6 +110,40 @@ function recordMemoryMetrics(
       numericValue(memory[field]),
     );
   }
+  store.clearGauges("openclaw_worker_pool_admitted_tasks");
+  store.clearGauges("openclaw_worker_pool_admitted_input_bytes");
+  for (const { kind, tasks, inputBytes } of memory.workerPoolAdmission ?? []) {
+    store.gauge(
+      "openclaw_worker_pool_admitted_tasks",
+      "Tasks charged to live main-isolate worker pool admission budgets, by worker kind.",
+      { kind },
+      tasks,
+    );
+    store.gauge(
+      "openclaw_worker_pool_admitted_input_bytes",
+      "Caller-supplied input bytes charged to live main-isolate worker pool admission budgets.",
+      { kind },
+      inputBytes,
+    );
+  }
+  store.gauge(
+    "openclaw_session_actor_replica_entries",
+    "Main-isolate session actor replica cells holding session or transcript data.",
+    {},
+    memory.sessionActorReplica?.entries,
+  );
+  store.gauge(
+    "openclaw_session_actor_replica_estimated_bytes",
+    "Estimated bytes charged to the main-isolate session actor replica cache budget.",
+    {},
+    memory.sessionActorReplica?.estimatedBytes,
+  );
+  store.gauge(
+    "openclaw_sqlite_cached_statements",
+    "Prepared statements held in main-isolate SQLite Kysely statement caches.",
+    {},
+    memory.sqliteCachedStatements,
+  );
   for (const message of memory.workerMessages ?? []) {
     const labels = { kind: message.kind, direction: message.direction };
     store.counterValue(

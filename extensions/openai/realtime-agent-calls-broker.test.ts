@@ -1,11 +1,74 @@
+import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
+import type { RealtimeVoiceGatewayControl } from "openclaw/plugin-sdk/realtime-voice";
 import { expect, it, vi } from "vitest";
 import {
   AUDIO_ONLY_SDP,
   createBroker,
   emitSideband,
+  parseSent,
   postOffer,
   reserveSession,
 } from "./realtime-quicksilver.test-helpers.js";
+
+it("routes a spoken stop once and keeps the router call usable after host cancellation", async () => {
+  const { realtime, sockets } = createBroker({
+    fetchImpl: async () =>
+      new Response("audio-answer", {
+        headers: { "content-type": "application/sdp", location: "/calls/test-handle" },
+      }),
+  });
+  const work = Promise.withResolvers<{ text: string }>();
+  const runAgentConsult = vi
+    .fn(async () => ({ text: "Next answer" }))
+    .mockReturnValueOnce(work.promise);
+  const handleDelegationInput = vi.fn<
+    NonNullable<RealtimeVoiceGatewayControl["handleDelegationInput"]>
+  >((text, respond) => {
+    if (text !== "stop") {
+      return "consult";
+    }
+    work.reject(new DOMException("Stopped", "AbortError"));
+    respond("Stopped.");
+    respond("Duplicate response");
+    return "control";
+  });
+  try {
+    const request = await reserveSession(realtime, {
+      providerConfig: {},
+      model: "router/voice",
+      agentCallsUrl: "https://voice.example/calls",
+      clientControl: { owner: "gateway" },
+      gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn(), handleDelegationInput },
+      runAgentConsult,
+    });
+    await postOffer(realtime, { token: request.clientSecret, body: AUDIO_ONLY_SDP });
+    const socket = sockets[0]!;
+    emitSideband(socket, { type: "controller.registered" });
+    emitSideband(socket, { type: "agent.ready" });
+    const delegate = (id: string, task: string) =>
+      emitSideband(socket, { type: "delegation.created", request_id: id, task });
+    delegate("one", "Long task");
+    await nextEventLoopTurn();
+    expect(runAgentConsult).toHaveBeenCalledOnce();
+    delegate("two", "stop");
+    delegate("two", "stop");
+    await nextEventLoopTurn();
+    expect(handleDelegationInput).toHaveBeenCalledTimes(2);
+    expect(runAgentConsult).toHaveBeenCalledOnce();
+    expect(socket.closed).toBe(false);
+    delegate("one", "Long task");
+    delegate("three", "Next task");
+    await nextEventLoopTurn();
+    expect(runAgentConsult).toHaveBeenCalledTimes(2);
+    expect(parseSent(socket)).toEqual([
+      { type: "delegation.result", request_id: "two", text: "Stopped." },
+      { type: "delegation.result", request_id: "three", text: "Next answer" },
+    ]);
+  } finally {
+    work.resolve({ text: "cleanup" });
+    await realtime.cleanup();
+  }
+});
 
 it("returns direct SDP while the selected agent's call waits for the router controller", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {

@@ -80,7 +80,9 @@ async function templateClawHubConnection(
   // to another administrator who happens to connect to the same Gateway.
   const token =
     (await readPersonalTemplateClawHubToken(target)) ??
-    (target.profileId === GATEWAY_OWNER_PROFILE_ID ? await resolveClawHubAuthToken() : undefined);
+    (target.profileId === GATEWAY_OWNER_PROFILE_ID
+      ? await resolveClawHubAuthToken(target.baseUrl)
+      : undefined);
   assertCurrent();
   return { token, baseUrl: target.baseUrl };
 }

@@ -22,7 +22,6 @@ on:
       - extensions/active-memory/control-ui.presentation.json
       - extensions/memory-wiki/control-ui.presentation.json
       - extensions/*/package.json
-      # Input changes that defer publication must also queue a successor refresh.
       - extensions/**/*.ts
       - extensions/**/*.css
       - extensions/**/i18n/locales/en.ts
@@ -69,7 +68,8 @@ concurrency:
       format('control-ui-locale-token-preflight-{0}', github.ref) ||
       'control-ui-locale-refresh' }}
   # Full refreshes stay serialized; cheap App-permission probes get a ref-scoped group.
-  # Publisher overlap checks defer stale generated paths to the queued full reconciliation run.
+  # Push reconciliation and full refreshes share a group so publication stays serialized.
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -205,6 +205,7 @@ jobs:
     if: >-
       needs.resolve-base.result == 'success' &&
       needs.publisher-preflight.result == 'success' &&
+      github.event_name != 'push' &&
       !(github.event_name == 'workflow_dispatch' && inputs.token_preflight_only)
     strategy:
       fail-fast: false

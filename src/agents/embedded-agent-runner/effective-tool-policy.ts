@@ -1,10 +1,14 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { runWithDelegatedMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
+import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agent-tools.turn-authority.js";
 import type { ResolvedConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import {
   buildConversationToolPolicyPipelineSteps,
+  createDelegatedToolExecutionAssertion,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
@@ -38,14 +42,6 @@ export function applyFinalEffectiveToolPolicy(
     return params.bundledTools;
   }
   const capabilityProfile = params.conversationCapabilityProfile;
-  const { trustedGroup } = capabilityProfile.policy;
-  // Resolve here for warnings and to strip caller-only group metadata before
-  // this pass; resolveGroupToolPolicy re-checks internally for all callers.
-  if (trustedGroup.dropped) {
-    params.warn(
-      "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
-    );
-  }
   const policies = resolveConversationToolPolicies({ capabilityProfile });
   const applyPolicies = (
     pipelinePolicies: typeof policies,
@@ -74,18 +70,44 @@ export function applyFinalEffectiveToolPolicy(
     });
   };
   const turnTools = applyPolicies(policies, params.warn, params.onFilter);
-  if (!params.fixedListing) {
-    return turnTools;
+  const selected = params.fixedListing
+    ? resolveTurnToolSurface({
+        turnTools,
+        // The listing drops only the turn's sender and group steps, so it adds no warnings.
+        sessionTools: applyPolicies(
+          { ...policies, groupPolicy: undefined, senderPolicy: undefined },
+          () => {},
+        ),
+        outsideTurnReason: (name) =>
+          `${name} is outside the tools this run allows. Do not retry ${name}.`,
+        ownerOnlyDenied: new Set(),
+      }).tools
+    : turnTools;
+  const assertionFor =
+    capabilityProfile.policy.delegatedToolPolicy?.allow &&
+    createDelegatedToolExecutionAssertion({
+      config: params.config,
+      capabilityProfile,
+    });
+  if (!assertionFor) {
+    return selected;
   }
-  return resolveTurnToolSurface({
-    turnTools,
-    // The listing drops only the turn's sender and group steps, so it adds no warnings.
-    sessionTools: applyPolicies(
-      { ...policies, groupPolicy: undefined, senderPolicy: undefined },
-      () => {},
-    ),
-    outsideTurnReason: (name) =>
-      `${name} is outside the tools this run allows. Do not retry ${name}.`,
-    ownerOnlyDenied: new Set(),
-  }).tools;
+  return selected.map((tool) => {
+    const assertCurrent = assertionFor(tool);
+    if (!assertCurrent || !isAgentToolExecutionAvailable(tool)) {
+      return tool;
+    }
+    const run = <R>(operation: () => Promise<R>) => {
+      assertCurrent();
+      return runWithDelegatedMcpToolCallAuthority(assertCurrent, operation);
+    };
+    const wrap = <T extends AnyAgentTool>(source: T): T =>
+      wrapAgentToolExecutionContext(
+        source,
+        (...args) => run(() => source.execute(...args)),
+        run,
+        wrap,
+      );
+    return wrap(tool);
+  });
 }

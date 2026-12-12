@@ -44,7 +44,7 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
     Relative `session.store` paths resolve against the active state directory. Older versions resolved them against the Gateway's working directory, which could create a second store under `~/agents/` in a systemd installation. Doctor backs up the affected stores and shared state, copies sessions and retained history into the state-relative store, and retires the old registrations after verification. The original database and its backup remain available for recovery. Completed repairs do not replay that retained source or restore conversations deleted later.
 
-    Conflicting conversations with distinct session IDs are preserved under recovered session keys, with their original sharing state. Doctor preserves the canonical session's membership and existing delivery receipts. If the same session ID has conflicting history or membership, repair stops with a data-at-risk message and retains both originals and backups. Pending durable work, unexpired Goal operation receipts, or retained transcript archives without a safe transfer also prevent retirement of the original store. Resolve the named pending work or recover its history before retrying Doctor or update. Update rehearsals only repair copied stores. If an old store was not included in the rehearsal, run standalone `openclaw doctor --fix` against the original state before updating.
+    Conflicting conversations with distinct session IDs are preserved under recovered session keys, with their original sharing state. Doctor preserves the canonical session's membership and existing delivery receipts. If the same session ID has conflicting history or membership, repair stops with a data-at-risk message and retains both originals and backups. Pending durable work or retained transcript archives without a safe transfer also prevent retirement of the original store. Resolve the named pending work or recover its history before retrying Doctor or update. Update rehearsals only repair copied stores. If an old store was not included in the rehearsal, run standalone `openclaw doctor --fix` against the original state before updating.
 
     Doctor can migrate supported on-disk layouts into the current structure:
 
@@ -215,9 +215,11 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
   </Accordion>
   <Accordion title="5. Model auth health (OAuth expiry)">
-    Doctor inspects OAuth profiles in the auth store, warns when tokens are expiring/expired, and can refresh them when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY); `--non-interactive` skips refresh attempts.
+    Doctor inspects saved accounts in the auth store. Automatically renewable OAuth stays healthy even when its access token expires. If the provider supplies a refresh-grant expiry, Doctor warns within 24 hours and reports the account as expired when the grant ends. Sign in again by the displayed date.
 
-    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), doctor reports that re-auth is required and prints the exact `openclaw models auth login --provider ...` command to run.
+    OAuth without automatic refresh and static tokens still warn or expire based on their access-token expiry. Doctor can refresh credentials when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY). `--non-interactive` skips refresh attempts.
+
+    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), Doctor reports `refresh_failed` and prints the exact `openclaw models auth login --provider ...` command to run.
 
     Doctor also reports auth profiles that are temporarily unusable due to short cooldowns (rate limits/timeouts/auth failures) or longer disables (billing/credit failures).
 

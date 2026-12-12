@@ -13,7 +13,7 @@ import {
 } from "../../infra/event-session-routing.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
-import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
+import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -48,6 +48,7 @@ import {
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
@@ -83,6 +84,7 @@ export async function executeCliProcess(params: {
   resolveExecutionArgs: () => string[];
   env: Record<string, string>;
   prompt: string;
+  images: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
@@ -250,6 +252,9 @@ export async function executeCliProcess(params: {
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
           sawNativeReply = true;
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
               ...reply,
@@ -386,6 +391,7 @@ export async function executeCliProcess(params: {
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
+        images: params.images,
         ...(params.promptContext ? { promptContext: params.promptContext } : {}),
         useResume: params.useResume,
         forceNewSession:

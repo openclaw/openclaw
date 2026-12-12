@@ -12,7 +12,10 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { loadExecApprovalsReadOnly } from "../infra/exec-approvals-store.js";
+import {
+  loadExecApprovalsReadOnly,
+  readExecApprovalsSnapshotAsync,
+} from "../infra/exec-approvals-store.js";
 import { registerMcpToolApprovalBinding } from "../infra/mcp-tool-approval-binding.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -68,6 +71,7 @@ async function requestGrant(
   options: {
     server?: string;
     agentId?: string;
+    trustedAgentId?: string;
     trusted?: boolean;
     allowedDecisions?: string[];
     isActive?: () => boolean;
@@ -75,6 +79,7 @@ async function requestGrant(
   } = {},
 ) {
   const aux = gateway();
+  const trustedAgentId = options.trustedAgentId ?? "main";
   const authority = claimAgentRunDelegatedAuthority({
     instanceId: "mcp-instance",
     runId: "mcp-run",
@@ -94,7 +99,7 @@ async function requestGrant(
       ? undefined
       : registerMcpToolApprovalBinding({
           authority,
-          agentId: "main",
+          agentId: trustedAgentId,
           toolCallId: request.toolCallId,
           ...request.mcpTool,
           isActive: options.isActive ?? (() => true),
@@ -112,7 +117,7 @@ async function requestGrant(
           : {
               agentRuntimeIdentity: {
                 kind: "agentRuntime",
-                agentId: "main",
+                agentId: trustedAgentId,
                 operationalRunInstance: authority.operationalRunInstance,
                 delegatedAuthority: { ...authority, kind: "local" },
                 approvalOwnerPluginId: "codex",
@@ -220,6 +225,17 @@ describe("gateway MCP tool grants", () => {
     expect(
       (await aux.pluginApprovalManager.getSnapshot(record.id))?.mcpToolApprovalActive,
     ).toBeUndefined();
+  });
+
+  it("offers only one-shot approval and denial for the default agent", async () => {
+    const { aux, pending, record } = await requestGrant({ trustedAgentId: "default" });
+
+    expect(record.request.agentId).toBe("default");
+    expect(record.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(await aux.pluginApprovalManager.resolve(record.id, "allow-always")).toBe(false);
+    expect(await aux.pluginApprovalManager.resolve(record.id, "allow-once")).toBe(true);
+    await pending;
+    expect((await readExecApprovalsSnapshotAsync()).exists).toBe(false);
   });
 
   it("rejects an unadvertised allow-always without minting", async () => {

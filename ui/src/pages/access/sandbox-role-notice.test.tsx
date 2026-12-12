@@ -59,7 +59,7 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
   flush();
   const notice = () => container.querySelector(".ocid-access__role-notice[role=status]");
   expect(notice()?.textContent).toContain(
-    "The guest role needs a sandbox. Its sandbox isn't installed on this claw yet.",
+    "The guest role needs a sandbox. The image this role needs to start its sandbox is missing.",
   );
   // The page names no commands or docs detour; setup goes to the owner's agent.
   expect(notice()?.textContent).not.toMatch(/openclaw (doctor|config)|--fix|docker build/);
@@ -79,7 +79,7 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
   flush();
   expect(picker().options.find((option) => option.value === "guest")).toMatchObject({
     disabled: true,
-    description: expect.stringContaining("not set up yet"),
+    description: expect.stringContaining("Required sandbox unavailable"),
   });
   expect(picker().value).toBe("operator");
   picker().onChange("guest");
@@ -88,9 +88,7 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
 
   setReadiness({ ready: false, reason: "engine_unavailable", backend: "podman" });
   flush();
-  expect(notice()?.textContent).toContain(
-    "Podman isn't running on the computer that hosts this claw.",
-  );
+  expect(notice()?.textContent).toContain("OpenClaw can’t check this role’s sandbox with Podman.");
 
   setReadiness({ ready: true });
   flush();
@@ -145,7 +143,9 @@ it("disables invite creation when every member role is waiting on its sandbox", 
   flush();
   expect(picker().disabled).toBe(true);
   expect(container.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(true);
-  expect(container.textContent).toContain("Its sandbox isn't installed on this claw yet.");
+  expect(container.textContent).toContain(
+    "The image this role needs to start its sandbox is missing.",
+  );
   // Without an owner's setup handoff (read-only), the notice offers no action.
   expect(container.querySelector(".ocid-access__sandbox-notice button")).toBeNull();
 });

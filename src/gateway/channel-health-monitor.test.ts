@@ -93,17 +93,20 @@ function createBusyDisconnectedManager(lastRunActivityAt: number): ChannelManage
   });
 }
 
-async function expectRestartedChannel(
-  manager: ChannelManager,
-  channel: ChannelId,
-  accountId = "default",
-) {
+function expectRecovery(manager: ChannelManager, channel: ChannelId) {
+  expect(manager.captureAccountRestart).toHaveBeenCalledExactlyOnceWith(
+    channel,
+    "default",
+    "health-monitor",
+    { resetRestartAttempts: true },
+  );
+  expect(vi.mocked(manager.captureAccountRestart).mock.results[0]?.value).toHaveBeenCalledOnce();
+  expect(manager.startChannel).not.toHaveBeenCalled();
+}
+
+async function expectRestartedChannel(manager: ChannelManager, channel: ChannelId) {
   const monitor = await startAndRunCheck(manager);
-  expect(manager.stopChannel).toHaveBeenCalledWith(channel, accountId, { manual: false });
-  expect(manager.startChannel).toHaveBeenCalledWith(channel, accountId, {
-    reason: "health-monitor",
-    preserveManualStop: true,
-  });
+  expectRecovery(manager, channel);
   monitor.stop();
 }
 
@@ -111,7 +114,7 @@ async function expectNoRestart(manager: ChannelManager) {
   const monitor = await startAndRunCheck(manager);
   await advanceHealthCheck();
   await advanceHealthCheck();
-  expect(manager.stopChannel).not.toHaveBeenCalled();
+  expect(manager.captureAccountRestart).not.toHaveBeenCalled();
   expect(manager.startChannel).not.toHaveBeenCalled();
   expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
   monitor.stop();
@@ -179,21 +182,6 @@ describe("channel-health-monitor", () => {
     }
   });
 
-  it("does not start a replacement when channel teardown fails", async () => {
-    const manager = createAccountManager("slack", disconnectedAccount(Date.now() - 300_000), {
-      stopChannel: vi.fn(async () => {
-        throw new Error("stop failed");
-      }),
-    });
-
-    const monitor = await startAndRunCheck(manager);
-
-    expect(manager.stopChannel).toHaveBeenCalledWith("slack", "default", { manual: false });
-    expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
-    expect(manager.startChannel).not.toHaveBeenCalled();
-    monitor.stop();
-  });
-
   it("leaves a recent transport retry to its owner and takes over after reconnect grace", async () => {
     const account = runningConnectedSlackAccount({ lastStartAt: Date.now() - 300_000 });
     const manager = createAccountManager("slack", account);
@@ -207,18 +195,12 @@ describe("channel-health-monitor", () => {
       });
       await clock.advanceBy(27_000);
       expect(manager.getRuntimeSnapshot).toHaveBeenCalledTimes(2);
-      expect(manager.stopChannel).not.toHaveBeenCalled();
+      expect(manager.captureAccountRestart).not.toHaveBeenCalled();
       expect(manager.startChannel).not.toHaveBeenCalled();
       expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
 
       await advanceHealthCheck();
-      expect(manager.stopChannel).toHaveBeenCalledExactlyOnceWith("slack", "default", {
-        manual: false,
-      });
-      expect(manager.startChannel).toHaveBeenCalledExactlyOnceWith("slack", "default", {
-        reason: "health-monitor",
-        preserveManualStop: true,
-      });
+      expectRecovery(manager, "slack");
     } finally {
       monitor.stop();
     }
@@ -328,13 +310,7 @@ describe("channel-health-monitor", () => {
       },
     );
     const monitor = await startAndRunCheck(manager);
-    expect(manager.stopChannel).toHaveBeenCalledWith("discord", "default", { manual: false });
-    expect(manager.startChannel).toHaveBeenCalledWith("discord", "default", {
-      reason: "health-monitor",
-      preserveManualStop: true,
-    });
-    expect(manager.stopChannel).not.toHaveBeenCalledWith("discord", "quiet", { manual: false });
-    expect(manager.startChannel).not.toHaveBeenCalledWith("discord", "quiet", expect.anything());
+    expectRecovery(manager, "discord");
     monitor.stop();
   });
 
@@ -344,45 +320,20 @@ describe("channel-health-monitor", () => {
     await expectRestartedChannel(manager, "discord");
   });
 
-  it("throttles an account stuck in pending restart at the production cadence", async () => {
-    const account: Partial<ChannelAccountSnapshot> = disconnectedAccount(Date.now() - 300_000);
+  it("throttles pending restarts even when supervisor attempts change", async () => {
+    const account = disconnectedAccount(Date.now() - 300_000);
     const manager = createAccountManager("discord", account, {
-      // Every start attempt leaves the account stuck in pending restart.
       startChannel: vi.fn(async () => markRestartPending(account)),
     });
     const monitor = await startAndRunCheck(manager);
-    expect(manager.startChannel).toHaveBeenCalledTimes(1);
-    await advanceHealthCheck();
-    expect(manager.startChannel).toHaveBeenCalledTimes(1);
-    await advanceHealthCheck();
-    expect(manager.startChannel).toHaveBeenCalledTimes(1);
-    // Exact virtual wakes permit one restart every three checks. Real wakes can arrive late.
-    for (let check = 2; check < 12; check += 1) {
+    expectRecovery(manager, "discord");
+    markRestartPending(account);
+    // Exact virtual wakes permit one restart every three checks, even across retry changes.
+    for (let check = 1; check <= 12; check++) {
+      account.reconnectAttempts = check === 2 ? 2 : 0;
       await advanceHealthCheck();
+      expect(manager.startChannel).toHaveBeenCalledTimes(Math.floor(check / 3));
     }
-    expect(manager.startChannel).toHaveBeenCalledTimes(5);
-    monitor.stop();
-  });
-
-  it("does not bypass cooldown when reconnect attempts change", async () => {
-    const account: Partial<ChannelAccountSnapshot> = disconnectedAccount(Date.now() - 300_000);
-    const manager = createAccountManager("discord", account, {
-      startChannel: vi.fn(async () => markRestartPending(account)),
-    });
-    const monitor = await startAndRunCheck(manager);
-    expect(manager.startChannel).toHaveBeenCalledTimes(1);
-    await advanceHealthCheck();
-    expect(manager.startChannel).toHaveBeenCalledTimes(1);
-
-    // Supervisor retry bumps attempts while the account stays stuck pending…
-    account.reconnectAttempts = 2;
-    await advanceHealthCheck();
-    // …and returning to zero still observes the ordinary cooldown.
-    account.reconnectAttempts = 0;
-    await advanceHealthCheck();
-    await advanceHealthCheck();
-    // Only the expired cooldown permits the next restart.
-    expect(manager.startChannel).toHaveBeenCalledTimes(2);
     monitor.stop();
   });
 
@@ -467,101 +418,52 @@ describe("channel-health-monitor", () => {
     }
   });
 
-  it.each([
-    {
-      name: "does not resume an in-flight restart after shutdown",
-      retire: "shutdown",
-      accountIds: ["default"],
-      rejectStop: false,
-      shutdownAfterRetire: false,
-      expectedStarts: 0,
-    },
-    {
-      name: "does not process later accounts after a retired monitor's stop rejects",
-      retire: "shutdown",
-      accountIds: ["first", "second"],
-      rejectStop: true,
-      shutdownAfterRetire: false,
-      expectedStarts: 0,
-    },
-    {
-      name: "coordinates the in-flight restart during replacement",
-      retire: "stop",
-      accountIds: ["first", "second"],
-      rejectStop: false,
-      shutdownAfterRetire: false,
-      expectedStarts: 1,
-    },
-    {
-      name: "coordinates the in-flight restart during replacement followed by shutdown",
-      retire: "stop",
-      accountIds: ["first", "second"],
-      rejectStop: false,
-      shutdownAfterRetire: true,
-      expectedStarts: 0,
-    },
-  ] as const)(
-    "$name",
-    async ({ retire, accountIds, rejectStop, shutdownAfterRetire, expectedStarts }) => {
-      const stopGate = createDeferred();
-      const staleAccount = disconnectedAccount(Date.now() - 300_000);
+  it.each(["shutdown", "rejected restart", "replacement", "replacement then shutdown", "timeout"])(
+    "coordinates in-flight recovery on %s",
+    async (handoff) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const gate = createDeferred();
+      const restart = vi.fn(async (shouldContinue: () => boolean) => {
+        await gate.promise;
+        return shouldContinue();
+      });
+      const stale = disconnectedAccount(Date.now() - 300_000);
       const manager = createSnapshotManager(
-        { slack: Object.fromEntries(accountIds.map((id) => [id, staleAccount])) },
-        { stopChannel: vi.fn(async () => await stopGate.promise) },
+        { slack: { first: stale, second: stale } },
+        { captureAccountRestart: () => restart },
       );
       const monitor = startDefaultMonitor(manager);
-      const settleStop = () =>
-        rejectStop ? stopGate.reject(new Error("stop failed")) : stopGate.resolve();
       const check = clock.advanceBy(STARTUP_GRACE_MS + 1);
       try {
-        expect(manager.stopChannel).toHaveBeenCalledTimes(1);
-        monitor[retire]();
-        const idle = monitor.waitForIdle();
-        if (shutdownAfterRetire) {
+        expect(restart).toHaveBeenCalledOnce();
+        if (handoff === "shutdown" || handoff === "rejected restart") {
           monitor.shutdown();
+        } else {
+          monitor.stop();
         }
-        settleStop();
+        const idle = monitor.waitForIdle();
+        if (handoff === "replacement then shutdown") {
+          monitor.shutdown();
+        } else if (handoff === "timeout") {
+          await vi.advanceTimersByTimeAsync(5_001);
+          await idle;
+        }
+        if (handoff === "rejected restart") {
+          gate.reject(new Error("stop failed"));
+        } else {
+          gate.resolve();
+          await expect(restart.mock.results[0]?.value).resolves.toBe(handoff === "replacement");
+        }
         await idle;
-
-        expect(manager.stopChannel).toHaveBeenCalledTimes(1);
-        expect(manager.resetRestartAttempts).toHaveBeenCalledTimes(expectedStarts);
-        expect(manager.startChannel).toHaveBeenCalledTimes(expectedStarts);
+        await check;
+        expect(restart).toHaveBeenCalledOnce();
       } finally {
-        settleStop();
+        gate.resolve();
         monitor.shutdown();
         await check;
       }
     },
   );
-
-  it("bounds replacement handoff and abandons a late restart", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { promise: stopGate, resolve: releaseStop } = createDeferred();
-    const manager = createAccountManager("slack", disconnectedAccount(Date.now() - 300_000), {
-      stopChannel: vi.fn(async () => {
-        await stopGate;
-      }),
-    });
-    const monitor = startDefaultMonitor(manager);
-
-    const check = clock.advanceBy(STARTUP_GRACE_MS + 1);
-    try {
-      monitor.stop();
-      const handoff = monitor.waitForIdle();
-      await vi.advanceTimersByTimeAsync(5_001);
-      await handoff;
-
-      releaseStop();
-      await monitor.waitForIdle();
-
-      expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
-      expect(manager.startChannel).not.toHaveBeenCalled();
-    } finally {
-      releaseStop();
-      monitor.shutdown();
-      await check;
-    }
-  });
 
   describe("stale socket detection", () => {
     const STALE_THRESHOLD = 30 * 60_000;

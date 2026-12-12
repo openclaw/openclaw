@@ -5,6 +5,10 @@ import {
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import {
+  CUSTODIAN_PANEL_TOGGLE_EVENT,
+  HOME_PANEL_TOGGLE_EVENT,
+} from "../components/panel-toggle-contract.ts";
+import {
   controlUiSessionUrl,
   installMockGateway,
   type ControlUiMockGatewayScenario,
@@ -78,7 +82,7 @@ suite.define(() => {
             {
               key: homeKey,
               kind: "main",
-              label: "Home",
+              label: "Release planning",
               updatedAt: 1,
               hasActiveRun: active,
               activeRunIds: active ? ["home-release-notes"] : [],
@@ -139,7 +143,11 @@ suite.define(() => {
           .toContainEqual({ sessionKey: homeKey });
         expect(await home.locator(".chat-prs, .agent-chat__progress-float").count()).toBe(0);
 
-        await panel.getByRole("button", { name: "Open Home full page", exact: true }).click();
+        const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
+        expect(await link.getAttribute("href")).toBe("/chat/main");
+        expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
+        expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
+        await link.click();
         await home.waitFor({ state: "hidden" });
         await page.getByText(transcript, { exact: true }).waitFor();
         // The mock acknowledges subscriptions but does not send the initial snapshot.
@@ -158,7 +166,7 @@ suite.define(() => {
   it("keeps Home available without an OpenClaw tab when openclaw.chat is not advertised", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { gateway, panel } = await openHome(page, { featureMethods: chatMethods });
-      await panel.getByRole("button", { name: "Home", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
         0,
       );
@@ -172,36 +180,104 @@ suite.define(() => {
       const { panel } = await openHome(page, custodianScenario);
       const background = (selector: string) =>
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
-      await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
-      await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
-      expect(await background(".assistant-panel-header")).toBe(
-        await background(".assistant-panel"),
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
       );
-    });
-  });
-
-  it("names the phone sheet button by what it does", async () => {
-    await suite.withPage(contextOptions, async ({ page }) => {
-      const { panel } = await openHome(page, custodianScenario);
-      await page.setViewportSize({ width: 390, height: 844 });
-      const sheet = panel.locator(".assistant-panel");
-      await panel.getByRole("button", { name: "Collapse assistant sidebar", exact: true }).click();
-      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--bottom");
-      await panel.getByRole("button", { name: "Expand assistant sidebar", exact: true }).click();
-      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--right");
-    });
-  });
-
-  it("opens the same OpenClaw conversation from Home and the palette", async () => {
-    await suite.withPage(contextOptions, async ({ page }) => {
-      const { panel } = await openHome(page, custodianScenario);
-      const openClawTab = panel.getByRole("button", { name: "Ask OpenClaw", exact: true });
-      await openClawTab.click();
       await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+    });
+  });
 
-      await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
-      await panel.getByText("Channel repaired.").waitFor({ state: "hidden" });
+  it("remembers separate Home and Ask widths and ignores old bottom requests", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      const { panel } = await openHome(page, custodianScenario);
+      const sheet = panel.locator(".assistant-panel");
+      const width = async () => (await sheet.boundingBox())?.width;
+      const divider = sheet.getByRole("separator", { name: "Resize assistant sidebar" });
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await divider.press("Home");
+      await expect.poll(width).toBe(480);
+      await page.reload();
+      await expect.poll(width).toBe(480);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await page.reload();
+      await panel.getByText("Channel repaired.").waitFor();
+      await expect.poll(width).toBe(360);
+      for (const [event, expected] of [
+        [HOME_PANEL_TOGGLE_EVENT, 480],
+        [CUSTODIAN_PANEL_TOGGLE_EVENT, 360],
+      ] as const) {
+        await page.evaluate(
+          (name) =>
+            window.dispatchEvent(new CustomEvent(name, { detail: { open: true, dock: "bottom" } })),
+          event,
+        );
+        await expect.poll(width).toBe(expected);
+        expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
+      }
+    });
+  });
+
+  it("fills the phone with either built-in sheet without resizing the desktop sidebar", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, custodianScenario);
+      const sheet = panel.locator(".assistant-panel");
+      await page.setViewportSize({ width: 560, height: 844 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
+      await expect
+        .poll(() => page.locator("main.content").evaluate((el) => getComputedStyle(el).marginRight))
+        .toBe("0px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      expect(await panel.getByRole("button", { name: "Collapse assistant sidebar" }).count()).toBe(
+        0,
+      );
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: /(?:Collapse|Expand) assistant sidebar/ }).count(),
+      ).toBe(0);
+      expect(await sheet.getByRole("separator", { name: "Resize assistant sidebar" }).count()).toBe(
+        0,
+      );
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
+    });
+  });
+
+  it("keeps system setup out of Home while allowing access through Settings and the palette", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, custodianScenario);
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
+        0,
+      );
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator(".settings-sidebar").getByRole("link", { name: "Ask OpenClaw" }).click();
+      await page.getByText("Channel repaired.").waitFor();
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
 
       await page.locator(".sidebar-brand__search").click();
       await page

@@ -192,6 +192,50 @@ describe("effort selection", () => {
     await expect.poll(() => document.activeElement).toBe(trigger);
   });
 
+  it("returns focus on trigger close only when the picker owns it", async () => {
+    await fixture(["low", "medium", "high"], "medium", true, undefined, false);
+    const composer = host!;
+    const details = composer.querySelector("details")!;
+    const trigger = summary();
+    const before = document.createElement("textarea");
+    const after = document.createElement("button");
+    after.textContent = "Next action";
+    composer.prepend(before);
+    composer.append(after);
+    const preserveFocus = (event: MouseEvent | PointerEvent) =>
+      focusComposerFromChrome(event, true, before);
+    const lifetime = new AbortController();
+    for (const event of ["pointerdown", "mousedown"] as const) {
+      composer.addEventListener(event, preserveFocus, { signal: lifetime.signal });
+    }
+    onTestFinished(() => lifetime.abort());
+    const toggle = () => page.elementLocator(trigger).click();
+    const tab =
+      navigator.platform.includes("Mac") &&
+      navigator.userAgent.includes("AppleWebKit") &&
+      !navigator.userAgent.includes("Chrome")
+        ? "{Alt>}{Tab}{/Alt}"
+        : "{Tab}";
+
+    before.focus();
+    await toggle();
+    await expect.poll(() => details.open).toBe(true);
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(before);
+
+    await userEvent.keyboard(tab + "{Enter}");
+    const range = () => composer.querySelector<HTMLInputElement>("input[type=range]");
+    await expect.poll(() => range()?.checkVisibility()).toBe(true);
+    await userEvent.keyboard(tab);
+    await expect.poll(() => document.activeElement).toBe(range());
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.keyboard(tab);
+    expect(document.activeElement).toBe(after);
+  });
+
   it("keeps inherited speed selectable, accessible, and limited to entitled choices", async () => {
     await speedFixture(speedState(false));
     expect(summary().textContent?.trim()).toBe("High");
@@ -221,8 +265,11 @@ describe("effort selection", () => {
     await speedFixture(speedState("ultrafast", ["priority", "ultrafast"], false));
     expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
     const standardOnly = await speedFixture(speedState("ultrafast", ["default"], false));
-    expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
+    expect(speed("on")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
     expect(standardOnly.onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").click();
+    expect(standardOnly.onFastModeSelect).toHaveBeenCalledWith("off", "effort-preview");
     expect(standardOnly.input.disabled).toBe(false);
     expect(host!.querySelector(".chat-controls__effort-zap")).toBeNull();
     await speedFixture(speedState(true, undefined, false, true));
@@ -238,6 +285,27 @@ describe("effort selection", () => {
     expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
     expect(speed("off").getAttribute("tabindex")).toBe("0");
     expect(speed("ultrafast").getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("leaves a withdrawn speed unselected until the user chooses or access returns", async () => {
+    const blocked = speedState("ultrafast", ["default", "priority"]);
+    const { onFastModeSelect } = await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
+    expect(summary().getAttribute("data-chat-fast-mode")).toBe("false");
+    expect(summary().title).not.toContain("Fast");
+    expect(speed("off").tabIndex).toBe(0);
+    expect(onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(onFastModeSelect).toHaveBeenCalledWith("on", "effort-preview");
+    const restored = await speedFixture(speedState("ultrafast", ["priority", "ultrafast"]));
+    expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
+    expect(restored.onFastModeSelect).not.toHaveBeenCalled();
+    await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
   });
 
   it("draws the composer lightning inside its own icon box", async () => {

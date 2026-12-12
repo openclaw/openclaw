@@ -3,8 +3,12 @@ import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
+import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/src/errors.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
+import {
+  MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+  REPETITIVE_OUTPUT_ERROR_CODE,
+} from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
@@ -88,7 +92,7 @@ type IncompleteTurnRecoveryParams = {
 /** A failed model step can continue only if it still owes the source a reply. */
 export async function needsReplyAfterFailedModelStep(
   attempt: EmbeddedRunAttemptResult & {
-    answerSegments?: readonly { messageEnd: number }[];
+    answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   },
   observer: ReplyDeliveryObserver | undefined,
@@ -96,7 +100,21 @@ export async function needsReplyAfterFailedModelStep(
   if (
     hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
-    hasComposedVisibleAnswerAfterSettledTools(attempt)
+    hasComposedVisibleAnswerAfterSettledTools({
+      assistantTexts: attempt.assistantTexts
+        .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
+        .filter((text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT),
+      messagesSnapshot: attempt.messagesSnapshot.map((message) =>
+        message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
+          ? {
+              ...message,
+              content: message.content.filter(
+                (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
+              ),
+            }
+          : message,
+      ),
+    })
   ) {
     return false;
   }

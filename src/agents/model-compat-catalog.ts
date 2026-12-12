@@ -1,4 +1,6 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
 export type ModelTransportRoute = {
   api?: unknown;
@@ -37,7 +39,7 @@ function normalizeBaseUrl(value: unknown, api: string): string {
     : "";
 }
 
-export function modelTransportRoutesMatch(
+export function modelTransportRoutesPhysicallyMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
 ): boolean {
@@ -50,6 +52,43 @@ export function modelTransportRoutesMatch(
   );
 }
 
+export function modelTransportRoutesMatch(
+  catalogRoute: ModelTransportRoute,
+  configuredRoute: ModelTransportRoute,
+): boolean {
+  if (modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute)) {
+    return true;
+  }
+  const api = normalizeApi(catalogRoute.api);
+  if ((normalizeApi(configuredRoute.api) || api) !== api) {
+    return false;
+  }
+  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, api);
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, api);
+  if (!catalogBaseUrl || !configuredBaseUrl) {
+    return false;
+  }
+  const endpoints =
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners.providerEndpoints ?? [];
+  const endpointClass = (baseUrl: string) => {
+    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+    const normalizedBaseUrl = baseUrl.toLowerCase();
+    return endpoints.find((endpoint) =>
+      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+    )?.endpointClass;
+  };
+  const catalogClass = endpointClass(catalogBaseUrl);
+  return (
+    catalogClass !== undefined &&
+    catalogClass !== "custom" &&
+    endpointClass(configuredBaseUrl) === catalogClass
+  );
+}
+
 /** Returns one unambiguous physical catalog route for destructive config cleanup. */
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   catalogRoutes: readonly T[] | undefined,
@@ -57,7 +96,7 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
 ): T | undefined {
   let match: T | undefined;
   for (const route of catalogRoutes ?? []) {
-    if (!modelTransportRoutesMatch(route, configuredRoute)) {
+    if (!modelTransportRoutesPhysicallyMatch(route, configuredRoute)) {
       continue;
     }
     if (match) {

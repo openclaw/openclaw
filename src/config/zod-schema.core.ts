@@ -372,6 +372,7 @@ const ModelProviderSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   /** Optional default agent execution runtime for models under this provider. */
   agentRuntime: AgentRuntimePolicySchema,
+  nativeCodexRouting: z.boolean().optional(),
   /** Optional local service to start before calling this provider. */
   localService: ModelProviderLocalServiceSchema,
   /** Override locality for watchdog timing only, including localService-managed relays. */
@@ -436,15 +437,16 @@ const ModelCatalogRefreshConfigSchema = z
   })
   .optional();
 
-export const ModelsConfigSchema = z
-  .strictObject({
-    /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
-    mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
-    providers: ModelProvidersSchema.optional(),
-    catalogRefresh: ModelCatalogRefreshConfigSchema,
-    usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
-  })
-  .optional();
+const ModelsConfigObjectSchema = z.strictObject({
+  /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
+  mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
+  providers: ModelProvidersSchema.optional(),
+  catalogRefresh: ModelCatalogRefreshConfigSchema,
+  usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
+});
+
+export type OptionalModelsConfigSchema = z.ZodOptional<typeof ModelsConfigObjectSchema>;
+export const ModelsConfigSchema: OptionalModelsConfigSchema = ModelsConfigObjectSchema.optional();
 
 export const IdentitySchema = z
   .strictObject({

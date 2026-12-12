@@ -84,6 +84,7 @@ type GatewayToolCallerIdentity = {
   sessionEventDelivery?: false;
   /** The producing turn's model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
+  sessionEventCwd?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
@@ -508,20 +509,17 @@ export async function withGatewayToolCallerIdentity<T>(
       ...(identity.receiptAdmissions ?? []),
     ]),
   ];
-  const toolPolicyAssertions = [
-    ...new Set(
-      [inheritedOwner?.assertToolAllowed, identity.assertToolAllowed].filter(
-        (assertion): assertion is (toolName: string) => void => assertion !== undefined,
-      ),
-    ),
-  ];
-  const assertToolAllowed = toolPolicyAssertions.length
-    ? (toolName: string) => {
-        for (const assertion of toolPolicyAssertions) {
-          assertion(toolName);
+  const inheritedToolAssertion = inheritedOwner?.assertToolAllowed;
+  const suppliedToolAssertion = identity.assertToolAllowed;
+  const assertToolAllowed =
+    inheritedToolAssertion &&
+    suppliedToolAssertion &&
+    inheritedToolAssertion !== suppliedToolAssertion
+      ? (toolName: string) => {
+          inheritedToolAssertion(toolName);
+          suppliedToolAssertion(toolName);
         }
-      }
-    : undefined;
+      : (inheritedToolAssertion ?? suppliedToolAssertion);
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
@@ -546,6 +544,7 @@ export async function withGatewayToolCallerIdentity<T>(
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
       sessionEventModel: inheritedValue("sessionEventModel"),
+      sessionEventCwd: inheritedValue("sessionEventCwd"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),

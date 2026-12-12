@@ -1,4 +1,9 @@
-import type { RealtimeVoiceAgentConsultRunner } from "openclaw/plugin-sdk/realtime-voice";
+import type {
+  RealtimeVoiceAgentConsultRunner,
+  RealtimeVoiceCloseOptions,
+  RealtimeVoiceGatewayControl,
+} from "openclaw/plugin-sdk/realtime-voice";
+import { extractErrorCode, readErrorName } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
@@ -63,6 +68,7 @@ export function attachAgentCallControl(params: {
   controlUrl: string;
   apiKey: string;
   runAgentConsult: RealtimeVoiceAgentConsultRunner;
+  handleDelegationInput?: RealtimeVoiceGatewayControl["handleDelegationInput"];
   onReady: () => void;
   onUnavailable?: () => void;
   onError: (error: Error) => void;
@@ -70,7 +76,8 @@ export function attachAgentCallControl(params: {
   initialContext?: string;
   createSocket?: OpenAIQuicksilverSocketFactory;
 }) {
-  const controller = new AbortController();
+  const consultations = new AbortController();
+  let closed = false;
   const answers = new Map<string, { task: string; result?: string; acknowledged?: boolean }>();
   const context = params.initialContext?.trim();
   let contextSent = false;
@@ -82,37 +89,47 @@ export function attachAgentCallControl(params: {
   let ready = false;
   let registered = false;
   const send = (frame: Record<string, string>) => {
-    if (!controller.signal.aborted && socket.readyState === WebSocket.OPEN) {
+    if (!closed && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(frame));
     }
   };
-  const close = () => {
-    if (controller.signal.aborted) {
+  const close = (options?: RealtimeVoiceCloseOptions) => {
+    if (closed) {
       return;
     }
     clearTimeout(reconnect);
     clearTimeout(readyDeadline);
     send({ type: "session.close" });
-    controller.abort();
+    closed = true;
+    ready = false;
+    // Hangup and voice replacement detach accepted work. Only an explicit stop cancels it.
+    if (options?.disposition === "abort") {
+      consultations.abort();
+    }
     answers.clear();
     socket.close();
   };
   const fail = () => {
-    if (controller.signal.aborted) {
+    if (closed) {
       return;
     }
     close();
     params.onError(new Error("Realtime agent control connection failed"));
     params.onClose();
   };
+  const startReadyDeadline = () => {
+    clearTimeout(readyDeadline);
+    readyDeadline = setTimeout(fail, 15_000).unref();
+  };
   const markUnavailable = () => {
     if (ready) {
       ready = false;
+      startReadyDeadline();
       params.onUnavailable?.();
     }
   };
   function connect() {
-    if (controller.signal.aborted) {
+    if (closed) {
       return;
     }
     socket = openSocket(params.controlUrl, {
@@ -121,12 +138,11 @@ export function attachAgentCallControl(params: {
     });
     const current = socket;
     registered = false;
-    clearTimeout(readyDeadline);
-    readyDeadline = setTimeout(fail, 15000).unref();
+    startReadyDeadline();
     // ws reports a transport error before its close event. The close code owns recovery.
     current.on("error", () => {});
     current.on("close", (code) => {
-      if (controller.signal.aborted || current !== socket) {
+      if (closed || current !== socket) {
         return;
       }
       markUnavailable();
@@ -144,7 +160,7 @@ export function attachAgentCallControl(params: {
       params.onClose();
     });
     current.on("message", (data, binary) => {
-      if (controller.signal.aborted || current !== socket) {
+      if (closed || current !== socket) {
         return;
       }
       let event: Record<string, unknown>;
@@ -225,16 +241,42 @@ export function attachAgentCallControl(params: {
           }
           const entry: { task: string; result?: string } = { task };
           answers.set(id, entry);
+          const respond = (text: string) => {
+            if (closed || entry.result !== undefined) {
+              return;
+            }
+            if (!text.trim()) {
+              fail();
+              return;
+            }
+            entry.result = truncateUtf8Prefix(text, 16384);
+            if (ready) {
+              send({ type: "delegation.result", request_id: id, text: entry.result });
+            }
+          };
           void Promise.resolve()
-            .then(() => params.runAgentConsult({ prompt: task, signal: controller.signal }))
-            .then(({ text }) => {
-              if (!text.trim()) {
-                fail();
+            .then(async () => {
+              if (closed) {
                 return;
               }
-              entry.result = truncateUtf8Prefix(text, 16384);
-              if (ready) {
-                send({ type: "delegation.result", request_id: id, text: entry.result });
+              const admission = params.handleDelegationInput?.(task, respond);
+              if (admission === "control" || closed) {
+                return;
+              }
+              try {
+                const { text } = await params.runAgentConsult({
+                  prompt: task,
+                  signal: consultations.signal,
+                });
+                respond(text);
+              } catch (error) {
+                // A spoken stop cancels the Gateway's run, not the voice call.
+                if (
+                  readErrorName(error) !== "AbortError" &&
+                  extractErrorCode(error) !== "ABORT_ERR"
+                ) {
+                  throw error;
+                }
               }
             })
             .catch(fail);

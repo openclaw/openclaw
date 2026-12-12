@@ -580,9 +580,7 @@ export function createAgentsPageState(
         rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
-        readEffective: effectiveTools.read,
-        effectivePreview: effectiveTools.cached,
-        effectiveRequest: effectiveTools.request(),
+        effectiveTools: effectiveTools.read(),
         onRetryCatalog: () => {
           if (state.agentsSelectedId) {
             toolsCatalog.ensure(state.agentsSelectedId);
@@ -597,6 +595,7 @@ export function createAgentsPageState(
         ...configActions.tools,
       },
       pinnedAgentIds: navigation.read().pinnedAgentIds,
+      deletingAgent: selectedAgentId !== null && context.agents.isDeleting(selectedAgentId),
       onDeleteAgent: (agentId: string) => {
         const isSelected = () => active && state.agentsSelectedId === agentId;
         const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);

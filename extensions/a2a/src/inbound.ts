@@ -31,6 +31,7 @@ export async function dispatchA2aInbound(params: {
   messageId: string;
   peerName: string;
   text: string;
+  signal?: AbortSignal;
 }): Promise<void> {
   const reportPersistenceError = (error: unknown) => {
     logError(`A2A task persistence failed: ${String(error)}`);
@@ -131,6 +132,7 @@ export async function dispatchA2aInbound(params: {
     await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
+  let completionRetained = false;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -150,6 +152,12 @@ export async function dispatchA2aInbound(params: {
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
+  deliverQueuedReply.onYielded = () => {
+    completionRetained = true;
+    if (activeRuns.get(route.sessionKey) === run) {
+      activeRuns.delete(route.sessionKey);
+    }
+  };
 
   const activeRun = activeRuns.get(route.sessionKey);
   if (!activeRun) {
@@ -169,12 +177,15 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final") {
+          if (info.kind === "final" && !completionRetained) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
         },
         onError: (error) => {
+          if (completionRetained) {
+            return;
+          }
           runFailed = true;
           void params.store.fail(params.taskId, error).catch(reportPersistenceError);
         },
@@ -182,6 +193,10 @@ export async function dispatchA2aInbound(params: {
       // Source replies complete the correlated task; the generic message tool
       // starts a separate outbound message without that task correlation.
       replyOptions: {
+        abortSignal: params.signal,
+        ...(params.signal
+          ? { turnAdoptionLifecycle: { abortSignal: params.signal, onAdopted: () => undefined } }
+          : {}),
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
         // Also called when this message's queued followup run starts after dispatch returned.
@@ -190,6 +205,9 @@ export async function dispatchA2aInbound(params: {
           activeRuns.set(route.sessionKey, run);
         },
         onAgentRunTerminalOutcome: (outcome) => {
+          if (completionRetained) {
+            return;
+          }
           if (outcome === "completed") {
             runCompleted = true;
           } else if (outcome === "failed") {
@@ -200,6 +218,9 @@ export async function dispatchA2aInbound(params: {
       },
       replyPipeline: {},
     });
+    if (completionRetained) {
+      return;
+    }
     if (dispatch.admission.kind !== "dispatch") {
       await params.store.reject(
         params.taskId,
@@ -229,11 +250,13 @@ export async function dispatchA2aInbound(params: {
       await params.store.complete(params.taskId, undefined);
     }
   } catch (error) {
-    runFailed = true;
-    throw error;
+    if (!completionRetained) {
+      runFailed = true;
+      throw error;
+    }
   } finally {
     // A queued followup finishes with its terminal batch instead.
-    if (!queuedAsFollowup) {
+    if (!queuedAsFollowup && !completionRetained) {
       await finishRun(
         runFailed
           ? { kind: "failed", error: "Agent run failed" }

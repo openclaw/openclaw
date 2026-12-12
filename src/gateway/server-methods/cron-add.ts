@@ -46,21 +46,24 @@ import {
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 // A title is optional. Share one short budget across setup and both model attempts.
 const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
-export const cronAddHandler: GatewayRequestHandler = async ({
-  params: rawParams,
-  respond: send,
-  context,
-  client,
-  signal,
-  sessionMutationCommitGuard,
-  hasCurrentClientAuthority,
-}) => {
+export const cronAddHandler: GatewayRequestHandler = async (request) => {
+  const {
+    params: rawParams,
+    respond: send,
+    context,
+    client,
+    signal,
+    hasCurrentClientAuthority,
+  } = request;
+  const { assertCurrent: sessionMutationCommitGuard } =
+    readGatewayRequestMutationAuthority(request);
   let beforeMutation = true;
   const respond: RespondFn = (...args) => {
     const error = args[2];
@@ -72,7 +75,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     }
     send(...args);
   };
-  sessionMutationCommitGuard?.();
+  sessionMutationCommitGuard();
   const commandCreation = readPluginCommandCreation(rawParams);
   const params = commandCreation.params;
   // Normalization fills a missing name from the prompt's first line; a model name replaces it below.
@@ -133,14 +136,14 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
-  const assertMutationCurrent = resolveCronMutationCommitGuard(client, context, undefined, {
-    sessionMutationCommitGuard,
-    hasCurrentClientAuthority,
-  });
+  const assertMutationCurrent = resolveCronMutationCommitGuard(request);
   const defaultAgentId = context.cron.getDefaultAgentId();
   if (!cronCreateMatchesCallerScope({ job: jobCreate, callerScope, defaultAgentId })) {
     if (resolveCronJobEffectiveAgentId(jobCreate, defaultAgentId) !== callerScope?.agentId) {
-      const refusal = operatorRefusalText("automation-agent-admin-only", "create this automation");
+      const refusal = operatorRefusalText(
+        "automation-create-agent-scope",
+        "create this automation",
+      );
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
     } else {
       respondInvalidCronParams(respond, "cron.add", "session target outside caller scope");
@@ -173,7 +176,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
-    assertMutationCurrent?.();
+    assertMutationCurrent();
     capture?.assertCurrent();
     assertPersonalModelSelectionCurrent?.();
     assertCronModelJobAllowed(client, cfg, jobCreate);
