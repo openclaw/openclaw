@@ -168,7 +168,7 @@ describe("continue_delegate tool", () => {
   });
 
   it.each(["normal", "post-compaction"] as const)(
-    "persists the originating run for %s delegates",
+    "persists the originating run under a UUID-first tool record ID for %s delegates",
     async (mode) => {
       const tool = createContinueDelegateTool({
         agentSessionKey: "test-session",
@@ -185,6 +185,9 @@ describe("continue_delegate tool", () => {
         {
           task: `${mode} owned work`,
           originRunId: "run-owner",
+          flowId: expect.stringMatching(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-continuation-tool$/,
+          ),
         },
       ]);
     },

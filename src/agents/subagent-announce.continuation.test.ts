@@ -497,7 +497,8 @@ describe("subagent announce continuation chaining", () => {
         runEndedAt: 20,
       }),
     ).toMatchObject({
-      status: "succeeded",
+      kind: "elected",
+      record: { status: "succeeded" },
     });
     errorSpy.mockRestore();
   });
