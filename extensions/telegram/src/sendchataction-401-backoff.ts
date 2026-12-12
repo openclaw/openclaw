@@ -1,4 +1,4 @@
-import { GrammyError, type Bot, type Transformer } from "grammy";
+import { GrammyError, HttpError, type Bot, type Transformer } from "grammy";
 import {
   computeBackoff,
   sleepWithAbort,
@@ -59,7 +59,7 @@ function is401Error(error: unknown): boolean {
   }
   // Fallback for non-Telegram errors without a structured error_code:
   // match "unauthorized" case-insensitively, but do NOT use bare "401"
-  // substring matching — that was the root cause of #94787.
+  // substring matching.
   const message = error instanceof Error ? error.message : JSON.stringify(error);
   return normalizeLowercaseStringOrEmpty(message).includes("unauthorized");
 }
@@ -67,7 +67,7 @@ function is401Error(error: unknown): boolean {
 /**
  * Creates a GLOBAL (per-account) handler for sendChatAction that tracks 401 and
  * transient errors across all message contexts. This prevents the infinite loop
- * that caused Telegram to delete bots (issue #27092).
+ * that caused Telegram to delete bots.
  *
  * When a 401 occurs, exponential backoff is applied (1s → 2s → 4s → ... → 5min).
  * After ten consecutive 401 failures, all sendChatAction calls are
@@ -141,7 +141,11 @@ export function createTelegramSendChatActionHandler({
     }
   };
 
-  const sendWithBackoff = async <T>(send: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+  const sendWithBackoff = async <T>(
+    send: () => Promise<T>,
+    signal: AbortSignal,
+    callerSignal: Parameters<Transformer>[3],
+  ): Promise<T> => {
     signal.throwIfAborted();
     assertCanSend();
     try {
@@ -168,7 +172,9 @@ export function createTelegramSendChatActionHandler({
       if (retirementSignal?.aborted && error instanceof Error && error.name === "AbortError") {
         throw retiredError instanceof Error ? retiredError : error;
       }
-      if (signal.aborted && error instanceof Error && error.name === "AbortError") {
+      // grammY wraps caller aborts from fetch. Retirement only cancels the backoff wait.
+      const cause = error instanceof HttpError ? error.error : error;
+      if (callerSignal?.aborted && cause instanceof Error && cause.name === "AbortError") {
         throw error;
       }
       if (is401Error(error)) {
@@ -234,13 +240,17 @@ export function createTelegramSendChatActionHandler({
       retirementSignal?.addEventListener("abort", onRetired, { once: true });
     }
     try {
-      return await sendWithBackoff(async () => {
-        const result = await prev(method, payload, signal);
-        if (!result.ok) {
-          throw new GrammyError(`Call to '${method}' failed!`, result, method, payload);
-        }
-        return result;
-      }, controller.signal);
+      return await sendWithBackoff(
+        async () => {
+          const result = await prev(method, payload, signal);
+          if (!result.ok) {
+            throw new GrammyError(`Call to '${method}' failed!`, result, method, payload);
+          }
+          return result;
+        },
+        controller.signal,
+        signal,
+      );
     } finally {
       signal?.removeEventListener("abort", abort);
       retirementSignal?.removeEventListener("abort", onRetired);

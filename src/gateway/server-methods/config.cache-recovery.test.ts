@@ -4,7 +4,7 @@ import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { invalidateConfigGetResponseCache } from "../config-get-response.js";
 import { SerializedJsonPayload, serializeGatewayFrame } from "../serialized-json.js";
-import { replyWithBillingRouteWarnings } from "./config-write-flow.js";
+import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
 import type { RespondFn } from "./types.js";
@@ -84,7 +84,7 @@ beforeEach(() => {
         config: storedConfig,
         hash: storedHash,
         queueFollowUp: vi.fn(),
-        reply: replyWithBillingRouteWarnings(input.respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(input.respond, []),
       };
     },
   );
@@ -138,6 +138,7 @@ it.each(["before request", "during commit"])(
   async (editAt) => {
     // Exercise the real response cache before watcher notification reaches the Gateway.
     const reader = createConfigHandlerHarness({
+      overrides: { client: { connect: { scopes: ["operator.admin"] } } } as never,
       contextOverrides: { getConfigReloaderHotReloadStatus: () => "active" },
     });
     const get = expectDefined(configHandlers["config.get"], "registered config.get");

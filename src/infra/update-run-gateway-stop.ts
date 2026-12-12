@@ -26,7 +26,10 @@ export function findUpdateGatewayStop(
 ): { runId: string; started: boolean } | undefined {
   let started = false;
   for (const run of runs) {
-    if (run.verification.settled === true) {
+    if (
+      run.verification.settled === true ||
+      (run.status === "succeeded" && run.reason === "manual-gateway-start")
+    ) {
       return undefined;
     }
     const stopped = hasUpdateGatewayStopIntent(run);

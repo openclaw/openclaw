@@ -6,9 +6,13 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
+import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
-import { readWindowsTaskSupervisorRestartExitCode } from "./windows-task-supervisor-contract.js";
+import {
+  readWindowsTaskSupervisorRestartExitCode,
+  WINDOWS_TASK_SUPERVISOR_FLAG,
+} from "./windows-task-supervisor-contract.js";
 
 export type WindowsProcessSnapshotEntry = {
   ProcessId?: number;
@@ -70,6 +74,22 @@ export function findInstalledProcessPid(
   return null;
 }
 
+export function hasInstalledGatewayLauncher(
+  entries: WindowsProcessSnapshotEntry[],
+  installedArguments: string[],
+): boolean {
+  const supervised = [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG];
+  return entries.some((entry) => {
+    const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
+    return (
+      getSnapshotProcessId(entry) !== null &&
+      argv !== null &&
+      (matchesInstalledProgramArguments(argv, installedArguments) ||
+        matchesInstalledProgramArguments(argv, supervised))
+    );
+  });
+}
+
 export function matchesInstalledGatewayChildArguments(
   actualArguments: string[],
   installedArguments: string[],
@@ -85,6 +105,7 @@ export function findInstalledGatewayChildPid(
   entries: WindowsProcessSnapshotEntry[],
   port: number,
   installedArguments: string[],
+  directArguments = installedArguments,
 ): number | null {
   const supervisedPid = findInstalledProcessPid(
     entries,
@@ -93,7 +114,7 @@ export function findInstalledGatewayChildPid(
     (argv) => readWindowsTaskSupervisorRestartExitCode(argv) !== undefined,
     (argv) => argv.slice(0, -1),
   );
-  return supervisedPid ?? findInstalledProcessPid(entries, port, installedArguments, () => true);
+  return supervisedPid ?? findInstalledProcessPid(entries, port, directArguments, () => true);
 }
 
 function nativeImageBasename(value: unknown): string | undefined {
@@ -148,7 +169,10 @@ export function readWindowsProcessSnapshot(
   ) {
     return null;
   }
-  const processTimeoutMs = Math.min(resolveIntegerOption(timeoutMs, 5_000), 5_000);
+  const processTimeoutMs = resolveIntegerOption(
+    timeoutMs,
+    WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+  );
   const processSnapshot = spawnSync(
     getWindowsPowerShellExePath(),
     [

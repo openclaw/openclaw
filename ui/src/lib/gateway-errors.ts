@@ -33,6 +33,14 @@ export function isSetupAdmissionBusyError(err: unknown): boolean {
   return hasGatewayErrorDetail(err, ErrorCodes.UNAVAILABLE, SETUP_ADMISSION_BUSY_ERROR_CODE);
 }
 
+/** A typed permission rejection is terminal until connection authority changes. */
+export function isGatewayAccessDeniedError(error: unknown): boolean {
+  return (
+    Boolean(readMissingScopeError(error)) ||
+    (error instanceof GatewayProtocolRequestError && error.gatewayCode === ErrorCodes.FORBIDDEN)
+  );
+}
+
 export function isMissingOperatorReadScopeError(err: unknown): boolean {
   return readMissingScopeError(err)?.missingScope === "operator.read";
 }
@@ -54,6 +62,18 @@ export async function formatMissingOperatorReadScopeMessage(
     // Keep the Gateway denial visible if the optional error catalog cannot load.
     return fallback;
   }
+}
+
+export function isGatewaySessionTargetChangedError(
+  error: GatewayProtocolRequestError,
+  method: string,
+): boolean {
+  const details = asRecord(error.details);
+  return (
+    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+    details?.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED" &&
+    details.method === method
+  );
 }
 
 /** Retry only a typed deadline or an explicitly retryable rejection of this read. */

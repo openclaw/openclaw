@@ -76,6 +76,12 @@
     color 120ms ease;
 }
 
+/* Desktop tabs keep their full chip shape with the smaller control radius,
+   so they read as tabs rather than pills. */
+.side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab {
+  border-radius: var(--radius-sm);
+}
+
 .side-panel__header .tabstrip-tab:not(:first-of-type) {
   margin-left: 0;
 }
@@ -207,16 +213,6 @@
 .side-panel__header .tabstrip-tab__tooltip-trigger.has-label-overflow {
   mask-image: linear-gradient(to right, black calc(100% - 11px), transparent 100%);
   mask-repeat: no-repeat;
-}
-
-.side-panel__header .tabstrip-tab__label-tooltip {
-  display: inline-flex !important;
-  width: max-content;
-  max-width: 100%;
-  min-width: 24px;
-  align-self: center;
-  align-items: center;
-  flex: 1 1 auto;
 }
 
 .side-panel__header .tabstrip-tab__close {
@@ -522,10 +518,6 @@ openclaw-chat-detail-panel,
   }
 }
 
-.sidebar-region--desktop .side-panel__header {
-  background: transparent;
-}
-
 .sidebar-region--desktop .side-panel__header--occupied {
   /* Balance the bottom divider so the controls stay on the shared header axis. */
   padding-top: var(--rail-divider-size);
@@ -593,7 +585,7 @@ openclaw-chat-detail-panel,
   corner-shape: superellipse(1.5);
   font-family: var(--font-body);
   font-size: calc(14px * var(--control-ui-text-scale));
-  line-height: calc(20px * var(--control-ui-text-scale));
+  line-height: 20px;
 }
 
 .side-panel-position-menu__label {

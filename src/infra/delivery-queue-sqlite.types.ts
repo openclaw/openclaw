@@ -1,5 +1,6 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CronRunDeliveryReceipt } from "../cron/store/run-receipt.types.js";
 
 export type DeliveryQueueCompletionRetention =
   | "permanent"
@@ -94,6 +95,7 @@ export type DeliveryQueueEntryState = {
   /** Durable delivery-call count reserved before invoking the provider path. */
   attemptCount?: number;
   completionRetention?: DeliveryQueueCompletionRetention;
+  cronRunReceipt?: CronRunDeliveryReceipt;
   /** Failure-only ownership fence; successful acknowledgement ignores this field. */
   retainOnFailure?: true;
   acknowledgedAt?: number;
@@ -103,6 +105,8 @@ export type DeliveryQueueEntryState = {
   platformSendAttemptId?: string;
   platformSendStartedAt?: number;
   recoveryState?: string;
+  /** Producer-specific durable attempt budget; an unconfirmed final-text replay caps it. */
+  maxRetries?: number;
 };
 
 export function resolveDeliveryQueueAttemptCount(

@@ -13,14 +13,15 @@
     border: 0;
     background: transparent;
     color: var(--muted);
-    font: 500 var(--control-ui-text-sm)/var(--control-ui-text-md) var(--font-body);
+    font: 500 12px/14px var(--font-body);
     text-align: start;
-  }
-  & .chat-pane__workspace-chip > span {
-    display: block;
-    overflow: hidden;
-    text-overflow: clip;
-    white-space: nowrap;
+
+    > span {
+      display: block;
+      overflow: hidden;
+      text-overflow: clip;
+      white-space: nowrap;
+    }
   }
   & .mobile-header__actions .chat-header-session-menu__trigger {
     width: 40px;
@@ -30,9 +31,24 @@
     border: 0;
     border-radius: 0;
     background: transparent;
+
+    svg {
+      width: 20px;
+      height: 20px;
+    }
   }
-  & .mobile-header__actions .chat-header-session-menu__trigger svg {
-    width: 20px;
-    height: 20px;
+  &.chat-pane__responsive-header > .chat-pane__header-trailing {
+    display: none;
   }
+  .chat-pane__phone-slot,
+  .mobile-header__leading {
+    display: contents;
+  }
+}
+
+.chat-pane__phone-slot {
+  display: none;
+}
+.chat-pane__menu-slot {
+  display: contents;
 }

@@ -206,6 +206,10 @@ export type {
   PluginHookSkillChangedEvent,
   PluginHookSkillContext,
 } from "../plugins/hook-types.js";
+export type {
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "./provider-model-types.js";
 export type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 export type {
   UnifiedModelCatalogEntry,
@@ -283,6 +287,16 @@ export type {
   PluginHookBeforeChannelIngressEvent,
   PluginHookBeforeChannelIngressResult,
 } from "../plugins/hook-message.types.js";
+export type {
+  PluginHookBeforeModelRequestEvent,
+  PluginHookBeforeModelRequestResult,
+} from "../plugins/hook-model.types.js";
+export type {
+  PluginMetricFamily,
+  PluginMetricFamilyDeclaration,
+  PluginMetricLabels,
+  PluginMetrics,
+} from "../plugins/plugin-metrics.js";
 
 export type {
   RepositoryIntegration,

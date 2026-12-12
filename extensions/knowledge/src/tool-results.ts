@@ -10,7 +10,6 @@ import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import type { StoreState } from "./stores-contract.js";
 import { splitsPair } from "./text-window.js";
 import {
   COMPACT_SNIPPET_CHARS,
@@ -47,9 +46,9 @@ import {
 // agent tool has none.
 
 /** Default page size for agent search/lookup calls that omit limit. */
-export const AGENT_HIT_LIMIT = 10;
+const AGENT_HIT_LIMIT = 10;
 /** Default whole-response bound for an agent knowledge_record read. */
-export const AGENT_RECORD_MAX_CHARS = 12000;
+const AGENT_RECORD_MAX_CHARS = 12000;
 // Full snippets open 100 characters before the match; keep a little lead-in.
 const MATCH_OFFSET = 100,
   LEAD_IN = 40;
@@ -67,19 +66,17 @@ const coverage = (c: { complete: boolean; message: string }) =>
   c.complete ? {} : { coverage: { complete: false as const, message: c.message } };
 // knowledge_record
 type InspectedEvidence = NonNullable<RecordOutput["evidence"]>[number];
-// A citation as an agent needs it to read the passage: locator, quote and excerpt.
-// Attribution appears only where it differs from the record's own.
-const leanEvidence = (e: InspectedEvidence, attribution?: string): Static<typeof LeanEvidence> => ({
-  path: e.path,
-  sha256: e.sha256,
-  ...(e.filename ? { filename: e.filename } : {}),
-  ...(e.start_line === undefined ? {} : { start_line: e.start_line }),
-  ...(e.end_line === undefined ? {} : { end_line: e.end_line }),
-  ...(e.quote ? { quote: e.quote } : {}),
-  ...(e.attribution && e.attribution !== attribution ? { attribution: e.attribution } : {}),
-  ...(e.excerpt ? { excerpt: e.excerpt } : {}),
-  ...(e.verified ? {} : { verified: false as const }),
-  ...(e.excerptTruncated ? { excerptTruncated: true as const } : {}),
+// Keep the writable citation intact alongside the read-only preview.
+const leanEvidence = ({
+  excerpt,
+  verified,
+  excerptTruncated,
+  ...citation
+}: InspectedEvidence): Static<typeof LeanEvidence> => ({
+  ...citation,
+  ...(excerpt ? { excerpt } : {}),
+  ...(verified ? {} : { verified: false as const }),
+  ...(excerptTruncated ? { excerptTruncated: true as const } : {}),
 });
 const ref = (r: { id: string; title?: string }): Static<typeof Ref> => ({
   id: r.id,
@@ -91,9 +88,9 @@ const present = <K extends string, V>(key: K, value: V | undefined | null) => {
   return (empty ? {} : { [key]: value }) as Partial<Record<K, V>>;
 };
 
-export function leanRecord(
+function leanRecord(
   output: RecordOutput,
-  input: { maxChars?: number; includeEvidence?: boolean },
+  input: { offset?: number; maxChars?: number; includeEvidence?: boolean },
 ): LeanRecordOutput {
   const r = output.record;
   const extras = {
@@ -153,7 +150,7 @@ export function leanRecord(
       ...(r.body === undefined
         ? {}
         : claim
-          ? { text: claimText(output, r.body) }
+          ? { text: claimText(output, r.body, input.offset) }
           : { body: r.body }),
     },
     ...(output.content.nextOffset === null
@@ -162,10 +159,7 @@ export function leanRecord(
     ...extras,
     ...(input.includeEvidence
       ? {
-          ...present(
-            "evidence",
-            output.evidence?.map((e) => leanEvidence(e, r.attribution)),
-          ),
+          ...present("evidence", output.evidence?.map(leanEvidence)),
           ...present("evidenceTotal", output.evidenceTotal),
           ...present("evidenceSourceTotal", output.evidenceSourceTotal),
           ...present("nextEvidenceOffset", output.nextEvidenceOffset),
@@ -183,7 +177,7 @@ export function leanRecord(
             "identityEvidence",
             output.identityEvidence
               ?.filter((i) => i.evidence.length)
-              .map((i) => ({ id: i.id, evidence: i.evidence.map((e) => leanEvidence(e)) })),
+              .map((i) => ({ id: i.id, evidence: i.evidence.map(leanEvidence) })),
           ),
           ...present(
             "relatedStatements",
@@ -231,7 +225,7 @@ function boundLeanRecord(
   const value = key === "text" ? (output.record?.body ?? "") : record[key]!;
   const offset = output.content.offset,
     totalChars = output.content.totalChars,
-    before = { nextOffset: lean.nextOffset, totalChars: lean.totalChars };
+    before = { nextOffset: lean.nextOffset, totalChars: lean.totalChars, presented: record[key]! };
   lean.nextOffset = offset + value.length;
   lean.totalChars = totalChars;
   let keep = value.length;
@@ -256,7 +250,7 @@ function boundLeanRecord(
     return lean;
   }
   // Nothing was cut: keep only the continuation the read already had.
-  record[key] = key === "text" ? claimText(output, value) : value;
+  record[key] = before.presented;
   if (before.nextOffset === undefined) {
     delete lean.nextOffset;
     delete lean.totalChars;
@@ -269,8 +263,10 @@ function boundLeanRecord(
 
 // Comments are stripped only from complete claim text; a window shows the text as
 // stored, so offsets continue over it exactly.
-const claimText = (output: RecordOutput, text: string) =>
-  output.content.offset === 0 && output.content.nextOffset === null ? stripComments(text) : text;
+const claimText = (output: RecordOutput, text: string, requestedOffset?: number) =>
+  requestedOffset === undefined && output.content.offset === 0 && output.content.nextOffset === null
+    ? stripComments(text)
+    : text;
 
 // knowledge_grep / knowledge_lookup
 function snippet(hit: FullHit) {
@@ -300,7 +296,9 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
   };
 }
 
-export const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+  // Tells the agent a default search fell back to any-word matching.
+  ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
   total: o.total,
@@ -311,7 +309,7 @@ export const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => 
     : { index: { state: "unavailable" as const, message: o.index.message } }),
 });
 
-export const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
+const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
   outcome: o.outcome,
   hits: o.hits.map((h) => leanHit(h, false)),
   resultCount: o.resultCount,
@@ -321,7 +319,7 @@ export const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => 
   ...(o.redirectedFrom ? { redirectedFrom: o.redirectedFrom } : {}),
 });
 
-// knowledge_timeline / knowledge_chronicle_*
+// knowledge_timeline
 type Item = ChronicleOutput["items"][number];
 const temporalRow = (r: Item["record"]): PageRowValue =>
   pageRow({ ...r, valid: true, hash: r.hash });
@@ -345,7 +343,7 @@ function leanItem(item: Item): Static<typeof LeanChronicleItem> {
   };
 }
 
-export const leanChronicle = (o: ChronicleOutput): Static<typeof LeanChronicleOutput> => ({
+const leanChronicle = (o: ChronicleOutput): Static<typeof LeanChronicleOutput> => ({
   items: o.items.map(leanItem),
   total: o.total,
   ...paging(o.nextOffset, o.offset, o.snapshot),
@@ -353,9 +351,7 @@ export const leanChronicle = (o: ChronicleOutput): Static<typeof LeanChronicleOu
   ...(o.sources ? { sources: o.sources.map(temporalRow) } : {}),
 });
 
-export const leanLastSeen = (
-  o: Static<typeof LastSeenOutput>,
-): Static<typeof LeanLastSeenOutput> => ({
+const leanLastSeen = (o: Static<typeof LastSeenOutput>): Static<typeof LeanLastSeenOutput> => ({
   entity: o.entity,
   last: o.last ? leanItem(o.last) : null,
   // The message explains an empty answer; a found item speaks for itself.
@@ -371,7 +367,7 @@ type RecordsFull = {
   nextOffset: number | null;
   facets?: { kinds: Record<string, number>; origins: Record<string, number> };
 };
-export const leanRecords = (o: RecordsFull): Static<typeof LeanRecordsOutput> => ({
+const leanRecords = (o: RecordsFull): Static<typeof LeanRecordsOutput> => ({
   records: o.records.map((r) => summaryRow(r)),
   ...(o.endpoints ? { endpoints: o.endpoints.map(pageRow) } : {}),
   total: o.total,
@@ -384,7 +380,7 @@ const nonEmpty = <K extends string, T>(key: K, value: T[] | undefined) =>
   // SAFETY: the computed key is exactly K, present only with a non-empty array.
   (value?.length ? { [key]: value } : {}) as Partial<Record<K, T[]>>;
 
-export function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
+function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
   const definitions = o.view === "definitions";
   return {
     fingerprint: o.fingerprint,
@@ -420,23 +416,12 @@ export function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutpu
 }
 
 // knowledge_status
-type StatusFull = {
-  vault: string;
-  agent: string;
-  store: Static<typeof StoreState>;
-  scope: string;
-  writesEnabled: boolean;
-  records: number;
-  ontologyFingerprint: string;
-  issues: number;
-  message?: string;
-};
-export const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
+type StatusFull = Static<typeof contract.operations.status.direct.output>;
+const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
   agent: o.agent,
   store: o.store,
-  // Private is the default scope; only a conversation scope is called out.
-  ...(o.scope === "private" ? {} : { scope: o.scope }),
+  scope: o.scope,
   writesEnabled: o.writesEnabled,
   records: o.records,
   ontologyFingerprint: o.ontologyFingerprint,
@@ -445,7 +430,7 @@ export const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
 });
 
 // knowledge_verify
-export const leanVerify = (
+const leanVerify = (
   o: VerifyOutput,
   input: { offset?: number },
 ): Static<typeof LeanVerifyOutput> => ({
@@ -460,7 +445,7 @@ export const leanVerify = (
 
 // knowledge_evidence_read
 // Verification is always true on success (failures throw); the request names the record and file.
-export const leanEvidenceRead = (o: EvidenceReadOutput): Static<typeof LeanEvidenceReadOutput> => ({
+const leanEvidenceRead = (o: EvidenceReadOutput): Static<typeof LeanEvidenceReadOutput> => ({
   text: o.text,
   range: o.range,
   ...(o.nextCursor === null ? {} : { nextCursor: o.nextCursor }),
@@ -472,14 +457,14 @@ export const leanEvidenceRead = (o: EvidenceReadOutput): Static<typeof LeanEvide
  * The new revision and hash of what changed, the state only when not published,
  * and the ontology fingerprint the next write needs.
  */
-export function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
+function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
   const items = r.items;
   return {
     ...(keepRequestId ? { requestId: r.requestId } : {}),
     id: r.id,
     revision: r.revision,
     hash: r.hash,
-    ...(r.state === "published" ? {} : { state: r.state, message: r.message }),
+    ...(r.state !== "published" || !r.id ? { state: r.state, message: r.message } : {}),
     ...(items?.length
       ? {
           items: items.map(({ key, id, revision, hash }) => ({ key, id, revision, hash })),
@@ -494,13 +479,30 @@ export function leanReceipt(r: Receipt, keepRequestId = false): LeanReceipt {
   };
 }
 
-export const leanRemember = (o: RememberOutput): Static<typeof LeanRememberOutput> => ({
-  items: o.items,
-  receipt: o.receipt ? leanReceipt(o.receipt) : null,
-});
+function leanRemember(o: RememberOutput): Static<typeof LeanRememberOutput> {
+  const receipt = o.receipt ? leanReceipt(o.receipt, true) : null;
+  if (receipt && o.receipt?.state === "conflict") {
+    return {
+      items: [],
+      receipt,
+      error: `Knowledge could not publish request ${o.receipt.requestId}. ${o.receipt.message} Inspect its receipt with knowledge_mutation.`,
+    };
+  }
+  const receiptOnly = o.receipt?.state === "published" && o.items.length === 0;
+  if (receipt && receiptOnly) {
+    receipt.state = "published";
+    receipt.message = o.message;
+  }
+  return {
+    items: o.items,
+    ...(receiptOnly ? { message: o.message } : {}),
+    ...(o.requestId ? { requestId: o.requestId } : {}),
+    receipt,
+  };
+}
 
 // A changed source is reconciled against the prior batch's requestId, so it stays.
-export const leanSourceCheck = (
+const leanSourceCheck = (
   o: Static<typeof SourceCheckOutput>,
 ): Static<typeof LeanSourceCheckOutput> => ({
   state: o.state,
@@ -508,7 +510,7 @@ export const leanSourceCheck = (
   message: o.message,
 });
 
-export const leanReconcileEvidence = (o: Static<typeof ReconcileEvidenceOutput>) =>
+const leanReconcileEvidence = (o: Static<typeof ReconcileEvidenceOutput>) =>
   o.state === "preview" ? o : leanReceipt(o);
 
 type Connection = Awaited<
@@ -572,8 +574,8 @@ export function leanToolResults(
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
-    chronicle_since: project(h.chronicle_since, leanChronicle),
     chronicle_last_seen: project(h.chronicle_last_seen, leanLastSeen),
+    chronicle_since: project(h.chronicle_since, leanChronicle),
     ontology: project(h.ontology, leanOntology),
     status: project(h.status, leanStatus),
     verify: project(h.verify, leanVerify),

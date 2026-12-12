@@ -84,13 +84,13 @@ import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import {
   createCacheExpiryIndexPhysicalDrift,
   createCanonicalAgentIndexDrift,
+  createCurrentAgentSqliteSchemaShape,
   createTranscriptIdempotencyIndexDrift,
   createUnsafeIndexDrift,
   expectCanonicalAgentIndexRepair,
 } from "./sqlite-index-drift.test-support.js";
 import {
   collectSqliteSchemaShape,
-  createSqliteSchemaShapeFromSql,
   normalizeSqliteSchemaShapeSql,
 } from "./sqlite-schema-shape.test-support.js";
 
@@ -1620,11 +1620,11 @@ it("keeps creation-claimed handles private and closes them when the claim settle
   });
   expect(isAgentDbOpen(dbPath)).toBe(false);
   // Retiring a claim during a real integrity read must precede index repair, not only exposure.
-  invalidateValidation(dbPath);
+  invalidateValidation(dbPath, "a maintenance write");
   revokeAdmissions(dbPath);
   {
     using editor = nodeSqlite.openNodeSqliteDatabase(dbPath);
-    editor.exec("DROP INDEX idx_agent_cache_expiry");
+    editor.exec("DROP INDEX idx_agent_conversations_identity");
   }
   const checked = createDeferred();
   const resume = createDeferred();
@@ -1682,7 +1682,10 @@ it("keeps creation-claimed handles private and closes them when the claim settle
   {
     using reader = nodeSqlite.openNodeSqliteDatabase(dbPath, { readOnly: true });
     expect(
-      queryOne(reader, "SELECT name FROM sqlite_schema WHERE name='idx_agent_cache_expiry'"),
+      queryOne(
+        reader,
+        "SELECT name FROM sqlite_schema WHERE name='idx_agent_conversations_identity'",
+      ),
     ).toBeUndefined();
   }
   expect(operationCalled).toBe(false);
@@ -1943,9 +1946,7 @@ it("repairs every missing or drifted canonical agent-state named index", () => {
 
 it("repairs schema-19 additive session-key surfaces before upgrading schema validation", async () => {
   const { options, dbPath } = createDatabaseFixture(materializeV21WorkerAgentDatabase);
-  const expectedShape = createSqliteSchemaShapeFromSql(
-    new URL("./openclaw-agent-schema.sql", import.meta.url),
-  );
+  const expectedShape = createCurrentAgentSqliteSchemaShape();
   const shippedSchema = openRawDatabase(dbPath);
   // Agent migration retains this optional historical index until memory initialization.
   const historicalChunks = collectSqliteSchemaShape(shippedSchema).memory_index_chunks;
@@ -2334,18 +2335,8 @@ it.each([
       );
       writer.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;");
       const startedAt = performance.now();
-      let failure: unknown;
-      try {
-        openAgentDb(options);
-      } catch (error) {
-        failure = error;
-      }
+      expect(() => openAgentDb(options)).toThrow(expectedError);
       const elapsedMs = performance.now() - startedAt;
-      expect(failure).toBeInstanceOf(Error);
-      if (!(failure instanceof Error)) {
-        throw new Error("validated owner replacement reopen unexpectedly succeeded");
-      }
-      expect(failure.message).toMatch(expectedError);
       expect(elapsedMs).toBeLessThan(1_000);
     } finally {
       writer.exec("ROLLBACK;");
@@ -2371,9 +2362,14 @@ it.each([
     replaceDatabase(dbPath);
     nowSpy.mockReturnValue(2_000);
     try {
-      expect(() => openAgentDb(options)).toThrow(
-        /integrity_check failed.*idx_agent_cache_expiry.*openclaw doctor --fix/,
-      );
+      const verification = createMaintenanceScope({ sqliteIntegrityCheck: "full" });
+      try {
+        expect(() => verification.run(() => openAgentDb(options))).toThrow(
+          /integrity_check failed.*idx_agent_cache_expiry.*openclaw doctor --fix/,
+        );
+      } finally {
+        await verification.close();
+      }
       const repair = await migrateLegacyMediaPersistence({
         env,
         configuredAgentDatabaseTargets: [{ agentId: "worker-1", path: dbPath }],
@@ -2483,5 +2479,3 @@ it("closes cached handles on normal process exit so no stale WAL remains", () =>
   const walBytesAfterExit = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
   expect(walBytesAfterExit).toBe(0);
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

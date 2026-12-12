@@ -1,12 +1,9 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  controlUiBundledSettingsStorageKey,
-  createControlUiMockBootstrapConfig,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -56,113 +53,68 @@ const history = [
   message("assistant", answerText, "assistant-1"),
 ];
 
-suite.define(() => {
-  it.each([false, true])(
-    "keeps complete silent continuation activity without reply chrome (bubble=%s)",
-    async (bubbleMode) => {
-      await suite.withPage(pageOptions, async ({ page }) => {
-        if (bubbleMode) {
-          await page.addInitScript(
-            (key) =>
-              localStorage.setItem(
-                key,
-                JSON.stringify({ chatBubbleSessionKeys: ["agent:main:main"] }),
-              ),
-            controlUiBundledSettingsStorageKey(suite.server.baseUrl),
-          );
-        }
-        const runId = "continuation";
-        await installMockGateway(page, {
-          historyMessages: [
-            history[0]!,
-            fallback("switch-before"),
-            message("assistant", answerText, "answer"),
-            {
-              role: "assistant",
-              content: [
-                { type: "toolCall", id: "inspect", name: "read", arguments: { path: "report.md" } },
-                {
-                  type: "toolCall",
-                  id: "check",
-                  name: "exec",
-                  arguments: { command: "git status -sb" },
-                },
-              ],
-              timestamp: timestamp + 1,
-              stopReason: "toolUse",
-              __openclaw: { id: "poll", runId, turnBoundary: true },
-            },
-            {
-              role: "toolResult",
-              toolName: "read",
-              toolCallId: "later",
-              content: "Later operation retained",
-              timestamp: timestamp + 2,
-              __openclaw: {
-                id: "later",
-                runId,
-                transport: { clients: [{ id: "cli", mode: "cli" }] },
-              },
-            },
-            {
-              role: "assistant",
-              content: [],
-              stopReason: "stop",
-              timestamp: timestamp + 3,
-              __openclaw: { id: "silent", runId },
-            },
-            fallback("switch-after"),
-          ],
-        });
-        if (bubbleMode) {
-          await page.route("**/control-ui-config.json", (route) =>
-            route.fulfill({
-              json: { ...createControlUiMockBootstrapConfig(), chatBubblesEnabled: true },
-            }),
-          );
-        }
-        await page.goto(suite.server.baseUrl + "chat");
-        await page.getByText(answerText, { exact: true }).waitFor();
-        expect(
-          await page
-            .locator("section.chat")
-            .evaluate((element) => element.classList.contains("chat--bubbles")),
-        ).toBe(bubbleMode);
-        const activity = page.locator(".chat-activity-group__summary");
-        await activity.waitFor();
-        await activity.click();
-        const laterOutput = page.locator(".chat-tool-msg-summary", { hasText: "Tool output" });
-        await laterOutput.click();
-        await page.getByText("Later operation retained", { exact: true }).waitFor();
-        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-          const frame = await takeControlUiScreenshotFrame(
-            page,
-            page.locator(".chat-thread"),
-            [activity],
-            { animations: "disabled" },
-          );
-          await writeFile(
-            path.join(suite.artifactDir, `continuation-operations-${bubbleMode}.png`),
-            frame.png,
-          );
-        }
-        await expect
-          .poll(() => page.locator(".chat-thread").textContent())
-          .toContain("Later operation retained");
-        const disclosures = page.locator(".chat-system-events");
-        expect(await disclosures.count()).toBe(2);
-        expect(await disclosures.first().getAttribute("open")).toBeNull();
-        await disclosures.first().locator("summary").click();
-        await expect
-          .poll(() => disclosures.first().textContent())
-          .toContain("Model fallback: Primary → Backup");
-        const operations = page.locator(".chat-group", { has: activity });
-        expect(await operations.locator(".chat-avatar-slot").count()).toBe(0);
-        expect(await operations.locator(".chat-group-footer").count()).toBe(0);
-      });
-    },
-  );
+const viewer = {
+  id: "profile-morgan",
+  name: "Morgan Lee",
+  identity: { type: "profile" as const, id: "profile-morgan" },
+};
+function serverNotice(customType: string, content: string, id: string) {
+  return { ...message("custom", content, id), customType, display: true };
+}
+const serverNoticeScenarios = [
+  {
+    name: "completion-notices",
+    notices: [
+      serverNotice(
+        "subagent-completion-notice",
+        'Task "Fix the parser" finished, but its result couldn\'t reach this chat because the AI service reached its usage limit. Send a message to continue.',
+        "task-finished",
+      ),
+      serverNotice(
+        "subagent-completion-notice",
+        'Task "Fix the parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+        "task-waiting",
+      ),
+    ],
+  },
+  {
+    name: "system-notes",
+    notices: [
+      serverNotice(
+        "openclaw.system-note",
+        "System note: model example/broken failed; reverted to example/steady.",
+        "model-revert",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "System note: 1 image attachment could not be loaded; their image contents are unavailable. Tell the user and ask them to resend the image; do not claim inspection.",
+        "image-failure",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "A Codex subagent finished with status completed, but its result couldn't be delivered to this chat, and OpenClaw has stopped trying. Its result is in the subagent's Codex thread history (thread 019b2d7e-synthetic, turn turn-synthetic; child session key: codex-thread:019b2d7e-synthetic).",
+        "codex-undelivered",
+      ),
+      serverNotice(
+        "openclaw.system-note",
+        "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
+        "restart-refusal",
+      ),
+    ],
+  },
+  {
+    name: "unrecognized-notice",
+    notices: [
+      serverNotice(
+        "example.future-notice",
+        "The nightly export finished with 2 warnings.",
+        "future-notice",
+      ),
+    ],
+  },
+];
 
+suite.define(() => {
   it.each([false, true])(
     "appends events without losing disclosure state (grouped=%s)",
     async (grouped) => {
@@ -226,7 +178,7 @@ suite.define(() => {
           if (grouped) {
             await page.keyboard.press("ControlOrMeta+f");
             await page
-              .getByRole("textbox", { name: "Search messages", exact: true })
+              .getByRole("textbox", { name: "Search loaded messages", exact: true })
               .fill("workspace connection");
             await expect.poll(() => disclosure.count()).toBe(0);
             await expect
@@ -237,6 +189,138 @@ suite.define(() => {
       );
     },
   );
+
+  it("shows a continuing fallback once without collapsing the commands between receipts", async () => {
+    const commands = [
+      "git status --short",
+      "git diff --stat",
+      "git diff --check",
+      "git log -1 --oneline",
+    ];
+    const trail = commands.flatMap((command, i) => {
+      const id = "check-" + i;
+      return [
+        fallback("receipt-" + i),
+        {
+          ...message("assistant", "", "call-" + i),
+          content: [{ type: "toolCall", id, name: "exec", arguments: { command } }],
+        },
+        {
+          ...message("toolResult", "Check completed.", "result-" + i),
+          toolCallId: id,
+          toolName: "exec",
+          isError: false,
+        },
+      ];
+    });
+    await suite.withPage(pageOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        historyMessages: [history[0]!, ...trail, fallback("last"), history.at(-1)!],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      const notice = thread.locator(".chat-divider").filter({
+        has: page.getByRole("separator", { name: "Model fallback: Primary → Backup", exact: true }),
+      });
+      for (const reload of [false, true]) {
+        if (reload) {
+          await page.reload();
+        }
+        await thread.getByText(answerText, { exact: true }).waitFor();
+        expect(await notice.count()).toBe(1);
+        expect(await notice.getByText("Reason: capacity", { exact: true }).isVisible()).toBe(true);
+        for (const command of commands) {
+          expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
+        }
+      }
+    });
+  });
+
+  it("shows server notices in SYSTEM rows, including types without their own renderer", async () => {
+    const prompt = {
+      ...history[0]!,
+      __openclaw: {
+        id: "user-1",
+        senderId: viewer.id,
+        senderIdentity: viewer.identity,
+        senderName: viewer.name,
+      },
+    };
+    type Notices = Array<ReturnType<typeof serverNotice>>;
+    // Each transcript needs its own page: a reload restores the mock Gateway's first history.
+    const withNotices = (
+      notices: Notices,
+      run: (thread: Locator, last: Locator, page: Page) => Promise<void>,
+    ) =>
+      suite.withPage(pageOptions, async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [prompt, history.at(-1)!, ...notices],
+          presenceUsers: [{ ...viewer, self: true }],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-thread");
+        const last = thread.getByText(notices.at(-1)!.content, { exact: true });
+        await last.waitFor();
+        await run(thread, last, page);
+      });
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      for (const scenario of serverNoticeScenarios) {
+        await withNotices(scenario.notices, async (thread, last, page) => {
+          for (const viewport of [
+            { name: "desktop", width: 1280, height: 900 },
+            { name: "mobile", width: 390, height: 844 },
+          ]) {
+            const frame = await takeControlUiScreenshotFrame(page, thread, [last], {
+              animations: "disabled",
+              viewport,
+            });
+            await writeFile(
+              path.join(suite.artifactDir, `${scenario.name}-${viewport.name}.png`),
+              frame.png,
+            );
+          }
+        });
+      }
+    }
+    const notices = serverNoticeScenarios.flatMap((scenario) => scenario.notices);
+    await withNotices(notices, async (thread) => {
+      const rows = thread.locator(".chat-notice");
+      await expect.poll(() => rows.count()).toBe(notices.length);
+      expect(await rows.locator(".chat-divider__title").allTextContents()).toEqual(
+        notices.map(() => "System"),
+      );
+      const bodies = await rows.locator(".chat-notice__body").allTextContents();
+      expect(bodies.map((body) => body.trim())).toEqual(notices.map((entry) => entry.content));
+      expect(await thread.locator(".chat-group.other").count()).toBe(0);
+    });
+  });
+
+  it("keeps a custom preview image alongside its caption", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const caption = "Export preview";
+      const imageData =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
+      await installMockGateway(page, {
+        historyMessages: [
+          {
+            ...serverNotice("example.preview", caption, "preview"),
+            content: [
+              { type: "text", text: caption },
+              { type: "image", data: imageData, mimeType: "image/png" },
+            ],
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      await thread.getByText(caption, { exact: true }).waitFor();
+      expect(
+        await thread
+          .locator(`img.chat-message-image[src="data:image/png;base64,${imageData}"]`)
+          .count(),
+      ).toBe(1);
+    });
+  });
 
   it("keeps operational history quiet, readable, keyboard accessible and responsive", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {

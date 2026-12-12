@@ -1,4 +1,4 @@
-import { Stream } from "@anthropic-ai/sdk/core/streaming.js";
+import type { Stream as AnthropicStream } from "@anthropic-ai/sdk/core/streaming.js";
 import type { RawMessageStreamEvent } from "@anthropic-ai/sdk/resources/messages.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
@@ -32,7 +32,7 @@ import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 
-type AnthropicCompactionOptions = AnthropicOptions & {
+type AnthropicStreamOptions = AnthropicOptions & {
   authProfileId?: string;
 };
 
@@ -69,13 +69,14 @@ const ANTHROPIC_MESSAGE_EVENTS: ReadonlySet<string> = new Set([
 
 async function* iterateAnthropicEvents(
   response: Response,
+  decoder: typeof AnthropicStream,
   signal?: AbortSignal,
 ): AsyncGenerator<RawMessageStreamEvent> {
   if (!response.body) {
     throw new Error("Attempted to iterate over an Anthropic response with no body");
   }
 
-  for await (const sse of Stream.rawEvents(response)) {
+  for await (const sse of decoder.rawEvents(response)) {
     if (sse.event === "error") {
       throw new Error(sse.data);
     }
@@ -94,7 +95,7 @@ async function* iterateAnthropicEvents(
   }
 }
 
-export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicCompactionOptions> = (
+export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
@@ -233,6 +234,9 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
           defaultHeaders,
         });
       }
+      // Provider discovery needs no SSE reader. Resolve it before opening a response,
+      // including when the caller supplies its own client.
+      const { Stream } = await import("@anthropic-ai/sdk/core/streaming.js");
       return {
         isOAuthToken,
         serverSideFallback,
@@ -251,7 +255,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicComp
               headers,
             })
             .asResponse();
-          return { response, events: iterateAnthropicEvents(response, requestOptions?.signal) };
+          return {
+            response,
+            events: iterateAnthropicEvents(response, Stream, requestOptions?.signal),
+          };
         },
       };
     },
@@ -265,20 +272,19 @@ export const streamSimpleAnthropic: StreamFunction<
   SimpleStreamOptions &
     AnthropicContextManagementOptions & {
       authProfileId?: string;
-      toolChoice?: AnthropicCompactionOptions["toolChoice"];
+      toolChoice?: AnthropicStreamOptions["toolChoice"];
       thinkingDisplay?: AnthropicOptions["thinkingDisplay"];
       onClaudeCodeVersionRequired?: AnthropicOptions["onClaudeCodeVersionRequired"];
+      onFastModeUnsupported?: AnthropicOptions["onFastModeUnsupported"];
     }
 > = (model, context, options) => {
   const apiKey = requireApiKey(model.provider, options?.apiKey);
 
   const base = {
     ...buildBaseOptions(model, options, apiKey),
-    anthropicServerCompaction: options?.anthropicServerCompaction,
-    anthropicCompactThreshold: options?.anthropicCompactThreshold,
     cacheTtlPruning: options?.cacheTtlPruning,
-    onCompactionRejected: options?.onCompactionRejected,
     onClaudeCodeVersionRequired: options?.onClaudeCodeVersionRequired,
+    onFastModeUnsupported: options?.onFastModeUnsupported,
     authProfileId: options?.authProfileId,
     maxTokens: clampMaxTokensToModel(model, options?.maxTokens ?? model.maxTokens),
     toolChoice: options?.toolChoice,

@@ -5,7 +5,6 @@ const shared = en.aboutPage;
 
 const enAbout = {
   aboutPage: {
-    productName: "OpenClaw",
     tagline: "Your personal AI agent, running on your own devices.",
     waveHello: "Wave hello to Clawd",
     linksLabel: "Community and resources",
@@ -17,7 +16,7 @@ const enAbout = {
     linkX: "X (Twitter)",
     linkChangelog: "Changelog",
     license: "© 2026 OpenClaw Foundation — MIT License.",
-    artifactTitle: "Control UI",
+    artifactTitle: "Web app",
     artifactDetails: shared.artifactDetails,
     version: "Version",
     commit: shared.commit,
@@ -25,6 +24,8 @@ const enAbout = {
     built: shared.built,
     unavailable: shared.unavailable,
     copyBuild: "Copy version and commit",
+    copyVersion: "Copy version",
+    copyAvailableCommit: "Copy commit",
     copyCommit: shared.copyCommit,
     copiedCommit: shared.copiedCommit,
     gateway: shared.gateway,

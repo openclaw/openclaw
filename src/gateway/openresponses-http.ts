@@ -16,14 +16,14 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
-import { sendInvalidRequest, sendJson, sendUnauthorized, setSseHeaders } from "./http-common.js";
-import { assertGatewayHttpRequestCurrent } from "./http-request-authority.js";
+import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
   authorizeOpenAiCompatibleHttpSession,
-  getBearerToken,
   getHeader,
   isGatewayAgentRequestError,
   isGatewayRequestContextError,
@@ -73,7 +73,8 @@ function resolveResponseSessionAuthSubject(params: {
   if (params.requestAuth.authMethod === "trusted-proxy") {
     return `trusted-proxy:${params.requestAuth.user}`;
   }
-  const bearer = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  const bearer = selected.ok ? selected.token : undefined;
   if (bearer) {
     const projector = params.resolveGatewayContext?.()?.configRevisionProjector;
     if (!projector) {
@@ -110,7 +111,7 @@ export async function handleOpenResponsesHttpRequest(
   if (!handled) {
     return handled !== false;
   }
-  const { payload, abortController, senderIsOwner } = handled;
+  const { payload, abortController } = handled;
   const hasMedia =
     Array.isArray(payload.input) &&
     payload.input.some(
@@ -183,7 +184,6 @@ export async function handleOpenResponsesHttpRequest(
             if (part.type !== "input_image" && part.type !== "input_file") {
               continue;
             }
-            assertGatewayHttpRequestCurrent(handled.requestAuth);
             if (rejectDisabledGatewayUpload(res, hasMedia)) {
               return true;
             }
@@ -219,7 +219,12 @@ export async function handleOpenResponsesHttpRequest(
               signal: abortController.signal,
             });
             const outcome = resolveFileExtractionOutcome(file);
-            const content = renderFileAttachmentOutcome(outcome);
+            const rendered = renderFileAttachmentOutcome(outcome);
+            // Bytes the caller sends are the caller's own input; a downloaded URL is web content.
+            const content =
+              rendered !== null && source.type === "url" && outcome.kind === "extracted"
+                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                : rendered;
             if (content !== null) {
               fileContexts.push(
                 renderFileContextBlock({
@@ -238,10 +243,6 @@ export async function handleOpenResponsesHttpRequest(
     }
   } catch (err) {
     if (abortController.signal.aborted) {
-      return true;
-    }
-    if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-      sendUnauthorized(res);
       return true;
     }
     if (rejectDisabledGatewayUpload(res, hasMedia)) {
@@ -306,10 +307,6 @@ export async function handleOpenResponsesHttpRequest(
         responseId: payload.previous_response_id,
       })
     : undefined;
-  if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-    sendUnauthorized(res);
-    return true;
-  }
   if (payload.previous_response_id !== undefined && !previousSessionKey) {
     sendInvalidRequest(
       res,
@@ -323,7 +320,7 @@ export async function handleOpenResponsesHttpRequest(
     agentId: resolved.agentId,
     sessionKey,
     requestAuth: handled.requestAuth,
-    senderIsOwner,
+    senderIsOwner: handled.grant.owner,
   });
   if (!sessionAuth.allowed) {
     sendJson(res, 403, { error: { message: sessionAuth.message, type: "forbidden" } });
@@ -374,9 +371,7 @@ export async function handleOpenResponsesHttpRequest(
       usage,
     });
   const rememberSession = () =>
-    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey }, () =>
-      assertGatewayHttpRequestCurrent(handled.requestAuth),
-    );
+    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey });
   const rememberSessionAfterFailure = async () => {
     try {
       await rememberSession();
@@ -404,7 +399,6 @@ export async function handleOpenResponsesHttpRequest(
         sessionKey,
         runId: responseId,
         messageChannel,
-        senderIsOwner,
         requestAuth: handled.requestAuth,
         operatorScopes: handled.operatorScopes,
         resolveGatewayContext: opts.resolveGatewayContext,
@@ -492,7 +486,10 @@ export async function handleOpenResponsesHttpRequest(
           mapped.status,
           createFailedResponse(
             {
-              code: incompleteTurnText === undefined ? mapped.error.type : "incomplete_turn",
+              code:
+                incompleteTurnText === undefined
+                  ? (mapped.error.code ?? mapped.error.type)
+                  : "incomplete_turn",
               message: mapped.error.message,
             },
             result === undefined ? undefined : extractUsageFromResult(result),
@@ -650,7 +647,7 @@ export async function handleOpenResponsesHttpRequest(
         type: "response.failed",
         response: createFailedResponse(
           {
-            code: incompleteTurnText === undefined ? error.type : "incomplete_turn",
+            code: incompleteTurnText === undefined ? (error.code ?? error.type) : "incomplete_turn",
             message: error.message,
           },
           result === undefined ? undefined : extractUsageFromResult(result),

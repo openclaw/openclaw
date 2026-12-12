@@ -234,6 +234,11 @@ export function resolveRequestClientIpFromHeaders(
 
 export { isContainerEnvironment };
 
+export function resolveCustomGatewayBindHost(customHost?: string): string | undefined {
+  const host = customHost?.trim();
+  return host && isValidIPv4(host) ? host : undefined;
+}
+
 /** Resolve the requested bind host; startup validates unavailable custom addresses. */
 export async function resolveGatewayBindHost(
   bind: GatewayBindMode | undefined,
@@ -257,8 +262,8 @@ export async function resolveGatewayBindHost(
     return (await canBindToHost("127.0.0.1")) ? "127.0.0.1" : "0.0.0.0";
   }
   if (mode === "custom") {
-    const host = customHost?.trim();
-    if (host && isValidIPv4(host) && (await canBindToHost(host))) {
+    const host = resolveCustomGatewayBindHost(customHost);
+    if (host && (await canBindToHost(host))) {
       return host;
     }
     // Runtime startup rejects this fallback; status/display callers remain best-effort.
@@ -397,8 +402,8 @@ export function isPrivateOrLoopbackHost(host: string): boolean {
   if (!normalized || !isPrivateOrLoopbackAddress(normalized)) {
     return false;
   }
-  // isPrivateOrLoopbackAddress reuses SSRF-blocking ranges for IPv6, which
-  // include unspecified (::) and multicast (ff00::/8). Exclude these —
+  // Established IPv6 locality ranges include unspecified (::) and
+  // multicast (ff00::/8). Exclude these —
   // they are not private/loopback unicast endpoints. (Multicast is UDP-only
   // so TCP/WebSocket connections would fail regardless.)
   if (net.isIP(normalized) === 6) {

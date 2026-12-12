@@ -1,4 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AutomationCreationSlot } from "./automation-creation.js";
+import type { AutomationSavedDefinition } from "./automation-saved-definition.js";
 
 /** Installer facts, not recommendations or model-authored assistant content. */
 export type TemplatePluginInstallNotice = {
@@ -18,36 +20,29 @@ export function readTemplatePluginInstallNotice(
   if (
     !isRecord(value) ||
     value.type !== "template_plugin_install" ||
-    typeof value.pluginId !== "string" ||
-    !value.pluginId.trim() ||
-    typeof value.packageName !== "string" ||
-    !value.packageName.trim() ||
-    typeof value.displayName !== "string" ||
-    !value.displayName.trim() ||
-    (value.status !== "installed" && value.status !== "error")
+    !["pluginId", "packageName", "displayName"].every(
+      (key) => typeof value[key] === "string" && value[key].trim().length > 0,
+    ) ||
+    (value.status !== "installed" && value.status !== "error") ||
+    !["registryId", "iconUrl", "error"].every(
+      (key) => value[key] === undefined || typeof value[key] === "string",
+    ) ||
+    (value.official !== undefined && typeof value.official !== "boolean")
   ) {
     return undefined;
   }
-  return {
-    type: "template_plugin_install",
-    pluginId: value.pluginId,
-    packageName: value.packageName,
-    displayName: value.displayName,
-    ...(typeof value.registryId === "string" ? { registryId: value.registryId } : {}),
-    ...(typeof value.iconUrl === "string" ? { iconUrl: value.iconUrl } : {}),
-    ...(typeof value.official === "boolean" ? { official: value.official } : {}),
-    ...(value.status === "error"
-      ? { status: "error", ...(typeof value.error === "string" ? { error: value.error } : {}) }
-      : { status: "installed" }),
-  };
+  // SAFETY: every required and optional receipt field is validated above.
+  return value as TemplatePluginInstallNotice;
 }
 
 export type TemplateInstallOutcome =
   | { kind: "plugin-install"; plugin: TemplatePluginInstallNotice }
+  | { kind: "automation-plan"; slots: AutomationCreationSlot[] }
   | {
       kind: "automation-created";
       declarationId: string;
       schedulerJobId: string;
+      definition?: AutomationSavedDefinition;
       name: string;
       enabled: boolean;
     }
@@ -63,6 +58,9 @@ export function formatTemplateInstallOutcome(outcome: TemplateInstallOutcome): s
     return outcome.plugin.status === "installed"
       ? `Plugin installed: ${outcome.plugin.displayName}.`
       : `Plugin installation failed: ${outcome.plugin.displayName}. Continue setup in this agent.`;
+  }
+  if (outcome.kind === "automation-plan") {
+    return `Setting up automations: ${outcome.slots.map((slot) => slot.name).join(", ")}.`;
   }
   return outcome.kind === "automation-created"
     ? `Automation created: ${outcome.name}${outcome.enabled ? "." : " (paused until setup is ready)."}`
