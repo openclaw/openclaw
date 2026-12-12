@@ -322,70 +322,81 @@ it.each(["sha1", "sha256"] as const)(
   },
 );
 
-it.each(["implicit", "sha", "tag", "package-tag"] as const)(
-  "handles failed preview identity for %s without deriving dev",
-  async (kind) => {
-    const home = dirs.make("unknown-git-channel-");
-    const root = path.join(home, "source");
-    fs.mkdirSync(root);
-    execFileSync("git", ["init", "--quiet", root]);
-    fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.1"}');
-    execFileSync("git", ["-C", root, "add", "package.json"]);
-    execFileSync("git", [
-      "-C",
-      root,
-      "-c",
-      "user.name=OpenClaw Test",
-      "-c",
-      "user.email=test@openclaw.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-qm",
-      "fixture",
-    ]);
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, "openclaw.json"));
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", undefined);
-    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
-    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
-    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
-    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(undefined);
-    vi.spyOn(updateCheck, "resolveUpdateInstallIdentity").mockResolvedValue({
-      installKind: "git",
-      git: { tag: null, branch: null, error: "incomplete Git response" },
+it.each([
+  "implicit",
+  "sha",
+  "tag",
+  "package-tag",
+  "package-identity",
+  "unknown-identity",
+  "sha-package-identity",
+  "tag-package-identity",
+] as const)("handles failed preview identity for %s without deriving dev", async (kind) => {
+  const home = dirs.make("unknown-git-channel-");
+  const root = path.join(home, "source");
+  fs.mkdirSync(root);
+  execFileSync("git", ["init", "--quiet", root]);
+  fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.1"}');
+  execFileSync("git", ["-C", root, "add", "package.json"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=test@openclaw.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "fixture",
+  ]);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
+  vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", undefined);
+  vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
+  vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+  vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(undefined);
+  vi.spyOn(updateCheck, "resolveUpdateInstallIdentity").mockResolvedValue(
+    kind.includes("-identity")
+      ? { installKind: kind.startsWith("unknown") ? "unknown" : "package" }
+      : { installKind: "git", git: { tag: null, branch: null, error: "incomplete Git response" } },
+  );
+  const opts = {
+    dryRun: true,
+    ...(kind.startsWith("sha")
+      ? { sha: "a".repeat(40) }
+      : kind.startsWith("tag")
+        ? { tag: "v2026.9.1" }
+        : kind === "package-tag"
+          ? { tag: "next" }
+          : {}),
+  };
+  const prepared = await prepareUpdateCommand(opts);
+  const enter = vi.fn(async () => {
+    throw new Error("preview is read-only");
+  });
+  const pending = resolveUpdateCommandTarget(
+    opts,
+    { triageTarget: { env: process.env } },
+    undefined,
+    prepared,
+    { enter },
+    5000,
+  );
+  if (kind.includes("-identity")) {
+    await expect(pending).rejects.toMatchObject({ reason: "installation-mismatch" });
+  } else if (!kind.startsWith("sha") && !kind.startsWith("tag")) {
+    await expect(pending).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  } else {
+    await expect(pending).resolves.toMatchObject({
+      channel: kind.startsWith("sha") ? "dev" : "stable",
     });
-    const opts = {
-      dryRun: true,
-      ...(kind === "sha"
-        ? { sha: "a".repeat(40) }
-        : kind === "tag"
-          ? { tag: "v2026.9.1" }
-          : kind === "package-tag"
-            ? { tag: "next" }
-            : {}),
-    };
-    const prepared = await prepareUpdateCommand(opts);
-    const enter = vi.fn(async () => {
-      throw new Error("preview is read-only");
-    });
-    const pending = resolveUpdateCommandTarget(
-      opts,
-      { triageTarget: { env: process.env } },
-      undefined,
-      prepared,
-      { enter },
-      5000,
-    );
-    if (kind === "implicit" || kind === "package-tag") {
-      await expect(pending).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
-    } else {
-      await expect(pending).resolves.toMatchObject({ channel: kind === "sha" ? "dev" : "stable" });
-    }
-    expect(enter).not.toHaveBeenCalled();
-    expect(fs.existsSync(path.join(home, "state"))).toBe(false);
-    expect(fs.existsSync(path.join(home, "openclaw.json"))).toBe(false);
-  },
-);
+  }
+  expect(enter).not.toHaveBeenCalled();
+  expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+  expect(fs.existsSync(path.join(home, "openclaw.json"))).toBe(false);
+});

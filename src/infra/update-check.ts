@@ -344,6 +344,22 @@ async function readGitUpdateIdentity(
         assertCompleteGitMetadata(result);
       }
     }
+    if (branch?.code === 0 && tag && (tag.code !== 0 || !tag.stdout.trim())) {
+      // Describe failures do not prove absence. A bounded ref query must independently
+      // confirm that no tag points here; warnings can mean Git skipped broken refs.
+      const refs = await runUpdateGitCommand(
+        root,
+        ["for-each-ref", "--format=%(refname)", "--count=1", "--points-at", "HEAD", "refs/tags"],
+        { ...options, timeoutMs: options.timeoutMs ?? 6000 },
+      );
+      if (refs) assertCompleteGitMetadata(refs);
+      if (!refs || refs.code !== 0 || refs.stdout.trim() || refs.stderr.trim()) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "Git tag identity could not be inspected",
+        );
+      }
+    }
   } catch (error) {
     if (error instanceof UpdatePreMutationError) {
       return { branch: null, tag: null, error: error.message };

@@ -280,8 +280,9 @@ it("preserves a complete marker when publication acknowledgment is lost", async 
 });
 
 it("settles sibling marker preflights before releasing a failed attachment", async () => {
-  const other = path.join(root, "other-frontend");
-  await fs.mkdir(other);
+  const otherPath = path.join(root, "other-frontend");
+  await fs.mkdir(otherPath);
+  const other = await fs.realpath(otherPath);
   const started = createDeferred();
   const release = createDeferred();
   const failure = new Error("foreign marker");

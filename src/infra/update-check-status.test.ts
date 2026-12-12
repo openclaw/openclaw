@@ -579,3 +579,53 @@ it("does not certify Git identity when the tag observation fails", async ({ repo
   expect(identity.git).not.toHaveProperty("identityKnown");
   expect(() => resolveEffectiveUpdateChannel(identity)).toThrow("tag identity");
 });
+
+it.for([
+  { stdout: "", stderr: "", code: 0, known: true },
+  { stdout: "refs/tags/v2026.12.1\n", stderr: "", code: 0, known: false },
+  { stdout: "", stderr: "warning: broken ref", code: 0, known: false },
+  { stdout: "", stderr: "", code: 1, known: false },
+  { stdout: "", stderr: "", code: 0, stdoutTruncatedBytes: 1, known: false },
+])(
+  "requires independent complete tag absence after failed describe (%j)",
+  async ({ known, ...result }, { repo }) => {
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (argv.includes("describe"))
+        return Promise.resolve(createCommandResult({ code: 128, stderr: "describe failed" }));
+      if (argv.includes("for-each-ref")) {
+        expect(argv).toContain("--count=1");
+        return Promise.resolve(createCommandResult(result));
+      }
+      return actual(argv, options);
+    });
+    const identity = await resolveUpdateInstallIdentity({ root: repo });
+    expect(identity.git?.identityKnown).toBe(known ? true : undefined);
+    expect(Boolean(identity.git?.error)).toBe(!known);
+  },
+);
+
+it("preserves describe priority and proves absence when tags point only to an older commit", async ({
+  repo,
+}) => {
+  await runGit(repo, "tag", "light");
+  await runGit(repo, "-c", "tag.gpgsign=false", "tag", "-a", "annotated", "-m", "fixture");
+  const expected = await runGit(repo, "describe", "--tags", "--exact-match");
+  expect((await resolveUpdateInstallIdentity({ root: repo })).git).toMatchObject({
+    identityKnown: true,
+    tag: expected,
+  });
+  await runGit(
+    repo,
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "untagged head",
+  );
+  expect((await resolveUpdateInstallIdentity({ root: repo })).git).toMatchObject({
+    identityKnown: true,
+    tag: null,
+  });
+});

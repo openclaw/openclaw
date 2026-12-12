@@ -281,6 +281,19 @@ export async function resolveUpdateCommandTarget(
         gitUpdateInstallation = observed ?? { root: serving.root, version: serving.version };
         selectedGitVersion = serving.selection ? serving.version : undefined;
       }
+      const inferredIdentity =
+        !opts.sourceUpdate && requestedChannel === null && !storedChannel && installKind === "git"
+          ? await resolveUpdateInstallIdentity({
+              root: gitUpdateInstallation?.root ?? discoveredRoot,
+              timeoutMs: updateStepTimeoutMs,
+            })
+          : undefined;
+      if (inferredIdentity && inferredIdentity.installKind !== "git") {
+        throw new UpdatePreMutationError(
+          "installation-mismatch",
+          "The Git installation changed during update inspection. Retry the update from the intended checkout.",
+        );
+      }
       const channel =
         (opts.sourceUpdate ? DEFAULT_GIT_CHANNEL : requestedChannel) ??
         storedChannel ??
@@ -290,15 +303,11 @@ export async function resolveUpdateCommandTarget(
             ? { gitTarget: { sha: opts.sha, tag: resolveGitReleaseTag(opts) } }
             : {}),
           installKind,
-          git:
-            installKind === "git"
-              ? (
-                  await resolveUpdateInstallIdentity({
-                    root: gitUpdateInstallation?.root ?? discoveredRoot,
-                    timeoutMs: updateStepTimeoutMs,
-                  })
-                ).git
-              : undefined,
+          git: inferredIdentity
+            ? (inferredIdentity.git ?? {
+                error: "Git identity could not be inspected. Retry the update.",
+              })
+            : undefined,
         }).channel;
       if (channel === "extended-stable" && installKind === "git") {
         await refuseUpdate("unsupported_git_channel");
