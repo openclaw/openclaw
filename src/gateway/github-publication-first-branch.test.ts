@@ -126,8 +126,13 @@ describe("first publication of a generated fallback branch", () => {
 
   it("publishes to the titled branch, records it, and keeps it on the next publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
+    // The Gateway method holds the session across the request and checks it afterwards.
+    const { prepareGitHubPublicationSession } =
+      await import("./github-publication-availability.js");
+    using held = await prepareGitHubPublicationSession(SESSION_KEY, { agentId: "main" });
 
     expect(await f.publish("first")).toMatchObject({ status: "published", branch: READABLE });
+    expect(() => held.readCurrent()).not.toThrow();
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
     // The local checkout keeps its branch; publication pushes HEAD to the recorded one.

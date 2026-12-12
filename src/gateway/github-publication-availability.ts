@@ -233,7 +233,15 @@ export async function prepareGitHubPublicationSession(
       sessionKey: key,
       entry,
       matches: (before, after) =>
-        fields.every((field) => isDeepStrictEqual(before?.[field], after?.[field])),
+        fields.every((field) =>
+          // A first publication records the branch it pushed; the binding is otherwise unchanged.
+          field === "worktree"
+            ? isDeepStrictEqual(
+                before?.worktree && { ...before.worktree, branch: undefined },
+                after?.worktree && { ...after.worktree, branch: undefined },
+              )
+            : isDeepStrictEqual(before?.[field], after?.[field]),
+        ),
     });
   };
   let loaded: PublicationSessionRead;
