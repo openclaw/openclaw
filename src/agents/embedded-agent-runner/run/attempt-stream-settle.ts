@@ -19,6 +19,7 @@ import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-sea
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
+import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -586,6 +587,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    persistent: attempt.thinkLevel === "persistent",
+    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
     transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
     ...(sessionFork
       ? {
@@ -648,6 +651,36 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
+  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
+    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
+      session.agent.streamFn,
+      (model, observation) =>
+        !input.abortSignal.aborted &&
+        recordServiceTier({
+          modelId: model.id,
+          runtimeId: "openclaw",
+          api: model.api,
+          baseUrl: model.baseUrl,
+          ...observation,
+        }),
+      {
+        runId: attempt.runId,
+        sessionId: attempt.sessionId,
+        authScope: input.agentDir,
+        accountRoute: selectedCredential.identityKey,
+      },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
+    );
+  }
   const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -658,7 +691,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.providerThinkingLevel,
       input.sessionAgentId,
       input.workspaceDir,
-      attempt.model,
+      policyModel,
       input.agentDir,
       resolvedTransport,
       {
@@ -709,26 +742,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Agent turns carry no credential, and provider wrappers classify auth from
   // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
-    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
-      session.agent.streamFn,
-      (model, observation) =>
-        !input.abortSignal.aborted &&
-        recordServiceTier({
-          modelId: model.id,
-          runtimeId: "openclaw",
-          api: model.api,
-          baseUrl: model.baseUrl,
-          ...observation,
-        }),
-      {
-        runId: attempt.runId,
-        sessionId: attempt.sessionId,
-        authScope: input.agentDir,
-        accountRoute: selectedCredential.identityKey,
-      },
-    );
-  }
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,

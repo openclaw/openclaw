@@ -12,8 +12,8 @@ sidebarTitle: "Models"
 ## GPT-6.2 Astra and Sol
 
 Select `openai/gpt-6.2-astra` or `openai/gpt-6.2-sol` explicitly. Both support
-OpenAI Platform API keys and eligible paid ChatGPT/Codex subscriptions (Plus,
-Pro, Enterprise, and Edu); the selected account catalog decides availability.
+OpenAI Platform API keys and paid ChatGPT/Codex subscriptions. The selected
+account catalog decides availability.
 Adding support does not change an existing model, auth order, or default.
 
 Both accept text and images, with a 1,050,000-token physical context window,
@@ -153,9 +153,11 @@ choices; it does not grant Daybreak access. Saved preferences remain scoped to
 the authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard, except that a model whose
-advertised programs exclude Standard uses its one Daybreak program: cyber models
-advertise only Daybreak Red, so they default to Red. A compatible session
+a configured default, supported OpenAI routes use Standard. Compatibility repair
+only downgrades to a lower permitted level (`daybreak_red` to `daybreak_blue` or
+`standard`, `daybreak_blue` to `standard`); it never escalates to Daybreak Red or
+upgrades an incompatible lower selection. Models that advertise only Daybreak Red
+require an explicit Daybreak Red selection. A compatible session
 choice overrides the default. An explicit empty model setting
 `accessPrograms: {}` retains provider/native inheritance. Unknown or unavailable
 account capabilities retain existing access checks; they do not grant access.
@@ -223,14 +225,13 @@ the provider enforces entitlement on every actual request.
 For the OpenClaw runtime on an official OpenAI Platform or ChatGPT subscription
 Responses endpoint, set the selected
 model's `params.accessPrograms.cyber` to `standard`, `daybreak_blue`, or
-`daybreak_red`. Omitting the setting defaults supported routes to Standard, or to
-the model's one advertised Daybreak program when the account's metadata for that
-model excludes Standard; use
+`daybreak_red`. Omitting the setting defaults supported routes to Standard; use
 `accessPrograms: {}` to retain OpenAI's model/account/project defaults. Neither `accessPrograms` nor `cyber` accepts
 `null`. Native Codex also accepts this model setting on ChatGPT authentication,
 with the session override taking precedence. This setting never grants access.
-Known incompatible choices are repaired with a System notice. Missing entitlement
-still fails; compatibility repair never grants access.
+Known incompatible higher choices downgrade with a System notice. Missing entitlement
+and lower selections on Red-only models still fail; compatibility repair never escalates
+or grants access.
 
 Daybreak and speed are separate request settings. For example, an approved
 account using the publicly documented GPT-6.1 Sol route can request:
