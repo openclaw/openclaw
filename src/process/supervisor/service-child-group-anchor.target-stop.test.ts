@@ -292,6 +292,7 @@ it.each(["control-retained", "control-lost"] as const)(
       await vi.advanceTimersByTimeAsync(0);
       expect(io.frames).toHaveLength(before);
       await send({ type: "cancel", signal: "SIGTERM" });
+      await vi.advanceTimersByTimeAsync(7_000);
       expect(io.frames.slice(before)).toContainEqual(
         expect.objectContaining({ type: "stop-result", outcome: uncertain.outcome }),
       );
@@ -300,6 +301,7 @@ it.each(["control-retained", "control-lost"] as const)(
     expect(delivered.map(({ pid, signal }) => [pid, signal])).toEqual([
       [1236, "SIGTERM"],
       [1236, "SIGKILL"],
+      ...(mode === "control-retained" ? [[1236, "SIGKILL"]] : []),
     ]);
     expect(io.frames.some((frame) => frame.type === "closing")).toBe(false);
     expect(io.finish).not.toHaveBeenCalled();

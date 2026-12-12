@@ -62,6 +62,7 @@ export function runServiceChildGroupAnchor(): void {
   let stopAttempt: ReturnType<typeof createDeferredCore<StopOutcome>> | undefined;
   let cleanupFailed = false;
   let unconfirmedStop: Extract<StopOutcome, { status: "uncertain" }> | undefined;
+  let waitingTargets: ReleasedProcess[] | undefined;
   let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
@@ -234,11 +235,20 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const stopTarget = (target: ReleasedProcess): Promise<StopOutcome> => {
-    if (state === "closing") {
+    const retryingTarget =
+      state === "closing" &&
+      waitingTargets?.some(
+        (waiting) => waiting.pid === target.pid && waiting.startTime === target.startTime,
+      );
+    if (state === "closing" && !retryingTarget) {
       return (stopAttempt ??= createDeferredCore<StopOutcome>()).promise;
     }
     const reservation = reservations.get(target.pid);
-    if (!retainedOwner || state !== "active" || target.startTime === undefined) {
+    if (
+      !retainedOwner ||
+      (state !== "active" && !retryingTarget) ||
+      target.startTime === undefined
+    ) {
       return Promise.resolve({
         status: "uncertain",
         reason: "Original process owner or identity unavailable",
@@ -334,6 +344,7 @@ export function runServiceChildGroupAnchor(): void {
         forceCleanupRequested.promise.then(() => []),
       ]);
       const unconfirmed = targets.filter((_, index) => outcomes[index]?.status === "uncertain");
+      waitingTargets = unconfirmed.length > 0 ? unconfirmed : undefined;
       if (!forceCleanup && unconfirmed.length > 0) {
         await reportUnconfirmedStop(
           "Target cleanup could not be confirmed before stopping the remaining command processes",
@@ -356,6 +367,8 @@ export function runServiceChildGroupAnchor(): void {
           forceCleanupRequested.promise,
         ]);
       }
+      waitingTargets = undefined;
+      unconfirmedStop = undefined;
     }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
     const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
@@ -729,7 +742,24 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (message.signal === "SIGTERM" && state === "closing" && !cleanupFailed && unconfirmedStop) {
-      void send({ type: "stop-result", outcome: unconfirmedStop });
+      if (waitingTargets && !forceCleanup) {
+        const targets = waitingTargets;
+        unconfirmedStop = undefined;
+        stopAttempt = createDeferredCore<StopOutcome>();
+        void Promise.all(targets.map(stopTarget)).then((outcomes) => {
+          if (
+            waitingTargets === targets &&
+            !forceCleanup &&
+            outcomes.some((outcome) => outcome.status === "uncertain")
+          ) {
+            return reportUnconfirmedStop(
+              "Target cleanup could not be confirmed before stopping the remaining command processes",
+            );
+          }
+        });
+      } else {
+        void send({ type: "stop-result", outcome: unconfirmedStop });
+      }
       return;
     }
     void requestCleanup("cancel", message.signal);
