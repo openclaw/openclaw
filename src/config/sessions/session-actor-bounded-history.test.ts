@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { Logger } from "tslog";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { readSessionActorBoundedHistory } from "./session-actor-bounded-history.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
@@ -232,3 +233,44 @@ it.each(["none", "fits", "crowds"] as const)(
     expect(snapshot.truncated).toBe(true);
   },
 );
+
+it("reports an unavailable background-result placement while fitting the window", () => {
+  const header = { type: "session", id: "session", version: 3 };
+  const first = message("entry-0", null);
+  const placement = {
+    type: "custom",
+    id: "placement",
+    parentId: "entry-0",
+    customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    data: { afterEntryId: "entry-0", resultEntryIds: ["ghost-result"] },
+  };
+  const events = [header, first, placement];
+  const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+  try {
+    readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({
+          event,
+          rawSeq,
+          serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+        })),
+      },
+      { maxEvents: 10, maxBytes: 16384 },
+    );
+    const reports = warn.mock.calls
+      .map(
+        ([record]) => record as { event?: string; sessionKey?: string; resultEntryIds?: string[] },
+      )
+      .filter((record) => record?.event === "background-result-placement-unavailable");
+    expect(reports).toEqual([
+      {
+        event: "background-result-placement-unavailable",
+        sessionKey: "k",
+        resultEntryIds: ["ghost-result"],
+      },
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});

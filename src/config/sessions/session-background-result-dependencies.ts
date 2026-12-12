@@ -1,8 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { getLogger } from "../../logging/logger.js";
 
 /**
  * Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost.
@@ -19,6 +21,7 @@ export function fitBackgroundResultDependencies(
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
   truncated: boolean;
+  unavailablePlacementResultIds: readonly string[];
 } {
   return fitBackgroundResultDependencyFacts(
     selected,
@@ -56,8 +59,10 @@ function fitBackgroundResultDependencyFacts(
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
   truncated: boolean;
+  unavailablePlacementResultIds: readonly string[];
 } {
   const placements = new Map<number, readonly string[]>();
+  const unavailablePlacementResultIds = new Set<string>();
   const sources = new Map<string, (typeof candidates)[number]>();
   const pending = new Map<string, (typeof candidates)[number]>();
   for (const row of candidates) {
@@ -81,6 +86,7 @@ function fitBackgroundResultDependencyFacts(
       serializedBytes:
         headerBytes + selected.reduce((total, row) => total + row.serialized_bytes, 0),
       truncated: false,
+      unavailablePlacementResultIds: [],
     };
   }
   const retained = new Map<number, { seq: number; serialized_bytes: number }>();
@@ -109,7 +115,8 @@ function fitBackgroundResultDependencyFacts(
     for (const id of placements.get(row.seq) ?? []) {
       const source = sources.get(id);
       if (!source) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
+        unavailablePlacementResultIds.add(id);
+        continue;
       }
       if (!retained.has(source.seq)) {
         additions.set(source.seq, source);
@@ -132,5 +139,62 @@ function fitBackgroundResultDependencyFacts(
     rows: [...retained.values()].toSorted((left, right) => left.seq - right.seq),
     serializedBytes,
     truncated,
+    unavailablePlacementResultIds: [...unavailablePlacementResultIds],
   };
+}
+
+export function reportUnavailableBackgroundResultPlacementIds(
+  identity: { sessionId?: string; sessionKey?: string },
+  resultEntryIds: readonly string[],
+): void {
+  if (resultEntryIds.length === 0) {
+    return;
+  }
+  try {
+    getLogger().warn({
+      event: "background-result-placement-unavailable",
+      ...identity,
+      resultEntryIds: [...resultEntryIds],
+    });
+  } catch {}
+}
+
+export function findUnavailableBackgroundResultPlacementResultIds(
+  entries: readonly unknown[],
+): readonly string[] {
+  const byId = new Map<string, unknown>();
+  for (const entry of entries) {
+    const record = asOptionalRecord(entry);
+    if (record && typeof record.id === "string") {
+      byId.set(record.id, record);
+    }
+  }
+  const unavailable = new Set<string>();
+  for (const entry of entries) {
+    for (const id of scanPlacementResultIds(entry)) {
+      const result = byId.get(id);
+      const record = asOptionalRecord(result);
+      if (record?.type !== "message" || !isPendingBackgroundResultMessage(record.message)) {
+        unavailable.add(id);
+      }
+    }
+  }
+  return [...unavailable];
+}
+
+function scanPlacementResultIds(entry: unknown): readonly string[] {
+  const record = asOptionalRecord(entry);
+  if (record?.type !== "custom" || record.customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
+    return [];
+  }
+  const data = asOptionalRecord(record.data);
+  const afterEntryId = data?.afterEntryId;
+  if (afterEntryId !== null && typeof afterEntryId !== "string") {
+    return [];
+  }
+  const ids = data?.resultEntryIds;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return [];
+  }
+  return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
 }

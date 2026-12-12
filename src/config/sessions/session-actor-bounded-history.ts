@@ -2,7 +2,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
-import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
+import {
+  fitBackgroundResultDependencies,
+  reportUnavailableBackgroundResultPlacementIds,
+} from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
   selectBoundedContextRows,
@@ -117,6 +120,10 @@ export function readSessionActorBoundedHistory(
     headerBytes,
     boundedLimits?.maxBytes,
     boundaryReserved ? boundary?.rawSeq : undefined,
+  );
+  reportUnavailableBackgroundResultPlacementIds(
+    { sessionKey: state.hot.target.sessionKey },
+    fitted.unavailablePlacementResultIds,
   );
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));

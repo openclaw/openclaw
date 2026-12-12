@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { expect, it } from "vitest";
+import { Logger } from "tslog";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../../agents/test-helpers/agent-message-fixtures.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -67,9 +71,81 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       expect(retained.next().value).toEqual(messages[0]);
     });
     expect(retained?.next().done).toBe(true);
-    expect(() => readSessionTranscriptContextMessages(scope, (context) => [...context])).toThrow(
-      "Background result placement payload is unavailable",
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
     );
+  }));
+
+it("keeps later reads working when a background-result placement payload is unavailable", () =>
+  withOpenClawTestState({ label: "dangling-placement-recovery" }, async (state) => {
+    const scope = await seedScope(state, "dangling");
+    const manager = await SessionManager.openAsync(scope);
+    let lastEntryId: string | undefined;
+    for (const [index, content] of ["First", "Second", "Third"].entries()) {
+      const entryId = await manager.appendMessageAsync(
+        makeAgentUserMessage({ content, timestamp: index + 1 }),
+      );
+      assert(entryId);
+      lastEntryId = entryId;
+    }
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: lastEntryId ?? null,
+      resultEntryIds: ["never-persisted-result"],
+    });
+    const finalEntryId = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Continue", timestamp: 4 }),
+    );
+    assert(finalEntryId);
+    const expectedRoles = ["user", "user", "user", "user"];
+    const full = readSessionTranscriptContextMessages(scope, (context) => [...context]);
+    expect(full.map((message) => message.role)).toEqual(expectedRoles);
+    const bounded = await SessionManager.openBoundedAsync(scope, {
+      maxBytes: 16384,
+      maxEvents: 10,
+    });
+    expect(bounded.buildSessionContext().messages.map(({ role }) => role)).toEqual(expectedRoles);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(4);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(4);
+  }));
+
+it("reports an unavailable background-result placement on the synchronous read paths", () =>
+  withOpenClawTestState({ label: "dangling-placement-reporting" }, async (state) => {
+    const scope = await seedScope(state, "dangling-reporting");
+    const manager = await SessionManager.openAsync(scope);
+    const entryId = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "First", timestamp: 1 }),
+    );
+    assert(entryId);
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: entryId,
+      resultEntryIds: ["never-persisted-result"],
+    });
+    await manager.appendMessageAsync(makeAgentUserMessage({ content: "Second", timestamp: 2 }));
+    await waitForSessionTranscriptProjection(scope);
+    const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+    try {
+      readSessionTranscriptContextMessages(scope, (context) => [...context]);
+      readSessionTranscriptBoundedActiveContextCore(scope, {
+        maxBytes: 16384,
+        maxEvents: 10,
+      });
+      const reports = warn.mock.calls
+        .map(
+          ([record]) => record as { event?: string; sessionId?: string; resultEntryIds?: string[] },
+        )
+        .filter((record) => record?.event === "background-result-placement-unavailable");
+      expect(reports.length).toBeGreaterThanOrEqual(2);
+      for (const report of reports) {
+        expect(report.sessionId).toBe(scope.sessionId);
+        expect(report.resultEntryIds).toContain("never-persisted-result");
+      }
+    } finally {
+      warn.mockRestore();
+    }
   }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>

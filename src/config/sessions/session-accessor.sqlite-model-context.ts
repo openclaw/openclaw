@@ -42,6 +42,10 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import {
+  findUnavailableBackgroundResultPlacementResultIds,
+  reportUnavailableBackgroundResultPlacementIds,
+} from "./session-background-result-dependencies.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
@@ -542,6 +546,10 @@ function withTranscriptContextSnapshot<T>(
             );
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
+          reportUnavailableBackgroundResultPlacementIds(
+            { sessionId: resolved.sessionId },
+            findUnavailableBackgroundResultPlacementResultIds(entries),
+          );
           return read({
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,

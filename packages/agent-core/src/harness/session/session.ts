@@ -198,13 +198,15 @@ function* iterateContextSource<T extends ContextEntry>(
     const sourcesById = (byId ??= new Map(
       pathEntries.map((candidate) => [candidate.id, candidate]),
     ));
-    return placement.map((id) => {
+    const resolved: T[] = [];
+    for (const id of placement) {
       const result = sourcesById.get(id);
       if (result?.type !== "message" || !source.pending(result)) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
+        continue;
       }
-      return result;
-    });
+      resolved.push(result);
+    }
+    return resolved;
   };
   const resetKept =
     boundary?.type === "reset"

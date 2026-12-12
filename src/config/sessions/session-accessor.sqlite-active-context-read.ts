@@ -31,7 +31,10 @@ import {
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
+import {
+  fitBackgroundResultDependencies,
+  reportUnavailableBackgroundResultPlacementIds,
+} from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
   selectBoundedContextRows,
@@ -515,6 +518,10 @@ export function createSessionTranscriptActiveContextReader(
       headerBytes,
       limits?.maxBytes,
       boundaryReserved ? boundary?.seq : undefined,
+    );
+    reportUnavailableBackgroundResultPlacementIds(
+      { sessionId: projection.resolved.sessionId },
+      fitted.unavailablePlacementResultIds,
     );
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
     const serializedBytes = fitted.serializedBytes;
