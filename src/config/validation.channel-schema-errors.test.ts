@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import { collectRawBundledChannelConfigIssues } from "./validation-channel-rules.js";
 import { validateConfigObjectRawWithPlugins } from "./validation.js";
 
 const malformedSchema = {
@@ -35,6 +36,25 @@ function validate(origin: PluginManifestRecord["origin"]) {
 }
 
 describe("channel schema error ownership", () => {
+  it("reports how to replace unsupported Synology Chat pairing at each config path", () => {
+    const issues = collectRawBundledChannelConfigIssues({
+      channels: {
+        "synology-chat": {
+          dmPolicy: "pairing",
+          accounts: { work: { dmPolicy: "pairing" }, alerts: { dmPolicy: "open" } },
+        },
+      },
+    });
+    expect(issues).toEqual(
+      ["dmPolicy", "accounts.work.dmPolicy"].map((field) =>
+        expect.objectContaining({
+          path: "channels.synology-chat." + field,
+          message: expect.stringContaining("allowedUserIds"),
+        }),
+      ),
+    );
+  });
+
   it("reports malformed external channel schemas as scoped issues", () => {
     const result = validate("global");
 

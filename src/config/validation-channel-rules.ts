@@ -4,7 +4,10 @@ import {
   resolveChannelDmAllowFrom,
   resolveChannelDmPolicy,
 } from "../channels/plugins/dm-access.js";
-import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
+import {
+  type JsonSchemaValidationError,
+  validateJsonSchemaValue,
+} from "../plugins/schema-validator.js";
 import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
@@ -136,6 +139,24 @@ export function collectChannelDmPolicyDependencyWarnings(
   return warnings;
 }
 
+export function appendChannelSchemaEnumHint(
+  message: string,
+  error: JsonSchemaValidationError,
+  hints: Readonly<Record<string, unknown>> | undefined,
+): string {
+  if (!hints || !error.allowedValues || !error.valuePath) {
+    return message;
+  }
+  const path = error.valuePath;
+  const hintPath =
+    path[0] === "accounts" && path.length > 2
+      ? [path[0], "*", ...path.slice(2)].join(".")
+      : path.join(".");
+  const hint = hints[hintPath];
+  const help = isRecord(hint) && typeof hint.help === "string" ? hint.help : undefined;
+  return help ? message + ". " + help : message;
+}
+
 export function collectRawBundledChannelConfigIssues(
   config: OpenClawConfig,
 ): ConfigValidationIssue[] {
@@ -164,7 +185,7 @@ export function collectRawBundledChannelConfigIssues(
         error.path === "<root>" ? `channels.${channelId}` : `channels.${channelId}.${error.path}`;
       issues.push({
         path,
-        message: `invalid config: ${message}`,
+        message: appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
         allowedValues: error.allowedValues,
         allowedValuesHiddenCount: error.allowedValuesHiddenCount,
       });

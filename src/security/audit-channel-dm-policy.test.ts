@@ -74,6 +74,17 @@ function dmBinding(id: string, dmScope: DmScope, accountId?: string) {
 }
 
 describe("security audit channel dm policy", () => {
+  it("does not advertise pairing codes for locked allowlist DMs", async () => {
+    const findings = await collectChannelSecurityFindingsCore({
+      mode: "audit",
+      cfg: {},
+      plugins: [createDmPlugin({ default: { policy: "allowlist", allowFrom: [] } })],
+    });
+    const finding = getFinding(findings, "channels.whatsapp.dm.locked");
+    expect(finding?.detail).toContain("unknown senders are blocked.");
+    expect(finding?.detail).not.toContain("pairing code");
+  });
+
   it("reports unowned DM routes without losing sibling findings in audit mode", async () => {
     const findings = await collectChannelSecurityFindingsCore({
       mode: "audit",

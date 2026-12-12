@@ -15,7 +15,6 @@ import {
   type ChannelMessageSendMediaContext,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { createTextPairingAdapter } from "openclaw/plugin-sdk/channel-pairing";
 import { createConditionalWarningCollector } from "openclaw/plugin-sdk/channel-policy";
 import { createEmptyChannelDirectoryAdapter } from "openclaw/plugin-sdk/directory-runtime";
 import {
@@ -41,7 +40,10 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { listAccountIds, resolveAccount } from "./accounts.js";
 import { SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT, sendHostedFileUrl, sendMessage } from "./client.js";
-import { SynologyChatChannelConfigSchema } from "./config-schema.js";
+import {
+  SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
+  SynologyChatChannelConfigSchema,
+} from "./config-schema.js";
 import { synologyChatDoctor } from "./doctor.js";
 import {
   collectSynologyGatewayRoutingFindings,
@@ -87,7 +89,7 @@ const resolveSynologyChatDmPolicy = createScopedDmSecurityResolver<ResolvedSynol
   resolveAllowFrom: (account) => account.allowedUserIds,
   policyPathSuffix: "dmPolicy",
   defaultPolicy: "allowlist",
-  approveHint: "openclaw pairing approve synology-chat <code>",
+  approveHint: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
   normalizeEntry: (raw) => normalizeLowercaseStringOrEmpty(raw),
 });
 
@@ -453,14 +455,6 @@ export const synologyChatPlugin = {
   },
   message: synologyChatMessageAdapter,
   conversationBindings: { supportsCurrentConversationBinding: true },
-  pairing: createTextPairingAdapter({
-    idLabel: "synologyChatUserId",
-    message: "OpenClaw: your access has been approved.",
-    normalizeAllowEntry: (entry: string) => normalizeLowercaseStringOrEmpty(entry),
-    notify: async (params) => {
-      await sendSynologyChatText({ ...params, to: params.id, text: params.message });
-    },
-  }),
   security: {
     resolveDmPolicy: resolveSynologyChatDmPolicy,
     collectWarnings: ({ account, cfg }) => [

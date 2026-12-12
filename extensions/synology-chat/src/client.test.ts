@@ -137,27 +137,29 @@ describe("Synology outbound channel boundary", () => {
     },
   };
   const cfg = { channels: { "synology-chat": channel } };
-  const notify = () => plugin.pairing.notifyApproval!({ cfg, id: "USER2", accountId: "beta" });
+  const sendFromBeta = () =>
+    plugin.outbound.sendText({ cfg, to: "42", text: "Hello", accountId: "beta" });
 
-  it("notifies through the approved account", async () => {
-    await settleTimers(notify());
+  it("sends through the selected account", async () => {
+    await settleTimers(sendFromBeta());
     expect(requestCall()[0]).toBe("https://nas-beta/incoming");
     expect(requestCall()[1].rejectUnauthorized).toBe(false);
-    expect(payload()).toEqual({
-      text: "OpenClaw: your access has been approved.",
-    });
+    expect(payload()).toMatchObject({ text: "Hello" });
   });
 
-  it("rejects a notification when the selected account's send fails", async () => {
+  it("reports when the selected account's send fails", async () => {
     mockResponse(403, '{"success":false}');
-    await settleTimers(expect(notify()).rejects.toThrow("Failed to send message to Synology Chat"));
+    await settleTimers(
+      expect(sendFromBeta()).rejects.toThrow("Failed to send message to Synology Chat"),
+    );
   });
 
-  it("rejects a notification without a configured incoming URL", async () => {
+  it("rejects a send without a configured incoming URL", async () => {
     await expect(
-      plugin.pairing.notifyApproval!({
+      plugin.outbound.sendText({
         cfg: { channels: { "synology-chat": { accounts: { beta: { token: "beta-token" } } } } },
-        id: "42",
+        to: "42",
+        text: "Hello",
         accountId: "beta",
       }),
     ).rejects.toThrow("incoming URL not configured");
