@@ -495,6 +495,9 @@ describe("session tab scope", () => {
     };
     expect(await list(otherSessionKey)).toEqual([true, { running: true, tabs: [] }]);
     expect(await list(sessionKey)).toEqual([true, { running: true, tabs: [tab] }]);
+    policy("manual", "disconnected");
+    const { respond } = await runRequest("/login", { tabScope }, undefined, [], { client });
+    expect(reply(respond)).toEqual([true, { login: { id: "request", tab: login.tab } }]);
   });
 
   it.each(["host", "node"] as const)(

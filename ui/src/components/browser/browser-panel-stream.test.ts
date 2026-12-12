@@ -526,6 +526,24 @@ describe("Browser panel streaming", () => {
     expect(controller.view?.targetId).toBe("tab-a");
   });
 
+  it("discovers host sign-in while the selected browser node is offline", async () => {
+    const { controller, host } = setup(async (request) => {
+      if (request.path === "/login") {
+        return { login: { id: "request", tab: otherRoute } };
+      }
+      if (request.target !== "host") {
+        throw new Error("Browser node offline");
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await controller.refreshAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.login?.id).toBe("request");
+    expect(controller.operations.route).toMatchObject({ target: "host", profile: "other" });
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
   it("clears sign-in on refresh after another window hands back the same open tab", async () => {
     let pending = true;
     const { controller, host } = setup(async (request) =>
