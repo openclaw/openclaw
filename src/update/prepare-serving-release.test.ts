@@ -234,11 +234,22 @@ it("preserves the object-volume capacity refusal before importing or changing th
   expect(outcome.message).toMatch(/need \d+ bytes/u);
   expect(outcome.message).toContain("1 bytes available");
   expect(outcome.message).toContain("Free space on this volume and retry");
-  expect(await getUpdateRunAsync(runId)).toMatchObject({
+  const homePaths = Array.from(
+    new Set([root, await fs.realpath(root)].flatMap((home) => [home, home.replaceAll("\\", "/")])),
+  ).sort((a, b) => b.length - a.length);
+  const nextAction = homePaths.reduce(
+    (message, home) => message.replaceAll(home, "~"),
+    outcome.message,
+  );
+  const recorded = await getUpdateRunAsync(runId);
+  expect(recorded).toMatchObject({
     status: "failed",
     reason: "snapshot-capacity-insufficient",
-    origin: { nextAction: outcome.message },
+    origin: { nextAction },
   });
+  for (const home of homePaths) {
+    expect(recorded?.origin.nextAction).not.toContain(home);
+  }
   expect(denied).toBe(1);
   expect(imported).toBe(false);
   expect((await fixture.git("show-ref")).stdout).toBe(refs);
