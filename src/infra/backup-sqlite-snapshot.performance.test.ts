@@ -185,7 +185,8 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
           Array.isArray(args) && /[/\\]sqlite-header-probe\.worker\.[jt]s$/.test(args.at(-1) ?? ""),
       );
       expect(headerProbes).toHaveLength(2);
-      const rechecked = JSON.parse(String(headerProbes[1]?.[2]?.input));
+      const input = headerProbes[1]?.[2]?.input;
+      const rechecked: unknown = typeof input === "string" ? JSON.parse(input) : undefined;
       expect(rechecked).toHaveLength(editedFiles.length);
       expect(rechecked).toEqual(expect.arrayContaining(editedFiles));
       for (const directory of sourceDirectories) {

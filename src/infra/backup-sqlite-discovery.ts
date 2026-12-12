@@ -78,14 +78,16 @@ function prepareHeaderLookup(headerIndex: DatabaseSync) {
 export function prepareBackupSqliteHeaderLookup(headerIndex: DatabaseSync) {
   const lookup = prepareHeaderLookup(headerIndex);
   return (sourcePath: string, stat?: BigIntStats) => {
-    if (!stat) {
-      try {
-        stat = lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
-      } catch {
-        return undefined;
-      }
+    if (stat) {
+      return lookup(sourcePath, fingerprint(stat));
     }
-    return lookup(sourcePath, fingerprint(stat));
+    let current: BigIntStats | undefined;
+    try {
+      current = lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      return undefined;
+    }
+    return lookup(sourcePath, fingerprint(current));
   };
 }
 
