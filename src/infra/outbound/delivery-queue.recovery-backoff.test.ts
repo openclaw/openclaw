@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
 import { enqueueDelivery } from "./delivery-queue-storage.js";
 import {
@@ -14,6 +15,45 @@ describe("outbound delivery recovery retry backoff", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("preserves the last attempt while disconnected and charges an ordinary failure", async () => {
+    const stateDir = tmpDir();
+    const id = await enqueueDelivery(
+      {
+        channel: "demo-channel-a",
+        to: "+1",
+        payloads: [{ text: "retry" }],
+        maxRetries: 2,
+        requiresProducerClaim: true,
+      },
+      stateDir,
+    );
+    setQueuedEntryState(stateDir, id, {
+      retryCount: 1,
+      lastAttemptAt: Date.now() - 60_000,
+      lastError: "first failure",
+    });
+    const before = await loadPendingDeliveries(stateDir);
+    const offline = new PlatformMessageNotDispatchedError("offline", {
+      cause: undefined,
+      retryable: "when_connected",
+    });
+    const refused = new PlatformMessageNotDispatchedError("refused", { cause: undefined });
+    const deliver = vi
+      .fn()
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(new AggregateError([offline, refused]));
+    const recover = () =>
+      recoverPendingDeliveries({ deliver, log: createRecoveryLog(), cfg: {}, stateDir });
+
+    expect(await recover()).toMatchObject({ failed: 0, recovered: 0 });
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(await loadPendingDeliveries(stateDir)).toEqual(before);
+    expect(await recover()).toMatchObject({ failed: 1 });
+    expect(await loadPendingDeliveries(stateDir)).toMatchObject([
+      { id, attemptCount: 2, retryCount: 2 },
+    ]);
   });
 
   it("defers old SQLite entries until the backoff boundary, then replays through channel resolution", async () => {

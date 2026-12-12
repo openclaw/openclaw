@@ -182,12 +182,13 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
 export function isProvenBatchNotSent(
   error: unknown,
   outcomes: readonly OutboundPayloadDeliveryOutcome[],
+  provesNoSend = isProvenDeliveryNotSentError,
 ): boolean {
   return (
-    isProvenDeliveryNotSentError(error) &&
+    provesNoSend(error) &&
     outcomes.every((outcome) =>
       outcome.status === "failed"
-        ? !outcome.sentBeforeError && isProvenDeliveryNotSentError(outcome.error)
+        ? !outcome.sentBeforeError && provesNoSend(outcome.error)
         : outcome.status === "suppressed" && outcome.reason !== "adapter_returned_no_identity",
     )
   );

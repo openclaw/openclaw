@@ -16,6 +16,7 @@ import {
   getErrnoCode,
   isAmbiguousDeliveryTransportError,
   isDeliveryRecoveryRetryEligible,
+  isDeliveryWaitingForConnection,
   isProvenDeliveryNotSentError,
   resolveDeliveryRecoveryDeadlineMs,
   type DeliveryRecoveryDrainDecision,
@@ -30,6 +31,7 @@ import { buildPayloadSummary } from "./deliver-payload.js";
 import {
   createQueuedDeliveryOwner,
   findTerminalBatchRejection,
+  isProvenBatchNotSent,
   persistQueuedPostSendState,
   type QueuedPostSendState,
   type QueuedDeliveryOwner,
@@ -519,7 +521,7 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
-): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
+): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred"> {
   const { entry } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
@@ -872,18 +874,6 @@ async function drainQueuedEntry(
     opts.onDelivered?.(results, payloadOutcomes);
     return "recovered";
   } catch (err) {
-    if (isOutboundDeliveryAdmissionClosedError(err)) {
-      await restoreDeliveryAttemptBeforeDispatch(
-        entry,
-        reservation.attemptCount,
-        opts.stateDir,
-        producerClaimId,
-        stateContext,
-      );
-      return "stopped";
-    }
-    const errMsg = formatErrorMessage(err);
-    opts.onFailed?.(entry, errMsg);
     if (isOutboundDeliveryError(err)) {
       if (err.results.length > 0) {
         deliveredResults = [...err.results];
@@ -892,11 +882,33 @@ async function drainQueuedEntry(
         collectPayloadOutcome(outcome);
       }
     }
-    recordAttemptError(err);
     const hasSendEvidence =
       deliveredResults.length > 0 ||
       postSendState !== undefined ||
       (isOutboundDeliveryError(err) && err.sentBeforeError);
+    const stopped = isOutboundDeliveryAdmissionClosedError(err);
+    if (
+      stopped ||
+      (!hasSendEvidence &&
+        owner.custody === "held" &&
+        isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
+    ) {
+      await restoreDeliveryAttemptBeforeDispatch(
+        entry,
+        reservation.attemptCount,
+        opts.stateDir,
+        producerClaimId,
+        stateContext,
+      );
+      if (stopped) {
+        return "stopped";
+      }
+      opts.log.info(`Delivery entry ${entry.id} deferred until the channel connects`);
+      return "deferred";
+    }
+    const errMsg = formatErrorMessage(err);
+    opts.onFailed?.(entry, errMsg);
+    recordAttemptError(err);
     if (hasSendEvidence) {
       // A rejected batch can still contain successful earlier sends. Preserve
       // that concrete evidence so reconnect recovery never replays the batch.
