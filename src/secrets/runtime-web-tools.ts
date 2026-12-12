@@ -49,7 +49,11 @@ import {
   readConfiguredProviderCredential,
   resolveRuntimeWebProviderSelection,
 } from "./runtime-web-tools.shared.js";
-import type { RuntimeWebDiagnostic, RuntimeWebToolsMetadata } from "./runtime-web-tools.types.js";
+import type {
+  RuntimeWebDiagnostic,
+  RuntimeWebFetchMetadata,
+  RuntimeWebToolsMetadata,
+} from "./runtime-web-tools.types.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isRecord } from "./shared.js";
 
@@ -729,15 +733,22 @@ export async function resolveRuntimeWebTools(params: {
       },
     } satisfies Parameters<typeof resolveRuntimeWebProviderSelection>[0];
     const selection = await resolveRuntimeWebProviderSelection(selectionParams);
+    let preparedSandbox: RuntimeWebFetchMetadata | undefined;
     if (sandboxProviders?.length) {
-      // Materialize the sandbox winner's own SecretRef without replacing host metadata.
+      const sandboxMetadata: RuntimeWebFetchMetadata = {
+        providerSource: "none",
+        diagnostics: [],
+      };
       const sandbox = await resolveRuntimeWebProviderSelection({
         ...selectionParams,
         providers: sandboxProviders,
         configuredProvider: undefined,
-        metadata: { providerSource: "none", diagnostics: [] },
+        metadata: sandboxMetadata,
         diagnostics: [],
       });
+      if (sandboxMetadata.selectedProvider) {
+        preparedSandbox = sandboxMetadata;
+      }
       selection.secretOwners.push(...sandbox.secretOwners);
       selection.unavailableProviders.push(...sandbox.unavailableProviders);
     }
@@ -779,7 +790,12 @@ export async function resolveRuntimeWebTools(params: {
           if (selectedOwner) {
             selectedOwner.resolvedValue = value;
           }
-          if (!sandboxProviders || unavailable.providerId === configuredProvider) {
+          if (sandboxProviders && unavailable.providerId !== configuredProvider) {
+            const previous = active?.webTools.fetch.sandbox;
+            if (previous?.selectedProvider === unavailable.providerId) {
+              preparedSandbox = previous;
+            }
+          } else {
             const activeMetadata =
               kind === "search" ? active?.webTools.search : active?.webTools.fetch;
             if (!activeMetadata) {
@@ -789,6 +805,9 @@ export async function resolveRuntimeWebTools(params: {
               delete (metadata as Record<string, unknown>)[key];
             }
             Object.assign(metadata, activeMetadata);
+            if (kind === "fetch") {
+              delete webTools.fetch.sandbox;
+            }
           }
         } catch {
           degradationState = "cold";
@@ -797,6 +816,10 @@ export async function resolveRuntimeWebTools(params: {
       const owner = createUnavailableWebProviderOwner({ kind, unavailable, degradationState });
       degradedOwners.push(owner);
       warnDegradedSecretOwner(degradationContext, owner);
+    }
+    // Publish independently: restoring a stale host must not restore its old sandbox choice.
+    if (preparedSandbox) {
+      webTools.fetch.sandbox = preparedSandbox;
     }
     for (const owner of selection.secretOwners) {
       secretOwners.push(toWebSecretOwnerRefState(kind, owner));

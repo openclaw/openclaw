@@ -163,6 +163,44 @@ describe("web fetch runtime", () => {
     expect(resolveWebFetchDefinition({ ...options, sandboxed: false })).toBeNull();
   });
 
+  it("uses the prepared sandbox winner and its metadata without probing a skipped file ref", () => {
+    const read = vi.fn(() => ({ source: "file", provider: "default", id: "/missing" }));
+    const early = createProvider("thirdparty", { getConfiguredCredentialValue: read });
+    const winner = createProvider();
+    const createTool = vi.spyOn(winner, "createTool");
+    const sandbox = {
+      providerSource: "auto-detect",
+      selectedProvider: "firecrawl",
+      selectedProviderKeySource: "secretRef",
+      diagnostics: [],
+    } satisfies RuntimeWebFetchMetadata;
+    const options = {
+      config: selectedProviderConfig("host"),
+      runtimeWebFetch: { ...runtimeOptions({}, "host").runtimeWebFetch, sandbox },
+      sandboxed: true,
+    };
+    pluginProviders.mockReturnValue([early, winner]);
+    expectProvider(options);
+    expect(createTool).toHaveBeenCalledWith(expect.objectContaining({ runtimeMetadata: sandbox }));
+
+    const createEarly = vi.spyOn(early, "createTool");
+    expectProvider({ ...options, providerId: "thirdparty" }, "thirdparty");
+    expect(createEarly).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeMetadata: undefined }),
+    );
+
+    pluginProviders.mockReturnValue([early]);
+    expect(resolveWebFetchDefinition(options)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+
+    const host = { ...early, id: "host", createTool: vi.fn(early.createTool) };
+    pluginProviders.mockReturnValue([host]);
+    expectProvider({ ...options, sandboxed: false }, "host");
+    expect(host.createTool).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeMetadata: runtimeOptions({}, "host").runtimeWebFetch }),
+    );
+  });
+
   it("checks the sandbox fallback owner instead of a cold host owner before construction", async () => {
     const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
     const guard = await import("../agents/tools/web-guarded-fetch.js");

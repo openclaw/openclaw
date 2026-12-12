@@ -944,33 +944,63 @@ describe("runtime web tools resolution", () => {
         throw new Error("Missing test fetch provider");
       }
       const host = { ...firecrawl, id: "host", pluginId: "host", envVars: ["HOST_API_KEY"] };
-      fallbackFetch.mockImplementation(({ sandboxed }) => (sandboxed ? [firecrawl] : [host]));
+      const early = {
+        ...firecrawl,
+        id: "early",
+        autoDetectOrder: 1,
+        credentialPath: "plugins.entries.early.config.webFetch.apiKey",
+        inactiveSecretPaths: ["plugins.entries.early.config.webFetch.apiKey"],
+        getConfiguredCredentialValue: () => ({ source: "file", provider: "default", id: "/key" }),
+      };
+      fallbackFetch.mockImplementation(({ sandboxed }) =>
+        sandboxed ? [early, firecrawl] : [host],
+      );
       const config = loadPathFirecrawlConfig({ provider: "host" });
+      config.secrets = {
+        providers: { default: { source: "file", path: "/missing/early-secrets.json" } },
+      };
       if (config.plugins?.entries) {
         config.plugins.entries.host = createWebCredentialEntry("webFetch", envRef("HOST_API_KEY"), {
           enabled: true,
         });
       }
-      const { metadata, resolvedConfig, secretOwners } = await runRuntimeWebTools({
+      const manifestRegistry = {
+        plugins: [
+          createPluginManifestRecordFixture({
+            id: "host",
+            origin: "config",
+            contracts: { webFetchProviders: ["host"] },
+          }),
+        ],
+      };
+      const active = await runRuntimeWebTools({
         config,
-        manifestRegistry: {
-          plugins: [
-            createPluginManifestRecordFixture({
-              id: "host",
-              origin: "config",
-              contracts: { webFetchProviders: ["host"] },
-            }),
-          ],
-        },
+        manifestRegistry,
         env: { HOST_API_KEY: "synthetic-host", FIRECRAWL_API_KEY: "synthetic-sandbox" },
       });
+      const { metadata, resolvedConfig, secretOwners } = active;
 
       expect(metadata.fetch.selectedProvider).toBe("host");
+      expect(metadata.fetch.sandbox).toMatchObject({
+        selectedProvider: "firecrawl",
+        providerSource: "auto-detect",
+        selectedProviderKeySource: "secretRef",
+      });
       expect(resolvedConfig.plugins?.entries?.host?.config?.webFetch).toMatchObject({
         apiKey: "synthetic-host",
       });
       expect(readFetchKey(resolvedConfig)).toBe("synthetic-sandbox");
       expect(secretOwners).toHaveLength(2);
+
+      activateRuntimeWebToolsResult(config, active);
+      const refreshed = await runRuntimeWebTools({
+        config,
+        manifestRegistry,
+        env: { HOST_API_KEY: "synthetic-host" },
+        allowUnavailableSecretOwners: true,
+      });
+      expect(readFetchKey(refreshed.resolvedConfig)).toBe("synthetic-sandbox");
+      expect(refreshed.metadata.fetch.sandbox).toEqual(metadata.fetch.sandbox);
     });
 
     it("does not resolve callback-supplied credentials for a load-path provider", async () => {

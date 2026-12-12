@@ -7,7 +7,7 @@ import type {
 } from "../plugins/types.js";
 import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
-import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
+import type { RuntimeWebToolsMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
   hasWebProviderEntryCredential,
   providerRequiresCredential,
@@ -21,7 +21,7 @@ type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["
 type ResolveWebFetchDefinitionParams = {
   config?: OpenClawConfig;
   sandboxed?: boolean;
-  runtimeWebFetch?: RuntimeWebFetchMetadata;
+  runtimeWebFetch?: RuntimeWebToolsMetadata["fetch"];
   providerId?: string;
 };
 type WebFetchDefinitionResolution = {
@@ -114,7 +114,13 @@ export function selectWebFetchProvider(options?: ResolveWebFetchDefinitionParams
     !configured &&
     (runtimeWebFetch?.selectedProvider ?? runtimeWebFetch?.providerConfigured) ===
       configuredProviderId;
-  const runtimeMetadata = filteredSelection ? undefined : runtimeWebFetch;
+  let runtimeMetadata = runtimeWebFetch;
+  if (filteredSelection) {
+    runtimeMetadata = runtimeWebFetch?.sandbox;
+  } else if (runtimeWebFetch?.sandbox) {
+    const { sandbox: _sandbox, ...host } = runtimeWebFetch;
+    runtimeMetadata = host;
+  }
   const providerId =
     options?.providerId ??
     configured?.id ??
@@ -130,7 +136,10 @@ export function selectWebFetchProvider(options?: ResolveWebFetchDefinitionParams
       const definition = provider.createTool({
         config: options?.config,
         fetchConfig: fetch as Record<string, unknown> | undefined,
-        runtimeMetadata,
+        runtimeMetadata:
+          filteredSelection && provider.id !== runtimeMetadata?.selectedProvider
+            ? undefined
+            : runtimeMetadata,
       });
       return definition ? { provider, definition } : null;
     },
