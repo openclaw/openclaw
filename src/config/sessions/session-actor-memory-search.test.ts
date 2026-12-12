@@ -13,6 +13,7 @@ import {
 } from "../../plugin-sdk/memory-core-host-engine-sessions.js";
 import { readTranscriptStatsBatchReadOnlySync } from "../../plugin-sdk/memory-core-host-transcript-stats.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { SessionActorAuthority, SessionActorStorage } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { memoryStorage } from "./session-actor-memory-publication.test-support.js";
@@ -309,8 +310,23 @@ describe("Memory export from the session actor", () => {
     const expected = await storage.read("session.entry.read", {});
     await storage.commit("session.lifecycle.reset", {
       expected,
-      nextEntry: { ...expected!, sessionId: "after-reset" },
+      nextEntry: {
+        ...expected!,
+        sessionId: "after-reset",
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "group" },
+          origin: { provider: "telegram", to: "group" },
+        }),
+      },
     });
+    expect(
+      await resolveMemorySessionTargetsInWorker({
+        agentId: scope.agentId,
+        storePath: scope.storePath,
+        channelScope: { channel: "telegram", chatType: "group" },
+      }),
+    ).toMatchObject([{ sessionId: "after-reset" }]);
     expect(await loadMemorySessionMetadataAsync(scope)).toMatchObject({
       agentId: "main",
       sessionId: "before-reset",
@@ -388,6 +404,14 @@ describe("Memory export from the session actor", () => {
         sessionIds: [missing.sessionId],
       }),
     ).toMatchObject([{ resolution: "unresolved" }]);
+    await expect(
+      resolveMemorySessionTargetsInWorker({
+        agentId: missing.agentId,
+        storePath: missing.storePath,
+        sessionIds: [missing.sessionId],
+        channelScope: { channel: "telegram", chatType: "group" },
+      }),
+    ).rejects.toThrow("cannot be combined");
     expect(
       memorySessionActorOwners.read({ agentId: missing.agentId, path: missing.storePath }),
     ).toBeUndefined();

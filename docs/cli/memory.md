@@ -338,6 +338,7 @@ Start with a preview:
 openclaw memory forget --agent <agent-id> --session <id-or-key> --dry-run --json
 openclaw memory forget --agent <agent-id> --hook-source gmail --dry-run --json
 openclaw memory forget --agent <agent-id> --participant <actor-id> --dry-run --json
+openclaw memory forget --agent <agent-id> --channel telegram --chat-type group --dry-run --json
 ```
 
 After checking the report, repeat the intended command without `--dry-run`.
@@ -348,17 +349,27 @@ After checking the report, repeat the intended command without `--dry-run`.
 | `--session <id-or-key>`    | Select by session ID or key; repeatable.                                                                       |
 | `--hook-source <source>`   | Select live sessions with this recorded external-content hook source; repeatable.                              |
 | `--participant <actor-id>` | Select live sessions with this recorded participant actor ID; repeatable.                                      |
+| `--channel <id>`           | Match the recorded channel plugin ID across accounts. Requires `--chat-type`.                                  |
+| `--chat-type <type>`       | Match the recorded chat type (`direct`, `group`, or `channel`). Requires `--channel`.                          |
 | `--since <date>`           | Include sessions created on or after the date. Use an ISO timestamp with a timezone for an unambiguous cutoff. |
 | `--dry-run`                | Compute a report without changing memory files, indexes, plugin state, or forgotten-session records.           |
 | `--json`                   | Print the full report as JSON.                                                                                 |
 
 ### Session selection
 
-At least one selector is required. Repeated values and different selector
-types combine with **OR**: a session matching any selector is selected, subject
-to `--since`. Selectors match recorded identifiers, not names or text in
-messages. A participant selector selects the whole session, including other
-participants' contributions.
+To select Telegram groups, use `--channel telegram --chat-type group`. Both
+recorded fields must match exactly. This selects groups across all Telegram
+accounts for the chosen agent. It leaves Telegram DMs, groups on other channels,
+and sessions missing either field out of the selection. Archive-only sessions
+lack these fields. Use an explicit session ID or key for those archives.
+
+Supply each flag in the pair once. You can narrow the selection with `--since`.
+You cannot combine the pair with `--session`, `--hook-source`, or `--participant`.
+
+Alternatively, supply one or more session, hook-source, or participant
+selectors. These combine with **OR** across repeated values and selector types,
+subject to `--since`. Matching uses recorded identifiers. A participant selector
+selects the whole session, including other participants' contributions.
 
 `--participant` intentionally matches raw actor IDs across identity namespaces;
 it is not a profile-only selector. The report's `participantMatches` shows the

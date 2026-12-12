@@ -192,6 +192,7 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
       agentId,
       sessionIds: opts.session,
       hookSources: opts.hookSource,
+      channelScope: opts.channelScope,
       participants: opts.participant,
       since: opts.since,
       dryRun: Boolean(opts.dryRun),

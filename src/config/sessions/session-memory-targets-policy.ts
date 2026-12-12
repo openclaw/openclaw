@@ -49,6 +49,16 @@ export function resolveMemorySessionSince(
   return resolved;
 }
 
+export function hasMemorySessionSelectors(params: MemorySessionSelectors): boolean {
+  const hasOtherSelectors = Boolean(
+    params.sessionIds?.length || params.hookSources?.length || params.participants?.length,
+  );
+  if (params.channelScope && hasOtherSelectors) {
+    throw new Error("Channel and chat type cannot be combined with other memory selectors.");
+  }
+  return Boolean(params.channelScope) || hasOtherSelectors;
+}
+
 export function selectMemorySessionTargets(
   params: MemorySessionSelectors,
   source: {
@@ -57,12 +67,10 @@ export function selectMemorySessionTargets(
     archives: readonly { sessionId: string; sessionKey: string; createdAt: number }[];
   },
 ): MemorySessionTarget[] {
-  const sessionIds = [...new Set(params.sessionIds ?? [])];
-  const hookSources = [...new Set(params.hookSources ?? [])];
-  const participants = [...new Set(params.participants ?? [])];
-  if (sessionIds.length === 0 && hookSources.length === 0 && participants.length === 0) {
-    return [];
-  }
+  const sessionIds = new Set(params.sessionIds);
+  const hookSources = new Set(params.hookSources);
+  const participants = new Set(params.participants);
+  const { channelScope } = params;
   const since = resolveMemorySessionSince(params.since);
   const resolvedSelectors = new Set<string>();
   const targets = new Map<string, MemorySessionTarget>();
@@ -75,13 +83,17 @@ export function selectMemorySessionTargets(
     );
   for (const instance of instances) {
     const identities = [...(source.participants.get(instance.sessionKey) ?? [])];
-    const hookSource = instance.sourceMetadata.hookExternalContentSource;
-    if (
-      !sessionIds.includes(instance.sessionId) &&
-      !sessionIds.includes(instance.sessionKey) &&
-      !(hookSource && hookSources.includes(hookSource)) &&
-      !identities.some((identity) => participants.includes(identity.id))
-    ) {
+    const { channel, chatType, hookExternalContentSource } = instance.sourceMetadata;
+    const matches = channelScope
+      ? channel &&
+        chatType &&
+        channel === channelScope.channel &&
+        chatType === channelScope.chatType
+      : sessionIds.has(instance.sessionId) ||
+        sessionIds.has(instance.sessionKey) ||
+        (hookExternalContentSource && hookSources.has(hookExternalContentSource)) ||
+        identities.some((identity) => participants.has(identity.id));
+    if (!matches) {
       continue;
     }
     resolvedSelectors.add(instance.sessionId);
@@ -89,6 +101,9 @@ export function selectMemorySessionTargets(
     if (since === undefined || instance.sourceMetadata.createdAt >= since) {
       targets.set(instance.sessionId, projectSessionMetadata(instance, identities));
     }
+  }
+  if (!sessionIds.size) {
+    return [...targets.values()];
   }
   for (const archive of source.archives) {
     resolvedSelectors.add(archive.sessionId);

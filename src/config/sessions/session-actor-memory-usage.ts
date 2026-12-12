@@ -21,7 +21,10 @@ import type {
   SessionActorMemoryUsageQuery,
   SessionActorMemoryUsageSnapshot,
 } from "./session-actor-memory-usage-contract.js";
-import { selectMemorySessionTargets } from "./session-memory-targets-policy.js";
+import {
+  hasMemorySessionSelectors,
+  selectMemorySessionTargets,
+} from "./session-memory-targets-policy.js";
 import type { MemorySessionTarget } from "./session-memory-targets.types.js";
 import { resolveSessionWindowCreatedAt } from "./session-window-created-at.js";
 
@@ -70,9 +73,7 @@ export function readSessionActorMemoryUsage(
 ): SessionTranscriptCorpusEntry[] | SessionActorMemoryUsageSnapshot[] | MemorySessionTarget[] {
   if (
     query.type === "session.memory.targets" &&
-    !query.input.selectors.sessionIds?.length &&
-    !query.input.selectors.hookSources?.length &&
-    !query.input.selectors.participants?.length
+    !hasMemorySessionSelectors(query.input.selectors)
   ) {
     return [];
   }

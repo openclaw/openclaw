@@ -4,6 +4,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as storage from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
+  normalizeSessionDeliveryState,
+  upsertSessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import {
   openOpenClawAgentDatabase,
   openNodeSqliteDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -539,6 +543,41 @@ describe("memory forget source removal", () => {
     expect(tombstones()).toHaveLength(130);
     expect(db.prepare("SELECT * FROM memory_index_sources").all()).toEqual([]);
     expect(db.prepare("SELECT * FROM memory_index_chunks").all()).toEqual([]);
+  });
+
+  it("forgets only live sessions matching both channel and chat type", async () => {
+    for (const [sessionId, channel, chatType] of [
+      ["target", "telegram", "group"],
+      ["dm", "telegram", "direct"],
+      ["other", "slack", "group"],
+      ["archived", "telegram", "group"],
+    ] as const) {
+      const context = { channel, to: sessionId };
+      await upsertSessionEntry({
+        agentId: "main",
+        sessionKey: `agent:main:${sessionId}`,
+        entry: {
+          sessionId,
+          updatedAt: 1_000,
+          sessionStartedAt: 1_000,
+          chatType,
+          delivery: normalizeSessionDeliveryState({
+            context,
+            origin: { provider: channel, to: sessionId },
+          }),
+        },
+      });
+    }
+    await h.append("archived", { role: "user", content: "Archived group message" });
+    await h.archive("archived");
+    const channelScope = { channel: "telegram", chatType: "group" } as const;
+    expect((await forget({ channelScope, since: "2026-01-01", dryRun: true })).sessionIds).toEqual(
+      [],
+    );
+    expect((await forget({ channelScope, dryRun: true })).sessionIds).toEqual(["target"]);
+    expect(tombstones()).toEqual([]);
+    expect((await forget({ channelScope })).sessionIds).toEqual(["target"]);
+    expect(tombstones().map(({ sessionId }) => sessionId)).toEqual(["target"]);
   });
 
   it("does not infer hook or participant facts for an archived-only session", async () => {

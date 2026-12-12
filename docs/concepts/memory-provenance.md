@@ -191,8 +191,10 @@ lineage.
 Selectors identify **sessions**, not individual facts about a person.
 `--participant` selects sessions with that recorded actor ID; it does not
 search memory text for a name. `--hook-source` selects sessions with that
-recorded external-content source. Both require retained metadata. Explicit
-IDs and keys can also resolve retained archives.
+recorded external-content source. `--channel telegram --chat-type group`
+selects Telegram groups only when both recorded fields match. These selectors
+require retained metadata. Explicit session IDs and keys can also resolve
+retained archives.
 
 A tracked entry with any selected origin is removed whole, even when it also
 has unselected origins. These removals appear in `mixedLineageEntryKeys`.

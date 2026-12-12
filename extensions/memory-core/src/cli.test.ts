@@ -392,6 +392,15 @@ it("forwards repeated forget selectors and reports quoted lines and curated writ
   });
   expect(jsonValue(json)).toEqual(report);
   forgetMemoryEntries.mockResolvedValueOnce(report);
+  await run("forget --channel telegram --chat-type group --agent ops --dry-run --json");
+  expect(forgetMemoryEntries).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      agentId: "ops",
+      channelScope: { channel: "telegram", chatType: "group" },
+      dryRun: true,
+    }),
+  );
+  forgetMemoryEntries.mockResolvedValueOnce(report);
   const logs = spyRuntimeLogs(defaultRuntime);
   await run("forget --session session-one --agent ops --dry-run");
   const output = loggedOutput(logs);
@@ -1152,6 +1161,20 @@ it.each([
     "Missing search query. Provide a positional query or use --query <text>.",
   ],
   [["forget", "--dry-run"], false, "Memory forget requires --session"],
+  [["forget", "--channel", "telegram"], false, "--channel and --chat-type"],
+  [["forget", "--channel", " ", "--chat-type", "group"], false, "--channel and --chat-type"],
+  [
+    ["forget", "--channel", "telegram", "--channel", "slack", "--chat-type", "group"],
+    false,
+    "exactly once",
+  ],
+  [["forget", "--chat-type", "group"], false, "--channel and --chat-type"],
+  [["forget", "--channel", "telegram", "--chat-type", "all"], false, "direct, group, or channel"],
+  [
+    ["forget", "--channel", "telegram", "--chat-type", "group", "--session", "dm"],
+    false,
+    "cannot be combined",
+  ],
   [["promote-explain", "   "], false, "Memory promote-explain requires a non-empty selector."],
   [
     ["promote-explain", "  unmatched fixture  "],

@@ -1,3 +1,4 @@
+import type { ChatType } from "../../channels/chat-type.js";
 import type { SessionParticipantIdentity } from "./session-participant-identity.js";
 
 export type MemorySessionTarget = {
@@ -20,6 +21,7 @@ export type MemorySessionSelectors = {
   storePath?: string;
   sessionIds?: readonly string[];
   hookSources?: readonly string[];
+  channelScope?: { channel: string; chatType: ChatType };
   participants?: readonly string[];
   since?: string | number;
 };
