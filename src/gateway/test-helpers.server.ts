@@ -1080,6 +1080,7 @@ export async function connectReq(
       },
     }),
   );
+  opts?.onConnectSent?.();
   return await responsePromise;
 }
 

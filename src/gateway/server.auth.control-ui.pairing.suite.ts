@@ -57,6 +57,16 @@ export function registerControlUiPairingSuite(): void {
           token,
           client: CONTROL_UI_CLIENT,
           scopes,
+          onConnectSent() {
+            socket.send(
+              JSON.stringify({
+                type: "req",
+                id: randomUUID(),
+                method: "sessions.messages.subscribe",
+                params: { key: "main", initialHistory: { cursor: "saved" } },
+              }),
+            );
+          },
           device: (
             await createSignedDevice({
               identityPath,

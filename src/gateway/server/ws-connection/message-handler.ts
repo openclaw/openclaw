@@ -683,7 +683,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   function flushQueuedHandshakeFrames() {
     const frames = queuedHandshakeFrames?.splice(0) ?? [];
     queuedHandshakeFrames = undefined;
-    if (isClosed()) {
+    if (isClosed() || waitingForPairing) {
       return;
     }
     for (const frame of frames) {
