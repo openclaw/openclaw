@@ -66,8 +66,10 @@ import {
 } from "./service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
+  GatewayServiceCommandInspection,
   GatewayServiceEnv,
   GatewayServiceEnvArgs,
+  GatewayServiceInspectionArgs,
   GatewayServiceReadOptions,
   GatewayServiceRestartResult,
   GatewayServiceState,
@@ -618,11 +620,26 @@ export async function startStartupEntry(
   stdout.write(`${formatLine("Started Windows login item", resolveTaskName(env))}\n`);
 }
 
-export async function isScheduledTaskInstalled(args: GatewayServiceEnvArgs): Promise<boolean> {
+function probeInspectedScheduledTask(
+  env: GatewayServiceEnv,
+  commandInspection: GatewayServiceCommandInspection | undefined,
+  timeoutMs: number | undefined,
+) {
+  const taskName = resolveTaskName(env);
+  const observed =
+    commandInspection?.kind === "unavailable" ? undefined : commandInspection?.scheduledTask;
+  return observed?.taskName === taskName
+    ? observed.probe
+    : probeScheduledTaskState(taskName, timeoutMs);
+}
+
+export async function isScheduledTaskInstalled(
+  args: GatewayServiceInspectionArgs,
+): Promise<boolean> {
   const effectiveEnv = args.env ?? (process.env as GatewayServiceEnv);
   const timeoutMs = args.timeoutMs ?? WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
   const deadlineMs = performance.now() + timeoutMs;
-  const probe = probeScheduledTaskState(resolveTaskName(effectiveEnv), timeoutMs);
+  const probe = probeInspectedScheduledTask(effectiveEnv, args.commandInspection, timeoutMs);
   if (probe.status === "unknown") {
     throw new ScheduledTaskInspectionError(probe);
   }
@@ -702,7 +719,7 @@ export async function readScheduledTaskRuntime(
     throw opts.commandInspection.error;
   }
   const deadlineMs = opts?.timeoutMs === undefined ? undefined : performance.now() + opts.timeoutMs;
-  const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
+  const probe = probeInspectedScheduledTask(env, opts?.commandInspection, opts?.timeoutMs);
   if (probe.status === "missing") {
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
       ? {
