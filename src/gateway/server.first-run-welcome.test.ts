@@ -143,7 +143,7 @@ test("matched cards persist in display history but not model content", async () 
     expect(entry).toBeDefined();
     await prepareGatewayReplyRuntimeForTest();
     const generated =
-      "Model-authored intro.\n\nHere are a few plugins for apps on your Mac:\n\nPick a plugin to install.";
+      "Model-authored intro.\n\nI can work with a few apps already on your Mac:\n\nIf you’d rather skip installation, what would you like help with?";
     let prompt: string | undefined;
     gatewayReplyMock.mockImplementationOnce(async (ctx, replyOptions) => {
       prompt = ctx.BodyForAgent ?? ctx.Body;
@@ -184,10 +184,10 @@ test("matched cards persist in display history but not model content", async () 
     const display = [
       {
         type: "text",
-        text: expect.stringContaining("Here are a few plugins for apps on your Mac:"),
+        text: expect.stringContaining("I can work with a few apps already on your Mac:"),
       },
       card,
-      { type: "text", text: expect.stringContaining("Pick a plugin to install") },
+      { type: "text", text: expect.stringContaining("If you’d rather skip installation") },
     ];
     expect(await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId })).toEqual(
       expect.arrayContaining([
