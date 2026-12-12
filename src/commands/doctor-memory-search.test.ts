@@ -203,7 +203,14 @@ async function runMemorySearchHealth(
   config: OpenClawConfig = cfg,
 ) {
   stubMemorySearchConfig(provider, overrides);
-  await noteMemorySearchHealth({ plugins: cfg.plugins, ...config }, options);
+  await noteMemorySearchHealth(
+    {
+      plugins: cfg.plugins,
+      ...config,
+      memory: { ...config.memory, search: { provider, ...config.memory?.search } },
+    },
+    options,
+  );
 }
 
 const recallAgent = (rememberAcrossConversations: boolean) => ({
@@ -672,12 +679,33 @@ it.each(["none", "ollama"])(
   },
 );
 
+it("describes an unset provider as the default and keyword-only recall", async () => {
+  stubMemorySearchConfig("openai", { fallback: "none" });
+  await noteMemorySearchHealth(cfg);
+  expectFirstNoteContains(
+    'No memory search provider is set, and the default provider "openai" has no API key',
+    "Memory search uses keyword-only recall.",
+    "If this agent already has a vector index",
+    "Set OPENAI_API_KEY",
+  );
+  expectFirstNoteExcludes('is set to "openai"');
+});
+
+it("keeps a configured fallback in the unset-provider warning", async () => {
+  stubMemorySearchConfig("openai", { fallback: "ollama" });
+  await noteMemorySearchHealth(cfg);
+  expectFirstNoteContains(
+    'Memory search uses keyword-only recall unless the fallback provider "ollama" works.',
+    "until primary or fallback embeddings work again",
+  );
+});
+
 it("resolves provider auth from the default agent directory", async () => {
   resolveApiKeyForProviderCore.mockResolvedValue(undefined);
   await runMemorySearchHealth("gemini");
   expect(resolveApiKeyForProviderCore).toHaveBeenCalledWith({
     provider: "google",
-    cfg,
+    cfg: { ...cfg, memory: { search: { provider: "gemini" } } },
     agentDir: "/tmp/agent-default",
   });
   expect(note).not.toHaveBeenCalled();

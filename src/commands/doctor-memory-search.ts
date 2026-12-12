@@ -5,7 +5,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { resolveAgentConfig, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
 import {
   hasAnyAuthProfileStoreSource,
   hasAuthProfileStoreSourceForProvider,
@@ -602,10 +602,16 @@ async function inspectMemorySearchHealthForAgent(
     return;
   }
 
+  const configuredProvider = normalizeOptionalString(
+    resolveAgentConfig(cfg, agentId)?.memory?.search?.provider ?? cfg.memory?.search?.provider,
+  );
+  const usesDefaultProvider = !configuredProvider || configuredProvider.toLowerCase() === "auto";
   if (opts?.gatewayMemoryProbe?.checked && opts.gatewayMemoryProbe.ready) {
     report(
       [
-        `Memory search provider is set to "${provider}" but the API key was not found in the CLI environment.`,
+        usesDefaultProvider
+          ? `Memory search uses the default provider "${provider}", but its API key was not found in the CLI environment.`
+          : `Memory search provider is set to "${provider}" but the API key was not found in the CLI environment.`,
         "The running gateway reports memory embeddings are ready for the default agent.",
         `Verify: ${formatCliCommand("openclaw memory status --deep")}`,
       ].join("\n"),
@@ -613,18 +619,32 @@ async function inspectMemorySearchHealthForAgent(
     return;
   }
   const gatewayProbeWarning = buildGatewayProbeWarning(opts?.gatewayMemoryProbe);
+  const keywordOnlySteps = `set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`;
   const envVar = resolvePrimaryMemoryProviderEnvVar(provider);
 
   report(
     [
-      `Memory search provider is set to "${provider}" but no API key was found.`,
-      "Without working primary or fallback embeddings, memory sync stops for explicitly configured providers or existing vector indexes; new and changed memory files are not indexed.",
+      ...(usesDefaultProvider
+        ? [
+            `No memory search provider is set, and the default provider "${provider}" has no API key. ${
+              resolved.fallback === "none"
+                ? "Memory search uses keyword-only recall."
+                : `Memory search uses keyword-only recall unless the fallback provider "${resolved.fallback}" works.`
+            }`,
+            "If this agent already has a vector index, new and changed memory files aren't indexed until primary or fallback embeddings work again.",
+          ]
+        : [
+            `Memory search provider is set to "${provider}" but no API key was found.`,
+            "Without working primary or fallback embeddings, memory sync stops for explicitly configured providers or existing vector indexes; new and changed memory files are not indexed.",
+          ]),
       gatewayProbeWarning ? gatewayProbeWarning : null,
       "",
-      "Fix (pick one):",
+      usesDefaultProvider ? "For semantic recall (pick one):" : "Fix (pick one):",
       `- Set ${envVar} in your environment`,
       `- Configure credentials: ${formatCliCommand("openclaw configure --section model")}`,
-      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`,
+      ...(usesDefaultProvider
+        ? ["", `To keep keyword-only recall with an existing vector index, ${keywordOnlySteps}`]
+        : [`- For keyword-only recall without a key, ${keywordOnlySteps}`]),
       "",
       `Then rerun: ${formatCliCommand("openclaw doctor")}`,
     ].join("\n"),
