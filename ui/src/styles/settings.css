@@ -645,6 +645,10 @@ openclaw-appearance-background .settings-background-preview .session-background_
 
 .settings-section__help-panel p {
   margin: 0;
+  color: var(--text);
+}
+
+.settings-section__help-panel .settings-section__help-default {
   color: var(--muted-strong);
 }
 
