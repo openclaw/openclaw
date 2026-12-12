@@ -48,7 +48,7 @@ import {
   resolveSessionPermissionExecMode,
   type PreparedSessionPermissionPolicy,
 } from "../../tool-fs-policy.js";
-import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
+import { isToolExecutionAllowed, readToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -145,7 +145,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     forceMessageTool: forceDirectMessageTool,
     trace: params.runTrace,
   });
-  const toolsAllowWithForcedRuntimeTools = toolRunContext.runtimeToolAllowlist;
+  const runtimeAllow = toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
@@ -177,7 +177,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       disableTools: attempt.disableTools,
       isRawModelRun,
       toolsAllow: attempt.toolsAllow,
-      runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
+      runtimeToolAllowlist: runtimeAllow,
       sessionId: attempt.sessionId,
       runId: attempt.runId,
       contextTokenBudget: attempt.contextTokenBudget,
@@ -192,8 +192,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
+  const restrictions = runtimeAllow ? readToolAllowlistIntersection(runtimeAllow) : undefined;
+  const toolFree =
+    attempt.disableTools === true ||
+    (restrictions?.some((allow) => allow.length === 0) ?? runtimeAllow?.length === 0);
   // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
   const fixedListing =
+    !toolFree &&
     attempt.trigger !== "memory" &&
     !attempt.disableToolSearch &&
     listsFixedToolSet(attempt.sessionKey);
@@ -202,7 +207,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     disableTools: attempt.disableTools,
     isRawModelRun,
     toolsEnabled,
-    toolsAllow: toolsAllowGated ? undefined : toolsAllowWithForcedRuntimeTools,
+    toolsAllow: toolsAllowGated ? undefined : runtimeAllow,
   });
   if (isCodeModeDiagnosticEnabled()) {
     logCodeModeDiagnostic(log, "activation", {
@@ -223,12 +228,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             : "nonempty",
     });
   }
-  const effectiveToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
-    toolsAllowWithForcedRuntimeTools,
-    {
-      forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
-    },
-  );
+  const effectiveToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(runtimeAllow, {
+    forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
+  });
   const shouldConstructTools =
     toolConstructionPlan.constructTools ||
     toolSearchControlsEnabledForRun ||
@@ -648,6 +650,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       releaseTools,
       toolSearchCatalogRef,
       toolSurfaceRuntime,
+      toolFree,
       fixedListing,
       toolSearchConfig,
       toolSearchProfileDefaults,

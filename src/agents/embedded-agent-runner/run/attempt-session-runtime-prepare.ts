@@ -140,10 +140,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     effectiveWorkspace,
     sessionAgentId,
   };
-  // Every session pins its system prompt and tool definitions on every route; see
-  // prepareSessionSystemPrompt for the closed set of rebuild points.
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const usesSystemPromptSeries =
-    !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
+    !input.isRawModelRun &&
+    attempt.operation !== "settled-tool-finalization" &&
+    (!toolBase.toolFree || Boolean(forkPin));
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
     : toolBase.toolSearchControlsEnabledForRun
@@ -320,7 +321,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
   // A session fork sends its source's pinned prompt and tool list unchanged.
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {

@@ -59,7 +59,12 @@ restart recovery). A tool that a later turn builds but the series did not send
 waits for the next series; a pinned tool that a turn did not build stays listed
 and refuses its calls. A tool or plugin configuration change starts a new pin.
 
-Every turn of a session builds the same list, whatever the Tool Search settings
+A tool-free turn, such as the greeting after a Template import, sends no tool
+definitions and neither reads nor sets the session's tool list. The first turn
+with tools establishes that list. A nonempty run allowlist still limits which
+tools can run, not which tools the model sees.
+
+Tool-enabled turns of a session build the same list, whatever the Tool Search settings
 (`tools.toolSearch` on or off, any `mode`, `include` or `exclude` selections) and
 whether the run uses Code Mode. A per-turn limit refuses a call instead of removing
 the tool from the list:
