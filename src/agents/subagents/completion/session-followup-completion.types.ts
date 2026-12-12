@@ -15,6 +15,7 @@ export type FollowupReplyPart = {
 export type FollowupStreamedPart = {
   sourceText: string;
   assistantMessageIndex?: number;
+  assistantMessageStartIndex?: number;
   mediaUrls: string[];
   delivery: FinalDelivery;
 };

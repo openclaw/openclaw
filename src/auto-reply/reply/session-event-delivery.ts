@@ -72,6 +72,7 @@ async function prepareSessionEventDelivery(
           streamedParts.push({
             sourceText: metadata?.blockSourceText ?? parts.text,
             assistantMessageIndex: metadata?.assistantMessageIndex,
+            assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
             mediaUrls: parts.mediaUrls,
             delivery: outcome,
           });

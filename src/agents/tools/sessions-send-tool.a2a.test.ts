@@ -135,40 +135,46 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
   });
 
-  it("keeps unstreamed media and text sent to a different topic in the delayed answer", async () => {
-    const flow = deliveryTarget("agent:main:telegram:group:-100123:topic:554");
-    const mediaUrl = "https://example.org/result.png";
-    const route = { channel: "telegram", to: "-100123", threadId: 554 };
-    const reply = visibleReply(`Command finished\nMEDIA:${mediaUrl}`);
-    const first = {
-      sourceText: "Command ",
-      mediaUrls: [],
-      delivery: { status: "confirmed" as const, route },
-    };
-    const second = {
-      sourceText: "finished",
-      mediaUrls: [],
-      delivery: { status: "pending" as const, route },
-    };
-    await runFlow({ ...flow, reply: { ...reply, streamedParts: [first, second] } });
-    expect(requireGatewayCall("send").params).toMatchObject({ message: "", mediaUrls: [mediaUrl] });
-    gatewayCalls.length = 0;
-    await runFlow({
-      ...flow,
-      reply: {
-        ...reply,
-        streamedParts: [
-          first,
-          { ...second, delivery: { status: "pending", route: { ...route, threadId: 555 } } },
-        ],
-      },
-    });
-    expect(requireGatewayCall("send").params).toMatchObject({
-      message: "finished",
-      mediaUrls: [mediaUrl],
-      threadId: "554",
-    });
-  });
+  it.each([
+    { start: 0, topics: [554, 554], sentMedia: false, expected: "" },
+    { start: 2, topics: [554, 554], sentMedia: false, expected: "Command finished" },
+    { start: 0, topics: [554, 555], sentMedia: false, expected: "finished" },
+    { start: 0, topics: [555, 555], sentMedia: true, expected: "Command finished" },
+    { start: 0, topics: [554, 555], sentMedia: true, expected: "finished" },
+  ])(
+    "reconciles streamed items across a commentary gap (start=$start, topics=$topics, final media=$sentMedia)",
+    async ({ start, topics, sentMedia, expected }) => {
+      const mediaUrl = "https://example.org/result.png";
+      const route = { channel: "telegram", to: "-100123", threadId: 554 };
+      const delivery = { status: "confirmed" as const, route };
+      const streamedParts = ["Command ", "finished"].map((sourceText, index) => ({
+        sourceText,
+        assistantMessageIndex: index * 2,
+        assistantMessageStartIndex: index === 0 ? 0 : start,
+        mediaUrls: [],
+        delivery: {
+          status: index === 0 ? ("confirmed" as const) : ("pending" as const),
+          route: { ...route, threadId: topics[index] },
+        },
+      }));
+      await runFlow({
+        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+        reply: {
+          ...visibleReply(`Command finished\nMEDIA:${mediaUrl}`),
+          streamedParts,
+          finalParts: sentMedia ? [{ text: "", mediaUrls: [mediaUrl], delivery }] : [],
+        },
+      });
+      expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(1);
+      const send = requireGatewayCall("send");
+      expect(send.params).toMatchObject({ message: expected, threadId: "554" });
+      if (sentMedia) {
+        expect(send.params).not.toHaveProperty("mediaUrls");
+      } else {
+        expect(send.params).toMatchObject({ mediaUrls: [mediaUrl] });
+      }
+    },
+  );
 
   it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
     await runFlow({
