@@ -2,6 +2,8 @@ import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isPathInside } from "../../infra/path-guards.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { admitWritableWorktreeSourcePaths } from "../worktrees/source-access.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import {
@@ -17,20 +19,62 @@ import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
 
-export async function prepareSandboxMountPlan(
-  params: Omit<SandboxMountPlanInput, "namespace"> & {
-    engine: SandboxContainerEngine;
-    assertCurrent?: () => void;
-  },
-): Promise<SandboxMountPlan> {
+type PrepareSandboxMountPlanParams = Omit<SandboxMountPlanInput, "namespace"> & {
+  engine: SandboxContainerEngine;
+  assertCurrent?: () => void;
+};
+
+async function resolveSandboxMountPlan(params: PrepareSandboxMountPlanParams) {
   const { engine, assertCurrent, ...input } = params;
   const namespace = await resolveDockerSourceNamespace(engine);
   const { prepareSandboxMounts } = await import("../../skills/runtime/refresh.js");
-  return await prepareSandboxMounts(
+  const plan = await prepareSandboxMounts(
     { ...input, namespace },
     assertCurrent,
     engine.stateGuard?.stateOwnerPath,
   );
+  return { plan, namespace };
+}
+
+export async function prepareSandboxMountPlan(
+  params: PrepareSandboxMountPlanParams,
+): Promise<SandboxMountPlan> {
+  return (await resolveSandboxMountPlan(params)).plan;
+}
+
+export async function admitSandboxMountPlan(
+  params: PrepareSandboxMountPlanParams,
+): Promise<SandboxMountPlan> {
+  const { engine, assertCurrent } = params;
+  const { plan, namespace } = await resolveSandboxMountPlan(params);
+  const writable = plan.binds.flatMap((bind) => {
+    const parsed = splitSandboxBindSpec(bind);
+    if (!parsed || parsed.options.split(",").includes("ro")) {
+      return [];
+    }
+    if (!namespace) {
+      return [parsed.host];
+    }
+    return namespace.flatMap((mount) => {
+      if (mount.type !== "bind") {
+        return [];
+      }
+      if (isPathInside(mount.source, parsed.host)) {
+        return [path.join(mount.destination, path.relative(mount.source, parsed.host))];
+      }
+      return isPathInside(parsed.host, mount.source) ? [mount.destination] : [];
+    });
+  });
+  const context = captureOpenClawStateWorkerContext({
+    path: engine.stateGuard?.stateOwnerPath?.path,
+  });
+  await admitWritableWorktreeSourcePaths({
+    env: context.environment,
+    paths: writable,
+    commitGuard: assertCurrent,
+  });
+  assertCurrent?.();
+  return plan;
 }
 
 async function inspectSandboxMounts(params: {

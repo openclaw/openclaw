@@ -20,12 +20,11 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { runGitReadOperation } from "../infra/git-read-cache.js";
+import { findGitRootAsync } from "../infra/git-root.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
 import {
   listProjectRegistry,
   ProjectCheckoutError,
-  resolveProjectCheckout,
   resolveProjectDirectory,
   resolveProjectRegistry,
   resolveRecordedProjectByRoot,
@@ -65,14 +64,10 @@ export async function resolvePullRequestProjectSource(
 
 export async function resolveSessionProjectRootForRecord(
   project: ProjectRegistryRecord,
-  worktree: boolean,
+  _worktree: boolean,
 ): Promise<Result<string, ErrorShape>> {
   try {
-    const checkout = worktree ? await resolveProjectCheckout(project.repoRoot) : undefined;
-    const root = checkout?.path ?? (await resolveProjectDirectory(project.repoRoot));
-    if (checkout && project.source !== "workspace" && checkout.path !== checkout.repoRoot) {
-      throw new ProjectCheckoutError("project root is no longer a git checkout");
-    }
+    const root = await resolveProjectDirectory(project.repoRoot);
     return ok(root);
   } catch (error) {
     const detail =
@@ -141,7 +136,6 @@ export async function resolveSessionProjectSkillRoot(params: {
     : undefined;
 }
 
-/** Advisory discovery shares source custody classification with managed creation. */
 export async function resolveSessionProjectCheckoutOptions(params: {
   cfg: OpenClawConfig;
   projectId: string;
@@ -176,23 +170,12 @@ export async function resolveSessionProjectCheckoutOptions(params: {
   params.assertCurrent();
   const current = direct.ok;
   const root = direct.ok ? direct.value.sessionCwd : undefined;
-  // Registered projects already record a committed checkout. Creation validates it
-  // again; the picker only needs discovery for agent-workspace pseudo-projects.
   const repository =
-    project.source === "workspace" && root
-      ? await runGitReadOperation(
-          {
-            type: "repository.branches",
-            input: { repoRoot: root, includeRepositoryStatus: true },
-          },
-          { snapshot: true, signal: params.signal, onRefresh: params.onRefresh },
-        )
-      : undefined;
+    project.source === "workspace" && root ? await findGitRootAsync(root) : undefined;
   params.assertCurrent();
   return {
     current,
-    worktree: project.source !== "workspace" || (current && repository?.repositoryStatus === "git"),
-    ...(repository?.refreshing ? { refreshing: true } : {}),
+    worktree: project.source !== "workspace" || (current && Boolean(repository)),
   };
 }
 

@@ -23,7 +23,10 @@ import {
   classifyWorktreeRemovalError,
   ManagedWorktreeService,
 } from "../agents/worktrees/service.js";
+import { withOwnedWorktreeSource } from "../agents/worktrees/source-access.js";
+import { withManagedWorktreeSource } from "../agents/worktrees/source-owner.js";
 import type { ManagedWorktreeRecord, WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
+import { getRuntimeConfig } from "../config/config.js";
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
 import {
   captureSessionEntryMetadataRead,
@@ -300,18 +303,29 @@ export async function restoreSessionWorktree(params: {
         if (error instanceof SessionWorktreeLifecycleError) {
           throw error;
         }
-        if (!existsSync(record.repoRoot)) {
+        const current = await readRegistryWorktree(context, id);
+        const ownedSource = current?.source;
+        if (ownedSource && !existsSync(ownedSource.storagePath)) {
           throw new SessionWorktreeLifecycleError(
             "Session worktree source repository is missing. Restore the original repository and its snapshot refs, then retry; otherwise start a new worktree task. The conversation is preserved.",
             "restore-failed",
           );
         }
-        const snapshot = await runGit(record.repoRoot, [
-          "rev-parse",
-          "--verify",
-          "--end-of-options",
-          `${record.snapshotRef}^{commit}`,
-        ]);
+        if (!ownedSource || ownedSource.exposedAt !== undefined) {
+          throw new SessionWorktreeLifecycleError(
+            `Session worktree source recovery failed: ${formatErrorMessage(error)}. The conversation and existing files are preserved.`,
+            "restore-failed",
+          );
+        }
+        const snapshot = await withOwnedWorktreeSource(
+          { env: scope.env, source: ownedSource, commitGuard: assertRestoreCurrent },
+          ({ source: currentSource, guard }) =>
+            runGit(
+              currentSource.storagePath,
+              ["rev-parse", "--verify", "--end-of-options", `${record.snapshotRef}^{commit}`],
+              { signal: guard.signal, beforeRun: guard.commitGuard },
+            ),
+        );
         assertRestoreCurrent();
         if (snapshot.code !== 0) {
           throw new SessionWorktreeLifecycleError(
@@ -326,7 +340,17 @@ export async function restoreSessionWorktree(params: {
       }
     } else {
       try {
-        await assertManagedWorktreeRemovalComplete(record, { beforeRun: assertRestoreCurrent });
+        await withManagedWorktreeSource(
+          {
+            env: scope.env,
+            cfg: getRuntimeConfig(),
+            record,
+            commitGuard: assertRestoreCurrent,
+            workerAuthority,
+          },
+          (current, beforeRun, signal) =>
+            assertManagedWorktreeRemovalComplete(current, { beforeRun, signal }),
+        );
       } catch (error) {
         assertRestoreCurrent();
         if (error instanceof WorktreeRemovalContentionError) {

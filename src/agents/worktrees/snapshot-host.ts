@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getRuntimeConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
@@ -29,6 +30,8 @@ import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import { readExactStateSnapshot } from "./snapshot-exact-state.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
 import { readExactRestoreReceipt } from "./snapshot-restore-exact.js";
+import { withManagedWorktreeRecord } from "./source-owner.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type {
   ManagedWorktreeRecord,
   RetireManagedWorktreeSnapshotParams,
@@ -110,7 +113,7 @@ export async function captureManagedWorktreeSnapshot(params: {
         input: {
           worktreeId: record.id,
           checkoutPath: record.path,
-          repoRoot: record.repoRoot,
+          repoRoot: worktreeGitRoot(record),
           reason: params.reason,
           // Ordinary recovery preserves user state, not reinstallable dependencies.
           // Explicit exact-state retirement keeps its complete provisioned capture.
@@ -180,7 +183,7 @@ export async function verifyManagedWorktreeExactSnapshot(params: {
       input: {
         worktreeId: params.record.id,
         checkoutPath: params.record.path,
-        repoRoot: params.record.repoRoot,
+        repoRoot: worktreeGitRoot(params.record),
         reason: "exact-state verification",
         provisionedPaths: params.provisionedPaths,
         exactState: {
@@ -242,6 +245,19 @@ export async function retireExpiredManagedWorktreeSnapshot(input: {
   retryDeferred?: boolean;
   guard: WorktreeAllocationGuard;
 }): Promise<boolean | string> {
+  return withManagedWorktreeRecord(
+    { ...input.guard, env: input.env, cfg: getRuntimeConfig, id: input.id },
+    (_record, commitGuard, signal) =>
+      retireExpiredOwnedWorktreeSnapshot({
+        ...input,
+        guard: { ...input.guard, commitGuard, signal },
+      }),
+  );
+}
+
+async function retireExpiredOwnedWorktreeSnapshot(
+  input: Parameters<typeof retireExpiredManagedWorktreeSnapshot>[0],
+): Promise<boolean | string> {
   const context = captureWorktreeRunEndContext(input.env);
   const params = { ...input, env: { ...input.env, ...context.environment } };
   return await withWorktreeMutationLease(
@@ -328,19 +344,23 @@ async function prepareExactSnapshotRetirement(params: {
     beforeRun: assertCurrent,
     env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" },
   };
-  await requireGit(record.repoRoot, ["check-ref-format", ref], options);
-  await requireGit(record.repoRoot, ["check-ref-format", expected.retainedSourceRef], options);
-  const repository = await resolveRegisteredRepository(record.repoRoot);
+  await requireGit(worktreeGitRoot(record), ["check-ref-format", ref], options);
+  await requireGit(
+    worktreeGitRoot(record),
+    ["check-ref-format", expected.retainedSourceRef],
+    options,
+  );
+  const repository = await resolveRegisteredRepository(worktreeGitRoot(record), record.source);
   assertCurrent();
   if (
-    repository.repoRoot !== record.repoRoot ||
+    repository.repoRoot !== worktreeGitRoot(record) ||
     repository.fingerprint !== record.repoFingerprint
   ) {
     throw new Error("Worktree snapshot repository identity changed");
   }
   if (
     (await worktreePathExists(record.path)) ||
-    (await listGitWorktrees(record.repoRoot, options)).some(
+    (await listGitWorktrees(worktreeGitRoot(record), options)).some(
       (entry) => path.resolve(entry.path) === path.resolve(record.path),
     )
   ) {
@@ -350,13 +370,17 @@ async function prepareExactSnapshotRetirement(params: {
     [ref, expected.expectedSnapshotOid],
     [expected.retainedSourceRef, expected.expectedRetainedSourceOid],
   ] as const) {
-    const symbolic = await runGit(record.repoRoot, ["symbolic-ref", "--quiet", reference], options);
+    const symbolic = await runGit(
+      worktreeGitRoot(record),
+      ["symbolic-ref", "--quiet", reference],
+      options,
+    );
     if (symbolic.code !== 1) {
       throw new Error("Snapshot retirement requires direct, not symbolic, refs");
     }
     if (
       (await requireGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["show-ref", "--verify", "--hash", reference],
         options,
       )) !== oid
@@ -366,7 +390,7 @@ async function prepareExactSnapshotRetirement(params: {
   }
   const pendingRef = `refs/openclaw/removals/${record.id}`;
   const pending = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["show-ref", "--verify", "--quiet", pendingRef],
     options,
   );
@@ -374,12 +398,12 @@ async function prepareExactSnapshotRetirement(params: {
     throw new Error("Snapshot retirement has pending removal custody");
   }
   const snapshotTree = await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", `${expected.expectedSnapshotOid}^{tree}`],
     options,
   );
   const retainedTree = await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", `${expected.expectedRetainedSourceOid}^{tree}`],
     options,
   );
@@ -389,7 +413,7 @@ async function prepareExactSnapshotRetirement(params: {
   if (worktreeSnapshotBase(ref, expected.expectedSnapshotOid) !== expected.expectedSnapshotOid) {
     const parents = (
       await requireGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-list", "--parents", "-n", "1", expected.expectedSnapshotOid],
         options,
       )
@@ -399,7 +423,7 @@ async function prepareExactSnapshotRetirement(params: {
     }
   }
   await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     [
       "merge-base",
       "--is-ancestor",
@@ -416,7 +440,7 @@ async function prepareExactSnapshotRetirement(params: {
     };
     if (
       (await worktreePathExists(record.path)) ||
-      (await listGitWorktrees(record.repoRoot, { ...options, beforeRun })).some(
+      (await listGitWorktrees(worktreeGitRoot(record), { ...options, beforeRun })).some(
         (entry) => path.resolve(entry.path) === path.resolve(record.path),
       )
     ) {
@@ -425,7 +449,7 @@ async function prepareExactSnapshotRetirement(params: {
     // One transaction verifies the retained source and absent removal pin while
     // deleting only the observed snapshot. Verification must lock the retained
     // ref chain; no-deref is scoped to the pending pin and snapshot deletion.
-    await requireGit(record.repoRoot, ["update-ref", "--stdin"], {
+    await requireGit(worktreeGitRoot(record), ["update-ref", "--stdin"], {
       ...options,
       beforeRun,
       input: `start\nverify ${expected.retainedSourceRef} ${expected.expectedRetainedSourceOid}\noption no-deref\nverify ${pendingRef} ${"0".repeat(expected.expectedSnapshotOid.length)}\noption no-deref\ndelete ${ref} ${expected.expectedSnapshotOid}\nprepare\ncommit\n`,
@@ -447,7 +471,7 @@ async function retireManagedWorktreeSnapshot(params: {
   const retireBranch = async (commitGuard: () => void) => {
     const cleanup = await collectOrphanWorktreeBranches({
       env,
-      repoRoot: record.repoRoot,
+      repoRoot: worktreeGitRoot(record),
       retiring: record,
       signal,
       commitGuard,
@@ -508,7 +532,7 @@ async function retireManagedWorktreeSnapshot(params: {
       }
     }
   };
-  if (exactRecord && !(await worktreePathExists(record.repoRoot))) {
+  if (exactRecord && !(await worktreePathExists(worktreeGitRoot(record)))) {
     throw new Error("Exact-state source repository unavailable; recovery and registry preserved");
   }
   if (expirationToken) {
@@ -543,12 +567,12 @@ async function retireManagedWorktreeSnapshot(params: {
           assertCurrent();
           assertProjectionCurrent();
         };
-        if (await worktreePathExists(record.repoRoot)) {
+        if (await worktreePathExists(worktreeGitRoot(record))) {
           const deletions = [`delete refs/openclaw/removals/${record.id}\0\0`];
           let assertDeletionCurrent = beforeRun;
           if (record.snapshotRef) {
             const found = await runGit(
-              record.repoRoot,
+              worktreeGitRoot(record),
               ["rev-parse", "--verify", "--quiet", record.snapshotRef + "^{commit}"],
               { signal, beforeRun },
             );
@@ -557,10 +581,15 @@ async function retireManagedWorktreeSnapshot(params: {
             }
             const snapshot = found.code === 0 ? found.stdout.trim() : undefined;
             const exact = snapshot
-              ? await readExactStateSnapshot(record.repoRoot, snapshot, record.snapshotRef, {
-                  signal,
-                  beforeRun,
-                })
+              ? await readExactStateSnapshot(
+                  worktreeGitRoot(record),
+                  snapshot,
+                  record.snapshotRef,
+                  {
+                    signal,
+                    beforeRun,
+                  },
+                )
               : undefined;
             const assertNoLiveSource = () => {
               beforeRun();
@@ -570,7 +599,9 @@ async function retireManagedWorktreeSnapshot(params: {
                 );
               }
             };
-            const registrations = exactRecord ? await listGitWorktrees(record.repoRoot) : [];
+            const registrations = exactRecord
+              ? await listGitWorktrees(worktreeGitRoot(record))
+              : [];
             if (exactRecord) {
               assertDeletionCurrent = assertNoLiveSource;
               assertNoLiveSource();
@@ -599,7 +630,7 @@ async function retireManagedWorktreeSnapshot(params: {
                 // This is expiration after the normal recovery deadline, never the
                 // retirement operation. Keep the snapshot if native cleanup fails.
                 await requireGit(
-                  record.repoRoot,
+                  worktreeGitRoot(record),
                   ["worktree", "remove", "--force", "--", retained],
                   {
                     beforeRun: () => {
@@ -627,7 +658,7 @@ async function retireManagedWorktreeSnapshot(params: {
           }
           // One transaction retires all recovery refs with at most one packed-refs rewrite.
           // Snapshot-loss removal may have only the pending HEAD pin remaining.
-          await requireGit(record.repoRoot, ["update-ref", "--stdin", "-z"], {
+          await requireGit(worktreeGitRoot(record), ["update-ref", "--stdin", "-z"], {
             signal,
             beforeRun: assertDeletionCurrent,
             input: `start\0${deletions.join("")}prepare\0commit\0`,

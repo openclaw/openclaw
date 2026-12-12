@@ -34,6 +34,8 @@ import {
   startWorktreePreparationPhase,
   timeWorktreePreparationPhase,
 } from "./preparation-timing.js";
+import { withWorktreeSourceAtPath } from "./source-access.js";
+import { findWorktreeSource } from "./source-store.js";
 import {
   deleteTemplateAsync,
   listTemplatesAsync,
@@ -113,6 +115,33 @@ async function retireWorktreeTemplate(
   record: WorktreeTemplateRecord,
   options: WorktreeFilesystemOptions,
 ): Promise<boolean> {
+  const source = await findWorktreeSource(env, record.repoRoot);
+  if (!source || source.exposedAt !== undefined) {
+    return retireOwnedWorktreeTemplate(env, record, options, false);
+  }
+  return withWorktreeSourceAtPath(
+    {
+      env,
+      storagePath: record.repoRoot,
+      signal: options.signal,
+      commitGuard: options.commitGuard,
+      workerAuthority: options.workerAuthority,
+    },
+    ({ guard }) =>
+      retireOwnedWorktreeTemplate(env, record, {
+        ...options,
+        signal: guard.signal,
+        commitGuard: guard.commitGuard,
+      }),
+  );
+}
+
+async function retireOwnedWorktreeTemplate(
+  env: NodeJS.ProcessEnv,
+  record: WorktreeTemplateRecord,
+  options: WorktreeFilesystemOptions,
+  retireGit = true,
+): Promise<boolean> {
   const assertCurrent = composeSessionSourceAssertion([options.commitGuard], (assertSource) => {
     options.signal?.throwIfAborted();
     assertSource();
@@ -147,6 +176,7 @@ async function retireWorktreeTemplate(
       });
     }
     const registered =
+      retireGit &&
       (await worktreePathExists(record.repoRoot)) &&
       (await worktreePathExists(record.commonDir)) &&
       (

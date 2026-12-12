@@ -34,7 +34,10 @@ import { projectRequesterForProfile } from "./project-access.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { resolvePullRequestProjectSource } from "./session-project-source.js";
 import { isSessionOwnRequester } from "./session-sharing-policy.js";
-import { resolveLocalWorkspaceOwner } from "./worker-environments/local-workspace-projection.js";
+import {
+  resolveLocalWorkspaceOwner,
+  withLocalWorkspaceSource,
+} from "./worker-environments/local-workspace-projection.js";
 
 export async function performSessionGitHubPreparation(
   options: Omit<GatewayRequestHandlerOptions, "params"> & {
@@ -210,374 +213,377 @@ export async function performSessionGitHubPreparation(
       sandbox = preparedSandbox;
       resources.defer(() => preparedSandbox[Symbol.dispose]?.());
     }
-    using owner = await resolveLocalWorkspaceOwner({
+    using selectedOwner = await resolveLocalWorkspaceOwner({
       ...session,
       cfg: context.getRuntimeConfig(),
       assertCurrent: assertPlacement,
     });
-    if (!owner) {
+    if (!selectedOwner) {
       throw new Error(
         "PR preparation requires this conversation's existing local managed workspace.",
       );
     }
-    const { inspected, identity, assertCurrent } = await inspectCurrent(owner.assertCurrent);
-    const { url, host, number, base, head } = inspected.result;
-    if (!head) {
-      throw new Error("The original PR head is unavailable; saved work was preserved.");
-    }
-    const storePath = loaded.storePath;
-    const publicationSandbox = sandbox!;
-    const pullRequest = { url, host, number, base, head };
-    const signal = options.signal;
-    const conflictsResolved = params.conflictsResolved;
-    const baseCommit =
-      params.action === "prepare_pr" ? params.expectedHeadCommit : params.baseCommit;
-    const assertEntry = (entry: SessionEntry) => {
-      if (
-        entry.sessionId !== owner.sessionId ||
-        (entry.lifecycleRevision ?? null) !== owner.lifecycleRevision ||
-        entry.archivedAt !== undefined ||
-        entry.repositoryWorkspaceId ||
-        entry.worktree?.id !== owner.worktree.id ||
-        entry.worktree.branch !== owner.worktree.branch ||
-        entry.worktree.repoRoot !== owner.worktree.repoRoot
-      ) {
-        throw new Error(
-          "The conversation's workspace changed; retry preparation in its current workspace.",
-        );
+    return await withLocalWorkspaceSource(selectedOwner, options.signal, async (owner) => {
+      const { inspected, identity, assertCurrent } = await inspectCurrent(owner.assertCurrent);
+      const { url, host, number, base, head } = inspected.result;
+      if (!head) {
+        throw new Error("The original PR head is unavailable; saved work was preserved.");
       }
-      return entry.worktree;
-    };
-    assertCurrent();
-    const emptySource = await isEmptyWorktreeSource({
-      env: owner.env ?? process.env,
-      ownerId: owner.sessionKey,
-      repoRoot: owner.worktree.repoRoot,
-      signal,
-      commitGuard: assertCurrent,
-    });
-    if (
-      emptySource &&
-      !loaded.entry?.worktree?.githubPullRequest?.preparedHeadCommit &&
-      !inspected.publishedHeadCommit
-    ) {
-      const project = await resolvePullRequestProjectSource(context.getRuntimeConfig(), {
-        host: pullRequest.host,
-        repository: pullRequest.base.repository,
-        requester: projectRequester,
-      });
-      assertCurrent();
-      if (project) {
-        // Loose commits alone are not advertised; retained fetch refs make interrupted imports usable.
-        const history = await runGit(
-          owner.worktree.path,
-          [
-            "for-each-ref",
-            "--count=1",
-            "--format=%(objectname)",
-            "refs/openclaw/fetched/",
-            "refs/remotes/",
-          ],
-          {
-            signal,
-            beforeRun: assertCurrent,
-            env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-          },
-        );
-        assertCurrent();
-        if (history.code !== 0 || !history.stdout.trim()) {
+      const storePath = loaded.storePath;
+      const publicationSandbox = sandbox!;
+      const pullRequest = { url, host, number, base, head };
+      const signal = options.signal;
+      const conflictsResolved = params.conflictsResolved;
+      const baseCommit =
+        params.action === "prepare_pr" ? params.expectedHeadCommit : params.baseCommit;
+      const assertEntry = (entry: SessionEntry) => {
+        if (
+          entry.sessionId !== owner.sessionId ||
+          (entry.lifecycleRevision ?? null) !== owner.lifecycleRevision ||
+          entry.archivedAt !== undefined ||
+          entry.repositoryWorkspaceId ||
+          entry.worktree?.id !== owner.worktree.id ||
+          entry.worktree.branch !== owner.worktree.branch ||
+          entry.worktree.repoRoot !== owner.worktree.repoRoot
+        ) {
           throw new Error(
-            `This empty workspace has no history for ${pullRequest.base.repository}. Start a new session using project ${project.id} and retry prepare_pr there to reuse its shared history. Existing files were preserved; repeating this cold fetch can exceed the execution limit.`,
+            "The conversation's workspace changed; retry preparation in its current workspace.",
           );
         }
-      }
-    }
-    let projectBase: { repository: string; branch: string } | undefined;
-    if (!emptySource) {
-      const repository = await prepareGitHubPublicationRepositoryIdentity({
-        worktree: owner.worktree,
-        assertCurrent,
-      });
-      const origin = parseGitHubRemoteUrl(repository.originUrl, pullRequest.host);
-      const name = origin && `${origin.owner}/${origin.repo}`.toLowerCase();
-      if (
-        !name ||
-        ![pullRequest.base.repository, pullRequest.head.repository].some(
-          (candidate) => candidate.toLowerCase() === name,
-        )
-      ) {
-        throw new Error(
-          "This workspace belongs to another repository. Its existing files and history were preserved.",
-        );
-      }
-      const branch = parseGitHubPublicationBaseBranch(owner.worktree.baseRef, "");
-      if (branch) {
-        projectBase = { repository: name, branch };
-      }
-    }
-
-    const scope = {
-      agentId: owner.agentId,
-      sessionKey: owner.sessionKey,
-      storePath,
-    };
-    using initial = await prepareGitHubPublicationSession(owner.sessionKey, {
-      agentId: owner.agentId,
-      assertCurrent,
-    });
-    const initialEntry = initial.readCurrent().entry;
-    if (!initialEntry) {
-      throw new Error("The conversation disappeared before PR workspace preparation.");
-    }
-    const previous = assertEntry(initialEntry).githubPullRequest;
-    // A PR this conversation published continues from its published head, so commits
-    // another writer appended merge into the saved work like any advanced PR head.
-    const preparedHead = previous ? previous.preparedHeadCommit : inspected.publishedHeadCommit;
-    if (
-      previous &&
-      (previous.host !== pullRequest.host ||
-        previous.number !== pullRequest.number ||
-        previous.base.repositoryId !== pullRequest.base.repositoryId ||
-        previous.head.repositoryId !== pullRequest.head.repositoryId ||
-        previous.head.branch !== pullRequest.head.branch)
-    ) {
-      throw new Error(
-        "This workspace already continues another PR or head branch. Its original association and saved work were preserved.",
-      );
-    }
-    if (
-      refreshingBase &&
-      (!previous?.preparedHeadCommit || previous.preparedHeadCommit !== previous.head.commit)
-    ) {
-      throw new Error(
-        "Finish prepare_pr for the accepted PR head before refreshing its base; saved work was preserved.",
-      );
-    }
-    let pendingBase = false;
-    if (!previous || previous.preparedHeadCommit === previous.head.commit) {
-      const merge = await withWorktreeGitConfig(
-        owner.worktree.path,
-        true,
-        { beforeRun: assertCurrent },
-        (git) =>
-          git.run(owner.worktree.path, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], {
-            beforeRun: assertCurrent,
-          }),
-      );
-      if (merge.code !== 1 && (!refreshingBase || merge.code !== 0)) {
-        throw new Error(
-          "Workspace base integration is pending or unavailable. Finish refresh_base before preparing a PR; saved work was preserved.",
-        );
-      }
-      pendingBase = merge.code === 0;
-    }
-    if (
-      !pendingBase &&
-      (refreshingBase ||
-        (previous?.base.branch === pullRequest.base.branch &&
-          previous.base.commit !== pullRequest.base.commit))
-    ) {
-      // PR details can lag the live ref, including after a completed base refresh.
-      const { run } = createGitHubPublicationCommandRunner(assertCurrent);
-      pullRequest.base = {
-        ...pullRequest.base,
-        commit: await readGitHubPublicationBaseSha(
-          run,
-          pullRequest.base.repository,
-          pullRequest.base.branch,
-          pullRequest.host,
-          identity.env,
-        ),
+        return entry.worktree;
       };
-    }
-    if (
-      !refreshingBase &&
-      previous &&
-      previous.preparedHeadCommit === previous.head.commit &&
-      previous.preparedHeadCommit === pullRequest.head.commit &&
-      previous.base.branch === pullRequest.base.branch &&
-      previous.base.commit === pullRequest.base.commit
-    ) {
-      const reviewBase = await withWorktreeGitConfig(
-        owner.worktree.path,
-        true,
-        { beforeRun: assertCurrent },
-        (git) =>
-          git.require(owner.worktree.path, ["merge-base", "HEAD", previous.base.commit], {
-            beforeRun: assertCurrent,
-          }),
-      );
-      // A failed destination adoption may have prepared its review ref before the
-      // binding write. Repair that projection without restaging any guest work.
-      const review = await prepareManagedWorkspaceReviewBase({
-        owner,
-        sandbox: publicationSandbox,
-        reviewCommit: reviewBase,
+      assertCurrent();
+      const emptySource = await isEmptyWorktreeSource({
+        env: owner.env ?? process.env,
+        ownerId: owner.sessionKey,
+        repoRoot: owner.worktree.repoRoot,
+        source: owner.worktree.source,
         signal,
-        assertCurrent,
-        stageChanges: false,
-        reviewPreparationError: "The PR review base could not be prepared; retry prepare_pr.",
+        commitGuard: assertCurrent,
       });
-      initial.readCurrent();
-      return {
-        status: "prepared" as const,
-        url: previous.url,
-        headCommit: previous.preparedHeadCommit,
-        headChanged: false,
-        changedPaths: [],
-        conflictPaths: [],
-        review,
-      };
-    }
-    // Refresh keeps the first association's origin, including legacy absence.
-    const origin = previous
-      ? previous.origin
-      : inspected.ownPublication
-        ? "session-publication"
-        : "external-pr";
-    // Finish the accepted source before admitting another head, including after a restart.
-    const binding: SessionGitHubPullRequestBinding =
-      refreshingBase && previous
-        ? {
-            ...previous,
-            // A retry finishes its accepted base before selecting a newer destination.
-            base: pendingBase ? previous.base : structuredClone(pullRequest.base),
-          }
-        : previous && previous.preparedHeadCommit !== previous.head.commit
-          ? { ...previous, base: structuredClone(pullRequest.base) }
-          : {
-              ...structuredClone(pullRequest),
-              ...(origin ? { origin } : {}),
-              ...(preparedHead ? { preparedHeadCommit: preparedHead } : {}),
-            };
-    const reviewOnly = !refreshingBase && preparedHead === binding.head.commit;
-    using sourceResources = new DisposableStack();
-    let reserved: Awaited<ReturnType<typeof prepareGitHubPublicationSession>> | undefined;
-    const assertReserved = () => {
-      const entry = (reserved ?? initial).readCurrent().entry;
       if (
-        !entry ||
-        !isDeepStrictEqual(assertEntry(entry).githubPullRequest, reserved ? binding : previous)
+        emptySource &&
+        !loaded.entry?.worktree?.githubPullRequest?.preparedHeadCommit &&
+        !inspected.publishedHeadCommit
       ) {
-        throw new Error("The accepted PR source changed; saved work was preserved.");
-      }
-    };
-    const verify = async () => {
-      if (preparedHead) {
-        // Source fetches can outlive a remote head or permission observation.
-        await assertExistingPullRequestWriteAccess({
-          pullRequest: inspected.result,
-          identity,
-          assertCurrent,
-          requirePublicRepositories: inspected.requirePublicRepositories,
+        const project = await resolvePullRequestProjectSource(context.getRuntimeConfig(), {
+          host: pullRequest.host,
+          repository: pullRequest.base.repository,
+          requester: projectRequester,
         });
+        assertCurrent();
+        if (project) {
+          // Loose commits alone are not advertised; retained fetch refs make interrupted imports usable.
+          const history = await runGit(
+            owner.worktree.path,
+            [
+              "for-each-ref",
+              "--count=1",
+              "--format=%(objectname)",
+              "refs/openclaw/fetched/",
+              "refs/remotes/",
+            ],
+            {
+              signal,
+              beforeRun: assertCurrent,
+              env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+            },
+          );
+          assertCurrent();
+          if (history.code !== 0 || !history.stdout.trim()) {
+            throw new Error(
+              `This empty workspace has no history for ${pullRequest.base.repository}. Start a new session using project ${project.id} and retry prepare_pr there to reuse its shared history. Existing files were preserved; repeating this cold fetch can exceed the execution limit.`,
+            );
+          }
+        }
       }
-      assertReserved();
-    };
-    const accept = async () => {
-      assertReserved();
-      const committedEntry = await patchSessionEntryCore(
-        scope,
-        (entry) => {
-          assertReserved();
-          const worktree = assertEntry(entry);
-          return { worktree: { ...worktree, githubPullRequest: binding } };
-        },
-        {
-          ...sessionEntryCommitGuardOptions(assertReserved),
-          requireWriteSuccess: true,
-          skipMaintenance: true,
-          preserveActivity: true,
-        },
-      );
-      if (!committedEntry) {
+      let projectBase: { repository: string; branch: string } | undefined;
+      if (!emptySource) {
+        const repository = await prepareGitHubPublicationRepositoryIdentity({
+          worktree: owner.worktree,
+          assertCurrent,
+        });
+        const origin = parseGitHubRemoteUrl(repository.originUrl, pullRequest.host);
+        const name = origin && `${origin.owner}/${origin.repo}`.toLowerCase();
+        if (
+          !name ||
+          ![pullRequest.base.repository, pullRequest.head.repository].some(
+            (candidate) => candidate.toLowerCase() === name,
+          )
+        ) {
+          throw new Error(
+            "This workspace belongs to another repository. Its existing files and history were preserved.",
+          );
+        }
+        const branch = parseGitHubPublicationBaseBranch(owner.worktree.baseRef, "");
+        if (branch) {
+          projectBase = { repository: name, branch };
+        }
+      }
+
+      const scope = {
+        agentId: owner.agentId,
+        sessionKey: owner.sessionKey,
+        storePath,
+      };
+      using initial = await prepareGitHubPublicationSession(owner.sessionKey, {
+        agentId: owner.agentId,
+        assertCurrent,
+      });
+      const initialEntry = initial.readCurrent().entry;
+      if (!initialEntry) {
         throw new Error("The conversation disappeared before PR workspace preparation.");
       }
-      reserved = sourceResources.use(
-        await prepareGitHubPublicationSession(owner.sessionKey, {
-          agentId: owner.agentId,
+      const previous = assertEntry(initialEntry).githubPullRequest;
+      // A PR this conversation published continues from its published head, so commits
+      // another writer appended merge into the saved work like any advanced PR head.
+      const preparedHead = previous ? previous.preparedHeadCommit : inspected.publishedHeadCommit;
+      if (
+        previous &&
+        (previous.host !== pullRequest.host ||
+          previous.number !== pullRequest.number ||
+          previous.base.repositoryId !== pullRequest.base.repositoryId ||
+          previous.head.repositoryId !== pullRequest.head.repositoryId ||
+          previous.head.branch !== pullRequest.head.branch)
+      ) {
+        throw new Error(
+          "This workspace already continues another PR or head branch. Its original association and saved work were preserved.",
+        );
+      }
+      if (
+        refreshingBase &&
+        (!previous?.preparedHeadCommit || previous.preparedHeadCommit !== previous.head.commit)
+      ) {
+        throw new Error(
+          "Finish prepare_pr for the accepted PR head before refreshing its base; saved work was preserved.",
+        );
+      }
+      let pendingBase = false;
+      if (!previous || previous.preparedHeadCommit === previous.head.commit) {
+        const merge = await withWorktreeGitConfig(
+          owner.worktree.path,
+          true,
+          { beforeRun: assertCurrent },
+          (git) =>
+            git.run(owner.worktree.path, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], {
+              beforeRun: assertCurrent,
+            }),
+        );
+        if (merge.code !== 1 && (!refreshingBase || merge.code !== 0)) {
+          throw new Error(
+            "Workspace base integration is pending or unavailable. Finish refresh_base before preparing a PR; saved work was preserved.",
+          );
+        }
+        pendingBase = merge.code === 0;
+      }
+      if (
+        !pendingBase &&
+        (refreshingBase ||
+          (previous?.base.branch === pullRequest.base.branch &&
+            previous.base.commit !== pullRequest.base.commit))
+      ) {
+        // PR details can lag the live ref, including after a completed base refresh.
+        const { run } = createGitHubPublicationCommandRunner(assertCurrent);
+        pullRequest.base = {
+          ...pullRequest.base,
+          commit: await readGitHubPublicationBaseSha(
+            run,
+            pullRequest.base.repository,
+            pullRequest.base.branch,
+            pullRequest.host,
+            identity.env,
+          ),
+        };
+      }
+      if (
+        !refreshingBase &&
+        previous &&
+        previous.preparedHeadCommit === previous.head.commit &&
+        previous.preparedHeadCommit === pullRequest.head.commit &&
+        previous.base.branch === pullRequest.base.branch &&
+        previous.base.commit === pullRequest.base.commit
+      ) {
+        const reviewBase = await withWorktreeGitConfig(
+          owner.worktree.path,
+          true,
+          { beforeRun: assertCurrent },
+          (git) =>
+            git.require(owner.worktree.path, ["merge-base", "HEAD", previous.base.commit], {
+              beforeRun: assertCurrent,
+            }),
+        );
+        // A failed destination adoption may have prepared its review ref before the
+        // binding write. Repair that projection without restaging any guest work.
+        const review = await prepareManagedWorkspaceReviewBase({
+          owner,
+          sandbox: publicationSandbox,
+          reviewCommit: reviewBase,
+          signal,
           assertCurrent,
-        }),
-      );
-      assertReserved();
-    };
-    assertReserved();
-    const integration = await integrateManagedWorkspaceSource({
-      owner,
-      identity,
-      sandbox: publicationSandbox,
-      signal,
-      assertCurrent: assertReserved,
-      conflictsResolved,
-      baseCommit,
-      ...(refreshingBase
-        ? {
-            verifiedBase: {
-              repository: binding.base.repository,
-              branch: binding.base.branch,
-              commit: binding.base.commit,
-              githubHost: binding.host,
-              resuming: pendingBase,
-              verify,
-              accept,
-            },
-          }
-        : {
-            source: {
-              repository: binding.head.repository,
-              branch: binding.head.branch,
-              commit: binding.head.commit,
-              githubHost: binding.host,
-              review: { repository: binding.base.repository, commit: binding.base.commit },
-              projectBase,
-              initial: binding.preparedHeadCommit === undefined,
-              reviewOnly,
-              emptySource,
-              resuming:
-                previous !== undefined && previous.preparedHeadCommit !== previous.head.commit,
-              verify,
-              accept,
-            },
+          stageChanges: false,
+          reviewPreparationError: "The PR review base could not be prepared; retry prepare_pr.",
+        });
+        initial.readCurrent();
+        return {
+          status: "prepared" as const,
+          url: previous.url,
+          headCommit: previous.preparedHeadCommit,
+          headChanged: false,
+          changedPaths: [],
+          conflictPaths: [],
+          review,
+        };
+      }
+      // Refresh keeps the first association's origin, including legacy absence.
+      const origin = previous
+        ? previous.origin
+        : inspected.ownPublication
+          ? "session-publication"
+          : "external-pr";
+      // Finish the accepted source before admitting another head, including after a restart.
+      const binding: SessionGitHubPullRequestBinding =
+        refreshingBase && previous
+          ? {
+              ...previous,
+              // A retry finishes its accepted base before selecting a newer destination.
+              base: pendingBase ? previous.base : structuredClone(pullRequest.base),
+            }
+          : previous && previous.preparedHeadCommit !== previous.head.commit
+            ? { ...previous, base: structuredClone(pullRequest.base) }
+            : {
+                ...structuredClone(pullRequest),
+                ...(origin ? { origin } : {}),
+                ...(preparedHead ? { preparedHeadCommit: preparedHead } : {}),
+              };
+      const reviewOnly = !refreshingBase && preparedHead === binding.head.commit;
+      using sourceResources = new DisposableStack();
+      let reserved: Awaited<ReturnType<typeof prepareGitHubPublicationSession>> | undefined;
+      const assertReserved = () => {
+        const entry = (reserved ?? initial).readCurrent().entry;
+        if (
+          !entry ||
+          !isDeepStrictEqual(assertEntry(entry).githubPullRequest, reserved ? binding : previous)
+        ) {
+          throw new Error("The accepted PR source changed; saved work was preserved.");
+        }
+      };
+      const verify = async () => {
+        if (preparedHead) {
+          // Source fetches can outlive a remote head or permission observation.
+          await assertExistingPullRequestWriteAccess({
+            pullRequest: inspected.result,
+            identity,
+            assertCurrent,
+            requirePublicRepositories: inspected.requirePublicRepositories,
+          });
+        }
+        assertReserved();
+      };
+      const accept = async () => {
+        assertReserved();
+        const committedEntry = await patchSessionEntryCore(
+          scope,
+          (entry) => {
+            assertReserved();
+            const worktree = assertEntry(entry);
+            return { worktree: { ...worktree, githubPullRequest: binding } };
+          },
+          {
+            ...sessionEntryCommitGuardOptions(assertReserved),
+            requireWriteSuccess: true,
+            skipMaintenance: true,
+            preserveActivity: true,
+          },
+        );
+        if (!committedEntry) {
+          throw new Error("The conversation disappeared before PR workspace preparation.");
+        }
+        reserved = sourceResources.use(
+          await prepareGitHubPublicationSession(owner.sessionKey, {
+            agentId: owner.agentId,
+            assertCurrent,
           }),
+        );
+        assertReserved();
+      };
+      assertReserved();
+      const integration = await integrateManagedWorkspaceSource({
+        owner,
+        identity,
+        sandbox: publicationSandbox,
+        signal,
+        assertCurrent: assertReserved,
+        conflictsResolved,
+        baseCommit,
+        ...(refreshingBase
+          ? {
+              verifiedBase: {
+                repository: binding.base.repository,
+                branch: binding.base.branch,
+                commit: binding.base.commit,
+                githubHost: binding.host,
+                resuming: pendingBase,
+                verify,
+                accept,
+              },
+            }
+          : {
+              source: {
+                repository: binding.head.repository,
+                branch: binding.head.branch,
+                commit: binding.head.commit,
+                githubHost: binding.host,
+                review: { repository: binding.base.repository, commit: binding.base.commit },
+                projectBase,
+                initial: binding.preparedHeadCommit === undefined,
+                reviewOnly,
+                emptySource,
+                resuming:
+                  previous !== undefined && previous.preparedHeadCommit !== previous.head.commit,
+                verify,
+                accept,
+              },
+            }),
+      });
+      assertReserved();
+      if (refreshingBase) {
+        return integration;
+      }
+      if (integration.status !== "conflicts" && !reviewOnly) {
+        await patchSessionEntryCore(
+          scope,
+          (entry) => {
+            assertCurrent();
+            const worktree = assertEntry(entry);
+            if (!isDeepStrictEqual(worktree.githubPullRequest, binding)) {
+              throw new Error("The accepted PR source changed before preparation completed.");
+            }
+            return {
+              worktree: {
+                ...worktree,
+                githubPullRequest: { ...binding, preparedHeadCommit: binding.head.commit },
+              },
+            };
+          },
+          {
+            ...sessionEntryCommitGuardOptions(assertReserved),
+            requireWriteSuccess: true,
+            skipMaintenance: true,
+            preserveActivity: true,
+          },
+        );
+      }
+      assertCurrent();
+      return {
+        status: integration.status === "conflicts" ? ("conflicts" as const) : ("prepared" as const),
+        url: binding.url,
+        headCommit: binding.head.commit,
+        headChanged: binding.head.commit !== pullRequest.head.commit,
+        changedPaths: integration.changedPaths,
+        conflictPaths: integration.conflictPaths,
+        ...(integration.review ? { review: integration.review } : {}),
+      };
     });
-    assertReserved();
-    if (refreshingBase) {
-      return integration;
-    }
-    if (integration.status !== "conflicts" && !reviewOnly) {
-      await patchSessionEntryCore(
-        scope,
-        (entry) => {
-          assertCurrent();
-          const worktree = assertEntry(entry);
-          if (!isDeepStrictEqual(worktree.githubPullRequest, binding)) {
-            throw new Error("The accepted PR source changed before preparation completed.");
-          }
-          return {
-            worktree: {
-              ...worktree,
-              githubPullRequest: { ...binding, preparedHeadCommit: binding.head.commit },
-            },
-          };
-        },
-        {
-          ...sessionEntryCommitGuardOptions(assertReserved),
-          requireWriteSuccess: true,
-          skipMaintenance: true,
-          preserveActivity: true,
-        },
-      );
-    }
-    assertCurrent();
-    return {
-      status: integration.status === "conflicts" ? ("conflicts" as const) : ("prepared" as const),
-      url: binding.url,
-      headCommit: binding.head.commit,
-      headChanged: binding.head.commit !== pullRequest.head.commit,
-      changedPaths: integration.changedPaths,
-      conflictPaths: integration.conflictPaths,
-      ...(integration.review ? { review: integration.review } : {}),
-    };
   };
   let result: Awaited<ReturnType<typeof prepare>>;
   if (adopting) {

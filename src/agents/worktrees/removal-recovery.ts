@@ -32,6 +32,7 @@ import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { WorktreeWorkerAuthority } from "./types.js";
 
 const preserved = (reason: string) =>
@@ -78,10 +79,10 @@ async function recoverRemovalWithAllocation(params: {
   ) {
     throw preserved("Recovery requires an ordinary removal snapshot");
   }
-  const repository = await resolveRegisteredRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(worktreeGitRoot(record), record.source);
   if (
     repository.fingerprint !== record.repoFingerprint ||
-    repository.repoRoot !== record.repoRoot
+    repository.repoRoot !== worktreeGitRoot(record)
   ) {
     throw preserved("Worktree repository identity changed");
   }
@@ -105,7 +106,11 @@ async function recoverRemovalWithAllocation(params: {
   };
   const assertDirectRefs = async (options: Parameters<typeof runGit>[2]) => {
     for (const ref of removalRefs) {
-      const symbolic = await runGit(record.repoRoot, ["symbolic-ref", "--quiet", ref], options);
+      const symbolic = await runGit(
+        worktreeGitRoot(record),
+        ["symbolic-ref", "--quiet", ref],
+        options,
+      );
       if (symbolic.code !== 1) {
         throw preserved("Removal refs must remain direct refs");
       }
@@ -116,7 +121,7 @@ async function recoverRemovalWithAllocation(params: {
   const retiredRegistration =
     record.removedAt !== undefined &&
     (
-      await listGitWorktrees(record.repoRoot, {
+      await listGitWorktrees(worktreeGitRoot(record), {
         signal: params.signal,
         beforeRun: params.commitGuard,
         env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" },
@@ -138,21 +143,21 @@ async function recoverRemovalWithAllocation(params: {
     await assertDirectRefs(options);
     if (
       (await rawPathStat(record.path)) ||
-      (await listGitWorktrees(record.repoRoot, options)).some(
+      (await listGitWorktrees(worktreeGitRoot(record), options)).some(
         (entry) => path.resolve(entry.path) === record.path,
       ) ||
-      (await requireGit(record.repoRoot, ["rev-parse", record.snapshotRef!], options)) !==
+      (await requireGit(worktreeGitRoot(record), ["rev-parse", record.snapshotRef!], options)) !==
         params.snapshot
     ) {
       throw preserved("Completed removal identity changed");
     }
     const pending = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["rev-parse", "--verify", "--quiet", pendingRef],
       options,
     );
     const branch = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["rev-parse", "--verify", "--quiet", `refs/heads/${record.branch}`],
       options,
     );
@@ -166,7 +171,7 @@ async function recoverRemovalWithAllocation(params: {
       }
       if (branch.code !== 1) {
         const head = await requireGit(
-          record.repoRoot,
+          worktreeGitRoot(record),
           ["rev-parse", worktreeSnapshotBase(record.snapshotRef!, params.snapshot)],
           options,
         );
@@ -179,9 +184,9 @@ async function recoverRemovalWithAllocation(params: {
           params.snapshot,
           options,
         );
-        await requireGit(record.repoRoot, ["branch", "-d", "--", record.branch], deletion);
+        await requireGit(worktreeGitRoot(record), ["branch", "-d", "--", record.branch], deletion);
       }
-      await requireGit(record.repoRoot, ["update-ref", "--stdin"], {
+      await requireGit(worktreeGitRoot(record), ["update-ref", "--stdin"], {
         ...options,
         input: `option no-deref\nverify ${record.snapshotRef} ${params.snapshot}\noption no-deref\ndelete ${pendingRef} ${params.snapshot}\n`,
       });
@@ -229,13 +234,17 @@ async function recoverRemovalWithAllocation(params: {
       throw preserved("Projected worktree recovery requires its original archive owner");
     }
     const head = await requireGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["rev-parse", worktreeSnapshotBase(record.snapshotRef!, params.snapshot)],
       options,
     );
     if (
-      (await requireGit(record.repoRoot, ["rev-parse", `${head}^{tree}`], options)) !==
-      (await requireGit(record.repoRoot, ["rev-parse", `${params.snapshot}^{tree}`], options))
+      (await requireGit(worktreeGitRoot(record), ["rev-parse", `${head}^{tree}`], options)) !==
+      (await requireGit(
+        worktreeGitRoot(record),
+        ["rev-parse", `${params.snapshot}^{tree}`],
+        options,
+      ))
     ) {
       throw preserved("Recovery requires an unchanged captured tree");
     }
@@ -243,14 +252,14 @@ async function recoverRemovalWithAllocation(params: {
       await assertDirectRefs(options);
       for (const ref of [record.snapshotRef!, pendingRef]) {
         if (
-          (await requireGit(record.repoRoot, ["rev-parse", "--verify", ref], options)) !==
+          (await requireGit(worktreeGitRoot(record), ["rev-parse", "--verify", ref], options)) !==
           params.snapshot
         ) {
           throw preserved("Removal snapshot ref changed");
         }
       }
       const branch = await runGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-parse", "--verify", "--quiet", `refs/heads/${record.branch}`],
         options,
       );
@@ -268,7 +277,7 @@ async function recoverRemovalWithAllocation(params: {
     }
     // A still-present administrative index is the authority for a partial checkout.
     // Match the exact backlink, never infer administrative ownership from its basename.
-    const registrations = await listGitWorktrees(record.repoRoot, options);
+    const registrations = await listGitWorktrees(worktreeGitRoot(record), options);
     const registered = registrations.some((entry) => path.resolve(entry.path) === record.path);
     const originalRoot = await rawPathStat(record.path);
     if (retiredRegistration && originalRoot) {
@@ -312,13 +321,13 @@ async function recoverRemovalWithAllocation(params: {
         env: { ...options.env, GIT_DIR: gitdir, GIT_INDEX_FILE: path.join(gitdir, "index") },
       };
       const sharedIndex = await requireGitPath(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-parse", "--shared-index-path"],
         indexOptions,
       );
       const metadataNames = ["HEAD", "gitdir", "commondir", "index"];
       if (sharedIndex) {
-        const shared = path.resolve(record.repoRoot, sharedIndex);
+        const shared = path.resolve(worktreeGitRoot(record), sharedIndex);
         if (
           path.dirname(shared) !== gitdir ||
           !/^sharedindex\.[a-f0-9]+$/u.test(path.basename(shared))
@@ -379,7 +388,7 @@ async function recoverRemovalWithAllocation(params: {
         throw preserved("Original Git metadata identity changed");
       }
       const indexed = await requireGitBuffer(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["ls-files", "--stage", "-v", "-z"],
         indexOptions,
       );
@@ -387,7 +396,7 @@ async function recoverRemovalWithAllocation(params: {
         throw preserved("Original index has hidden or unmerged entries");
       }
       const clean = await runGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["diff-index", "--cached", "--quiet", params.snapshot, "--"],
         indexOptions,
       );
@@ -449,7 +458,7 @@ async function recoverRemovalWithAllocation(params: {
         await fs.writeFile(gitfile, `gitdir: ${gitdir}\n`, { flag: "wx", mode: 0o600 });
       }
       if (state.kind === "dead") {
-        await requireGit(record.repoRoot, ["worktree", "unlock", record.path], options);
+        await requireGit(worktreeGitRoot(record), ["worktree", "unlock", record.path], options);
       }
       // checkout-index without --force refuses to overwrite any concurrently created path.
       // The trusted content view disables repository filters during reconstruction.
@@ -503,7 +512,7 @@ async function recoverRemovalWithAllocation(params: {
       await assertRefs();
       assertAdmin();
       await withWorktreeGitConfig(
-        record.repoRoot,
+        worktreeGitRoot(record),
         true,
         options,
         async (git) =>
@@ -526,14 +535,14 @@ async function recoverRemovalWithAllocation(params: {
     await assertRefs(true);
     if (
       (await rawPathStat(record.path)) ||
-      (await listGitWorktrees(record.repoRoot, options)).some(
+      (await listGitWorktrees(worktreeGitRoot(record), options)).some(
         (entry) => path.resolve(entry.path) === record.path,
       )
     ) {
       throw preserved("Checkout removal did not finish");
     }
     const branch = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["show-ref", "--verify", "--quiet", `refs/heads/${record.branch}`],
       options,
     );
@@ -545,7 +554,7 @@ async function recoverRemovalWithAllocation(params: {
         options,
       );
       await assertRefs();
-      await requireGit(record.repoRoot, ["branch", "-d", "--", record.branch], deletion);
+      await requireGit(worktreeGitRoot(record), ["branch", "-d", "--", record.branch], deletion);
     } else if (branch.code !== 1) {
       throw commandError("git show-ref", branch);
     }
@@ -574,7 +583,7 @@ async function recoverRemovalWithAllocation(params: {
     );
     const acceptFinalized = captureWorktreeRegistryReadGuard(context, "record");
     const assertFinalized = acceptFinalized(await readRegistryWorktree(context, record.id));
-    await requireGit(record.repoRoot, ["update-ref", "--stdin"], {
+    await requireGit(worktreeGitRoot(record), ["update-ref", "--stdin"], {
       beforeRun: () => {
         params.commitGuard?.();
         assertDirectRefFiles();

@@ -18,6 +18,7 @@ import { withLegacyStateV40Additions } from "./openclaw-state-db-schema-v40-lazy
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyWorktreeSources } from "./openclaw-state-db-schema-v43-worktree-sources.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const runtimeSchemaCache = new Map<string, string>();
@@ -95,6 +96,7 @@ export function withLegacySessionInbox(schema: string): string {
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [43, withLegacyWorktreeSources],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],
     [42, withLegacyWorkerLossRecovery],

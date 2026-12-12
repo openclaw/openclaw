@@ -6,7 +6,9 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
 import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
+import { withProjectWorktreeSource } from "../agents/worktrees/source-owner.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
@@ -123,36 +125,51 @@ export async function materializeProjectClone(
               return undefined;
             }
             const startCheckoutRun = projectLeaseStarter([lease, checkoutLease], startRun);
-            if (current.source === "cloned") {
-              await warnIfProjectCloneShallow(current.repoRoot, { source: current.source, env });
-              await configureProjectCheckoutMaintenance(current.repoRoot, {
-                env,
+            return withProjectWorktreeSource(
+              {
+                env: { ...env, ...context.environment },
+                cfg,
+                project: current,
                 signal: checkoutLease.signal,
-                startRun: startCheckoutRun,
                 assertCurrent: () => {
                   assertCloneCurrent();
                   checkoutLease.assertCurrent();
                 },
-              });
-            }
-            if (requiredCommit) {
-              await ensureProjectCheckoutCommit(
-                { url: parsed.url, target: current.repoRoot, commit: requiredCommit },
-                {
-                  env,
-                  signal: checkoutLease.signal,
-                  timeoutMs,
-                  token,
-                  startRun: startCheckoutRun,
-                  assertCurrent: () => {
-                    assertCloneCurrent();
-                    checkoutLease.assertCurrent();
-                  },
-                },
-              );
-              await checkoutLease.assertOwned();
-            }
-            return current;
+              },
+              async (source, assertSourceCurrent, sourceSignal) => {
+                if (current.source === "cloned") {
+                  await warnIfProjectCloneShallow(source.storagePath, {
+                    source: current.source,
+                    env,
+                  });
+                  await configureProjectCheckoutMaintenance(source.storagePath, {
+                    env,
+                    signal: sourceSignal,
+                    startRun: startCheckoutRun,
+                    assertCurrent: () => {
+                      assertSourceCurrent();
+                    },
+                  });
+                }
+                if (requiredCommit) {
+                  await ensureProjectCheckoutCommit(
+                    { url: parsed.url, target: source.storagePath, commit: requiredCommit },
+                    {
+                      env,
+                      signal: sourceSignal,
+                      timeoutMs,
+                      token,
+                      startRun: startCheckoutRun,
+                      assertCurrent: () => {
+                        assertSourceCurrent();
+                      },
+                    },
+                  );
+                  await checkoutLease.assertOwned();
+                }
+                return current;
+              },
+            );
           },
         );
         if (existing) {
@@ -183,12 +200,15 @@ export async function materializeProjectClone(
           let registered = false;
           try {
             assertCloneCurrent();
-            const prepared = await prepareProjectRegistration({
-              path: repoRoot,
-              name: displayName,
-              originUrl: parsed.url,
-              source: "cloned",
-            });
+            const prepared = await prepareProjectRegistration(
+              {
+                path: repoRoot,
+                name: displayName,
+                originUrl: parsed.url,
+                source: "cloned",
+              },
+              { env: { ...env, ...context.environment }, assertCurrent: assertCloneCurrent },
+            );
             return await registerPreparedProjectRegistry(
               prepared,
               [checkoutLease, lease],
@@ -297,27 +317,38 @@ async function withCurrentProjectClone<T>(
           "Saved project repository is invalid; select the repository and retry.",
         );
       }
-      await warnIfProjectCloneShallow(current.repoRoot, { source: current.source, env });
-      await configureProjectCheckoutMaintenance(current.repoRoot, {
-        env,
-        signal: lease.signal,
-        assertCurrent: assertCheckoutCurrent,
-        startRun: startCheckoutRun,
-      });
-      // The registry owns source identity; origin can be changed inside the shared checkout.
-      const result = await run(
-        { target: current.repoRoot, url: originUrl },
+      return withProjectWorktreeSource(
         {
-          env,
+          env: { ...env, ...context.environment },
+          cfg: getRuntimeConfig(),
+          project: current,
           signal: lease.signal,
-          timeoutMs,
-          token,
           assertCurrent: assertCheckoutCurrent,
-          startRun: startCheckoutRun,
+        },
+        async (source, assertSourceCurrent, sourceSignal) => {
+          await warnIfProjectCloneShallow(source.storagePath, { source: current.source, env });
+          await configureProjectCheckoutMaintenance(source.storagePath, {
+            env,
+            signal: sourceSignal,
+            assertCurrent: assertSourceCurrent,
+            startRun: startCheckoutRun,
+          });
+          // The registry owns source identity; origin can be changed inside the shared checkout.
+          const result = await run(
+            { target: source.storagePath, url: originUrl },
+            {
+              env,
+              signal: sourceSignal,
+              timeoutMs,
+              token,
+              assertCurrent: assertSourceCurrent,
+              startRun: startCheckoutRun,
+            },
+          );
+          assertSourceCurrent();
+          return result;
         },
       );
-      assertCheckoutCurrent();
-      return result;
     },
   );
 }

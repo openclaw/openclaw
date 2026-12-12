@@ -57,6 +57,9 @@ import {
   restoreExactSnapshotFallback,
 } from "./snapshot-restore-exact.js";
 import { finishRestoredSnapshot, settleRestoredProjection } from "./snapshot-restore-settlement.js";
+import { restoreMigratedWorktreeConfiguration } from "./source-migration.js";
+import { withManagedWorktreeRecord } from "./source-owner.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 function requireManagedWorktreeRestoreRecord(
@@ -94,25 +97,34 @@ export async function restoreManagedWorktreeSnapshot(
   input: RestoreInput,
   dependencies: RestoreDependencies,
 ): Promise<ManagedWorktreeRecord> {
-  const { env } = dependencies;
-  const registryContext = captureWorktreeRunEndContext(env);
-  let accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
-  let existingRecord = await readRegistryWorktree(registryContext, input.id);
-  if (
-    !existingRecord &&
-    input.sessionRecovery?.binding.id === input.id &&
-    !input.recoverExactState
-  ) {
-    input.commitGuard();
-    existingRecord = await recoverSessionWorktreeRecord(
+  const existing = await readRegistryWorktree(
+    captureWorktreeRunEndContext(dependencies.env),
+    input.id,
+  );
+  if (!existing && input.sessionRecovery?.binding.id === input.id && !input.recoverExactState) {
+    await recoverSessionWorktreeRecord(
       input.sessionRecovery,
-      env,
+      dependencies.env,
       input,
       true,
       dependencies.getConfig?.().worktreeRoot,
     );
-    accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner", existingRecord);
   }
+  return withManagedWorktreeRecord(
+    { ...input, env: dependencies.env, cfg: dependencies.getConfig ?? getRuntimeConfig },
+    (_record, commitGuard, signal) =>
+      restoreOwnedWorktreeSnapshot({ ...input, commitGuard, signal }, dependencies),
+  );
+}
+
+async function restoreOwnedWorktreeSnapshot(
+  input: RestoreInput,
+  dependencies: RestoreDependencies,
+): Promise<ManagedWorktreeRecord> {
+  const { env } = dependencies;
+  const registryContext = captureWorktreeRunEndContext(env);
+  const accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
+  const existingRecord = await readRegistryWorktree(registryContext, input.id);
   let preparedRecord = requireManagedWorktreeRestoreRecord(input.id, existingRecord);
   let assertRecordCurrent = accept(preparedRecord);
   input.commitGuard();
@@ -142,10 +154,13 @@ export async function restoreManagedWorktreeSnapshot(
       preparedRecord,
     )(preparedRecord);
   }
-  if (!(await worktreePathExists(preparedRecord.repoRoot))) {
+  if (!(await worktreePathExists(worktreeGitRoot(preparedRecord)))) {
     throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
   }
-  const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
+  const repository = await resolveRegisteredRepository(
+    worktreeGitRoot(preparedRecord),
+    preparedRecord.source,
+  );
   return await withWorktreeSources(env, async (retainRepository) => {
     const retainSources = await retainRepository({
       ...input,
@@ -292,7 +307,7 @@ async function restoreSnapshot(
     const live = record;
     const options = { signal: params.signal, beforeRun: params.commitGuard };
     const pending = await runGit(
-      live.repoRoot,
+      worktreeGitRoot(live),
       ["show-ref", "--verify", "--quiet", `refs/openclaw/removals/${live.id}`],
       options,
     );
@@ -318,7 +333,7 @@ async function restoreSnapshot(
       // A matching original incarnation may already be back after an interrupted
       // recovery. The native restore owner below validates identity and registration.
       const pending = await runGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-parse", "--verify", "--quiet", `refs/openclaw/removals/${record.id}^{commit}`],
         { signal: params.signal, beforeRun: params.commitGuard },
       );
@@ -326,14 +341,19 @@ async function restoreSnapshot(
         throw commandError("git rev-parse exact recovery", pending);
       }
       const captured = await requireGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-parse", `${record.snapshotRef}^{commit}`],
         { signal: params.signal, beforeRun: params.commitGuard },
       );
-      const exact = await readExactStateSnapshot(record.repoRoot, captured, record.snapshotRef, {
-        signal: params.signal,
-        beforeRun: params.commitGuard,
-      });
+      const exact = await readExactStateSnapshot(
+        worktreeGitRoot(record),
+        captured,
+        record.snapshotRef,
+        {
+          signal: params.signal,
+          beforeRun: params.commitGuard,
+        },
+      );
       if (
         !exact ||
         (pending.code === 0 && pending.stdout.trim() !== captured) ||
@@ -346,7 +366,9 @@ async function restoreSnapshot(
       if (
         pending.code === 1 &&
         (!(await worktreePathExists(record.path)) ||
-          !(await listGitWorktrees(record.repoRoot)).some((entry) => entry.path === record!.path))
+          !(await listGitWorktrees(worktreeGitRoot(record))).some(
+            (entry) => entry.path === record!.path,
+          ))
       ) {
         throw new Error(
           "Incomplete exact-state recovery lacks its source and retirement marker; snapshot preserved",
@@ -354,7 +376,7 @@ async function restoreSnapshot(
       }
       const quarantine = path.join(path.dirname(record.path), exact.retirementName);
       const retainedSource = await worktreePathExists(quarantine);
-      const retainedRegistration = (await listGitWorktrees(record.repoRoot)).some(
+      const retainedRegistration = (await listGitWorktrees(worktreeGitRoot(record))).some(
         (entry) => entry.path === quarantine,
       );
       if (retainedSource !== retainedRegistration) {
@@ -398,7 +420,7 @@ async function restoreSnapshot(
   const registrationOptions = {
     env,
     now: Date.now,
-    repoRoot: record.repoRoot,
+    repoRoot: worktreeGitRoot(record),
     commonDir: repository.commonDir,
     worktreeRoot: path.dirname(path.dirname(record.path)),
     destination: record.path,
@@ -410,7 +432,11 @@ async function restoreSnapshot(
   const branchRef = `refs/heads/${record.branch}`;
   const retainedBranch =
     !record.snapshotRef &&
-    (await runGit(record.repoRoot, ["show-ref", "--verify", "--quiet", branchRef], gitOptions));
+    (await runGit(
+      worktreeGitRoot(record),
+      ["show-ref", "--verify", "--quiet", branchRef],
+      gitOptions,
+    ));
   if (retainedBranch && retainedBranch.code !== 0 && retainedBranch.code !== 1) {
     throw commandError("git show-ref retained worktree branch", retainedBranch);
   }
@@ -418,7 +444,7 @@ async function restoreSnapshot(
     record.snapshotRef ??
     (retainedBranch && retainedBranch.code === 0 ? branchRef : record.baseRef);
   const snapshotResult = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", "--verify", `${targetRef}^{commit}`],
     gitOptions,
   );
@@ -433,13 +459,18 @@ async function restoreSnapshot(
   }
   const snapshot = snapshotResult.stdout.trim();
   const exact = record.snapshotRef
-    ? await readExactStateSnapshot(record.repoRoot, snapshot, record.snapshotRef, gitOptions)
+    ? await readExactStateSnapshot(
+        worktreeGitRoot(record),
+        snapshot,
+        record.snapshotRef,
+        gitOptions,
+      )
     : undefined;
   if (
     exact &&
     (exact.branch !== record.branch ||
       (await requireGit(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["rev-parse", `refs/heads/${record.branch}^{commit}`],
         gitOptions,
       )) !== exact.branchHead)
@@ -468,6 +499,12 @@ async function restoreSnapshot(
           assertExactStateSourceIdentity(restoreRecord.path, identity);
         },
       };
+      await restoreMigratedWorktreeConfiguration({
+        env,
+        record: restoreRecord,
+        signal: params.signal,
+        assertCurrent: params.commitGuard,
+      });
       await settleRestoredProjection(
         restoreRecord,
         env,
@@ -497,7 +534,7 @@ async function restoreSnapshot(
       }
     }
     const { targetBytes } = await estimateWorktreeCheckoutTransitionBytes(
-      record.repoRoot,
+      worktreeGitRoot(record),
       exact.head,
       snapshot,
       {
@@ -534,7 +571,7 @@ async function restoreSnapshot(
   let parent: string;
   try {
     parent = await requireGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       [
         "rev-parse",
         record.snapshotRef ? worktreeSnapshotBase(record.snapshotRef, snapshot) : snapshot,
@@ -543,7 +580,7 @@ async function restoreSnapshot(
     );
   } catch (error) {
     const shallow = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["rev-parse", "--is-shallow-repository"],
       gitOptions,
     );
@@ -552,17 +589,17 @@ async function restoreSnapshot(
     }
     // Origin cannot deepen a local-only snapshot that a later fetch made shallow.
     throw new Error(
-      `Cannot restore snapshot ${snapshot} in ${record.repoRoot}: shallow clone boundary; run \`git fetch --unshallow\` in ${record.repoRoot}. If the snapshot remains shallow, recover its parent from the original repository before retrying.`,
+      `Cannot restore snapshot ${snapshot} in ${worktreeGitRoot(record)}: shallow clone boundary; run \`git fetch --unshallow\` in ${worktreeGitRoot(record)}. If the snapshot remains shallow, recover its parent from the original repository before retrying.`,
       { cause: error },
     );
   }
   const { targetBytes, changedBytes, requiresFullCheckout } =
-    await estimateWorktreeCheckoutTransitionBytes(record.repoRoot, parent, snapshot, {
+    await estimateWorktreeCheckoutTransitionBytes(worktreeGitRoot(record), parent, snapshot, {
       signal: params.signal,
       assertCurrent: params.commitGuard,
     });
   const target = await lstatIfExists(record.path, "ENOENT");
-  let registrations = await listGitWorktrees(record.repoRoot, gitOptions);
+  let registrations = await listGitWorktrees(worktreeGitRoot(record), gitOptions);
   const missingRegistration = registrations.find((entry) => entry.path === record.path);
   if (
     !target &&
@@ -572,7 +609,11 @@ async function restoreSnapshot(
   ) {
     // Manual directory deletion leaves Git's registration behind. Remove only this missing
     // checkout, without force, so Git still refuses locks or newly reappeared user files.
-    await requireGit(record.repoRoot, ["worktree", "remove", "--", record.path], gitOptions);
+    await requireGit(
+      worktreeGitRoot(record),
+      ["worktree", "remove", "--", record.path],
+      gitOptions,
+    );
     registrations = registrations.filter((entry) => entry !== missingRegistration);
   }
   if (
@@ -590,14 +631,14 @@ async function restoreSnapshot(
   if (record.branch) {
     const ref = `refs/heads/${record.branch}`;
     const retained = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["show-ref", "--quiet", "--verify", ref],
       gitOptions,
     );
     if (retained.code === 0) {
       if (
         (await requireGit(
-          record.repoRoot,
+          worktreeGitRoot(record),
           ["rev-parse", "--verify", `${ref}^{commit}`],
           gitOptions,
         )) !== parent
@@ -613,7 +654,7 @@ async function restoreSnapshot(
     }
   }
   const sourceOnly = await usesSourceOnlyWorktreeGit(record, env, getConfig ?? getRuntimeConfig);
-  await admitCapacity([record.repoRoot, record.path]);
+  await admitCapacity([worktreeGitRoot(record), record.path]);
   params.commitGuard?.();
   await fs.mkdir(path.dirname(record.path), { recursive: true });
   params.commitGuard?.();
@@ -637,6 +678,12 @@ async function restoreSnapshot(
   }
   let restoredProvisionedPaths: string[];
   try {
+    await restoreMigratedWorktreeConfiguration({
+      env,
+      record,
+      signal: params.signal,
+      assertCurrent: params.commitGuard,
+    });
     // Reuse the original source template. Git replaces only snapshot differences,
     // then resets the index so saved additions are untracked and edits unstaged.
     // The synthetic snapshot never becomes the branch's HEAD or a cached template.
@@ -685,7 +732,7 @@ async function restoreSnapshot(
     restoredProvisionedPaths = provisionedState.map((state) => state.path);
   } catch (error) {
     const failure = await removeFailedWorktree(
-      record.repoRoot,
+      worktreeGitRoot(record),
       record.path,
       typeof branch === "string" ? branch : undefined,
       params.rollbackGuard,

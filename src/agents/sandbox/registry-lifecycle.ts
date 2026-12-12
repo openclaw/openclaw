@@ -290,6 +290,24 @@ export function withSandboxRuntimePrune(
   );
 }
 
+export async function withSandboxWorkspaceMigration<T>(
+  workspaceDir: string,
+  run: (assertCurrent: () => void) => Promise<T>,
+  context = captureOpenClawStateWorkerContext(),
+): Promise<T> {
+  context.admission.assertCurrent();
+  let result: { value: T } | undefined;
+  await lifetime(context).prune({ workspaceDir }, async (assertCurrent) => {
+    result = { value: await run(assertCurrent) };
+  });
+  if (!result) {
+    throw new Error(
+      "The workspace is in use. Finish its active turn, then retry source migration; existing files are preserved.",
+    );
+  }
+  return result.value;
+}
+
 /** Background housekeeping has state-root lifetime, not the initiating turn's async context. */
 export function maybeRunSandboxRegistryHousekeeping(
   run: Housekeeping,

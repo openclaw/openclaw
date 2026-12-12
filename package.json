@@ -17,7 +17,7 @@
       "team-reports"
     ],
     "schemaVersions": {
-      "state": 42,
+      "state": 43,
       "agent": 48
     }
   },
@@ -2191,6 +2191,7 @@
     "test:docker:agent-bundle-mcp-tools": "bash scripts/e2e/agent-bundle-mcp-tools-docker.sh",
     "test:docker:agents-delete-shared-workspace": "bash scripts/e2e/agents-delete-shared-workspace-docker.sh",
     "test:docker:all": "node scripts/test-docker-all.mjs",
+    "test:docker:worktree-source-capture": "bash scripts/e2e/worktree-source-capture-docker.sh",
     "test:docker:browser-cdp-snapshot": "bash scripts/e2e/browser-cdp-snapshot-docker.sh",
     "test:docker:sandbox-browser-sidecar": "bash scripts/e2e/sandbox-browser-sidecar-docker.sh",
     "test:docker:bundled-plugin-install-uninstall": "bash scripts/e2e/bundled-plugin-install-uninstall-docker.sh",

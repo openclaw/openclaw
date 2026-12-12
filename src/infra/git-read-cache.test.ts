@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { captureSessionDiffBaseline, loadCheckoutDiff } from "../sessions/session-diff.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import * as monotonicTime from "../shared/monotonic-time.js";
 import {
   onTrustedInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
@@ -88,6 +89,76 @@ function collectCheckoutDiffPhases() {
 }
 
 describe("typed Git read ownership", () => {
+  it("refreshes sandbox branch inventory without watching untrusted Git paths", async () => {
+    using now = vi.spyOn(monotonicTime, "monotonicNow").mockReturnValue(1000);
+    const operation = {
+      type: "repository.branches" as const,
+      input: { repoRoot: "/sandboxed-source" },
+    };
+    const owner = {
+      key: "sandboxed-owner",
+      read: vi.fn(async () => ({
+        branches: [{ name: "main", kind: "local" as const }],
+        refreshAfterMs: 5,
+      })),
+    };
+    const first = createDeferredCore();
+    await runGitReadOperation(operation, {
+      snapshot: true,
+      repositoryBranchOwner: owner,
+      onRefresh: first.resolve,
+    });
+    await first.promise;
+    now.mockReturnValue(1004);
+    expect(
+      await runGitReadOperation(operation, { snapshot: true, repositoryBranchOwner: owner }),
+    ).toEqual({ branches: [{ name: "main", kind: "local" }] });
+    expect(owner.read).toHaveBeenCalledTimes(1);
+    expect(branchChanges.has("/sandboxed-source/.git")).toBe(false);
+    now.mockReturnValue(1005);
+    const next = createDeferredCore();
+    await runGitReadOperation(operation, {
+      snapshot: true,
+      repositoryBranchOwner: owner,
+      onRefresh: next.resolve,
+    });
+    await next.promise;
+    expect(owner.read).toHaveBeenCalledTimes(2);
+  });
+  it("keeps branch snapshots independent while source admission is pending", async () => {
+    const operation = {
+      type: "repository.branches" as const,
+      input: { repoRoot: "/pending-source", includeRepositoryStatus: true },
+    };
+    const firstReady = createDeferredCore<GitReadOperations["repository.branches"]["output"]>();
+    const secondReady = createDeferredCore<GitReadOperations["repository.branches"]["output"]>();
+    const first = { key: "first-owner", read: vi.fn(() => firstReady.promise) };
+    const second = { key: "second-owner", read: vi.fn(() => secondReady.promise) };
+    const firstRefresh = createDeferredCore();
+    const secondRefresh = createDeferredCore();
+    for (const owner of [first, second, first]) {
+      expect(
+        await runGitReadOperation(operation, {
+          snapshot: true,
+          repositoryBranchOwner: owner,
+          onRefresh: owner === first ? firstRefresh.resolve : secondRefresh.resolve,
+        }),
+      ).toEqual({ branches: [], refreshing: true });
+    }
+    expect(first.read).toHaveBeenCalledTimes(1);
+    expect(second.read).toHaveBeenCalledTimes(1);
+    const ready = {
+      branches: [{ name: "main", kind: "local" as const }],
+      repositoryStatus: "git" as const,
+    };
+    firstReady.resolve(ready);
+    secondReady.resolve({ branches: [], repositoryStatus: "not_git" });
+    await Promise.all([firstRefresh.promise, secondRefresh.promise]);
+    expect(
+      await runGitReadOperation(operation, { snapshot: true, repositoryBranchOwner: first }),
+    ).toEqual(ready);
+    expect(workerCalls("repository.branches")).toHaveLength(0);
+  });
   it("returns branch snapshots while one shared Git read is blocked", async () => {
     const ready = {
       branches: [{ name: "main", kind: "local" as const }],
@@ -378,6 +449,38 @@ describe("typed Git read ownership", () => {
     await refresh.promise;
     await vi.advanceTimersByTimeAsync(0);
     await expect(runGitReadOperation(operation)).resolves.toEqual([]);
+  });
+
+  it("keeps identity snapshots and pending reads separate for admitted source owners", async () => {
+    vi.useFakeTimers();
+    const operation = { type: "repository.identities" as const, input: { roots: ["/shared"] } };
+    const held = Promise.withResolvers<GitReadOperations["repository.identities"]["output"]>();
+    const firstIdentity = identity("/shared", "first");
+    const secondIdentity = identity("/shared", "second");
+    const first = { key: "state-one", read: vi.fn(() => held.promise) };
+    const second = { key: "state-two", read: vi.fn(async () => [secondIdentity]) };
+    await expect(
+      runGitReadOperation(operation, { repositoryIdentityOwner: first }),
+    ).resolves.toEqual([]);
+    await expect(
+      runGitReadOperation(operation, { repositoryIdentityOwner: second }),
+    ).resolves.toEqual([]);
+    await expect(
+      runGitReadOperation(operation, { repositoryIdentityOwner: first }),
+    ).resolves.toEqual([]);
+    expect(first.read).toHaveBeenCalledOnce();
+    expect(second.read).not.toHaveBeenCalled();
+    held.resolve([firstIdentity]);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(
+      runGitReadOperation(operation, { repositoryIdentityOwner: first }),
+    ).resolves.toEqual([firstIdentity]);
+    await expect(
+      runGitReadOperation(operation, { repositoryIdentityOwner: second }),
+    ).resolves.toEqual([secondIdentity]);
+    expect(first.read).toHaveBeenCalledOnce();
+    expect(second.read).toHaveBeenCalledOnce();
+    expect(gitRead).not.toHaveBeenCalled();
   });
 
   it("retains failed identity snapshots and joins background cancellation on shutdown", async () => {

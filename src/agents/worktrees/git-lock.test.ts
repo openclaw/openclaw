@@ -11,6 +11,7 @@ import {
   makeWorktreeRecord,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 /** A pid that has exited, so isPidDefinitelyDead reports ESRCH for it. */
@@ -44,6 +45,11 @@ describe("lockWorktreeForProcess", () => {
     const worktreePath = path.join(root, "wt-lock");
     await git(repo, "worktree", "add", "-b", "wt-lock", worktreePath, "HEAD");
     return makeWorktreeRecord(repo, "wt-lock", {
+      source: await registerAuthorizedHostWorktreeSource({
+        env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
+        repoRoot: repo,
+        assertCurrent() {},
+      }),
       path: worktreePath,
       baseRef: "main",
       createdAt: 0,

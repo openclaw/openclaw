@@ -2,6 +2,7 @@ import type { WorktreeAllocationGuard } from "./allocation.js";
 import { requireGit } from "./git.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { finalizeWorktreeRemoval } from "./run-lease.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 export async function settleRestoredProjection(
@@ -44,7 +45,7 @@ export async function finishRestoredSnapshot(
   const finishRecovery = async () => {
     params.commitGuard?.();
     await requireGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["update-ref", "-d", `refs/openclaw/removals/${record.id}`],
       gitOptions,
     );

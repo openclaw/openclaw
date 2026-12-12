@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import { withWorktreeSourceAtPath } from "../../agents/worktrees/source-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
@@ -90,41 +91,54 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         }
         visited.add(key);
         try {
-          const repository = await resolveRepository(repoRoot);
-          await withWorktreeRunEnd(env, () =>
-            withWorktreeMutationLease(
-              { env, signal, commitGuard, id: `template-prewarm:${agentId}`, idleIoPriority: true },
-              (guard) =>
-                withWorktreeSources(env, async (retainRepository) => {
-                  await retainRepository({ ...guard, repository });
-                  const superseded = new AbortController();
-                  using _ = observeWorktreeBase((observedRoot, commit) => {
-                    if (observedRoot === repository.repoRoot && commit !== baseCommit) {
-                      superseded.abort(new Error("Sandbox dependency prewarm base was superseded"));
-                    }
-                  });
-                  guard.commitGuard();
-                  await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
-                  const prepared = await prepareLocalWorkspaceTemplate({
-                    source: repository.repoRoot,
-                    repoRoot: repository.repoRoot,
-                    baseCommit,
-                    temporaryRoot: templateRoot,
-                    templateRoot,
+          await withWorktreeSourceAtPath(
+            { env, storagePath: repoRoot, signal, commitGuard },
+            async (source) => {
+              const repository = await resolveRepository(repoRoot);
+              await withWorktreeRunEnd(env, () =>
+                withWorktreeMutationLease(
+                  {
                     env,
-                    sandbox,
-                    identity,
-                    backgroundUsedAt: candidate.usedAt,
-                    // Prepare the default projection manifest along with its dependencies.
-                    buildCacheInputs: [],
-                    guard: {
-                      ...guard,
-                      signal: AbortSignal.any([guard.signal ?? signal, superseded.signal]),
-                    },
-                  });
-                  await prepared?.record.release();
-                }),
-            ),
+                    signal: source.guard.signal,
+                    commitGuard: source.guard.commitGuard,
+                    id: `template-prewarm:${agentId}`,
+                    idleIoPriority: true,
+                  },
+                  (guard) =>
+                    withWorktreeSources(env, async (retainRepository) => {
+                      await retainRepository({ ...guard, repository });
+                      const superseded = new AbortController();
+                      using _ = observeWorktreeBase((observedRoot, commit) => {
+                        if (observedRoot === repository.repoRoot && commit !== baseCommit) {
+                          superseded.abort(
+                            new Error("Sandbox dependency prewarm base was superseded"),
+                          );
+                        }
+                      });
+                      guard.commitGuard();
+                      await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
+                      const prepared = await prepareLocalWorkspaceTemplate({
+                        source: repository.repoRoot,
+                        repoRoot: repository.repoRoot,
+                        baseCommit,
+                        temporaryRoot: templateRoot,
+                        templateRoot,
+                        env,
+                        sandbox,
+                        identity,
+                        backgroundUsedAt: candidate.usedAt,
+                        // Prepare the default projection manifest along with its dependencies.
+                        buildCacheInputs: [],
+                        guard: {
+                          ...guard,
+                          signal: AbortSignal.any([guard.signal ?? signal, superseded.signal]),
+                        },
+                      });
+                      await prepared?.record.release();
+                    }),
+                ),
+              );
+            },
           );
         } catch {
           commitGuard();

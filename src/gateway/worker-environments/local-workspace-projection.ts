@@ -12,10 +12,12 @@ import {
   readLiveRegistryWorktreeByPath,
 } from "../../agents/worktrees/registry-read.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
+import { withManagedWorktreeSource } from "../../agents/worktrees/source-owner.js";
 import type {
   ManagedWorktreeRecord,
   WorktreeWorkerAuthority,
 } from "../../agents/worktrees/types.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -38,6 +40,24 @@ import { withLocalWorkspaceStore, type LocalWorkspaceStore } from "./local-works
 import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspace-types.js";
 
 type PendingWorkspaceOperation<T> = { result: Promise<T>; signal?: AbortSignal };
+
+export function withLocalWorkspaceSource<T>(
+  owner: LocalWorkspaceOwner,
+  signal: AbortSignal | undefined,
+  run: (owner: LocalWorkspaceOwner) => Promise<T>,
+): Promise<T> {
+  return withManagedWorktreeSource(
+    {
+      env: owner.env ?? process.env,
+      cfg: getRuntimeConfig,
+      record: owner.worktree,
+      signal,
+      commitGuard: owner.assertCurrent,
+      workerAuthority: owner.workerAuthority,
+    },
+    (worktree, assertCurrent) => run({ ...owner, worktree, assertCurrent }),
+  );
+}
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
 
@@ -87,6 +107,7 @@ async function joinLocalWorkspaceOperation<T>(
     worktree.id,
     worktree.path,
     worktree.repoRoot,
+    worktree.source?.id,
     worktree.ownerKind,
     worktree.ownerId,
     worktree.branch,
@@ -145,32 +166,34 @@ export function checkpointLocalWorkspace(
     owner,
     [owner.agentId, owner.sessionKey, owner.sessionId, owner.lifecycleRevision],
     (beginCapture) =>
-      withLocalWorkspaceStore({ ...owner, worktreeId: owner.worktree.id }, async (store) => {
-        beginCapture();
-        if (
-          !options.knownMutation &&
-          (await probeUnchangedLocalWorkspace(owner, store, ["canonical"]))
-        ) {
-          await removeLocalWorkspaceCheckpointCapture(store.get()!.projection_path, {
-            signal: store.signal,
-            commitGuard: store.assertCurrent,
-          });
-          return;
-        }
-        await runLocalWorkspaceProjection(
-          owner,
-          store,
-          (state, quiescence, capture) =>
-            state.synchronize("canonical", {
-              captureRejected: true,
-              capture,
-              afterCapture:
-                quiescence &&
-                (() => timeWorktreePreparationPhase("runtimeResume", quiescence.resume)),
-            }),
-          { reason: "checkpoint" },
-        );
-      }),
+      withLocalWorkspaceSource(owner, undefined, (current) =>
+        withLocalWorkspaceStore({ ...current, worktreeId: current.worktree.id }, async (store) => {
+          beginCapture();
+          if (
+            !options.knownMutation &&
+            (await probeUnchangedLocalWorkspace(current, store, ["canonical"]))
+          ) {
+            await removeLocalWorkspaceCheckpointCapture(store.get()!.projection_path, {
+              signal: store.signal,
+              commitGuard: store.assertCurrent,
+            });
+            return;
+          }
+          await runLocalWorkspaceProjection(
+            current,
+            store,
+            (state, quiescence, capture) =>
+              state.synchronize("canonical", {
+                captureRejected: true,
+                capture,
+                afterCapture:
+                  quiescence &&
+                  (() => timeWorktreePreparationPhase("runtimeResume", quiescence.resume)),
+              }),
+            { reason: "checkpoint" },
+          );
+        }),
+      ),
     options,
   );
 }
@@ -190,6 +213,23 @@ export async function withSettledLocalWorkspace<T>(
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
     >;
   },
+  operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
+): Promise<T> {
+  return withManagedWorktreeSource(
+    {
+      env: params.env ?? process.env,
+      cfg: getRuntimeConfig,
+      record: params.worktree,
+      commitGuard: params.assertCurrent,
+      workerAuthority: params.workerAuthority,
+    },
+    (worktree, assertCurrent) =>
+      withSettledLocalWorkspaceAdmitted({ ...params, worktree, assertCurrent }, operation),
+  );
+}
+
+async function withSettledLocalWorkspaceAdmitted<T>(
+  params: Parameters<typeof withSettledLocalWorkspace<T>>[0],
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
@@ -379,6 +419,16 @@ export function reuseLocalWorkspaceProjection(
   signal?: AbortSignal,
   beginCapture?: () => void,
 ) {
+  return withLocalWorkspaceSource(owner, signal, (current) =>
+    reuseAdmittedLocalWorkspaceProjection(current, signal, beginCapture),
+  );
+}
+
+function reuseAdmittedLocalWorkspaceProjection(
+  owner: LocalWorkspaceOwner,
+  signal?: AbortSignal,
+  beginCapture?: () => void,
+) {
   return withLocalWorkspaceStore(
     { ...owner, worktreeId: owner.worktree.id, signal },
     async (store) => {
@@ -446,9 +496,11 @@ export async function withLocalWorkspaceProjection<T>(
   run: Parameters<typeof runLocalWorkspaceProjection<T>>[2],
   options: { provision?: boolean; signal?: AbortSignal; reason?: LocalWorkspacePauseReason } = {},
 ) {
-  return await withLocalWorkspaceStore(
-    { ...owner, worktreeId: owner.worktree.id, signal: options.signal },
-    (store) => runLocalWorkspaceProjection(owner, store, run, options),
+  return withLocalWorkspaceSource(owner, options.signal, (current) =>
+    withLocalWorkspaceStore(
+      { ...current, worktreeId: current.worktree.id, signal: options.signal },
+      (store) => runLocalWorkspaceProjection(current, store, run, options),
+    ),
   );
 }
 
@@ -460,6 +512,22 @@ export async function expireLocalWorkspaceProjection(params: {
   retireSnapshot?: (assertCurrent: () => void) => Promise<void>;
   workerAuthority?: WorktreeWorkerAuthority;
 }) {
+  return withManagedWorktreeSource(
+    {
+      env: params.env,
+      cfg: getRuntimeConfig,
+      record: params.worktree,
+      commitGuard: params.assertCurrent,
+      workerAuthority: params.workerAuthority,
+    },
+    (worktree, assertCurrent) =>
+      expireAdmittedLocalWorkspaceProjection({ ...params, worktree, assertCurrent }),
+  );
+}
+
+async function expireAdmittedLocalWorkspaceProjection(
+  params: Parameters<typeof expireLocalWorkspaceProjection>[0],
+) {
   const context = captureWorktreeRunEndContext(params.env);
   const env = { ...params.env, ...context.environment };
   return await withLocalWorkspaceStore(
@@ -590,7 +658,7 @@ export async function resolveLocalWorkspaceOwner(params: {
     phases.mark("attempt.setup.sandbox.workspace_selection.owner.registry");
     const selection = { id: entry.worktree.id, ownerKind: "session" } as const;
     const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", selection);
-    const worktree = await readRegistryWorktree(context, entry.worktree.id);
+    let worktree = await readRegistryWorktree(context, entry.worktree.id);
     const assertWorktreeCurrent = accept(worktree);
     if (
       !worktree ||
@@ -616,7 +684,7 @@ export async function resolveLocalWorkspaceOwner(params: {
         now?.sessionId !== entry.sessionId ||
         now?.lifecycleRevision !== entry.lifecycleRevision ||
         now?.archivedAt !== undefined ||
-        now?.worktree?.id !== worktree.id
+        now?.worktree?.id !== selection.id
       ) {
         throw new Error("Local sandbox workspace changed. Start a new turn.");
       }
@@ -626,6 +694,10 @@ export async function resolveLocalWorkspaceOwner(params: {
       assertWorktreeCurrent();
     };
     assertCurrent();
+    worktree = await withManagedWorktreeSource(
+      { env, cfg: params.cfg, record: worktree, commitGuard: assertCurrent },
+      async (record) => record,
+    );
     const owner: LocalWorkspaceOwner & Disposable = {
       agentId: params.agentId,
       sessionKey: params.sessionKey,

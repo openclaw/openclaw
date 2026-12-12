@@ -51,6 +51,7 @@ export type GitWorkerOperations = Omit<
     input: GitReadOperations["repository.branches"]["input"];
     output: GitReadOperations["repository.branches"]["output"] & {
       observation?: { root: string; gitDir: string; commonDir: string };
+      refreshAfterMs?: number;
     };
   };
   "checkout.diff": {

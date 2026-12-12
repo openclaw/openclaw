@@ -19,6 +19,7 @@ import type {
   WorktreeEvictionReason,
 } from "./git-worktree-operations.js";
 import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } from "./git.js";
+import { worktreeGitRoot } from "./source-root.js";
 
 // Both object IDs are immutable; new branch/default commits invalidate their entry.
 const classifications = new Map<string, WorktreeEvictionReason>();
@@ -84,7 +85,20 @@ export function readWorktreeSourceDependencies(
     input.commonDir,
     ...(sourceStorage?.paths ?? []),
   ]);
-  for (const commonDir of new Set([input.commonDir, sourceStorage?.commonDir])) {
+  const additionalStorage = (input.sourceRoots ?? []).map((root) => {
+    const storage = readGitMetadataDirectories(root, assertBudget);
+    requiredPaths.add(root);
+    requiredPaths.add(checkoutKey(root));
+    for (const dependency of storage?.paths ?? []) {
+      requiredPaths.add(dependency);
+    }
+    return storage;
+  });
+  for (const commonDir of new Set([
+    input.commonDir,
+    sourceStorage?.commonDir,
+    ...additionalStorage.map((storage) => storage?.commonDir),
+  ])) {
     if (!commonDir) {
       continue;
     }
@@ -100,6 +114,9 @@ export function readWorktreeSourceDependencies(
   for (const record of input.records) {
     assertBudget();
     ownedPaths.push(record, { id: record.id, path: checkoutKey(record.path) });
+    if (!record.repoRoot) {
+      continue;
+    }
     if (!repositories.has(record.repoRoot)) {
       repositories.set(record.repoRoot, readGitMetadataDirectories(record.repoRoot, assertBudget));
     }
@@ -293,12 +310,12 @@ export async function classifyWorktreeEvictions(
     try {
       const { head, defaultHead: upstream } = record;
       if (head && upstream) {
-        reason = await classifyBranch(record.repoRoot, head, upstream);
+        reason = await classifyBranch(worktreeGitRoot(record), head, upstream);
         if (reason === "idle-age" && record.mergedHeads?.some((landed) => landed.sha === head)) {
           const remote = await runGit(
-            record.repoRoot,
+            worktreeGitRoot(record),
             ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${record.branch}`],
-            gitOptions(record.repoRoot),
+            gitOptions(worktreeGitRoot(record)),
           );
           if (remote.code === 1) {
             for (const landed of record.mergedHeads) {
@@ -306,9 +323,9 @@ export async function classifyWorktreeEvictions(
                 continue;
               }
               const merged = await runGit(
-                record.repoRoot,
+                worktreeGitRoot(record),
                 ["merge-base", "--is-ancestor", landed.mergeCommitSha, upstream],
-                gitOptions(record.repoRoot),
+                gitOptions(worktreeGitRoot(record)),
               );
               if (merged.code === 0) {
                 reason = "squashed";
@@ -334,7 +351,7 @@ export async function purgeWorktreeCheckout(
   live: GitWorktreeOperations["worktree.eviction-purge"]["input"]["live"],
 ): Promise<void> {
   const checkout = path.resolve(record.path);
-  const source = path.resolve(record.repoRoot);
+  const source = path.resolve(worktreeGitRoot(record));
   const stat = fsSync.lstatSync(checkout, { bigint: true, throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) {
     throw new Error(

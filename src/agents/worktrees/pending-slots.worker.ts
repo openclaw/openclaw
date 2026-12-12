@@ -17,6 +17,8 @@ import {
   getRegistryWorktreeInDatabase,
   listRegistryWorktreesInDatabase,
 } from "./registry-read.kernel.js";
+import { publicManagedWorktreeRecord } from "./source-root.js";
+import { readWorktreeSourceInDatabase } from "./source-store.kernel.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const PENDING_SCOPE = "core:managed-worktrees:pending-slots";
@@ -32,14 +34,17 @@ function readSlots(db: EngineConnection) {
   return executeSqliteQuerySync(
     db,
     query(db).selectFrom("state_leases").selectAll().where("scope", "=", PENDING_SCOPE),
-  ).rows.map(decodeSlot);
+  ).rows.map((row) => decodeSlot(db, row));
 }
 
-function decodeSlot(row: {
-  lease_key: string;
-  owner: string | null;
-  payload_json: string | null;
-}): {
+function decodeSlot(
+  db: EngineConnection,
+  row: {
+    lease_key: string;
+    owner: string | null;
+    payload_json: string | null;
+  },
+): {
   record: ManagedWorktreeRecord;
   state: PendingWorktreeSlot["state"];
   owner: StateLeaseProcessOwner | null;
@@ -56,7 +61,36 @@ function decodeSlot(row: {
   ) {
     throw new Error(`Invalid pending worktree slot: ${row.lease_key}; run Doctor before creating`);
   }
-  return { record, state, owner: parseStateLeaseProcessOwner(row.payload_json) };
+  const sourceId = payload?.sourceId;
+  const source =
+    typeof sourceId === "string" ? readWorktreeSourceInDatabase(db, sourceId) : undefined;
+  if (
+    sourceId !== undefined &&
+    (!source ||
+      source.repoRoot !== record.repoRoot ||
+      source.repoFingerprint !== record.repoFingerprint)
+  ) {
+    throw new Error(
+      `Invalid pending worktree source: ${row.lease_key}; run Doctor before creating`,
+    );
+  }
+  return {
+    record: source ? { ...record, source } : record,
+    state,
+    owner: parseStateLeaseProcessOwner(row.payload_json),
+  };
+}
+
+function encodeSlot(slot: {
+  record: ManagedWorktreeRecord;
+  state: PendingWorktreeSlot["state"];
+  owner: StateLeaseProcessOwner | null;
+}): string {
+  return JSON.stringify({
+    ...slot,
+    record: publicManagedWorktreeRecord(slot.record),
+    ...(slot.record.source ? { sourceId: slot.record.source.id } : {}),
+  });
 }
 
 function isPendingRecord(value: unknown): value is ManagedWorktreeRecord {
@@ -87,7 +121,7 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
   return rows.reduce(
     (count, row) =>
       count +
-      (row.kind === "live" || decodeSlot({ ...row, lease_key: row.id }).state === "pending"
+      (row.kind === "live" || decodeSlot(db, { ...row, lease_key: row.id }).state === "pending"
         ? 1
         : 0),
     0,
@@ -157,7 +191,7 @@ export function reservePendingWorktreeInDatabase(
         owner: record.id,
         expires_at: null,
         heartbeat_at: null,
-        payload_json: JSON.stringify({ ...value, state: "pending" }),
+        payload_json: encodeSlot({ ...value, state: "pending" }),
         created_at: record.createdAt,
         updated_at: record.createdAt,
       }),
@@ -174,7 +208,7 @@ function retainCheckoutForRecovery(
     query(db)
       .updateTable("state_leases")
       .set({
-        payload_json: JSON.stringify({ ...slot, state: "recovering" }),
+        payload_json: encodeSlot({ ...slot, state: "recovering" }),
         updated_at: Date.now(),
       })
       .where("scope", "=", PENDING_SCOPE)
@@ -235,6 +269,8 @@ export function publishPendingWorktreeInDatabase(
   if (
     !slot ||
     slot.state !== "pending" ||
+    slot.record.source?.id !== record.source?.id ||
+    slot.record.source?.exposedAt !== undefined ||
     (
       [
         "id",

@@ -29,6 +29,9 @@ import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { worktreeCleanupProtection } from "./registry-retirement.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
+import { withAvailableWorktreeSources } from "./source-access.js";
+import { withManagedWorktreeSource } from "./source-owner.js";
+import { worktreeSourceStoragePath } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type WorktreeCapacityGuard = Pick<
@@ -208,12 +211,17 @@ export function createWorktreeCapacityOwner({
     }
     const commonDirs = new Map<string, string | undefined>();
     if (idle.length > 0) {
-      const missing = records.filter((record) => !repositories.has(record.repoRoot));
+      const missing = records.filter(
+        (record) => !repositories.has(worktreeSourceStoragePath(record)),
+      );
       for (const [key, value] of await prepareRepositories(missing, guard, false)) {
         repositories.set(key, value);
       }
       for (const record of records) {
-        commonDirs.set(record.repoRoot, repositories.get(record.repoRoot)?.commonDir);
+        commonDirs.set(
+          worktreeSourceStoragePath(record),
+          repositories.get(worktreeSourceStoragePath(record))?.commonDir,
+        );
       }
     }
     const { dependents, sourceContainers, unresolved } = indexWorktreeEvictionDependencies(
@@ -268,15 +276,19 @@ export function createWorktreeCapacityOwner({
           const disposition = await withWorktreeMutationLease(
             { ...guard, env: env ?? process.env, id: record.id },
             (checkout) =>
-              evictManagedWorktree({
-                env: env ?? process.env,
-                record,
-                reason: reasons.get(record.id) ?? "idle-age",
-                foregroundEviction,
-                retryDeferred,
-                guard: checkout,
-                getConfig,
-              }),
+              withManagedWorktreeSource(
+                { ...checkout, env: env ?? process.env, cfg: getConfig(), record },
+                (currentRecord, commitGuard, signal) =>
+                  evictManagedWorktree({
+                    env: env ?? process.env,
+                    record: currentRecord,
+                    reason: reasons.get(currentRecord.id) ?? "idle-age",
+                    foregroundEviction,
+                    retryDeferred,
+                    guard: { ...checkout, commitGuard, signal },
+                    getConfig,
+                  }),
+              ),
           );
           const counts = (progress.result.evictions ??= {});
           counts[disposition] = (counts[disposition] ?? 0) + 1;
@@ -305,6 +317,18 @@ export function createWorktreeCapacityOwner({
     repositories: ReadonlyMap<string, RepositoryInventory>,
     checkpoint?: () => Promise<void>,
   ): Promise<Map<string, WorktreeEvictionCandidate>> {
+    return withAvailableWorktreeSources(
+      { env: env ?? process.env, records, ...guard },
+      (available) => classifyAvailable(available, guard, repositories, checkpoint),
+    );
+  }
+
+  async function classifyAvailable(
+    records: ManagedWorktreeRecord[],
+    guard: WorktreeCapacityGuard,
+    repositories: ReadonlyMap<string, RepositoryInventory>,
+    checkpoint?: () => Promise<void>,
+  ): Promise<Map<string, WorktreeEvictionCandidate>> {
     const ranked = new Map<string, WorktreeEvictionCandidate>();
     if (records.length === 0) {
       return ranked;
@@ -315,10 +339,10 @@ export function createWorktreeCapacityOwner({
       const batch = records.slice(offset, offset + 8);
       const candidates = [];
       for (const record of batch) {
-        const repository = repositories.get(record.repoRoot);
+        const repository = repositories.get(worktreeSourceStoragePath(record));
         candidates.push({
           id: record.id,
-          repoRoot: record.repoRoot,
+          repoRoot: worktreeSourceStoragePath(record),
           branch: record.branch,
           head: repository?.heads[path.resolve(record.path)],
           defaultHead: repository?.defaultHead,
@@ -347,7 +371,19 @@ export function createWorktreeCapacityOwner({
     includeHeads: boolean,
     checkpoint?: () => Promise<void>,
   ): Promise<Map<string, RepositoryInventory>> {
-    const roots = [...new Set(records.map((record) => record.repoRoot))];
+    return withAvailableWorktreeSources(
+      { env: env ?? process.env, records, ...guard },
+      (available) => prepareAvailableRepositories(available, guard, includeHeads, checkpoint),
+    );
+  }
+
+  async function prepareAvailableRepositories(
+    records: ManagedWorktreeRecord[],
+    guard: WorktreeCapacityGuard,
+    includeHeads: boolean,
+    checkpoint?: () => Promise<void>,
+  ): Promise<Map<string, RepositoryInventory>> {
+    const roots = [...new Set(records.map((record) => worktreeSourceStoragePath(record)))];
     const directories = new Map<string, RepositoryInventory>();
     for (let offset = 0; offset < roots.length; offset += 8) {
       const repoRoots = roots.slice(offset, offset + 8);

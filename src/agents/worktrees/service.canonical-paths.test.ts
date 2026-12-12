@@ -32,6 +32,7 @@ import { resolveRepositoryPaths } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -82,6 +83,7 @@ describe("ManagedWorktreeService canonical paths", () => {
     await execFileAsync("git", ["clone", "--no-hardlinks", repo, target]);
     const origin = originUrl ?? (await git(repo, "config", "--get", "remote.origin.url"));
     await git(target, "remote", "set-url", "origin", origin);
+    await registerAuthorizedHostWorktreeSource({ env, repoRoot: target, assertCurrent() {} });
     return await fs.realpath(target);
   }
 
@@ -92,6 +94,7 @@ describe("ManagedWorktreeService canonical paths", () => {
     stateDir = path.join(root, "state");
     await fs.mkdir(stateDir, { recursive: true });
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    await registerAuthorizedHostWorktreeSource({ env, repoRoot: repo, assertCurrent() {} });
     worktreeRoot = undefined;
     setRuntimeConfigSnapshot({}, {});
     service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });

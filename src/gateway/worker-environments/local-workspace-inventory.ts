@@ -4,6 +4,7 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
 import { requireGitBuffer } from "../../agents/worktrees/git.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import { worktreeGitRoot } from "../../agents/worktrees/source-root.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
 import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
 import type {
@@ -235,7 +236,7 @@ export async function prepareLocalWorkspaceBuildInputs(params: {
   const retained = buildCacheInputPaths(paths);
   if (worktree.snapshotRef && projection.baseline_ref) {
     const archived = await requireGitBuffer(
-      worktree.repoRoot,
+      worktreeGitRoot(worktree),
       ["ls-tree", "-r", "-z", "--name-only", worktree.snapshotRef],
       { signal, beforeRun: assertCurrent },
     );

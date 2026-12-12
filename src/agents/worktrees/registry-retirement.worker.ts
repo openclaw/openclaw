@@ -10,7 +10,7 @@ import {
 } from "./registry-publication.js";
 import {
   getRegistryWorktreeInDatabase,
-  rowToRecord,
+  rowToRecordInDatabase,
   WORKTREE_RECORD_COLUMNS,
   worktreeGcRevision,
 } from "./registry-read.kernel.js";
@@ -114,7 +114,7 @@ export function retireMissingWorktreeInWorker(
         ).rows[0];
         worktreeRegistryPublication.rows(db, retired ? [retired] : []);
         const record = retired
-          ? rowToRecord(retired)
+          ? rowToRecordInDatabase(retired, db)
           : getRegistryWorktreeInDatabase(db, observed.id);
 
         requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { worktreeSourceStoragePath } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type OwnedPath = Pick<ManagedWorktreeRecord, "id" | "path">;
@@ -105,13 +106,13 @@ export function indexWorktreeEvictionDependencies(
   const sourceContainers = new Map<string, Set<string>>();
   const unresolved = new Map<string, ManagedWorktreeRecord>();
   for (const record of records) {
-    const commonDir = commonDirs.get(record.repoRoot);
+    const commonDir = commonDirs.get(worktreeSourceStoragePath(record));
     if (commonDir === undefined) {
       unresolved.set(record.id, record);
     }
     for (const [target, source] of [
       [record.path, false],
-      [record.repoRoot, true],
+      [worktreeSourceStoragePath(record), true],
       [commonDir, true],
     ] as const) {
       if (target === undefined) {

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { expect, onTestFinished, vi } from "vitest";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
+import { registerAuthorizedHostWorktreeSource } from "../../agents/worktrees/source-owner.js";
 import * as hostIoPressure from "../../infra/host-io-pressure.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import {
@@ -72,6 +73,11 @@ export function setupGatewaySessionsWorktreeTestHarness() {
     });
     const workspace = await initializeRemoteBackedGitWorkspace(state.root);
     closeOpenClawStateDatabaseForTest();
+    await registerAuthorizedHostWorktreeSource({
+      env: process.env,
+      repoRoot: workspace,
+      assertCurrent() {},
+    });
     testState.agentConfig = { workspace };
     const { storePath } = await createSessionStoreDir();
     const created = await directSessionReq<{

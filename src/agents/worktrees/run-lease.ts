@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { getRuntimeConfig } from "../../config/config.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage as errorMessage, toErrorObject } from "../../infra/errors.js";
 import { realpathOrResolve } from "../../infra/path-existence.js";
@@ -30,6 +31,9 @@ import {
   admitWorktreeRunLeaseRowAsync,
   releaseWorktreeRunLeaseRowAsync,
 } from "./run-lease-store.js";
+import { withOwnedWorktreeSource, WorktreeSourceCaptureRequiredError } from "./source-access.js";
+import { withManagedWorktreeSource } from "./source-owner.js";
+import { readWorktreeSource } from "./source-store.js";
 import type { ManagedWorktreeRecord, WorktreeWorkerAuthority } from "./types.js";
 
 export {
@@ -96,10 +100,21 @@ async function retainGitLock(context: OpenClawStateWorkerContext, id: string): P
       if (!record) {
         return;
       }
-      const options = { beforeRun: () => context.admission.assertCurrent() };
-      await assertManagedWorktreeRemovalComplete(record, options);
-      await recordRegistryWorktreeActivity(context.environment, record, options.beforeRun);
-      await lockWorktreeForProcess(record, options);
+      await withManagedWorktreeSource(
+        {
+          env: context.environment,
+          cfg: getRuntimeConfig,
+          record,
+          commitGuard: () => context.admission.assertCurrent(),
+        },
+        async (current, beforeRun, signal) => {
+          record = current;
+          const options = { beforeRun, signal };
+          await assertManagedWorktreeRemovalComplete(current, options);
+          await recordRegistryWorktreeActivity(context.environment, current, beforeRun);
+          await lockWorktreeForProcess(current, options);
+        },
+      );
       held.gitLocked = true;
     } catch (error) {
       heldGitLocks.delete(id);
@@ -136,14 +151,36 @@ async function releaseGitLock(cleanup: LeaseCleanup): Promise<boolean> {
       const record = await readRegistryWorktree(cleanup.context, cleanup.id);
       if (record) {
         await recordRegistryWorktreeActivity(cleanup.context.environment, record);
-        const lock = await lockState(record);
-        if (lock.kind === "live" && lock.pid === process.pid) {
-          await unlockWorktree(record);
+        if (record.source && record.source.exposedAt === undefined) {
+          await withOwnedWorktreeSource(
+            { env: cleanup.context.environment, source: record.source, newAdmission: true },
+            async ({ source, guard }) => {
+              const current = { ...record, source };
+              const lock = await lockState(current);
+              if (lock.kind === "live" && lock.pid === process.pid) {
+                await unlockWorktree(current, {
+                  signal: guard.signal,
+                  beforeRun: guard.commitGuard,
+                });
+              }
+            },
+          );
         }
       }
     } catch (error) {
-      log.warn(`failed to unlock worktree ${cleanup.id}: ${errorMessage(error)}`);
-      return false;
+      const record =
+        error instanceof WorktreeSourceCaptureRequiredError
+          ? await readRegistryWorktree(cleanup.context, cleanup.id)
+          : undefined;
+      const source =
+        record?.source && (await readWorktreeSource(cleanup.context.environment, record.source.id));
+      if (source?.exposedAt === undefined) {
+        log.warn(`failed to unlock worktree ${cleanup.id}: ${errorMessage(error)}`);
+        return false;
+      }
+      log.warn(
+        `retained native removal guard for worktree ${cleanup.id}; its source requires capture`,
+      );
     }
     heldGitLocks.delete(cleanup.id);
     return true;
@@ -290,6 +327,7 @@ export async function acquireWorktreeRunLease(
     exclusive?: true;
     /** Creation can reconcile a missing checkout while retaining exclusive registry custody. */
     allowMissingCheckout?: true;
+    registryCustodyOnly?: true;
     source?: WorktreeRunSource;
   } = {},
 ): Promise<WorktreeRunLease> {
@@ -363,7 +401,7 @@ async function acquireWorktreeRunLeaseInScope(
       },
     );
     const record = opts.allowMissingCheckout ? await readRegistryWorktree(context, id) : undefined;
-    if (!record || (await worktreePathExists(record.path))) {
+    if (!opts.registryCustodyOnly && (!record || (await worktreePathExists(record.path)))) {
       await retainGitLock(context, id);
       cleanup.gitRetained = true;
       cleanup.refcountReleased = false;

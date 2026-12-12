@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
+import { registerAuthorizedHostWorktreeSource } from "../agents/worktrees/source-owner.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type {
   commandResult as publicationCommandResult,
@@ -263,7 +264,18 @@ export async function createRealPublicationWorkspace(params: {
     await git("add", "artifact.txt");
     await fs.writeFile(path.join(cwd, "artifact.txt"), "accepted\n");
   }
-  const worktree = { ...mocks.findWorktree("session", sessionKey), path: cwd, repoRoot: cwd };
+  const source = await registerAuthorizedHostWorktreeSource({
+    env: process.env,
+    repoRoot: cwd,
+    assertCurrent() {},
+  });
+  const worktree = {
+    ...mocks.findWorktree("session", sessionKey),
+    path: cwd,
+    repoRoot: cwd,
+    repoFingerprint: source.repoFingerprint,
+    source,
+  };
   mocks.findWorktree.mockReturnValue(worktree);
   mocks.findWorktreeById.mockReturnValue(worktree);
   const loaded = mocks.loadSession(sessionKey);

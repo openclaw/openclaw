@@ -10,7 +10,13 @@ import { listGitWorktrees, requireGit, worktreePathExists } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
-import type { ManagedWorktreeRecord } from "./types.js";
+import {
+  assertWorktreeSourceUnexposed,
+  withOwnedWorktreeSource,
+  withWorktreeSourceTopology,
+} from "./source-access.js";
+import { findWorktreeSource } from "./source-store.js";
+import type { ManagedWorktreeRecord, ManagedWorktreeSource } from "./types.js";
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const INITIAL_COMMIT = `tree ${EMPTY_TREE}\nauthor OpenClaw <openclaw@localhost> 0 +0000\ncommitter OpenClaw <openclaw@localhost> 0 +0000\n\nEmpty workspace\n`;
@@ -72,6 +78,7 @@ export async function isEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
   repoRoot: string;
+  source?: ManagedWorktreeSource;
   signal?: AbortSignal;
   commitGuard: () => void;
 }): Promise<boolean> {
@@ -85,7 +92,29 @@ export async function isEmptyWorktreeSource(params: {
   if (path.relative(expected, params.repoRoot) !== "") {
     return false;
   }
-  await validateSource(expected, sourceGitOptions(params));
+  const source = params.source ?? (await findWorktreeSource(params.env, expected));
+  if (!source || source.exposedAt !== undefined) {
+    return false;
+  }
+  if (source.repoRoot !== expected || source.originPath !== expected) {
+    return false;
+  }
+  await withOwnedWorktreeSource({ ...params, source }, ({ guard }) =>
+    source.ownership === "captured"
+      ? requireGit(
+          source.storagePath,
+          ["rev-parse", "--verify", "refs/heads/main^{commit}"],
+          sourceGitOptions({ ...params, signal: guard.signal, commitGuard: guard.commitGuard }),
+        ).then((commit) => {
+          if (commit !== INITIAL_COMMIT_ID) {
+            throw new Error("The empty workspace source has changed.");
+          }
+        })
+      : validateSource(
+          source.storagePath,
+          sourceGitOptions({ ...params, signal: guard.signal, commitGuard: guard.commitGuard }),
+        ),
+  );
   params.commitGuard();
   return true;
 }
@@ -97,6 +126,14 @@ export async function ensureEmptyWorktreeSource(params: {
   signal?: AbortSignal;
   commitGuard: () => void;
 }): Promise<string> {
+  return withWorktreeSourceTopology(params, (guard) =>
+    ensureEmptySource({ ...params, signal: guard.signal, commitGuard: guard.commitGuard }),
+  );
+}
+
+async function ensureEmptySource(
+  params: Parameters<typeof ensureEmptyWorktreeSource>[0],
+): Promise<string> {
   const { env, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);
@@ -108,6 +145,7 @@ export async function ensureEmptyWorktreeSource(params: {
   const ownerRoot = path.join(await fs.realpath(sourceDirectory), sourceName(params.ownerId));
   const sourceRoot = path.join(ownerRoot, "workspace");
   if (!(await worktreePathExists(sourceRoot))) {
+    await assertWorktreeSourceUnexposed(env, [ownerRoot, sourceRoot]);
     const retained =
       (await readPendingWorktrees(context.environment)).some(
         ({ record }) => path.relative(sourceRoot, record.repoRoot) === "",
@@ -154,7 +192,15 @@ export async function ensureEmptyWorktreeSource(params: {
   }
 
   try {
-    await validateSource(sourceRoot, gitOptions);
+    const source = await findWorktreeSource(env, sourceRoot);
+    if (source && source.exposedAt === undefined) {
+      await withOwnedWorktreeSource({ ...params, source }, ({ guard }) =>
+        validateSource(
+          source.storagePath,
+          sourceGitOptions({ ...params, signal: guard.signal, commitGuard: guard.commitGuard }),
+        ),
+      );
+    }
   } catch (cause) {
     params.signal?.throwIfAborted();
     commitGuard();
@@ -232,15 +278,21 @@ async function removeUnusedSource(
   if (!ownerDirectory.isDirectory() || !empty) {
     throw new Error(`Empty workspace source contains unexpected files; preserved ${expected}`);
   }
-  const worktrees = await listGitWorktrees(expected, {
-    signal: params.signal,
-    beforeRun: commitGuard,
-  });
-  if (worktrees.length !== 1 || path.relative(expected, worktrees[0]!.path) !== "") {
-    throw new Error(`Empty workspace source still has linked worktrees; preserved ${expected}`);
+  const source = await findWorktreeSource(env, expected);
+  if (!source || source.exposedAt !== undefined) {
+    return;
   }
-  commitGuard();
-  await fs.rm(expected, { recursive: true });
-  commitGuard();
-  await fs.rmdir(ownerRoot).catch(() => undefined);
+  await withOwnedWorktreeSource({ ...params, source }, async ({ guard }) => {
+    const worktrees = await listGitWorktrees(source.storagePath, {
+      signal: guard.signal,
+      beforeRun: guard.commitGuard,
+    });
+    if (worktrees.length !== 1 || path.relative(expected, worktrees[0]!.path) !== "") {
+      throw new Error(`Empty workspace source still has linked worktrees; preserved ${expected}`);
+    }
+    guard.commitGuard();
+    await fs.rm(expected, { recursive: true });
+    guard.commitGuard();
+    await fs.rmdir(ownerRoot).catch(() => undefined);
+  });
 }

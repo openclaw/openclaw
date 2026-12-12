@@ -12,6 +12,8 @@ import { resolveBootstrapContextForRun } from "../agents/bootstrap-files.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
+import * as sourceOwner from "../agents/worktrees/source-owner.js";
+import { registerAuthorizedHostWorktreeSource } from "../agents/worktrees/source-owner.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -40,7 +42,10 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
-import { prepareSessionWorktree } from "./session-worktree-preparation.js";
+import {
+  prepareSessionWorktree,
+  prepareSessionWorktreeCreation,
+} from "./session-worktree-preparation.js";
 
 async function initializeWorkspace(workspace: string) {
   await requireGit(workspace, ["init", "-b", "main"]);
@@ -59,7 +64,271 @@ async function initializeWorkspace(workspace: string) {
   await requireGit(workspace, ["commit", "-qm", "prompt fixture"]);
 }
 
-it("discovers a new worktree source once while preserving its nested cwd", () =>
+it("defers legacy source capture while retaining an accepted source and commit", () =>
+  withOpenClawTestState({ label: "worktree-deferred-capture" }, async (state) => {
+    await initializeWorkspace(state.workspaceDir);
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: state.workspaceDir } },
+      worktreeAcceleration: false,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    using capture = vi.spyOn(sourceOwner, "withSessionWorktreeSource");
+    const pending = {
+      workspace: state.workspaceDir,
+      source: { kind: "source" as const, id: "retained-source" },
+      baseRef: "retained-base",
+      baseCommit: "a".repeat(40),
+    };
+    const create = (workspace: string, accepted?: typeof pending, baseRef?: string) =>
+      prepareSessionWorktreeCreation({
+        cfg,
+        target: {
+          agentId: "main",
+          key: "agent:main:deferred-capture",
+          storePath: path.join(state.sessionsDir(), "sessions.sqlite"),
+          ...(accepted
+            ? { entry: { sessionId: "deferred-capture", updatedAt: 1, pendingWorktree: accepted } }
+            : {}),
+        },
+        ...(accepted ? { inheritParentKey: "agent:main:parent" } : {}),
+        workspace,
+        baseRef,
+        projectRequester: { kind: "internal" },
+        deferWorktree: true,
+        titleSource: "Deferred capture",
+        useRequestedTitleSelection: false,
+        runSetupScript: false,
+        commitGuard() {},
+        onTitleError() {},
+        onTitleStateChanged() {},
+      });
+    for (const accepted of [undefined, pending]) {
+      const prepared = await create(state.workspaceDir, accepted);
+      assert(prepared.ok, JSON.stringify(prepared));
+      expect(prepared.value.pendingWorktree).toMatchObject(
+        accepted ?? { workspace: state.workspaceDir },
+      );
+    }
+    const overridden = await create(state.workspaceDir, pending, "other-base");
+    assert(overridden.ok, JSON.stringify(overridden));
+    expect(overridden.value.pendingWorktree).toMatchObject({ baseRef: "other-base" });
+    expect(overridden.value.pendingWorktree?.baseCommit).toBeUndefined();
+    const empty = state.path("not-a-checkout");
+    await fs.mkdir(empty);
+    expect(await create(empty)).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: `not a git checkout: ${empty}` },
+    });
+    expect(capture).not.toHaveBeenCalled();
+    await requireGit(state.workspaceDir, ["branch", "selected-feature"]);
+    const source = await registerAuthorizedHostWorktreeSource({
+      env: state.env,
+      repoRoot: state.workspaceDir,
+      assertCurrent() {},
+    });
+    const selectedCommit = await requireGit(state.workspaceDir, ["rev-parse", "selected-feature"]);
+    const pinned = await create(state.workspaceDir, undefined, "selected-feature");
+    assert(pinned.ok, JSON.stringify(pinned));
+    await requireGit(state.workspaceDir, ["branch", "-D", "selected-feature"]);
+    expect(pinned.value.pendingWorktree).toMatchObject({
+      source: { kind: "source", id: source.id },
+      baseRef: "selected-feature",
+      baseCommit: selectedCommit,
+    });
+    const head = await create(state.workspaceDir, undefined, "HEAD");
+    assert(head.ok, JSON.stringify(head));
+    expect(head.value.pendingWorktree?.baseCommit).toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+  }));
+
+it("retains the admitted default base name during immediate creation", () =>
+  withOpenClawTestState({ label: "worktree-immediate-default" }, async (state) => {
+    const workspace = state.path("registered-source");
+    await fs.mkdir(workspace);
+    await initializeWorkspace(workspace);
+    const remote = state.path("origin.git");
+    await requireGit(workspace, ["clone", "--bare", "--no-local", workspace, remote]);
+    await requireGit(workspace, ["remote", "add", "origin", remote]);
+    await requireGit(workspace, ["fetch", "origin"]);
+    await requireGit(workspace, ["remote", "set-head", "origin", "main"]);
+    await registerAuthorizedHostWorktreeSource({
+      env: state.env,
+      repoRoot: workspace,
+      assertCurrent() {},
+    });
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace } },
+      worktreeAcceleration: false,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const prepared = await prepareSessionWorktreeCreation({
+      cfg,
+      target: {
+        agentId: "main",
+        key: "agent:main:immediate-default",
+        storePath: path.join(state.sessionsDir(), "sessions.sqlite"),
+      },
+      workspace,
+      projectRequester: { kind: "internal" },
+      deferWorktree: false,
+      titleSource: "Immediate default",
+      useRequestedTitleSelection: false,
+      runSetupScript: false,
+      commitGuard() {},
+      onTitleError() {},
+      onTitleStateChanged() {},
+    });
+    assert(prepared.ok, JSON.stringify(prepared));
+    try {
+      assert(prepared.value.worktree);
+      expect(getRegistryWorktree(process.env, prepared.value.worktree.id)?.baseRef).toBe(
+        "origin/main",
+      );
+    } finally {
+      await prepared.value.rollback?.();
+    }
+  }));
+
+it("resolves a changed inherited base before immediate creation", () =>
+  withOpenClawTestState({ label: "worktree-inherited-base-change" }, async (state) => {
+    const workspace = state.path("registered-source");
+    await fs.mkdir(workspace);
+    await initializeWorkspace(workspace);
+    const inherited = await requireGit(workspace, ["rev-parse", "HEAD"]);
+    await requireGit(workspace, ["switch", "-c", "feature"]);
+    await requireGit(workspace, ["commit", "--allow-empty", "-qm", "feature"]);
+    const feature = await requireGit(workspace, ["rev-parse", "HEAD"]);
+    await requireGit(workspace, ["switch", "main"]);
+    const source = await registerAuthorizedHostWorktreeSource({
+      env: state.env,
+      repoRoot: workspace,
+      assertCurrent() {},
+    });
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace } },
+      worktreeAcceleration: false,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const entry = {
+      sessionId: "inherited-base-change",
+      updatedAt: 1,
+      pendingWorktree: {
+        workspace,
+        source: { kind: "source" as const, id: source.id },
+        baseRef: "main",
+        baseCommit: inherited,
+      },
+    };
+    const storePath = path.join(state.sessionsDir(), "sessions.sqlite");
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: "agent:main:inherited-base-change", storePath },
+      entry,
+    );
+    const prepared = await prepareSessionWorktreeCreation({
+      cfg,
+      target: {
+        agentId: "main",
+        key: "agent:main:inherited-base-change",
+        storePath,
+        entry,
+      },
+      inheritParentKey: "agent:main:parent",
+      workspace,
+      baseRef: "feature",
+      projectRequester: { kind: "internal" },
+      deferWorktree: false,
+      titleSource: "Changed base",
+      useRequestedTitleSelection: false,
+      runSetupScript: false,
+      commitGuard() {},
+      onTitleError() {},
+      onTitleStateChanged() {},
+    });
+    assert(prepared.ok, JSON.stringify(prepared));
+    try {
+      assert(prepared.value.sessionRoot);
+      expect(await requireGit(prepared.value.sessionRoot, ["rev-parse", "HEAD"])).toBe(feature);
+    } finally {
+      await prepared.value.rollback?.();
+    }
+  }));
+
+it("reuses a bound checkout after its original base branch was deleted", () =>
+  withOpenClawTestState({ label: "worktree-deleted-base-retry" }, async (state) => {
+    const workspace = state.path("registered-source");
+    await fs.mkdir(workspace);
+    await initializeWorkspace(workspace);
+    await requireGit(workspace, ["branch", "feature"]);
+    await registerAuthorizedHostWorktreeSource({
+      env: state.env,
+      repoRoot: workspace,
+      assertCurrent() {},
+    });
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace } },
+      worktreeAcceleration: false,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      key: "agent:main:deleted-base-retry",
+      storePath: path.join(state.sessionsDir(), "sessions.sqlite"),
+    };
+    const prepared = await prepareSessionWorktree({
+      cfg,
+      target,
+      workspace,
+      baseRef: "feature",
+      runSetupScript: false,
+    });
+    assert(prepared.ok, JSON.stringify(prepared));
+    assert(prepared.value.worktree);
+    try {
+      const other = state.path("other-source");
+      await fs.mkdir(other);
+      await initializeWorkspace(other);
+      const rejected = await prepareSessionWorktree({
+        cfg,
+        target: {
+          ...target,
+          entry: {
+            sessionId: "deleted-base-retry",
+            updatedAt: 1,
+            worktree: prepared.value.worktree,
+          },
+        },
+        workspace: other,
+        baseRef: "feature",
+        runSetupScript: false,
+      });
+      expect(rejected.ok).toBe(false);
+      expect(JSON.stringify(rejected)).toContain("different repository");
+      await requireGit(workspace, ["branch", "-D", "feature"]);
+      const reused = await prepareSessionWorktree({
+        cfg,
+        target: {
+          ...target,
+          entry: {
+            sessionId: "deleted-base-retry",
+            updatedAt: 1,
+            worktree: prepared.value.worktree,
+          },
+        },
+        workspace,
+        baseRef: "feature",
+        runSetupScript: false,
+      });
+      assert(reused.ok, JSON.stringify(reused));
+      expect(reused.value.worktree?.id).toBe(prepared.value.worktree.id);
+      expect(
+        await fs.readFile(path.join(reused.value.sessionRoot!, "src/remaining.txt"), "utf8"),
+      ).toBe("Complete checkout.\n");
+    } finally {
+      await prepared.value.rollback?.();
+    }
+  }));
+
+it("captures a new worktree source while preserving its nested cwd", () =>
   withOpenClawTestState({ label: "worktree-source-discovery" }, async (state) => {
     await initializeWorkspace(state.workspaceDir);
     const relative = "..notes/app";
@@ -94,14 +363,73 @@ it("discovers a new worktree source once while preserving its nested cwd", () =>
         repoRoot: state.workspaceDir,
       });
       expect(
-        gitRequests.mock.calls.filter(
-          ([cwd, args]) =>
-            cwd === workspace &&
-            args.join(" ") === "rev-parse --show-toplevel --verify HEAD^{commit}",
-        ),
-      ).toHaveLength(1);
+        gitRequests.mock.calls.filter(([cwd]) => cwd === workspace || cwd === state.workspaceDir),
+      ).toHaveLength(0);
     } finally {
       await prepared.value.rollback?.();
+    }
+  }));
+
+it("preserves a linked parent's nested cwd in a child checkout", () =>
+  withOpenClawTestState({ label: "worktree-linked-parent-cwd" }, async (state) => {
+    await initializeWorkspace(state.workspaceDir);
+    const source = await registerAuthorizedHostWorktreeSource({
+      env: state.env,
+      repoRoot: state.workspaceDir,
+      assertCurrent() {},
+    });
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: state.workspaceDir } },
+      worktreeAcceleration: false,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      key: "agent:main:linked-parent",
+      storePath: path.join(state.sessionsDir(), "sessions.sqlite"),
+    };
+    const parent = await prepareSessionWorktree({
+      cfg,
+      target,
+      workspace: state.workspaceDir,
+      preparedSource: source,
+      baseRef: "HEAD",
+      runSetupScript: false,
+    });
+    assert(parent.ok && parent.value.sessionRoot);
+    let child: Awaited<ReturnType<typeof prepareSessionWorktree>> | undefined;
+    try {
+      child = await prepareSessionWorktree({
+        cfg,
+        target: { ...target, key: "agent:main:linked-child" },
+        workspace: path.join(parent.value.sessionRoot, "packages/core"),
+        preparedSource: source,
+        baseRef: "HEAD",
+        runSetupScript: false,
+      });
+      assert(child.ok && child.value.sessionRoot, JSON.stringify(child));
+      expect(child.value.spawnedCwd).toBe(path.join(child.value.sessionRoot, "packages/core"));
+      expect(await fs.readFile(path.join(child.value.spawnedCwd!, "AGENTS.md"), "utf8")).toBe(
+        "Nested project rules.\n",
+      );
+      const reused = await prepareSessionWorktree({
+        cfg,
+        target: {
+          ...target,
+          key: "agent:main:linked-child",
+          entry: { sessionId: "linked-child", updatedAt: 1, worktree: child.value.worktree },
+        },
+        workspace: path.join(parent.value.sessionRoot, "packages/core"),
+        baseRef: "HEAD",
+        runSetupScript: false,
+      });
+      assert(reused.ok, JSON.stringify(reused));
+      expect(reused.value.spawnedCwd).toBe(child.value.spawnedCwd);
+    } finally {
+      if (child?.ok) {
+        await child.value.rollback?.();
+      }
+      await parent.value.rollback?.();
     }
   }));
 

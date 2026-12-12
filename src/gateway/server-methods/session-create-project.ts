@@ -9,6 +9,12 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
+import {
+  withProjectWorktreeSource,
+  withSessionWorktreeSource,
+} from "../../agents/worktrees/source-owner.js";
+import { readWorktreeSource } from "../../agents/worktrees/source-store.js";
+import type { ManagedWorktreeSource } from "../../agents/worktrees/types.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -449,49 +455,142 @@ export async function prepareSessionWorkspaceForRun(params: {
       // A pending repository URL also owns a managed checkout, including retries
       // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
+      const selectedPending = pending;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
-      if (!pending.baseCommit && project?.source === "cloned") {
-        // A base naming origin's default branch takes the same credentialed refresh as no base.
-        const prepareDefault = async () => {
-          const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
-          return { commit: base.baseCommit, gitOperand: base.baseRef, recordRef: base.baseRef };
-        };
-        const base = pending.baseRef
-          ? await resolveDefaultBranchBase(
-              directory,
-              pending.baseRef,
-              prepareDefault,
-              signal,
-              assertProjectCurrent,
-            )
-          : await prepareDefault();
-        acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
-      }
-      if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
-        // A base naming origin's default branch fetches here, under the same phase as an empty base.
-        if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
-          status("preparing_worktree_base");
+      let preparedSource: ManagedWorktreeSource | undefined;
+      if (project) {
+        await withProjectWorktreeSource(
+          { env: process.env, cfg, project, signal, assertCurrent: assertProjectCurrent },
+          async (source, assertSourceCurrent) => {
+            preparedSource = source;
+            const sourceDirectory = source.storagePath;
+            if (project.source !== "cloned") {
+              await withSessionWorktreeSource(
+                {
+                  env: process.env,
+                  cfg,
+                  agentId,
+                  sessionKey,
+                  repoRoot: directory,
+                  projectId: project.id,
+                  source,
+                  baseRef: selectedPending.baseRef,
+                  checkoutCommit: selectedPending.baseCommit,
+                  signal,
+                  assertCurrent: assertSourceCurrent,
+                },
+                async (current) => {
+                  preparedSource = current.source;
+                  acceptedBase = {
+                    baseRef: selectedPending.baseRef ?? current.baseRef,
+                    baseCommit: current.commit,
+                  };
+                },
+              );
+              return;
+            }
+            if (!selectedPending.baseCommit && project?.source === "cloned") {
+              // A base naming origin's default branch takes the same credentialed refresh as no base.
+              const prepareDefault = async () => {
+                const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
+                return {
+                  commit: base.baseCommit,
+                  gitOperand: base.baseRef,
+                  recordRef: base.baseRef,
+                };
+              };
+              const base = selectedPending.baseRef
+                ? await resolveDefaultBranchBase(
+                    sourceDirectory,
+                    selectedPending.baseRef,
+                    prepareDefault,
+                    signal,
+                    assertSourceCurrent,
+                  )
+                : await prepareDefault();
+              acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
+            }
+            if (selectedPending.baseRef && !selectedPending.baseCommit && !acceptedBase) {
+              // A base naming origin's default branch fetches here, under the same phase as an empty base.
+              if (
+                await namesRemoteDefault(
+                  sourceDirectory,
+                  selectedPending.baseRef,
+                  signal,
+                  assertSourceCurrent,
+                )
+              ) {
+                status("preparing_worktree_base");
+              }
+              let resolved = await resolveSessionWorktreeBase(
+                sourceDirectory,
+                selectedPending.baseRef,
+                signal,
+                assertSourceCurrent,
+              );
+              if (
+                !resolved.ok &&
+                resolved.error.code === ErrorCodes.INVALID_REQUEST &&
+                project?.source === "cloned"
+              ) {
+                await refreshProjectClone(project, cloneOptions);
+                projectIdentity?.assertSelected();
+                assertRunOwnership();
+                resolved = await resolveSessionWorktreeBase(
+                  sourceDirectory,
+                  selectedPending.baseRef,
+                  signal,
+                  assertSourceCurrent,
+                );
+              }
+              if (!resolved.ok) {
+                throw new Error(resolved.error.message);
+              }
+              acceptedBase = { baseCommit: resolved.value };
+            }
+          },
+        );
+      } else {
+        const selected =
+          selectedPending.source?.kind === "source"
+            ? await readWorktreeSource(process.env, selectedPending.source.id)
+            : undefined;
+        if (selectedPending.source?.kind === "source" && !selected) {
+          throw new Error(
+            "Accepted managed Git source is unavailable; reselect the repository and retry.",
+          );
         }
-        let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
-        if (
-          !resolved.ok &&
-          resolved.error.code === ErrorCodes.INVALID_REQUEST &&
-          project?.source === "cloned"
-        ) {
-          await refreshProjectClone(project, cloneOptions);
-          projectIdentity?.assertSelected();
-          assertRunOwnership();
-          resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
-        }
-        if (!resolved.ok) {
-          throw new Error(resolved.error.message);
-        }
-        acceptedBase = { baseCommit: resolved.value };
+        await withSessionWorktreeSource(
+          {
+            env: process.env,
+            cfg,
+            agentId,
+            sessionKey,
+            repoRoot: directory,
+            projectId: saved.projectId,
+            source: selected,
+            baseRef: selectedPending.baseRef,
+            checkoutCommit: selectedPending.baseCommit,
+            signal,
+            assertCurrent: assertProjectCurrent,
+          },
+          async (current) => {
+            preparedSource = current.source;
+            acceptedBase = {
+              baseRef: selectedPending.baseRef ?? current.baseRef,
+              baseCommit: current.commit,
+            };
+          },
+        );
       }
       if (acceptedBase) {
         // Accept once, before setup can fail: retries keep the commit while the
         // original ref remains publication metadata, never a fallback selection.
-        const next = { ...pending, ...acceptedBase };
+        const next = {
+          ...pending,
+          ...acceptedBase,
+          ...(preparedSource ? { source: { kind: "source" as const, id: preparedSource.id } } : {}),
+        };
         const updated = await patchSessionEntryCore(
           target,
           (current) => {
@@ -521,6 +620,7 @@ export async function prepareSessionWorkspaceForRun(params: {
           sandboxRequired: saved.sandbox === "required",
         },
         workspace: directory,
+        preparedSource,
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,

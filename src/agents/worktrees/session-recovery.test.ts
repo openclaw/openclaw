@@ -11,11 +11,45 @@ import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
 } from "./session-lifecycle.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 
 const directories = useStateDatabaseTempDirs();
 const initialize = useManagedWorktreeTestRepository();
 
 describe("missing session worktree registry recovery", () => {
+  it.each(["other", "detached"])("rejects a lost registry checkout with %s HEAD", async (head) => {
+    const root = directories.make("openclaw-recovery-head-");
+    const repoRoot = await initialize(root);
+    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+    const service = new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeAcceleration: false }),
+    });
+    const sessionKey = "agent:main:dashboard:changed-head";
+    const created = await service.create({
+      repoRoot,
+      source: await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} }),
+      name: "changed-head",
+      baseRef: "HEAD",
+      ownerKind: "session",
+      ownerId: sessionKey,
+    });
+    await git(
+      created.path,
+      "switch",
+      ...(head === "detached" ? ["--detach", "HEAD"] : ["-c", "other"]),
+    );
+    await deleteRegistryWorktree(env, created.id);
+    const observation = await reconcileSessionWorktreeAvailability(undefined, env, () => {}, {
+      sessionKey,
+      binding: { id: created.id, branch: created.branch, repoRoot: created.repoRoot },
+    });
+    expect(sessionWorktreeAvailability(observation, sessionKey)).toBe("unavailable");
+    expect(getRegistryWorktree(env, created.id)).toBeUndefined();
+    expect(await git(created.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+      head === "detached" ? "HEAD" : "other",
+    );
+  });
   it("reconciles and re-adopts an existing managed checkout when its registry row is missing without losing local edits", async () => {
     const root = directories.make("openclaw-missing-record-adopt-");
     const repoRoot = await initialize(root);
@@ -27,6 +61,7 @@ describe("missing session worktree registry recovery", () => {
     const sessionKey = "agent:main:dashboard:adopt-existing";
     const created = await service.create({
       repoRoot,
+      source: await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} }),
       name: "adopt-existing",
       baseRef: "HEAD",
       ownerKind: "session",
@@ -79,6 +114,7 @@ describe("missing session worktree registry recovery", () => {
     const sessionKey = "agent:main:dashboard:missing-fresh";
     const created = await service.create({
       repoRoot,
+      source: await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} }),
       name: "missing-fresh",
       baseRef: "HEAD",
       ownerKind: "session",
@@ -152,6 +188,7 @@ describe("missing session worktree registry recovery", () => {
     const sessionKey = "agent:main:dashboard:saved";
     const created = await service.create({
       repoRoot,
+      source: await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} }),
       name: "saved",
       baseRef: "HEAD",
       ownerKind: "session",
@@ -207,6 +244,7 @@ describe("missing session worktree registry recovery", () => {
     const sessionKey = "agent:main:dashboard:missing-unavailable";
     const created = await service.create({
       repoRoot,
+      source: await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} }),
       name: "missing-unavailable",
       baseRef: "HEAD",
       ownerKind: "session",
@@ -234,7 +272,7 @@ describe("missing session worktree registry recovery", () => {
     expect(observation.record).toBeUndefined();
 
     await expect(service.restore({ id: created.id, sessionRecovery: target })).rejects.toThrow(
-      /repository does not exist/i,
+      /no trusted Git source/i,
     );
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
   });
@@ -244,6 +282,7 @@ describe("missing session worktree registry recovery", () => {
     const repoRoot = await initialize(root);
     const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
     const foreignPath = path.join(root, "foreign-checkout");
+    await registerAuthorizedHostWorktreeSource({ env, repoRoot, assertCurrent() {} });
     await git(repoRoot, "worktree", "add", "-b", "openclaw/foreign-branch", foreignPath, "HEAD");
 
     const target = {

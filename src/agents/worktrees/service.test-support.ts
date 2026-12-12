@@ -16,6 +16,7 @@ import {
   admitWorktreeRunLeaseInDatabase,
   type WorktreeRunLeaseRowInput,
 } from "./run-lease-store.kernel.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 import {
   listTemplatesAsync,
   markTemplateReadyAsync,
@@ -116,11 +117,17 @@ type ManagedWorktreeFixtureParams = Pick<ManagedWorktreeRecord, "name" | "repoRo
 export async function materializeManagedWorktreeFixtures(
   params: Omit<ManagedWorktreeFixtureParams, "name"> & { names: string[] },
 ): Promise<ManagedWorktreeRecord[]> {
-  const repoFingerprint = params.repoFingerprint ?? "downstream-fixture";
+  const fixtureSource = await registerAuthorizedHostWorktreeSource({
+    env: params.env,
+    repoRoot: params.repoRoot,
+    assertCurrent() {},
+  });
+  const repoFingerprint = params.repoFingerprint ?? fixtureSource.repoFingerprint;
   const records = params.names.map((name) =>
     makeWorktreeRecord(params.repoRoot, `fixture-${name}`, {
       name,
       repoFingerprint,
+      ...(repoFingerprint === fixtureSource.repoFingerprint ? { source: fixtureSource } : {}),
       path: path.join(params.stateDir, "worktrees", repoFingerprint, name),
       branch: `openclaw/${name}`,
       ownerKind: params.ownerKind ?? "manual",

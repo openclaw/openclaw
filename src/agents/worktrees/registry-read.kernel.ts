@@ -7,9 +7,11 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../../state/worker-operation-registry.js";
+import { readWorktreeSourceInDatabase } from "./source-store.kernel.js";
 import type {
   ManagedWorktreeOwnerKind,
   ManagedWorktreeRecord,
+  ManagedWorktreeSource,
   ManagedWorktreeRunEndCleanup,
   ProvisionedFileState,
 } from "./types.js";
@@ -19,6 +21,7 @@ export const WORKTREE_RECORD_COLUMNS = [
   "id",
   "repo_fingerprint",
   "repo_root",
+  "source_id",
   "path",
   "branch",
   "base_ref",
@@ -60,13 +63,17 @@ function parseRunEndCleanup(
   }
 }
 
-export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
+export function rowToRecord(
+  row: WorktreeRecordRow,
+  source?: ManagedWorktreeSource,
+): ManagedWorktreeRecord {
   const runEndCleanup = parseRunEndCleanup(row.run_end_cleanup_json);
   const record: ManagedWorktreeRecord = {
     id: row.id,
     name: row.path.split(/[\\/]/).at(-1) ?? row.id,
     repoFingerprint: row.repo_fingerprint,
     repoRoot: row.repo_root,
+    ...(source ? { source } : {}),
     path: row.path,
     branch: row.branch,
     baseRef: row.base_ref,
@@ -118,11 +125,23 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
   return record;
 }
 
+export function rowToRecordInDatabase(
+  row: WorktreeRecordRow,
+  db: EngineConnection,
+): ManagedWorktreeRecord {
+  return rowToRecord(
+    row,
+    row.source_id ? readWorktreeSourceInDatabase(db, row.source_id) : undefined,
+  );
+}
+
 /** Checkout/owner mutations invalidate deferrals; recording the failed outcome must not. */
 export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
   return JSON.stringify([
     record.path,
     record.repoRoot,
+    record.source?.id,
+    record.source?.exposedAt,
     record.repoFingerprint,
     record.branch,
     record.baseRef,
@@ -144,7 +163,7 @@ export function getRegistryWorktreeInDatabase(
     .select(WORKTREE_RECORD_COLUMNS)
     .where("id", "=", id);
   const row = executeSqliteQuerySync(db, query).rows[0];
-  return row ? rowToRecord(row) : undefined;
+  return row ? rowToRecordInDatabase(row, db) : undefined;
 }
 
 export function findLiveRegistryWorktreeByOwnerInDatabase(
@@ -161,7 +180,7 @@ export function findLiveRegistryWorktreeByOwnerInDatabase(
     .orderBy("created_at", "desc")
     .limit(1);
   const row = executeSqliteQuerySync(db, query).rows[0];
-  return row ? rowToRecord(row) : undefined;
+  return row ? rowToRecordInDatabase(row, db) : undefined;
 }
 
 function findLiveRegistryWorktreeByPathInDatabase(
@@ -178,7 +197,7 @@ function findLiveRegistryWorktreeByPathInDatabase(
       .orderBy("created_at", "desc")
       .limit(1),
   ).rows[0];
-  return row ? rowToRecord(row) : undefined;
+  return row ? rowToRecordInDatabase(row, db) : undefined;
 }
 
 export function listRegistryWorktreesInDatabase(
@@ -193,7 +212,7 @@ export function listRegistryWorktreesInDatabase(
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
   }
-  return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
+  return executeSqliteQuerySync(db, query).rows.map((row) => rowToRecordInDatabase(row, db));
 }
 
 function listLiveRegistryWorktreeIdsInDatabase(db: EngineConnection): string[] {

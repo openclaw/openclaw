@@ -52,6 +52,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "./openclaw-state-db-schema
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyWorktreeSources } from "./openclaw-state-db-schema-v43-worktree-sources.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -179,9 +180,13 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV41 = {
+  const statePostgresSchemaV42 = {
     ...statePostgresSchema,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
+    postgres: withLegacyWorktreeSources(statePostgresSchema.postgres),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -439,9 +444,19 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV42,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `CREATE TABLE worktree_sources (id text COLLATE "C" PRIMARY KEY, origin_key text COLLATE "C" NOT NULL, origin_path text COLLATE "C" NOT NULL, repo_root text COLLATE "C" NOT NULL, repo_fingerprint text COLLATE "C" NOT NULL, storage_path text COLLATE "C" NOT NULL UNIQUE, common_dir text COLLATE "C" NOT NULL, origin_url text COLLATE "C" NOT NULL, trusted_transport_json text COLLATE "C", captured_stashes_json text COLLATE "C", ownership text COLLATE "C" NOT NULL CHECK (ownership IN ('captured', 'host')), exposed_at bigint, project_id text COLLATE "C", created_at bigint NOT NULL);
+        CREATE TABLE worktree_source_exposures (path text COLLATE "C" PRIMARY KEY, first_exposed_at bigint NOT NULL);
+        CREATE TABLE worktree_source_migrations (migration_id text COLLATE "C" PRIMARY KEY, worktree_id text COLLATE "C" NOT NULL, source_id text COLLATE "C" REFERENCES worktree_sources(id), receipt_json text COLLATE "C" NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL);
+        ALTER TABLE worktrees ADD COLUMN source_id text COLLATE "C" REFERENCES worktree_sources(id);
+        ${statePostgresVersionSql(43)}`,
     },
   ];
 }

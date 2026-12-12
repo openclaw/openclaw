@@ -20,6 +20,7 @@ import {
 } from "../../agents/sandbox/local-workspace.js";
 import { createSandboxTestContext } from "../../agents/sandbox/test-fixtures.js";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
+import { registerAuthorizedHostWorktreeSource } from "../../agents/worktrees/source-owner.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import * as workspaceStore from "./local-workspace-store.js";
@@ -49,7 +50,14 @@ function createBackend(runtimeId: string): SandboxBackendHandle {
 }
 
 async function registerWorkspace(owner: LocalWorkspaceOwner) {
-  await insertRegistryWorktree(process.env, owner.worktree);
+  const source = await registerAuthorizedHostWorktreeSource({
+    env: process.env,
+    cfg: {},
+    repoRoot: owner.worktree.repoRoot,
+    assertCurrent: owner.assertCurrent,
+  });
+  const worktree = { ...owner.worktree, source, repoFingerprint: source.repoFingerprint };
+  await insertRegistryWorktree(process.env, worktree);
   const scope = { agentId: owner.agentId, sessionKey: owner.sessionKey };
   const { id, branch, repoRoot } = owner.worktree;
   const entry = {
@@ -58,7 +66,7 @@ async function registerWorkspace(owner: LocalWorkspaceOwner) {
     worktree: { id, branch, repoRoot },
   };
   await replaceSessionEntry(scope, entry);
-  return { scope, entry };
+  return { scope, entry, owner: { ...owner, worktree } };
 }
 
 async function proveQueuedLocalWorkspaceCheckpoint(
@@ -119,10 +127,10 @@ async function proveQueuedLocalWorkspaceCheckpoint(
 }
 
 export async function proveStoppedLocalWorkspaceCheckpoint(
-  owner: LocalWorkspaceOwner,
+  originalOwner: LocalWorkspaceOwner,
   disposeBeforeCheckpoint = false,
 ) {
-  const { scope, entry } = await registerWorkspace(owner);
+  const { scope, entry, owner } = await registerWorkspace(originalOwner);
   const controller = new AbortController();
   let hostCurrent = true;
   using projection = await prepareLocalSandboxWorkspace({
@@ -186,7 +194,7 @@ export async function proveStoppedLocalWorkspaceCheckpoint(
 }
 
 export async function proveStoppedSandboxAuthority(
-  owner: LocalWorkspaceOwner,
+  originalOwner: LocalWorkspaceOwner,
   revoke: "gateway" | "prepare-release" | "prepare-cancel",
   testSignal?: AbortSignal,
 ) {
@@ -217,7 +225,7 @@ export async function proveStoppedSandboxAuthority(
         worktreeAcceleration: false,
         agents: {
           defaults: {
-            workspace: owner.worktree.path,
+            workspace: originalOwner.worktree.path,
             skipBootstrap: true,
             sandbox: {
               mode: "all",
@@ -244,6 +252,7 @@ export async function proveStoppedSandboxAuthority(
         },
       };
       cfg.setRuntimeConfigSnapshot(config);
+      const { owner } = await registerWorkspace(originalOwner);
       const profile = await users.ensureCanonicalUserProfileForEmail(
         "checkpoint-operator@example.test",
       );
@@ -277,7 +286,6 @@ export async function proveStoppedSandboxAuthority(
           return backend;
         });
       try {
-        await registerWorkspace(owner);
         if (revoke === "prepare-release" || revoke === "prepare-cancel") {
           assert(testSignal, "Expected preparation proof lifetime");
           await proveAttemptPreparationWhileLeaseHeld(

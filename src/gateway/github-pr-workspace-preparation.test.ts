@@ -875,9 +875,7 @@ describe("existing PR preparation through the registered agent action", () => {
       const f = await fixture({ conflict: true });
       if (reason === "different repository") {
         mocks.resolveRepository.mockResolvedValue({
-          checkoutRoot: f.cwd,
-          repoRoot: f.cwd,
-          fingerprint: "fingerprint-1",
+          ...(await mocks.resolveRepository(f.cwd)),
           originUrl: "https://github.com/other/project.git",
         });
       } else {

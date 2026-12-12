@@ -29,7 +29,7 @@ import {
 } from "./docker-persistent-target.js";
 import {
   compareSandboxMountPlan,
-  prepareSandboxMountPlan,
+  admitSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
 import { getBlockedNetworkModeReason } from "./network-mode.js";
@@ -104,6 +104,7 @@ type EnsureSandboxContainerParams = {
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
+  worktreeSourceMounts?: readonly { hostPath: string; containerPath: string; readOnly: boolean }[];
   cfg: SandboxConfig;
   requireCurrentConfig?: boolean;
 };
@@ -225,7 +226,7 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.mount_prepare");
-  const mountPlan = await prepareSandboxMountPlan({
+  const mountPlan = await admitSandboxMountPlan({
     engine,
     workspaceDir: params.workspaceDir,
     workspaceSource: params.workspaceSource,
@@ -237,6 +238,7 @@ async function ensureSandboxContainerLifecycle<T>(
     binds: params.cfg.docker.binds,
     tmpfs: params.cfg.docker.tmpfs,
     readOnlyResourceMounts: params.readOnlyResourceMounts,
+    worktreeSourceMounts: params.worktreeSourceMounts,
   });
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({

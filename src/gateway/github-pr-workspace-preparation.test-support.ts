@@ -27,6 +27,7 @@ import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js"
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
+import { registerAuthorizedHostWorktreeSource } from "../agents/worktrees/source-owner.js";
 import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
@@ -197,7 +198,18 @@ export async function fixture(
     cwd = path.join(path.dirname(local.cwd), "empty-worktree");
     const previous = mocks.findWorktree("session", f.session.sessionKey);
     await local.git("-C", emptySource, "worktree", "add", "-b", previous.branch, cwd);
-    const worktree = { ...previous, path: cwd, repoRoot: emptySource };
+    const source = await registerAuthorizedHostWorktreeSource({
+      env: process.env,
+      repoRoot: emptySource,
+      assertCurrent() {},
+    });
+    const worktree = {
+      ...previous,
+      path: cwd,
+      repoRoot: emptySource,
+      repoFingerprint: source.repoFingerprint,
+      source,
+    };
     await deleteRegistryWorktree(process.env, previous.id);
     await insertRegistryWorktree(process.env, {
       ...worktree,

@@ -4,6 +4,7 @@ import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-works
 import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit, runGit } from "../../agents/worktrees/git.js";
+import { worktreeGitRoot } from "../../agents/worktrees/source-root.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -251,7 +252,7 @@ export function projectionOperations(
     }
     markPhase?.("cleanup");
     await deleteStagedWorkerWorkspaceResult({
-      root: owner.worktree.repoRoot,
+      root: worktreeGitRoot(owner.worktree),
       stagedResultRef: selected.pending_ref,
       assertCurrent,
       workerAuthority,
@@ -329,9 +330,9 @@ export function projectionOperations(
         const stagingBase =
           baselineManifest && owner.worktree.removedAt !== undefined && owner.worktree.snapshotRef
             ? await captureLocalWorkspaceArchiveBaseline({
-                root: owner.worktree.repoRoot,
+                root: worktreeGitRoot(owner.worktree),
                 snapshotCommit: await requireGit(
-                  owner.worktree.repoRoot,
+                  worktreeGitRoot(owner.worktree),
                   ["rev-parse", `${owner.worktree.snapshotRef}^{commit}`],
                   { signal, beforeRun: assertCurrent },
                 ),
@@ -597,7 +598,7 @@ export function projectionOperations(
         // A failed restore may have applied the overlay before its checkout was
         // rolled back. Retain and replay the same accepted receipt on retry.
         const receipt = await loadStagedWorkspaceManifest(
-          owner.worktree.repoRoot,
+          worktreeGitRoot(owner.worktree),
           selected.pending_ref,
           undefined,
           await buildCacheInputs(),
@@ -633,7 +634,7 @@ export function projectionOperations(
       const archive = await readManifest({
         kind: "archive",
         canonicalRoot: owner.worktree.path,
-        archiveRoot: owner.worktree.repoRoot,
+        archiveRoot: worktreeGitRoot(owner.worktree),
         snapshotCommit,
       });
       if (archive.kind !== "archive") {
@@ -653,7 +654,7 @@ export function projectionOperations(
       });
       await rejection.settle(async () => {
         await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
-          root: owner.worktree.repoRoot,
+          root: worktreeGitRoot(owner.worktree),
           stagingRoot: current().projection_path,
           stagedResultRef: resultRef,
           baseManifestRaw: archiveBase.rawManifest,
@@ -685,7 +686,7 @@ export function projectionOperations(
         }
         if (selected.pending_target) {
           const receipt = await loadStagedWorkspaceManifest(
-            owner.worktree.repoRoot,
+            worktreeGitRoot(owner.worktree),
             selected.pending_ref,
             undefined,
             await buildCacheInputs(),

@@ -24,18 +24,28 @@ import {
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
-import { insideGitCheckout } from "../agents/worktrees/git.js";
 import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
   readSessionWorktreeBinding,
 } from "../agents/worktrees/registry-read.js";
-import { resolveRepositoryPaths } from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService, WorktreeRepositoryError } from "../agents/worktrees/service.js";
+import {
+  withOwnedWorktreeSource,
+  WorktreeSourceCaptureRequiredError,
+} from "../agents/worktrees/source-access.js";
+import {
+  isManagedWorktreeSourcePath,
+  resolveWorktreeSourceCheckoutRoot,
+  withManagedWorktreeSource,
+  withSessionWorktreeSource,
+} from "../agents/worktrees/source-owner.js";
+import { findWorktreeSource, readWorktreeSource } from "../agents/worktrees/source-store.js";
 import type {
   CreateManagedWorktreeParams,
+  ManagedWorktreeSource,
   WorktreeSourceStage,
   WorktreeWaitBudget,
 } from "../agents/worktrees/types.js";
@@ -46,6 +56,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { findGitRootAsync } from "../infra/git-root.js";
 import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
@@ -69,7 +80,7 @@ import {
   selectSessionWorktreeProjectSource,
 } from "./session-project-source.js";
 import { prepareSessionRepositoryWorkspace } from "./session-repository-preparation.js";
-import { invalidSessionRequest, nonGitWorktreeSourceMessage } from "./session-request-error.js";
+import { invalidSessionRequest } from "./session-request-error.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import {
   createSessionWorktreeBinding,
@@ -146,6 +157,7 @@ export async function prepareSessionWorktree(params: {
   withSource?: WorktreeSourceStage;
   waitBudget?: WorktreeWaitBudget;
   acceptedSource?: AcceptedWorktreeSource;
+  preparedSource?: ManagedWorktreeSource;
   withRollback?: SpawnParentWorktreeSource["withRollback"];
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
@@ -281,12 +293,6 @@ export async function prepareSessionWorktree(params: {
     const boundId = normalizeOptionalString(target.entry?.worktree?.id);
     const existing = await readSessionWorktreeBinding(context, boundId, target.key);
     commitGuard?.();
-    // New allocations return their source root; reuse and early prompts need it beforehand.
-    const repository =
-      workspace && (existing || params.onPromptReady)
-        ? await resolveRepositoryPaths(workspace)
-        : undefined;
-    await checkSource();
     if (existing && (existing.ownerKind !== "session" || existing.ownerId !== target.key)) {
       return err(
         errorShape(ErrorCodes.UNAVAILABLE, "session worktree binding has a different owner"),
@@ -297,11 +303,103 @@ export async function prepareSessionWorktree(params: {
       try {
         existingDirectory = (await fs.lstat(existing.path)).isDirectory();
       } catch {
-        // Missing registry targets are replaced by create() under its owner lease.
+        existingDirectory = false;
       }
     }
+    if (workspace && !params.preparedSource && !existingDirectory) {
+      const prepare = async (assertCurrent: () => void) => {
+        const record =
+          params.acceptedSource?.kind === "worktree"
+            ? await readRegistryWorktree(context, params.acceptedSource.id)
+            : undefined;
+        const selected =
+          params.acceptedSource?.kind === "source"
+            ? await readWorktreeSource(env, params.acceptedSource.id)
+            : undefined;
+        const continueWithSource = (source?: ManagedWorktreeSource) =>
+          withSessionWorktreeSource(
+            {
+              env,
+              cfg: params.cfg,
+              agentId: target.agentId,
+              sessionKey: target.key,
+              repoRoot: workspace,
+              sourceBoundary: withSource
+                ? workspace
+                : sandboxRequired
+                  ? resolveAgentWorkspaceDir(params.cfg, target.agentId)
+                  : path.parse(workspace).root,
+              admittedWorkspace: withSource
+                ? workspace
+                : sandboxRequired
+                  ? resolveAgentWorkspaceDir(params.cfg, target.agentId)
+                  : undefined,
+              projectId: target.projectId ?? target.entry?.projectId,
+              source,
+              baseRef: params.baseRef,
+              checkoutCommit: params.checkoutCommit,
+              signal: params.signal,
+              assertCurrent,
+            },
+            (current) =>
+              Promise.resolve({
+                source: current.source,
+                commit: current.commit,
+                baseRef: current.baseRef,
+              }),
+          );
+        if (record) {
+          return withManagedWorktreeSource(
+            { env, cfg: params.cfg, record, signal: params.signal, commitGuard: assertCurrent },
+            (current) => continueWithSource(current.source),
+          );
+        }
+        if (params.acceptedSource?.kind === "source" && !selected) {
+          throw new SessionWorktreeSourceChangedError(
+            "Accepted managed source is no longer available",
+          );
+        }
+        return continueWithSource(selected);
+      };
+      const prepared = await (withSource
+        ? withWorktreeSourceWait(withSource, waitBudget, (current) =>
+            prepare(() => {
+              commitGuard?.();
+              current.assertCurrent();
+            }),
+          )
+        : prepare(() => commitGuard?.()));
+      return prepareSessionWorktree({
+        ...params,
+        withSource,
+        withRollback,
+        preparedSource: prepared.source,
+        checkoutCommit: prepared.commit,
+        baseRef: params.baseRef ?? prepared.baseRef,
+      });
+    }
+    // New allocations return their source root; reuse and early prompts need it beforehand.
+    const repository =
+      workspace && (params.preparedSource || existing) && (existing || params.onPromptReady)
+        ? {
+            sourceRoot: await resolveWorktreeSourceCheckoutRoot(
+              env,
+              workspace,
+              params.preparedSource?.originPath ??
+                existing!.source?.originPath ??
+                existing!.repoRoot,
+            ),
+            canonicalRoot: params.preparedSource?.repoRoot ?? existing!.repoRoot,
+          }
+        : undefined;
+    await checkSource();
     if (existing && existingDirectory) {
-      if (repository && existing.repoRoot !== repository.canonicalRoot) {
+      if (
+        workspace &&
+        (params.preparedSource
+          ? existing.repoRoot !== params.preparedSource.repoRoot
+          : !(await isManagedWorktreeSourcePath(env, existing, workspace)))
+      ) {
         return invalidSessionRequest("session worktree belongs to a different repository");
       }
       // Replaying the recorded selection reuses the checkout; changing it must not rebase it.
@@ -357,6 +455,7 @@ export async function prepareSessionWorktree(params: {
       ? await worktrees.createWithOutcome({
           ...createParams,
           repoRoot: workspace,
+          source: params.preparedSource,
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
@@ -372,7 +471,11 @@ export async function prepareSessionWorktree(params: {
     ): Promise<Result<PreparedGatewaySessionLifecycle, ErrorShape>> => {
       commitGuard?.();
       assertSourceCurrent?.();
-      const spawnedCwd = await prepareSessionWorktreeCwd(worktree.path, sourceRoot, workspace);
+      const spawnedCwd = await prepareSessionWorktreeCwd(
+        worktree.path,
+        sourceRoot ?? repository?.sourceRoot,
+        workspace,
+      );
       const sessionRoot = await fs.realpath(worktree.path);
       commitGuard?.();
       assertSourceCurrent?.();
@@ -489,13 +592,17 @@ export async function prepareSessionWorktreeCreation(params: {
   onTitleError: (error: unknown) => void;
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
-  const { cfg, target: lifecycleTarget, signal, commitGuard, name, baseRef } = params;
+  const { cfg, target: lifecycleTarget, signal, commitGuard, name } = params;
+  let { baseRef } = params;
   const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   commitGuard();
   const acceptedWorktree = params.inheritParentKey ? lifecycleTarget.entry?.worktree : undefined;
   const acceptedPending = params.inheritParentKey
     ? lifecycleTarget.entry?.pendingWorktree
     : undefined;
+  baseRef ??= acceptedPending?.baseRef;
+  const inheritedBaseCommit =
+    baseRef === acceptedPending?.baseRef ? acceptedPending?.baseCommit : undefined;
   if (acceptedPending && !acceptedPending.workspace) {
     if (lifecycleTarget.entry?.pendingProjectGitUrl) {
       // The admitted first-turn owner materializes this child's recorded clone intent.
@@ -623,54 +730,226 @@ export async function prepareSessionWorktreeCreation(params: {
       current.assertCurrent();
     });
   }
-  // Git discovery permits subdirectory workspaces with an ancestor .git entry.
-  if (
-    typeof workspace === "string" &&
-    !params.projectGitUrl &&
-    !(await insideGitCheckout(workspace))
-  ) {
-    return invalidSessionRequest(nonGitWorktreeSourceMessage(params.workspace));
-  }
-  // Reuse validates the binding, not a selected ref that may have since disappeared.
-  // A deferred base naming origin's default branch resolves in the run, where an empty base fetches.
-  const resolvedBase =
-    typeof workspace === "string" &&
-    baseRef &&
-    !params.projectGitUrl &&
-    !lifecycleTarget.entry?.worktree &&
-    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
-      ? withSource
-        ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
-            resolveSessionWorktreeBase(workspace, baseRef, signal, () => {
+  let preparedSource: ManagedWorktreeSource | undefined;
+  let baseCommit = inheritedBaseCommit;
+  const deferred = (
+    selectedWorkspace: string,
+  ): Result<PreparedGatewaySessionLifecycle, ErrorShape> =>
+    ok({
+      projectId,
+      withCommit,
+      pendingWorktree: {
+        ...(params.projectGitUrl ? {} : { workspace: selectedWorkspace }),
+        ...(preparedSource || inheritedSource?.source || acceptedPending?.source
+          ? {
+              source: preparedSource
+                ? { kind: "source" as const, id: preparedSource.id }
+                : (inheritedSource?.source ?? acceptedPending?.source),
+            }
+          : {}),
+        name,
+        baseRef,
+        baseCommit,
+        titleSource: params.titleSource,
+      },
+    });
+  let preparationSource = withSource;
+  if (typeof workspace === "string" && !params.projectGitUrl && !lifecycleTarget.entry?.worktree) {
+    if (!withSource) {
+      const selectedProjectId =
+        projectId ?? lifecycleTarget.projectId ?? lifecycleTarget.entry?.projectId;
+      const selectedProject = selectedProjectId
+        ? await resolveRequesterProject(cfg, selectedProjectId, params.projectRequester, {
+            fresh: true,
+          })
+        : undefined;
+      if (selectedProjectId && !selectedProject) {
+        return invalidSessionRequest(`unknown project id: ${selectedProjectId}`);
+      }
+      if (!selectedProject || selectedProject.source === "workspace") {
+        const root = await prepareSessionCreateFilesystemRoot({
+          cfg,
+          enforceSandboxContainment: true,
+          sandboxRequired:
+            lifecycleTarget.sandboxRequired === true ||
+            lifecycleTarget.entry?.sandbox === "required",
+          requestedProjectId: selectedProjectId,
+          sessionCwd: workspace,
+          sessionKey: lifecycleTarget.key,
+          targetAgentId: lifecycleTarget.agentId,
+        });
+        commitGuard();
+        if (!root.ok) {
+          return root;
+        }
+      } else if ((await fs.realpath(selectedProject.repoRoot)) !== (await fs.realpath(workspace))) {
+        return invalidSessionRequest("Selected project no longer owns the requested repository");
+      } else {
+        const selected = await selectSessionWorktreeProjectSource(selectedProject.id, signal);
+        if (!selected) {
+          throw new SessionWorktreeSourceChangedError("Selected project is no longer available");
+        }
+        preparationSource = (run, acquisition) =>
+          selected.withCurrent(async (current) => {
+            if (!current.project || current.project.repoRoot !== selectedProject.repoRoot) {
+              throw new SessionWorktreeSourceChangedError(
+                "Selected project changed during source capture",
+              );
+            }
+            current.assertCurrent();
+            return run(current);
+          }, acquisition);
+      }
+    }
+    if (params.deferWorktree) {
+      const context = captureWorktreeRunEndContext(process.env);
+      const env = { ...process.env, ...context.environment };
+      const accepted = inheritedSource?.source ?? acceptedPending?.source;
+      const source =
+        accepted?.kind === "source"
+          ? await readWorktreeSource(env, accepted.id)
+          : accepted?.kind === "worktree"
+            ? (await readRegistryWorktree(context, accepted.id))?.source
+            : await findWorktreeSource(env, (await findGitRootAsync(workspace)) ?? workspace);
+      if (
+        baseRef &&
+        baseRef !== "HEAD" &&
+        !baseCommit &&
+        source &&
+        source.exposedAt === undefined &&
+        (accepted || source.ownership === "host")
+      ) {
+        const explicitBase = baseRef;
+        try {
+          const pinned = await withOwnedWorktreeSource(
+            { env, source, signal, commitGuard },
+            async ({ source: current, guard }) => {
+              if (
+                await namesRemoteDefault(
+                  current.storagePath,
+                  explicitBase,
+                  guard.signal,
+                  guard.commitGuard,
+                )
+              ) {
+                return undefined;
+              }
+              return resolveSessionWorktreeBase(
+                current.storagePath,
+                explicitBase,
+                guard.signal,
+                guard.commitGuard,
+              );
+            },
+          );
+          if (pinned && !pinned.ok) {
+            return pinned;
+          }
+          if (pinned?.ok) {
+            preparedSource = source;
+            baseCommit = pinned.value;
+          }
+        } catch (error) {
+          if (!(error instanceof WorktreeSourceCaptureRequiredError)) {
+            throw error;
+          }
+        }
+      }
+      if (
+        !inheritedSource?.source &&
+        !acceptedPending?.source &&
+        !(await findGitRootAsync(workspace))
+      ) {
+        return invalidSessionRequest(`not a git checkout: ${workspace}`);
+      }
+      return deferred(workspace);
+    }
+    const context = captureWorktreeRunEndContext(process.env);
+    const env = { ...process.env, ...context.environment };
+    const accepted = inheritedSource?.source ?? acceptedPending?.source;
+    const prepare = async (assertCurrent: () => void) => {
+      const record =
+        accepted?.kind === "worktree"
+          ? await readRegistryWorktree(context, accepted.id)
+          : undefined;
+      const selectedSource =
+        accepted?.kind === "source" ? await readWorktreeSource(env, accepted.id) : undefined;
+      const sandboxedSource =
+        lifecycleTarget.sandboxRequired === true ||
+        lifecycleTarget.entry?.sandbox === "required" ||
+        resolveSandboxRuntimeStatus({
+          cfg,
+          agentId: lifecycleTarget.agentId,
+          sessionKey: lifecycleTarget.key,
+          preparedSessionEntry: lifecycleTarget.entry ?? null,
+        }).sandboxed;
+      const admittedWorkspace = preparationSource
+        ? workspace
+        : sandboxedSource
+          ? resolveAgentWorkspaceDir(cfg, lifecycleTarget.agentId)
+          : undefined;
+      const select = (source?: ManagedWorktreeSource) =>
+        withSessionWorktreeSource(
+          {
+            env,
+            cfg,
+            agentId: lifecycleTarget.agentId,
+            sessionKey: lifecycleTarget.key,
+            repoRoot: workspace,
+            sourceBoundary: admittedWorkspace ?? path.parse(workspace).root,
+            admittedWorkspace,
+            projectId: projectId ?? lifecycleTarget.projectId ?? lifecycleTarget.entry?.projectId,
+            source,
+            baseRef,
+            checkoutCommit: baseCommit,
+            signal,
+            assertCurrent,
+          },
+          async (current) => ({
+            source: current.source,
+            commit: current.commit,
+            baseRef: current.baseRef,
+          }),
+        );
+      if (record) {
+        return withManagedWorktreeSource(
+          { env, cfg, record, signal, commitGuard: assertCurrent },
+          (current) => select(current.source),
+        );
+      }
+      if (accepted?.kind === "source" && !selectedSource) {
+        throw new SessionWorktreeSourceChangedError(
+          "Accepted managed source is no longer available",
+        );
+      }
+      return select(selectedSource);
+    };
+    try {
+      const selected = await (preparationSource
+        ? withWorktreeSourceWait(preparationSource, waitBudget, (current) =>
+            prepare(() => {
               commitGuard();
               current.assertCurrent();
             }),
           )
-        : await resolveSessionWorktreeBase(workspace, baseRef, signal, commitGuard)
-      : undefined;
-  if (resolvedBase && !resolvedBase.ok) {
-    return resolvedBase;
+        : prepare(commitGuard));
+      preparedSource = selected.source;
+      baseCommit = selected.commit;
+      baseRef ??= selected.baseRef;
+    } catch (error) {
+      commitGuard();
+      return err(
+        errorShape(
+          error instanceof InvalidWorktreeBaseRefError || error instanceof WorktreeRepositoryError
+            ? ErrorCodes.INVALID_REQUEST
+            : ErrorCodes.UNAVAILABLE,
+          formatErrorMessage(error),
+        ),
+      );
+    }
   }
-  const baseCommit = resolvedBase?.value;
   if (params.deferWorktree && typeof workspace === "string") {
-    // Persist intent before setup so the admitted turn can retry in this session.
-    return {
-      ok: true,
-      value: {
-        projectId,
-        withCommit,
-        pendingWorktree: {
-          ...(params.projectGitUrl ? {} : { workspace }),
-          ...(inheritedSource?.source || acceptedPending?.source
-            ? { source: inheritedSource?.source ?? acceptedPending?.source }
-            : {}),
-          name,
-          baseRef,
-          baseCommit,
-          titleSource: params.titleSource,
-        },
-      },
-    };
+    return deferred(workspace);
   }
   // Empty creates have no persisted generation until the lifecycle owner commits.
   const title =
@@ -701,6 +980,7 @@ export async function prepareSessionWorktreeCreation(params: {
     name,
     baseRef,
     checkoutCommit: baseCommit,
+    preparedSource,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
     runSetupScript: params.runSetupScript,
     signal,

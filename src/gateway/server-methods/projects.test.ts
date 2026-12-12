@@ -9,6 +9,7 @@ import * as worktreeGit from "../../agents/worktrees/git.js";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../../agents/worktrees/service.test-support.js";
+import { WorktreeSourceCaptureRequiredError } from "../../agents/worktrees/source-access.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -21,7 +22,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import * as gitWorker from "../../infra/git-worker.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -254,6 +254,27 @@ test("registered anonymous native search does not borrow the service credential"
   }
 });
 
+test("workspace checkout choices remain available while managed source capture is blocked", async () => {
+  await withProjectState(async (state) => {
+    const workspace = await initializeRepository(state.root, "workspace");
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace, sandbox: { mode: "off" } } } },
+    };
+    using branches = vi
+      .spyOn(managedWorktrees, "listRepositoryBranches")
+      .mockRejectedValue(new WorktreeSourceCaptureRequiredError("Stop the active turn and retry"));
+    expect(
+      await invoke(
+        "projects.checkoutOptions",
+        { projectId: "workspace:main", agentId: "main" },
+        cfg,
+        ["operator.admin"],
+      ),
+    ).toEqual({ ok: true, payload: { current: true, worktree: true }, error: undefined });
+    expect(branches).not.toHaveBeenCalled();
+  });
+});
+
 test.each(["registered", "cloned"] as const)(
   "checkout options keep %s project placement with its owner",
   async (source) => {
@@ -377,31 +398,29 @@ test("projects.list replies before cold or stale observed Git discovery settles"
     const repo = await initializeRepository(state.root);
     seedProjectSession("observed", repo);
     const cfg = projectConfig(state.workspaceDir);
+    setRuntimeConfigSnapshot(cfg);
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     using _ = { [Symbol.dispose]: () => projection.dispose() };
     const list = () =>
       listProjects(cfg, { observed: true, handlers: registeredProjectsHandlers, projection });
     const held =
       Promise.withResolvers<
-        Awaited<ReturnType<typeof managedWorktrees.resolveRepositoryIdentities>>
+        Awaited<ReturnType<typeof managedWorktrees.resolveRepositoryIdentity>>
       >();
-    const run = gitWorker.runGitWorkerOperation;
+    const identity = {
+      checkoutRoot: repo,
+      repoRoot: repo,
+      originUrl: "https://example.test/repo.git",
+      fingerprint: "repo",
+    };
     using discovery = vi
-      .spyOn(gitWorker, "runGitWorkerOperation")
-      .mockImplementation((operation, options) =>
-        operation.type === "repository.identities" ? held.promise : run(operation, options),
-      );
+      .spyOn(managedWorktrees, "resolveRepositoryIdentity")
+      .mockReturnValue(held.promise);
     try {
       expect(await list()).toMatchObject({ ok: true, payload: { observedProjects: [] } });
       expect(await list()).toMatchObject({ ok: true, payload: { observedProjects: [] } });
-      held.resolve([
-        {
-          checkoutRoot: repo,
-          repoRoot: repo,
-          originUrl: "https://example.test/repo.git",
-          fingerprint: "repo",
-        },
-      ]);
+      expect(discovery).toHaveBeenCalledOnce();
+      held.resolve(identity);
       await held.promise;
       expect(await list()).toMatchObject({
         ok: true,
@@ -412,21 +431,19 @@ test("projects.list replies before cold or stale observed Git discovery settles"
       using clock = vi.spyOn(performance, "now");
       clock.mockReturnValue(performance.now() + 60_001);
       const refresh = Promise.withResolvers<Awaited<typeof held.promise>>();
-      discovery.mockImplementation((operation, options) =>
-        operation.type === "repository.identities" ? refresh.promise : run(operation, options),
-      );
+      discovery.mockReturnValue(refresh.promise);
       try {
         expect(await list()).toMatchObject({
           ok: true,
           payload: { observedProjects: [{ originUrl: "https://example.test/repo.git" }] },
         });
       } finally {
-        refresh.resolve([]);
-        await refresh.promise;
+        refresh.reject(new Error("Repository is unavailable"));
+        await refresh.promise.catch(() => {});
       }
       expect(await list()).toMatchObject({ ok: true, payload: { observedProjects: [] } });
     } finally {
-      held.resolve([]);
+      held.resolve(identity);
     }
   });
 });
@@ -573,6 +590,7 @@ test("registered projects.list serves current session metadata without broad rea
     const repo = await initializeRepository(state.root);
     const profile = ensureProfileForEmail("projects-worker@example.test");
     const cfg = projectConfig(state.workspaceDir);
+    setRuntimeConfigSnapshot(cfg);
     const session = {
       spawnedCwd: repo,
       createdActor: { type: "human", source: "profile", id: profile.id },
@@ -686,6 +704,7 @@ test.each(["write scope", "session access", "registry access", "probe access"])(
     await withProjectState(async (state) => {
       const profile = ensureProfileForEmail("projects-scope@example.test");
       const cfg = projectConfig(state.workspaceDir);
+      setRuntimeConfigSnapshot(cfg);
       seedProjectSession("scope", "/private/project", {
         spawnedCwd: "/private/project",
         createdActor: { type: "human", source: "profile", id: profile.id },
@@ -728,7 +747,7 @@ test.each(["write scope", "session access", "registry access", "probe access"])(
             : registeredProjectsHandlers,
       });
       if (change !== "write scope") {
-        expect(result).toMatchObject({
+        expect(result, JSON.stringify(result)).toMatchObject({
           ok: true,
           payload: { recents: [{ kind: "folder", folder: "/private/project" }] },
         });

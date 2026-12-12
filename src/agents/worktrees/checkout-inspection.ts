@@ -7,6 +7,7 @@ import { withManagedWorktreeGit } from "./checkout-policy.js";
 import { worktreePathExists } from "./git.js";
 import { getRegistryWorktreeProvisionedPaths } from "./registry.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 /** A broken link is orphaned only when its original repository is still available. */
@@ -28,7 +29,7 @@ export async function hasMissingManagedWorktreeGitdir(
   if (await worktreePathExists(gitdir)) {
     return false;
   }
-  const repository = await resolveRegisteredRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(worktreeGitRoot(record), record.source);
   const worktrees = path.join(repository.commonDir, "worktrees");
   if (repository.fingerprint !== record.repoFingerprint || path.dirname(gitdir) !== worktrees) {
     return false;

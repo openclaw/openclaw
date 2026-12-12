@@ -5,6 +5,7 @@ import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { WorktreeRepositoryError } from "./errors.js";
 import { commandError, insideGitCheckout, resolveGitRepositoryPaths, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
+import type { ManagedWorktreeSource } from "./types.js";
 
 export async function resolveCheckoutRootFromRealPath(
   requested: string,
@@ -111,24 +112,49 @@ async function withRepositoryRealPath<T>(
   });
 }
 
-export function resolveRepository(repoRoot: string): Promise<ResolvedRepository> {
-  return withRepositoryRealPath(repoRoot, resolveRepositoryFromRealPath);
+export async function resolveRepository(
+  repoRoot: string,
+  source?: ManagedWorktreeSource,
+): Promise<ResolvedRepository> {
+  return applySourceIdentity(
+    await withRepositoryRealPath(repoRoot, resolveRepositoryFromRealPath),
+    source,
+  );
+}
+
+function applySourceIdentity(
+  repository: ResolvedRepository,
+  source?: ManagedWorktreeSource,
+): ResolvedRepository {
+  if (!source) {
+    return repository;
+  }
+  if (repository.repoRoot !== source.storagePath) {
+    throw new WorktreeRepositoryError("Captured Git source has changed");
+  }
+  return { ...repository, originUrl: source.originUrl, fingerprint: source.repoFingerprint };
 }
 
 /** A linked checkout can record a bare primary repository as its canonical root. */
-export function resolveRegisteredRepository(repoRoot: string): Promise<ResolvedRepository> {
-  return withGitProcessOperation(
-    "repository.identities",
-    () =>
-      withRepositoryRealPath(repoRoot, async (requested, label) => {
-        const paths = await resolveGitRepositoryPaths(requested);
-        const sourceRoot =
-          paths.commonDir === requested && paths.canonicalRoot === requested
-            ? requested
-            : (await resolveCheckoutRootFromRealPath(requested, label)).root;
-        return readRepositoryIdentity(sourceRoot, paths);
-      }),
-    "default",
+export async function resolveRegisteredRepository(
+  repoRoot: string,
+  source?: ManagedWorktreeSource,
+): Promise<ResolvedRepository> {
+  return applySourceIdentity(
+    await withGitProcessOperation(
+      "repository.identities",
+      () =>
+        withRepositoryRealPath(repoRoot, async (requested, label) => {
+          const paths = await resolveGitRepositoryPaths(requested);
+          const sourceRoot =
+            paths.commonDir === requested && paths.canonicalRoot === requested
+              ? requested
+              : (await resolveCheckoutRootFromRealPath(requested, label)).root;
+          return readRepositoryIdentity(sourceRoot, paths);
+        }),
+      "default",
+    ),
+    source,
   );
 }
 

@@ -28,6 +28,7 @@ import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
@@ -113,7 +114,7 @@ export async function requireManagedWorktreeHead(
   }
   const entry = (
     await requireGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
       options,
     )
@@ -122,7 +123,7 @@ export async function requireManagedWorktreeHead(
     .map((line) => line.split("\t"))
     .find(([ref]) => ref === branchRef);
   if (entry === undefined) {
-    const probe = await runGit(record.repoRoot, ["update-ref", "--stdin"], {
+    const probe = await runGit(worktreeGitRoot(record), ["update-ref", "--stdin"], {
       ...options,
       input: `start\ncreate ${branchRef} ${head}\nprepare\nabort\n`,
     });
@@ -136,7 +137,7 @@ export async function requireManagedWorktreeHead(
   const occupied = entry[1];
   const diverged =
     (await requireGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
       options,
     )) === branchRef;
@@ -158,7 +159,7 @@ export async function prepareSnapshotBranchDeletion(
   options: GitOptions,
 ): Promise<GitOptions> {
   const merges = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["config", "--get-all", `branch.${record.branch}.merge`],
     options,
   );
@@ -166,7 +167,7 @@ export async function prepareSnapshotBranchDeletion(
     throw commandError("git config --get-all", merges);
   }
   const source = merges.code === 0 ? merges.stdout.split("\n")[0]! : snapshotRef;
-  await requireGit(record.repoRoot, ["check-ref-format", source], options);
+  await requireGit(worktreeGitRoot(record), ["check-ref-format", source], options);
   const remote = `openclaw-removal-${randomUUID()}`;
   // branch.merge is multi-valued; appending an upstream cannot replace it.
   // A command-local fetch mapping resolves its first value to our snapshot.
@@ -185,7 +186,7 @@ export async function prepareSnapshotBranchDeletion(
     },
   };
   const upstream = await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", "--verify", `${record.branch}@{upstream}^{commit}`],
     deletionOptions,
   );
@@ -217,7 +218,7 @@ export async function removeManagedCheckout(
         };
         const remove = async () => {
           const result = await git.run(
-            record.repoRoot,
+            worktreeGitRoot(record),
             ["worktree", "remove", ...(requireLossless ? [] : ["--force"]), "--", record.path],
             options,
           );
@@ -279,7 +280,7 @@ export async function requireExactManagedWorktreeHead(
   }
   const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
   const branchHead = await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", "--verify", `refs/heads/${record.branch}^{commit}`],
     options,
   );
@@ -313,7 +314,7 @@ export async function withExactStateGitLocks<T>(
 ): Promise<T> {
   const options = { beforeRun: assertCurrent, killProcessTree: true };
   const storage = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["config", "--get", "extensions.refStorage"],
     options,
   );
@@ -370,7 +371,7 @@ export async function retireExactWorktree<T>(params: {
   if (occupied) {
     throw new Error("Exact-state retirement destination is occupied; source preserved");
   }
-  await git.require(record.repoRoot, ["worktree", "move", "--", record.path, destination], {
+  await git.require(worktreeGitRoot(record), ["worktree", "move", "--", record.path, destination], {
     signal: params.signal,
     beforeRun: params.assertCurrent,
     killProcessTree: true,
@@ -403,7 +404,7 @@ export async function retireExactWorktree<T>(params: {
           ["worktree", "move", "--", destination, record.path],
           ["update-ref", "-d", `refs/openclaw/removals/${record.id}`, params.snapshot],
         ]) {
-          await requireGit(record.repoRoot, args, {
+          await requireGit(worktreeGitRoot(record), args, {
             beforeRun: params.assertRollbackCurrent,
             killProcessTree: true,
           });
@@ -444,7 +445,7 @@ export async function requireExactWorktreeRepository(
     await canonicalPathKey(
       path.resolve(cwd, await requireGitPath(cwd, ["rev-parse", "--git-common-dir"], options)),
     );
-  if ((await commonAt(sourcePath)) !== (await commonAt(record.repoRoot))) {
+  if ((await commonAt(sourcePath)) !== (await commonAt(worktreeGitRoot(record)))) {
     throw new Error("Retained exact-state repository changed; source preserved");
   }
 }
@@ -511,7 +512,7 @@ export async function restoreRetiredExactWorktree<T>(params: {
   const [retainedStat, liveStat, registrations] = await Promise.all([
     statAt(retained),
     statAt(record.path),
-    listGitWorktrees(record.repoRoot),
+    listGitWorktrees(worktreeGitRoot(record)),
   ]);
   const retainedRegistered = registrations.some((entry) => entry.path === retained);
   const liveRegistered = registrations.some((entry) => entry.path === record.path);
@@ -553,15 +554,19 @@ export async function restoreRetiredExactWorktree<T>(params: {
         assertCurrent();
         assertExactStateSourceIdentity(sourcePath, metadata);
       };
-      await params.admitCapacity([record.repoRoot, record.path, sourcePath]);
+      await params.admitCapacity([worktreeGitRoot(record), record.path, sourcePath]);
       beforeMove();
       // Native move never overlays a recreated live path. Once admitted, join it;
       // cancellation must not strand a partially completed filesystem rename.
       if (!alreadyMoved) {
-        await requireGit(record.repoRoot, ["worktree", "move", "--", retained, record.path], {
-          beforeRun: beforeMove,
-          killProcessTree: true,
-        });
+        await requireGit(
+          worktreeGitRoot(record),
+          ["worktree", "move", "--", retained, record.path],
+          {
+            beforeRun: beforeMove,
+            killProcessTree: true,
+          },
+        );
       }
       assertCurrent();
       assertExactStateSourceIdentity(record.path, metadata);

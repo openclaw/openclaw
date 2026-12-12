@@ -30,6 +30,8 @@ import {
   timeWorktreePreparationPhase,
 } from "../../agents/worktrees/preparation-timing.js";
 import { acquireWorktreeRunLease } from "../../agents/worktrees/run-lease.js";
+import { withWorktreeSourceAtPath } from "../../agents/worktrees/source-access.js";
+import { worktreeGitRoot } from "../../agents/worktrees/source-root.js";
 import { prepareWorktreeTemplate } from "../../agents/worktrees/template-cache.js";
 import {
   readTemplateManifest,
@@ -184,7 +186,16 @@ function sandboxTemplateCacheKey(commonDir: string, templateRoot: string, identi
 /** The returned template retains its generation until the caller settles its clone. */
 export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTemplateParams) {
   using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.select`);
-  return await timeWorktreePreparationPhase("templatePrepare", () => selectTemplate(params));
+  return await withWorktreeSourceAtPath(
+    { env: params.env, storagePath: params.repoRoot, ...params.guard },
+    ({ guard }) =>
+      timeWorktreePreparationPhase("templatePrepare", () =>
+        selectTemplate({
+          ...params,
+          guard: { ...params.guard, signal: guard.signal, commitGuard: guard.commitGuard },
+        }),
+      ),
+  );
 }
 
 export type PreparedLocalWorkspaceTemplate = NonNullable<
@@ -220,7 +231,7 @@ export async function prepareLocalWorkspaceProjectionTemplate(
     prepared = await prepareLocalWorkspaceTemplate({
       ...inputs,
       source: owner.worktree.path,
-      repoRoot: owner.worktree.repoRoot,
+      repoRoot: worktreeGitRoot(owner.worktree),
       temporaryRoot,
       templateRoot: path.dirname(temporaryRoot),
       env,

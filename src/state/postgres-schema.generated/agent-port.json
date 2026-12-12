@@ -409,21 +409,6 @@
       "identities": []
     },
     {
-      "name": "session_transcript_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "block",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
       "name": "session_transcript_fts_docsize",
       "columns": [
         {
@@ -448,6 +433,21 @@
         {
           "name": "v",
           "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "session_transcript_fts_data",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "block",
+          "type": "BLOB"
         }
       ],
       "pk": [],

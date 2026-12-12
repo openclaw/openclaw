@@ -33,6 +33,10 @@ const loaders = {
     ),
   sandboxRegistry: () =>
     import("../agents/sandbox/registry.kernel.js").then((m) => m.sandboxRegistryReadOperations),
+  worktreeSources: () =>
+    import("../agents/worktrees/source-store.kernel.js").then(
+      (m) => m.worktreeSourceReadOperations,
+    ),
   worktrees: async () => {
     const [
       { worktreeReadOperations },

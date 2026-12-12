@@ -24,6 +24,7 @@ import {
 } from "./capacity.test-support.js";
 import { createWorktreeBranchGitFixture, git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 
 const execFileAsync = promisify(execFile);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -45,6 +46,11 @@ describe("ManagedWorktreeService branch discovery", () => {
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
+    });
+    await registerAuthorizedHostWorktreeSource({
+      env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
+      repoRoot: repo,
+      assertCurrent() {},
     });
   });
 
@@ -436,9 +442,9 @@ describe("ManagedWorktreeService branch discovery", () => {
     await fs.mkdir(unborn);
     await git(unborn, "init", "-b", "main", `--template=${path.join(root, "git-template")}`);
     await expect(
-      service.listRepositoryBranches(unborn, { includeRepositoryStatus: true }),
+      readRepositoryBranches(unborn, { includeRepositoryStatus: true }),
     ).resolves.toEqual({ branches: [], repositoryStatus: "not_git" });
-    await expect(service.listRepositoryBranches(unborn)).rejects.toThrow(
+    await expect(readRepositoryBranches(unborn)).rejects.toThrow(
       "Create an initial commit, then retry.",
     );
     await expect(service.create({ repoRoot: unborn, name: "requires-commit" })).rejects.toThrow(
@@ -448,7 +454,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     for (const ref of ["broken-ref\n", `${"a".repeat(40)}\n`]) {
       await fs.writeFile(path.join(unborn, ".git", "refs", "heads", "main"), ref);
       await expect(
-        service.listRepositoryBranches(unborn, { includeRepositoryStatus: true }),
+        readRepositoryBranches(unborn, { includeRepositoryStatus: true }),
       ).resolves.toEqual({ branches: [], repositoryStatus: "unavailable" });
     }
   });
@@ -466,8 +472,10 @@ describe("ManagedWorktreeService branch discovery", () => {
   it.each([false, true])(
     "reads the selected linked checkout's HEAD (detached: %s)",
     async (detached) => {
-      const linked = path.join(root, "linked");
-      await git(repo, "worktree", "add", "-b", "selected-work", linked, "HEAD");
+      const linked = (
+        await service.create({ repoRoot: repo, name: "selected-work", baseRef: "main" })
+      ).path;
+      await git(linked, "switch", "-c", "selected-work");
       if (detached) {
         await git(linked, "switch", "--detach");
       }
@@ -607,6 +615,10 @@ describe("ManagedWorktreeService branch discovery", () => {
         branches: [],
         repositoryStatus: "unavailable",
       });
+      if (source === "environment") {
+        await fs.writeFile(config, "");
+        expect((await readBranches(repo)).headBranch).toBe("main");
+      }
     },
   );
 

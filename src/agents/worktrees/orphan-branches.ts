@@ -3,6 +3,7 @@ import { withWorktreeMutationLease } from "./allocation.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
+import { worktreeSourceStoragePath } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 function branchCleanupEnvironment() {
@@ -20,7 +21,7 @@ export async function hasUnregisteredManagedBranches(
 ): Promise<boolean> {
   const owned = new Set(
     records
-      .filter((record) => record.repoRoot === repoRoot)
+      .filter((record) => worktreeSourceStoragePath(record) === repoRoot)
       .map((record) => `refs/heads/${record.branch}`),
   );
   const refs = await requireGit(
@@ -100,7 +101,7 @@ async function collectOrphanBranches(
   ]);
   params.commitGuard();
   const owners = [...records, ...pending.map(({ record }) => record)].filter(
-    (record) => record.repoRoot === repoRoot,
+    (record) => worktreeSourceStoragePath(record) === repoRoot,
   );
   const protectedBranches = new Set(
     owners.filter((record) => record.id !== retiring?.id).map((record) => record.branch),

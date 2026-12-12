@@ -43,11 +43,33 @@ export type WorktreeRemovalDeferral = {
   retryAt: number | null;
 };
 
+export type WorktreeSourceTransport = Array<
+  [string, string] | [string, string, "worktree", string]
+>;
+
+export type ManagedWorktreeSource = {
+  id: string;
+  originKey: string;
+  originPath: string;
+  repoRoot: string;
+  repoFingerprint: string;
+  storagePath: string;
+  commonDir: string;
+  originUrl: string;
+  trustedTransport?: WorktreeSourceTransport;
+  capturedStashes?: Array<{ object: string; message: string }>;
+  ownership: "captured" | "host";
+  exposedAt?: number;
+  projectId?: string;
+  createdAt: number;
+};
+
 export type ManagedWorktreeRecord = Omit<
   SchemaContract<WorktreeRecord>,
   "ownerKind" | "runEndCleanup"
 > & {
   ownerKind: ManagedWorktreeOwnerKind;
+  source?: ManagedWorktreeSource;
   runEndCleanup?: ManagedWorktreeRunEndCleanup;
   /** Internal retry metadata for the same revision-bound cleanup disposition. */
   gcRetry?: WorktreeRemovalDeferral;
@@ -122,6 +144,7 @@ export type WorktreeSourceStage = <T>(
 
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
+  source?: ManagedWorktreeSource;
   name?: string;
   /** Derived default name; collisions receive a stable numeric suffix. */
   suggestedName?: string;

@@ -5,6 +5,7 @@ import type { GitCommandOptions } from "../../infra/git-exec.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { splitNullBuffer } from "./git-path-inventory.js";
 import { commandError, requireGitBuffer, runGit } from "./git.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type Entry = { filename: string; mode: string; oid: string; size: number };
@@ -20,7 +21,7 @@ export async function createRemovalRecoveryInventory(params: {
 }) {
   const { record, snapshot, gitdir, options, assertIdentity, refuse: preserved } = params;
   const readRetainedGitBoolean = async (key: string, fallback: boolean) => {
-    const result = await runGit(record.repoRoot, ["config", "--type=bool", "--get", key], {
+    const result = await runGit(worktreeGitRoot(record), ["config", "--type=bool", "--get", key], {
       ...options,
       beforeRun: assertIdentity,
       env: { ...options.env, GIT_DIR: gitdir },
@@ -36,7 +37,11 @@ export async function createRemovalRecoveryInventory(params: {
   const pathKey = (filename: string) => (precompose ? filename.normalize("NFC") : filename);
   const entries = new Map<string, Entry>();
   for (const item of splitNullBuffer(
-    await requireGitBuffer(record.repoRoot, ["ls-tree", "-r", "-l", "-z", snapshot], options),
+    await requireGitBuffer(
+      worktreeGitRoot(record),
+      ["ls-tree", "-r", "-l", "-z", snapshot],
+      options,
+    ),
   )) {
     const tab = item.indexOf(9);
     const filename = item.subarray(tab + 1).toString("utf8");
@@ -132,7 +137,7 @@ export async function createRemovalRecoveryInventory(params: {
       // Most files match their blobs directly. Only mismatches need Git's
       // trusted checkout representation (e.g. text eol=crlf), never a clean filter.
       await withWorktreeGitConfig(
-        record.repoRoot,
+        worktreeGitRoot(record),
         true,
         {
           ...options,
@@ -144,7 +149,7 @@ export async function createRemovalRecoveryInventory(params: {
             const entry = entries.get(key)!;
             const filename = entry.filename;
             const result = await git.worker.buffered(
-              record.repoRoot,
+              worktreeGitRoot(record),
               [
                 `--attr-source=${snapshot}`,
                 "cat-file",

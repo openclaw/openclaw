@@ -165,7 +165,7 @@ export function resolveReadOnlyWorkspaceSkillMounts(
 
 export type ManagedWorkspaceMount = ReadOnlyWorkspaceSkillMount & { readOnly: boolean };
 export type SandboxSelectedMount = ManagedWorkspaceMount & {
-  source: "workspace" | "agent" | "bind" | "protectedSkill";
+  source: "workspace" | "agent" | "bind" | "protectedSkill" | "worktreeSource";
 };
 
 /** Resolves Gateway-local sources before the container lifecycle selects daemon paths. */
@@ -242,14 +242,16 @@ export function resolveSandboxMountSelection(
   params: Parameters<typeof resolveWorkspaceMounts>[0] & {
     binds?: readonly string[];
     readOnlyResourceMounts?: readonly ReadOnlyWorkspaceSkillMount[];
+    worktreeSourceMounts?: readonly ManagedWorkspaceMount[];
   },
 ) {
   const readOnlyWorkspaceSkillMounts =
     params.readOnlyWorkspaceSkillMounts ?? resolveReadOnlyWorkspaceSkillMounts(params);
   const managed = resolveWorkspaceMounts({ ...params, readOnlyWorkspaceSkillMounts });
   const resources = params.readOnlyResourceMounts ?? [];
+  const sourceMounts = params.worktreeSourceMounts ?? [];
   const protectedTargets = new Set(
-    [...readOnlyWorkspaceSkillMounts, ...resources].map((mount) =>
+    [...readOnlyWorkspaceSkillMounts, ...resources, ...sourceMounts].map((mount) =>
       normalizeMountContainerPath(mount.containerPath),
     ),
   );
@@ -276,6 +278,10 @@ export function resolveSandboxMountSelection(
       readOnly: true,
       source: "protectedSkill",
     });
+  }
+  for (const mount of sourceMounts) {
+    const containerPath = normalizeMountContainerPath(mount.containerPath);
+    mounts.set(containerPath, { ...mount, containerPath, source: "worktreeSource" });
   }
   return {
     mounts: [...mounts.values()],

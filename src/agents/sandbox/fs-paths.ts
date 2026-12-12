@@ -50,7 +50,7 @@ export function buildSandboxFsMounts(
     hostRoot: path.resolve(mount.hostPath),
     containerRoot: mount.containerPath,
     writable: !mount.readOnly,
-    source: mount.source,
+    source: mount.source === "worktreeSource" ? "bind" : mount.source,
   }));
 }
 

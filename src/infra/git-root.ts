@@ -150,6 +150,23 @@ function resolveGitStoragePath(
   return current === canonical ? canonical : undefined;
 }
 
+export function readGitConfigurationFile(file: string, assertBudget: () => void) {
+  const paths = new Set<string>();
+  resolveGitStoragePath(file, paths, assertBudget);
+  try {
+    const contents = readGitMetadataFile(file);
+    if (!isUtf8(contents)) {
+      throw new Error("Git configuration is not UTF-8");
+    }
+    return { paths: [...paths], contents: contents.toString("utf8") };
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return { paths: [...paths], contents: undefined };
+    }
+    throw error;
+  }
+}
+
 function resolveGitDirFromMarker(repoRoot: string): string | null {
   const gitPath = path.join(repoRoot, ".git");
   try {
@@ -269,7 +286,11 @@ export function readGitMetadataDirectories(
   return { physicalRoot: root, gitDir, commonDir, paths: [...paths] };
 }
 
-export type GitObjectStorageDependencies = { paths: string[]; complete: boolean };
+export type GitObjectStorageDependencies = {
+  paths: string[];
+  roots: string[];
+  complete: boolean;
+};
 
 export type GitWorktreeAdministration = {
   checkoutPath: string;
@@ -391,6 +412,7 @@ export function readGitObjectStorageDependencies(
   assertBudget: () => void,
 ): GitObjectStorageDependencies {
   const paths = new Set<string>();
+  const roots = new Set<string>();
   const visited = new Set<string>();
   let complete = true;
   const visit = (target: string, depth: number) => {
@@ -407,6 +429,7 @@ export function readGitObjectStorageDependencies(
         complete = false;
         return;
       }
+      roots.add(directory);
       const key = process.platform === "win32" ? directory.toLowerCase() : directory;
       if (visited.has(key)) {
         return;
@@ -463,7 +486,7 @@ export function readGitObjectStorageDependencies(
   };
   visit(path.join(commonDir, "objects"), -1);
   assertBudget();
-  return { paths: [...paths], complete };
+  return { paths: [...paths], roots: [...roots], complete };
 }
 
 function resolveGitHeadPath(startDir: string, opts: { maxDepth?: number } = {}): string | null {

@@ -758,6 +758,7 @@ describe("nested eviction", () => {
           return;
         }
         relocated = true;
+        lease = await acquireWorktreeRunLease(external.id, { env });
         if (phase === "snapshot with private metadata") {
           privateMetadata = await relocatePrivateGitDirectory(
             external.path,
@@ -771,7 +772,6 @@ describe("nested eviction", () => {
           await requireGit(source, ["init", "--separate-git-dir", relocatedGit]);
           await requireGit(source, ["worktree", "repair", external.path]);
         }
-        lease = await acquireWorktreeRunLease(external.id, { env });
         if (phase === "snapshot with replaced source") {
           await fs.rename(source, `${source}-original`);
           originalSource = `${source}-original`;
@@ -808,6 +808,12 @@ describe("nested eviction", () => {
           await fs.rename(originalSource, source);
         }
         await lease?.release();
+        if (phase === "snapshot with replaced source") {
+          expect(registry(external.id)?.source?.exposedAt).toBeDefined();
+          expect(await git(source, "worktree", "list", "--porcelain")).toContain(
+            `locked openclaw pid=${process.pid}`,
+          );
+        }
       }
     },
   );

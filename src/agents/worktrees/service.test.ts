@@ -40,6 +40,7 @@ import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -62,7 +63,7 @@ function expectCheckoutTimeouts(
   ]);
   expect(
     new Set(gitCommands.filter((command) => !command.checkout).map((command) => command.timeoutMs)),
-  ).toEqual(new Set([120_000, ...networkTimeouts]));
+  ).toEqual(new Set([10_000, 120_000, ...networkTimeouts]));
 }
 
 async function gitWithInput(cwd: string, args: string[], input: string): Promise<string> {
@@ -128,6 +129,7 @@ describe("ManagedWorktreeService", () => {
     repo = await initializeRepository(root);
     stateDir = path.join(root, "state");
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    await registerAuthorizedHostWorktreeSource({ env, repoRoot: repo, assertCurrent() {} });
     now = Date.now();
     service = new ManagedWorktreeService({
       env,

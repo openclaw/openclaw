@@ -1,7 +1,9 @@
 import path from "node:path";
+import { withOwnedWorktreeSource } from "../agents/worktrees/source-access.js";
 import type { ManagedWorktreeBranchesResult } from "../agents/worktrees/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { GitReadOperations, GitReadOptions } from "./git-read-operations.js";
 import { runGitWorkerOperation } from "./git-worker.js";
 import { observeOwnedDirectory } from "./owned-directory-observation.js";
@@ -25,14 +27,42 @@ export function createBranchReadCache(environment: () => unknown) {
       options: GitReadOptions = {},
     ) {
       options.signal?.throwIfAborted();
+      const readOwned = (
+        selected: GitReadOperations["repository.branches"]["input"],
+        signal?: AbortSignal,
+      ) =>
+        options.repositoryBranchOwner
+          ? options.repositoryBranchOwner.read(selected, signal)
+          : options.worktreeSource
+            ? withOwnedWorktreeSource(
+                { ...options.worktreeSource, signal, newAdmission: true },
+                ({ source, guard }) =>
+                  runGitWorkerOperation(
+                    {
+                      type: "repository.branches",
+                      input: { ...selected, repoRoot: source.storagePath },
+                    },
+                    { signal: guard.signal },
+                  ),
+              )
+            : runGitWorkerOperation({ type: "repository.branches", input: selected }, { signal });
       if (!options.snapshot) {
-        const { observation: _observation, ...result } = await runGitWorkerOperation(
-          { type: "repository.branches", input },
-          options,
-        );
+        const {
+          observation: _observation,
+          refreshAfterMs: _refreshAfterMs,
+          ...result
+        } = await readOwned(input, options.signal);
         return result;
       }
-      const key = JSON.stringify([input.repoRoot, environment()]);
+      const key = JSON.stringify([
+        input.repoRoot,
+        environment(),
+        options.repositoryBranchOwner?.key,
+        options.worktreeSource && [
+          resolveOpenClawStateSqlitePath(options.worktreeSource.env),
+          options.worktreeSource.source.id,
+        ],
+      ]);
       let entry = entries.get(key);
       if (!entry) {
         if (entries.size >= 64) {
@@ -56,16 +86,15 @@ export function createBranchReadCache(environment: () => unknown) {
         const controller = new AbortController();
         entry.controller = controller;
         entry.pending = runWithGatewayDetachedWorkContinuation(async () => {
-          const timeout = setTimeout(() => controller.abort(), 2_000);
+          const timeout = options.repositoryBranchOwner
+            ? undefined
+            : setTimeout(() => controller.abort(), 2_000);
           try {
-            const { observation, ...value } = await runGitWorkerOperation(
-              {
-                type: "repository.branches",
-                input: { repoRoot: input.repoRoot, includeRepositoryStatus: true },
-              },
-              { signal: controller.signal },
+            const { observation, refreshAfterMs, ...value } = await readOwned(
+              { repoRoot: input.repoRoot, includeRepositoryStatus: true },
+              controller.signal,
             );
-            const observationKey = JSON.stringify(observation);
+            const observationKey = JSON.stringify([observation, refreshAfterMs]);
             if (!selected.watches.length || selected.observation !== observationKey) {
               selected.watches.forEach((watch) => watch.close());
               selected.watches = [];
@@ -77,9 +106,11 @@ export function createBranchReadCache(environment: () => unknown) {
                 }
               };
               const metadata = new Set(
-                observation
-                  ? [observation.gitDir, observation.commonDir]
-                  : [path.join(input.repoRoot, ".git")],
+                refreshAfterMs !== undefined
+                  ? []
+                  : observation
+                    ? [observation.gitDir, observation.commonDir]
+                    : [path.join(input.repoRoot, ".git")],
               );
               for (const directory of metadata) {
                 selected.watches.push(
@@ -95,7 +126,7 @@ export function createBranchReadCache(environment: () => unknown) {
                   }),
                 );
               }
-              if (observation) {
+              if (observation && refreshAfterMs === undefined) {
                 // A nearer repository can appear anywhere between the requested folder and root.
                 for (
                   let directory = path.resolve(input.repoRoot);
@@ -135,7 +166,9 @@ export function createBranchReadCache(environment: () => unknown) {
               value.repositoryStatus === "unavailable" ||
               value.branchesUnavailable
                 ? monotonicNow() + 5_000
-                : 0;
+                : refreshAfterMs === undefined
+                  ? 0
+                  : monotonicNow() + refreshAfterMs;
           } catch {
             selected.value = {
               ...(selected.value ?? { branches: [], repositoryStatus: "unavailable" }),

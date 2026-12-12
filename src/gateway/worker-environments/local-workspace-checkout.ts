@@ -104,6 +104,21 @@ async function configureProjectionFetch(
   if (origin.code !== 0 && origin.code !== 1) {
     throw commandError("git config remote.origin.url", origin);
   }
+  const existing = await runGit(
+    params.destination,
+    ["config", "--local", "--get-regexp", "^remote\\.origin\\."],
+    options,
+  );
+  if (existing.code !== 0 && existing.code !== 1) {
+    throw commandError("git config projection origin", existing);
+  }
+  if (existing.code === 0) {
+    await requireGit(
+      params.destination,
+      ["config", "--local", "--remove-section", "remote.origin"],
+      options,
+    );
+  }
   const repository = parseGitHubRemoteUrl(origin.stdout);
   if (!repository) {
     return;

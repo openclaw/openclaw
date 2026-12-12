@@ -6,6 +6,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees } from "./git.js";
 import { isWorktreePermissionError } from "./removal-errors.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const REMOVING_PREFIX = ".openclaw-removing-";
@@ -78,7 +79,7 @@ export async function isUnregisteredRetiredCheckout(
   ) {
     return false;
   }
-  const inventory = await listGitWorktrees(record.repoRoot, options);
+  const inventory = await listGitWorktrees(worktreeGitRoot(record), options);
   const names = new Set([key(path.basename(record.path)), key(path.basename(target))]);
   for (const entry of inventory) {
     const checkout = path.resolve(entry.path);

@@ -29,6 +29,8 @@ import {
 } from "./git-pack-consolidation.js";
 import * as git from "./git.js";
 import { readRegistryWorktrees } from "./registry-read.js";
+import { withOwnedWorktreeSource, WorktreeSourceCaptureRequiredError } from "./source-access.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
@@ -569,19 +571,23 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
       log.warn(`worktree Git maintenance inventory failed: ${String(error)}`);
       return [];
     });
-    for (const repoRoot of new Set(records.map((record) => record.repoRoot))) {
-      assertCurrent();
+    const maintain = async (
+      repoRoot: string,
+      currentParams: MaintenanceParams,
+      assertSource: () => void,
+    ) => {
+      assertSource();
       if (`${repoRoot}${path.sep}`.includes(`${path.sep}.openclaw${path.sep}tmp${path.sep}`)) {
-        continue;
+        return;
       }
       try {
         if (!(await git.worktreePathExists(repoRoot))) {
-          continue;
+          return;
         }
       } catch (error) {
-        assertCurrent();
+        assertSource();
         progress.error("git-maintenance", error, repoRoot);
-        continue;
+        return;
       }
       const report = async (
         stage: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>["stage"],
@@ -593,8 +599,8 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
           repoRoot,
           stage,
         };
-        await params.checkpoint?.(progress.result);
-        assertCurrent();
+        await currentParams.checkpoint?.(progress.result);
+        assertSource();
       };
       progress.result.gitMaintenance = { repoRoot, stage: "packs" };
       if (failed.get(repoRoot) === "packs") {
@@ -605,19 +611,19 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
           repoRoot,
         );
         await report("suspended");
-        continue;
+        return;
       }
       const scheduled = schedules.get(repoRoot) ?? { at: 0, retirementPending: false };
-      if (!params.retryDeferred && scheduled.retry && Date.now() < scheduled.retry.at) {
+      if (!currentParams.retryDeferred && scheduled.retry && Date.now() < scheduled.retry.at) {
         progress.record("git-maintenance", "deferred", scheduled.retry.reason, repoRoot);
         await report("throttled");
-        continue;
+        return;
       }
       const onlyIfBacklogged =
-        !params.retryDeferred && !scheduled.retry && Date.now() < scheduled.at;
-      if (onlyIfBacklogged && !params.checkBacklog) {
+        !currentParams.retryDeferred && !scheduled.retry && Date.now() < scheduled.at;
+      if (onlyIfBacklogged && !currentParams.checkBacklog) {
         await report("throttled");
-        continue;
+        return;
       }
       const state: { stage: "objects" | "packs" | "maintenance" } = { stage: "packs" };
       const context = captureOpenClawStateWorkerContext({ env });
@@ -627,7 +633,7 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
           {
             scope: "projects.git-maintenance",
             key: repoRoot,
-            signal: params.signal,
+            signal: currentParams.signal,
             leaseMs: 30_000,
             waitMs: 0,
             operationLabel: "worktree.maintenance",
@@ -636,10 +642,10 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
           context,
           async (lease) => {
             const ownedParams = {
-              ...params,
+              ...currentParams,
               signal: lease.signal,
               commitGuard: () => {
-                assertCurrent();
+                assertSource();
                 lease.assertCurrent();
               },
             };
@@ -689,7 +695,7 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
               env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
             };
             let remote: string | undefined;
-            if (params.retryDeferred) {
+            if (currentParams.retryDeferred) {
               state.stage = "objects";
               await report(state.stage);
               const config = await git.runGit(
@@ -704,10 +710,10 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
               }
             }
             // Only an explicit repair pass may fetch. Pack progress is already published.
-            if (params.retryDeferred && remote) {
+            if (currentParams.retryDeferred && remote) {
               await withContentGitSlot(
                 () => repairWorktreeObjects(repoRoot, remote, ownedParams, startRun, env),
-                params.signal,
+                currentParams.signal,
               );
             }
             state.stage = "maintenance";
@@ -729,13 +735,13 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
                   ["maintenance", "run", "--auto", "--task=commit-graph", "--task=loose-objects"],
                   options,
                 ),
-              params.signal,
+              currentParams.signal,
             );
             await report("completed");
           },
         );
       } catch (error) {
-        assertCurrent();
+        assertSource();
         // Busy or lost maintenance ownership says nothing about repository health. The
         // lease reports its loss even when that loss killed the running Git child.
         if (error instanceof OpenClawStateLeaseError) {
@@ -750,14 +756,14 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
             repoRoot,
           );
           await report("throttled");
-          continue;
+          return;
         }
         if (error instanceof GitPackResourceError && scheduled.retry) {
           const { reason } = scheduled.retry;
           progress.record("git-maintenance", "deferred", reason, repoRoot);
           await report("throttled");
           log.warn(`Git pack maintenance deferred for ${repoRoot}. ${reason}`);
-          continue;
+          return;
         }
         failed.set(repoRoot, state.stage);
         progress.error("git-maintenance", error, repoRoot);
@@ -769,6 +775,35 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
         log.warn(
           `worktree Git maintenance suspended (${state.stage}) for ${repoRoot}: ${String(error)}\n${recovery}`,
         );
+      }
+    };
+    const selected = new Map(
+      records.map((record) => [record.source?.id ?? `legacy:${record.repoRoot}`, record]),
+    );
+    for (const record of selected.values()) {
+      try {
+        if (!record.source) {
+          throw new WorktreeSourceCaptureRequiredError(
+            "Git source needs sandbox capture before maintenance; open its owning worktree or project and retry",
+          );
+        }
+        await withOwnedWorktreeSource(
+          {
+            env: env ?? process.env,
+            source: record.source,
+            signal: params.signal,
+            commitGuard: assertCurrent,
+          },
+          ({ source, guard }) =>
+            maintain(
+              worktreeGitRoot({ ...record, source }),
+              { ...params, commitGuard: guard.commitGuard, signal: guard.signal },
+              guard.commitGuard,
+            ),
+        );
+      } catch (error) {
+        assertCurrent();
+        progress.error("git-maintenance", error, record.repoRoot);
       }
     }
     await params.checkpoint?.(progress.result);

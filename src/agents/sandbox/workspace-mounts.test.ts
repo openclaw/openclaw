@@ -61,6 +61,24 @@ function resolveSkillPath(workspaceDir: string, filePath: string, skillsWorkspac
 }
 
 const runRemoteShellScript = createLocalRemoteShellScriptRunner({ shellArg0: "openclaw-test" });
+it("retains admitted source mounts without widening configured bind authority", () => {
+  const workspace = makeTempWorkspace();
+  const source = makeTempWorkspace();
+  const selection = resolveSandboxMountSelection({
+    ...mountParams(workspace),
+    binds: [`${workspace}:/openclaw-source:ro`, `${workspace}:/ordinary:ro`],
+    worktreeSourceMounts: [
+      { hostPath: source, containerPath: "/openclaw-source", readOnly: false },
+    ],
+  });
+  expect(selection.mounts).toContainEqual({
+    hostPath: source,
+    containerPath: "/openclaw-source",
+    readOnly: false,
+    source: "worktreeSource",
+  });
+  expect(selection.custom).toEqual([`${workspace}:/ordinary:ro`]);
+});
 function remoteBridge(
   workspaceDir: string,
   remoteWorkspaceDir = workspaceDir,

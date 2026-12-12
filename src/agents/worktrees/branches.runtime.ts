@@ -1,9 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { requireGitCommandOutput } from "../../infra/git-exec.js";
 import { readGitHead, resolveGitRefsBase } from "../../infra/git-root.js";
 import { WorktreeRepositoryError } from "./errors.js";
-import { findGitCheckoutRoot, runGit } from "./git.js";
+import { findGitCheckoutRoot, runGit, type GitResult } from "./git.js";
 import { resolveCheckoutRootFromRealPath } from "./repository-paths.js";
 import type { ManagedWorktreeBranch, ManagedWorktreeBranchesResult } from "./types.js";
 
@@ -18,13 +17,17 @@ type RepositoryBranchRef = {
   branch: ManagedWorktreeBranch;
 };
 
+export type RepositoryBranchCommand = (
+  args: string[],
+  options: { timeoutMs: number; maxOutputBytes?: number },
+) => Promise<Pick<GitResult, "code" | "stdout" | "termination" | "stdoutTruncatedBytes">>;
+
 async function listRepositoryBranchRefs(
-  repoRoot: string,
+  run: RepositoryBranchCommand,
   patterns: string[],
   count: number,
 ): Promise<RepositoryBranchRef[]> {
-  const result = await runGit(
-    repoRoot,
+  const result = await run(
     [
       "--no-optional-locks",
       "-c",
@@ -41,7 +44,10 @@ async function listRepositoryBranchRefs(
       maxOutputBytes: BRANCH_INVENTORY_MAX_OUTPUT_BYTES,
     },
   );
-  const output = requireGitCommandOutput("git for-each-ref", result);
+  if (result.code !== 0 || result.termination !== "exit" || result.stdoutTruncatedBytes) {
+    throw new Error("Git branch inventory is unavailable");
+  }
+  const output = result.stdout;
   const branches: RepositoryBranchRef[] = [];
   for (const line of output.trim().split("\n")) {
     const [ref, name, date] = line.split("\0");
@@ -95,15 +101,21 @@ export async function readRepositoryBranches(
     }
     throw error;
   }
+  return readRepositoryBranchInventory(
+    (args, commandOptions) => runGit(sourceRoot, args, commandOptions),
+    options,
+  );
+}
+
+export async function readRepositoryBranchInventory(
+  run: RepositoryBranchCommand,
+  options: { includeRepositoryStatus?: boolean } = {},
+): Promise<ManagedWorktreeBranchesResult> {
   const branches = new Map<string, RepositoryBranchRef>();
   let branchesUnavailable = false;
   for (const prefix of ["refs/remotes/", "refs/heads/"]) {
     try {
-      const entries = await listRepositoryBranchRefs(
-        sourceRoot,
-        [prefix],
-        BRANCH_SUGGESTIONS_PER_KIND,
-      );
+      const entries = await listRepositoryBranchRefs(run, [prefix], BRANCH_SUGGESTIONS_PER_KIND);
       for (const entry of entries) {
         if (!entry.branchName) {
           continue;
@@ -122,13 +134,11 @@ export async function readRepositoryBranches(
       branchesUnavailable = true;
     }
   }
-  const remoteHead = await runGit(
-    sourceRoot,
-    ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    { timeoutMs: 1_500 },
-  );
+  const remoteHead = await run(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+    timeoutMs: 1_500,
+  });
   const defaultRef = remoteHead.code === 0 ? remoteHead.stdout.trim() : undefined;
-  const head = await runGit(sourceRoot, ["symbolic-ref", "--quiet", "HEAD"], { timeoutMs: 1_500 });
+  const head = await run(["symbolic-ref", "--quiet", "HEAD"], { timeoutMs: 1_500 });
   const headRef = head.code === 0 ? head.stdout.trim() : undefined;
   branchesUnavailable ||= remoteHead.termination !== "exit" || head.termination !== "exit";
   const resolveBranch = async (ref: string | undefined) => {
@@ -143,7 +153,7 @@ export async function readRepositoryBranches(
     }
     try {
       // Patterns can match descendants; only the exact priority ref is eligible.
-      return (await listRepositoryBranchRefs(sourceRoot, [ref], 1)).find(
+      return (await listRepositoryBranchRefs(run, [ref], 1)).find(
         (entry) =>
           entry.ref === ref &&
           entry.branchName &&

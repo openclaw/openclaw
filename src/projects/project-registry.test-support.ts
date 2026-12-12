@@ -14,7 +14,13 @@ export async function registerClonedProjectRegistry(
 ): Promise<ProjectRegistryRecord> {
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const context = captureOpenClawStateWorkerContext({ path: options.path, env });
-  const prepared = await prepareProjectRegistration({ ...input, source: "cloned" });
+  const prepared = await prepareProjectRegistration(
+    { ...input, source: "cloned" },
+    {
+      env: { ...env, ...context.environment },
+      assertCurrent: () => context.admission.assertCurrent(),
+    },
+  );
   return await withProjectCheckoutLifecycle(prepared.project.repoRoot, { context }, (lease) =>
     registerPreparedProjectRegistry(prepared, [lease], context),
   );

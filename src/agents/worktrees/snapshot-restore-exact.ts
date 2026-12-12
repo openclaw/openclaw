@@ -14,6 +14,7 @@ import {
   withExactSnapshotRestore,
 } from "./removal-git.js";
 import { restoreExactStateMetadata, type ExactStateSnapshot } from "./snapshot-exact-state.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord, ProvisionedFileState } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
@@ -56,7 +57,7 @@ export async function readExactRestoreReceipt(
   options: GitOptions,
 ): Promise<(Receipt & { ref: string }) | undefined> {
   const found = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["rev-parse", "--verify", "--quiet", receiptRef(record) + "^{commit}"],
     options,
   );
@@ -70,13 +71,18 @@ export async function readExactRestoreReceipt(
   const receipt = receiptSchema.parse(
     JSON.parse(
       (
-        await requireGitBuffer(record.repoRoot, ["show", commit + ":manifest.json"], options)
+        await requireGitBuffer(
+          worktreeGitRoot(record),
+          ["show", commit + ":manifest.json"],
+          options,
+        )
       ).toString("utf8"),
     ),
   );
   if (
     receipt.binding !== binding(record) ||
-    (await requireGit(record.repoRoot, ["rev-parse", commit + "^"], options)) !== receipt.snapshot
+    (await requireGit(worktreeGitRoot(record), ["rev-parse", commit + "^"], options)) !==
+      receipt.snapshot
   ) {
     throw new Error("Exact restore receipt ownership changed; source and snapshot preserved");
   }
@@ -89,7 +95,7 @@ async function clearExactRestoreReceipt(
   options: GitOptions,
 ) {
   await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["update-ref", "-d", receiptRef(record), receipt.commit],
     options,
   );
@@ -104,7 +110,11 @@ export async function clearCompletedExactRestoreReceipt(
   if (receipt) {
     if (
       receipt.snapshot !==
-      (await requireGit(live.repoRoot, ["rev-parse", live.snapshotRef + "^{commit}"], options))
+      (await requireGit(
+        worktreeGitRoot(live),
+        ["rev-parse", live.snapshotRef + "^{commit}"],
+        options,
+      ))
     ) {
       throw new Error("Completed exact restore snapshot changed; source and receipt preserved");
     }
@@ -134,7 +144,7 @@ async function createReceipt(
   });
   if (
     (await fs.readdir(record.path)).length ||
-    (await listGitWorktrees(record.repoRoot)).some((entry) => entry.path === record.path)
+    (await listGitWorktrees(worktreeGitRoot(record))).some((entry) => entry.path === record.path)
   ) {
     throw new Error("Exact restore destination is occupied; source and snapshot preserved");
   }
@@ -142,7 +152,7 @@ async function createReceipt(
   if (!stat.isDirectory()) {
     throw new Error("Exact restore destination is not a directory");
   }
-  await admitCapacity([record.repoRoot, record.path]);
+  await admitCapacity([worktreeGitRoot(record), record.path]);
   options?.beforeRun?.();
   const receipt = {
     version: 1 as const,
@@ -151,16 +161,16 @@ async function createReceipt(
     nonce: randomUUID(),
     sourceIdentity: { device: stat.dev.toString(), inode: stat.ino.toString() },
   };
-  const blob = await requireGit(record.repoRoot, ["hash-object", "-w", "--stdin"], {
+  const blob = await requireGit(worktreeGitRoot(record), ["hash-object", "-w", "--stdin"], {
     ...options,
     input: Buffer.from(JSON.stringify(receipt)),
   });
-  const tree = await requireGit(record.repoRoot, ["mktree", "-z"], {
+  const tree = await requireGit(worktreeGitRoot(record), ["mktree", "-z"], {
     ...options,
     input: Buffer.from("100644 blob " + blob + "\tmanifest.json\0"),
   });
   const commit = await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["commit-tree", tree, "-p", snapshot, "-m", "OpenClaw exact restore v1"],
     {
       ...options,
@@ -174,7 +184,7 @@ async function createReceipt(
     },
   );
   await requireGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["update-ref", receiptRef(record), commit, "0".repeat(snapshot.length)],
     options,
   );
@@ -273,11 +283,13 @@ export async function restoreExactSnapshotFallback<T>(params: {
   };
   const options = { ...params.options, beforeRun: assertCurrent };
   assertCurrent();
-  if (!(await listGitWorktrees(record.repoRoot)).some((entry) => entry.path === record.path)) {
+  if (
+    !(await listGitWorktrees(worktreeGitRoot(record))).some((entry) => entry.path === record.path)
+  ) {
     if ((await fs.readdir(record.path)).length) {
       throw new Error("Incomplete exact restore registration; source and receipt preserved");
     }
-    await params.admitCapacity([record.repoRoot, record.path]);
+    await params.admitCapacity([worktreeGitRoot(record), record.path]);
     assertCurrent();
     await params.add(assertCurrent);
   }
@@ -292,7 +304,7 @@ export async function restoreExactSnapshotFallback<T>(params: {
     ) {
       throw new Error("Exact restore temporary namespace conflicts with captured data");
     }
-    await params.admitCapacity([record.repoRoot, record.path]);
+    await params.admitCapacity([worktreeGitRoot(record), record.path]);
     if (!(await hasExactWorktreeIndex(record.path, metadata, options))) {
       assertCurrent();
       await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: assertCurrent });

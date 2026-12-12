@@ -111,6 +111,9 @@ export async function runWorktreeRegistryCommand<T>(
 type RunEndCommands = Pick<
   OpenClawStateWorkerOperations,
   | "worktrees.writeProvisionedSnapshot"
+  | "worktrees.writeSource"
+  | "worktrees.recordSourceExposure"
+  | "worktrees.writeSourceMigration"
   | "worktrees.claimRemoval"
   | "worktrees.finalizeRemoval"
   | "worktrees.abortRemoval"
@@ -130,6 +133,11 @@ function commandChanges(
   predicates: readonly WorktreeRegistryPredicate[] = [],
 ): WorktreeRegistryChange[] {
   switch (command.type) {
+    case "worktrees.recordSourceExposure":
+      return [{ id: "*", fields: ["source"] }];
+    case "worktrees.writeSource":
+    case "worktrees.writeSourceMigration":
+      return [];
     case "worktrees.reservePending":
     case "worktrees.releasePending":
     case "worktrees.recoverPending":
@@ -145,6 +153,7 @@ function commandChanges(
               : command.input.value.id,
           fields: [
             "identity",
+            "source",
             "fingerprint",
             "activity",
             "removal",
@@ -170,6 +179,9 @@ function commandChanges(
     case "worktrees.update": {
       const { id, patch } = command.input.value;
       const fields: WorktreeRegistryField[] = [];
+      if (patch.sourceId !== undefined) {
+        fields.push("source");
+      }
       if (patch.repositoryIdentity) {
         const binding = predicates.flatMap((predicate) =>
           predicate.kind === "binding" && predicate.record.id === id ? [predicate.record] : [],

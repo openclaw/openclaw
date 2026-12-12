@@ -34,6 +34,7 @@ import {
 import { requireManagedWorktreeHead } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
+import { worktreeSourceStoragePath } from "./source-root.js";
 import type {
   CreateManagedWorktreeParams,
   ManagedWorktreeGcResult,
@@ -263,7 +264,7 @@ export function createWorktreeGcRemoval(context: {
     ) {
       const reason = worktreeCleanupProtection(record, now, policy.retryDeferred);
       if (reason) {
-        repositoryFailures.set(record.repoRoot, reason);
+        repositoryFailures.set(worktreeSourceStoragePath(record), reason);
       }
     }
   }
@@ -379,7 +380,7 @@ export function createWorktreeGcRemoval(context: {
       return;
     }
     if (isWorktreeRepositoryCorruptionError(initialError)) {
-      const reason = `Repository ${record.repoRoot} has missing or corrupt Git objects; repair its object storage, then run openclaw worktrees gc --retry-deferred`;
+      const reason = `Repository ${worktreeSourceStoragePath(record)} has missing or corrupt Git objects; repair its object storage, then run openclaw worktrees gc --retry-deferred`;
       const retry = await withOwnerMutation(async () =>
         deferFailedWorktreeRemoval({
           env,
@@ -394,7 +395,7 @@ export function createWorktreeGcRemoval(context: {
         }),
       );
       if (retry) {
-        repositoryFailures.set(record.repoRoot, reason);
+        repositoryFailures.set(worktreeSourceStoragePath(record), reason);
         log.warn(
           `${reason}; ${retry.retryAt === null ? "automatic retries stopped" : `next automatic retry at ${new Date(retry.retryAt).toISOString()}`}: ${formatErrorMessage(initialError)}`,
         );
@@ -551,7 +552,7 @@ export function createWorktreeGcRemoval(context: {
             if (!progress.start(record.id)) {
               continue;
             }
-            const repositoryReason = repositoryFailures.get(record.repoRoot);
+            const repositoryReason = repositoryFailures.get(worktreeSourceStoragePath(record));
             if (repositoryReason) {
               progress.protect("idle", record.id, repositoryReason);
               continue;

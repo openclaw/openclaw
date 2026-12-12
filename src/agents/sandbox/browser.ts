@@ -47,7 +47,7 @@ import {
   readDockerPort,
   resolveDockerEnvPolicyEpoch,
 } from "./docker.js";
-import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
+import { compareSandboxMountPlan, admitSandboxMountPlan } from "./mount-plan.js";
 import {
   buildNoVncObserverTokenUrl,
   consumeNoVncObserverToken,
@@ -255,7 +255,7 @@ async function ensureSandboxBrowserContainer(
     docker: params.cfg.docker,
     browser: { ...params.cfg.browser, image: browserImage },
   });
-  const mountPlan = await prepareSandboxMountPlan({
+  const mountPlan = await admitSandboxMountPlan({
     engine,
     workspaceDir: params.workspaceDir,
     ...(params.withWorkspace ? { workspaceSource: "managed-worktree" as const } : {}),

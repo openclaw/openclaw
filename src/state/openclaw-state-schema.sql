@@ -1893,6 +1893,37 @@ CREATE TABLE IF NOT EXISTS backup_runs (
 CREATE INDEX IF NOT EXISTS idx_backup_runs_created
   ON backup_runs(created_at DESC, id);
 
+CREATE TABLE IF NOT EXISTS worktree_sources (
+  id TEXT NOT NULL PRIMARY KEY,
+  origin_key TEXT NOT NULL,
+  origin_path TEXT NOT NULL,
+  repo_root TEXT NOT NULL,
+  repo_fingerprint TEXT NOT NULL,
+  storage_path TEXT NOT NULL UNIQUE,
+  common_dir TEXT NOT NULL,
+  origin_url TEXT NOT NULL,
+  trusted_transport_json TEXT,
+  captured_stashes_json TEXT,
+  ownership TEXT NOT NULL CHECK (ownership IN ('captured', 'host')),
+  exposed_at INTEGER,
+  project_id TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS worktree_source_exposures (
+  path TEXT NOT NULL PRIMARY KEY,
+  first_exposed_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS worktree_source_migrations (
+  migration_id TEXT NOT NULL PRIMARY KEY,
+  worktree_id TEXT NOT NULL,
+  source_id TEXT REFERENCES worktree_sources(id),
+  receipt_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS worktrees (
   id TEXT NOT NULL PRIMARY KEY,
   repo_fingerprint TEXT NOT NULL,
@@ -1908,7 +1939,8 @@ CREATE TABLE IF NOT EXISTS worktrees (
   last_active_at INTEGER NOT NULL,
   removed_at INTEGER,
   run_end_cleanup_json TEXT,
-  gc_protection_json TEXT
+  gc_protection_json TEXT,
+  source_id TEXT REFERENCES worktree_sources(id)
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_worktrees_repo_fingerprint

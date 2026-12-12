@@ -9,9 +9,10 @@ export type GitWorktreeOperations = {
   "worktree.eviction-source": {
     input: {
       sourceRoot: string;
+      sourceRoots?: readonly string[];
       commonDir: string;
       requiredPaths: readonly string[];
-      records: Array<Pick<ManagedWorktreeRecord, "id" | "path" | "repoRoot">>;
+      records: Array<Pick<ManagedWorktreeRecord, "id" | "path"> & { repoRoot?: string }>;
     };
     output: {
       worktreeIds: string[];

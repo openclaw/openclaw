@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
@@ -15,6 +16,7 @@ import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.t
 import { requireGit } from "../../agents/worktrees/git.js";
 import { deleteRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
+import { registerAuthorizedHostWorktreeSource } from "../../agents/worktrees/source-owner.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -96,6 +98,13 @@ let canonical: string;
 let owner: LocalWorkspaceOwner;
 let revoked = false;
 const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
+const registerSource = () =>
+  registerAuthorizedHostWorktreeSource({
+    env: process.env,
+    cfg: {},
+    repoRoot: repo,
+    assertCurrent() {},
+  });
 const podmanFixture = createFixtureLifetime();
 const readText = (directory: string, ...parts: string[]) =>
   fs.readFile(path.join(directory, ...parts), "utf8");
@@ -149,6 +158,7 @@ beforeEach(async () => {
   await git(repo, "config", "credential.helper", "!echo host-credential");
   revoked = false;
   const sessionKey = `agent:main:dashboard:guest-${randomUUID()}`;
+  const source = await registerSource();
   owner = {
     agentId: "main",
     sessionKey,
@@ -162,7 +172,8 @@ beforeEach(async () => {
     worktree: {
       id: randomUUID(),
       name: "guest",
-      repoFingerprint: "test",
+      repoFingerprint: source.repoFingerprint,
+      source,
       repoRoot: repo,
       path: canonical,
       branch: "openclaw/guest",
@@ -340,6 +351,7 @@ it.runIf(process.env.OPENCLAW_TEST_LOCAL_PROJECTION_PODMAN === "1")(
     podmanFixture.run(async () => {
       signal.throwIfAborted();
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      owner = { ...owner, worktree: { ...owner.worktree, source: await registerSource() } };
       const { proveRequiredPodmanWorkspace } =
         await import("./local-workspace-podman.test-support.js");
       await proveRequiredPodmanWorkspace(root, owner, signal, podmanFixture.verifyCleanup);
@@ -349,6 +361,7 @@ it.runIf(process.env.OPENCLAW_TEST_LOCAL_PROJECTION_PODMAN === "1")(
 
 it("installs additive owner state without changing the database version", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  owner = { ...owner, worktree: { ...owner.worktree, source: await registerSource() } };
   const [
     { tableExists },
     { OPENCLAW_STATE_SCHEMA_SQL },
@@ -789,10 +802,11 @@ it.for([false, true])(
       const cancelled = backend.runShellCommand({ script: "true", signal: controller.signal });
       commands = [cancelled];
       controller.abort(reason);
-      await expect(withinTest(cancelled, signal)).rejects.toMatchObject({
-        code: "OPENCLAW_STATE_LEASE_ABORTED",
-        cause: reason,
-      });
+      const cancellation = await withinTest(cancelled, signal).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(collectNestedErrorCandidates(cancellation)).toContain(reason);
       expect(runtimePaused).toBe(true);
       expect(events).toEqual(["paused"]);
       pendingExec = backend.buildExecSpec({ command: "true", env: {}, usePty: false });

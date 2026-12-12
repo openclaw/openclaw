@@ -36,6 +36,7 @@ async function relocate(directory: string, destination: string) {
 function expectDependencies(primary: string, paths: string[], complete = true) {
   expect(readGitObjectStorageDependencies(primary, () => {})).toEqual({
     paths: expect.arrayContaining(paths),
+    roots: expect.any(Array),
     complete,
   });
 }
@@ -481,7 +482,11 @@ it("matches Git's six-store alternate depth limit", async () => {
       .filter((line) => line.startsWith("alternate: ")),
   ).toHaveLength(6);
   const paths = stores.slice(0, 7).flatMap((store) => [store, path.join(store, "info/alternates")]);
-  expect(readGitObjectStorageDependencies(primary, () => {})).toEqual({ complete: true, paths });
+  expect(readGitObjectStorageDependencies(primary, () => {})).toEqual({
+    complete: true,
+    paths,
+    roots: stores.slice(0, 7),
+  });
 });
 
 it.each([

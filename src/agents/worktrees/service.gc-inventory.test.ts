@@ -54,6 +54,8 @@ describe("worktree GC inventories", () => {
 
   function isRepositoryMaintenance(args: readonly string[]): boolean {
     return (
+      (args[0] === `--git-dir=${gitExec.gitNullConfigPath()}` &&
+        ["config", "var"].includes(args[1]!)) ||
       args[0] === "maintenance" ||
       args[0] === "multi-pack-index" ||
       (args[0] === "rev-parse" &&

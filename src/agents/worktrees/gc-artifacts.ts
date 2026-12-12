@@ -33,6 +33,8 @@ import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
+import { withAvailableWorktreeSources, withWorktreeSourceAtPath } from "./source-access.js";
+import { worktreeGitRoot } from "./source-root.js";
 import { WORKTREE_TEMPLATE_DIRECTORY } from "./template-cache.js";
 import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 
@@ -125,24 +127,49 @@ export async function collectRetiredWorktreeArtifacts({
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
   const repositories = new Set<string>();
-  for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
-    try {
-      if (!(await worktreePathExists(repoRoot))) {
-        continue;
-      }
-      if (
-        await hasUnregisteredManagedBranches(
-          repoRoot,
-          branchOwners,
-          context.admission.assertCurrent,
-        )
-      ) {
-        repositories.add(repoRoot);
-      }
-    } catch (error) {
-      context.admission.assertCurrent();
-      progress.error("orphans", error, repoRoot);
-    }
+  try {
+    await withAvailableWorktreeSources(
+      { env, records: branchOwners, ...callerGuard },
+      async (available) => {
+        const admitted = new Set(available.map((record) => record.id));
+        for (const repoRoot of new Set(
+          branchOwners
+            .filter((record) => !admitted.has(record.id))
+            .map((record) => record.repoRoot),
+        )) {
+          progress.error(
+            "orphans",
+            new Error(
+              "Git source needs sandbox capture before orphan cleanup; open its owning worktree or project and retry",
+            ),
+            repoRoot,
+          );
+        }
+        for (const repoRoot of new Set(available.map((record) => worktreeGitRoot(record)))) {
+          try {
+            if (!(await worktreePathExists(repoRoot))) {
+              continue;
+            }
+            if (
+              await hasUnregisteredManagedBranches(
+                repoRoot,
+                branchOwners,
+                context.admission.assertCurrent,
+              )
+            ) {
+              repositories.add(repoRoot);
+            }
+          } catch (error) {
+            context.admission.assertCurrent();
+            progress.error("orphans", error, repoRoot);
+          }
+        }
+      },
+    );
+  } catch (error) {
+    callerGuard.signal?.throwIfAborted();
+    callerGuard.commitGuard?.();
+    progress.error("orphans", error);
   }
   if (hasOrphanCandidates || expired.length > 0 || pending.length > 0 || repositories.size > 0) {
     try {
@@ -189,7 +216,17 @@ export async function collectRetiredWorktreeArtifacts({
         }
         for (const repoRoot of repositories) {
           try {
-            const cleanup = await collectOrphanWorktreeBranches({ env, repoRoot, ...guard });
+            const cleanup = await withWorktreeSourceAtPath(
+              { env, storagePath: repoRoot, ...guard },
+              ({ guard: source }) =>
+                collectOrphanWorktreeBranches({
+                  env,
+                  repoRoot,
+                  ...guard,
+                  signal: source.signal,
+                  commitGuard: source.commitGuard,
+                }),
+            );
             const deleted = cleanup.branches.filter(
               (branch) => branch.outcome === "deleted",
             ).length;

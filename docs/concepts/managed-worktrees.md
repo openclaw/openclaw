@@ -18,6 +18,60 @@ project picker offers **New worktree** for these clones; explicitly registered
 folders and agent workspaces can still use **Current checkout**. Opening a
 repository URL also allocates a managed worktree.
 
+OpenClaw records which Git sources it owns and whether a writable sandbox has
+been able to change them. A source without that record, including one created
+by an older OpenClaw version, is captured inside the selected Docker or Podman
+sandbox before host Git uses it. First use migrates the checkout automatically;
+its path, branch, staged changes, unstaged changes, untracked files, and
+repository-local ignore rules stay in place. Migration also retains validated
+Git settings for line endings, file modes, case handling, and symbolic links.
+The original Git metadata remains
+available for recovery. Later uses reuse the protected source without another
+confirmation prompt. Refreshing a captured source preserves local branches
+that have advanced in a migrated checkout. A child created from an admitted
+workspace still uses that workspace's current selected commit. If initial capture cannot discover
+or use a remote default, it can use the source's valid local `HEAD`.
+Migrating another legacy checkout imports new stashes without restoring stashes
+already removed from the protected source.
+Host-only installations need Docker or Podman for this one-time migration. If
+neither is available, the existing checkout stays in place; enable a supported
+local sandbox runtime and retry.
+If a partial clone lacks historical objects needed for capture, fetch that
+history inside the supported sandbox or use a complete clone and retry.
+
+Migration restores remote destinations already recorded by the project or
+protected source owner, together with ordinary branch tracking. Before a source
+becomes writable by a sandbox, OpenClaw records its operator-controlled transport
+settings. Later guest edits cannot replace that authority. Legacy SSH commands,
+credential helpers, URL rewrites, and destinations without trusted ownership
+remain in the original Git metadata. If a legacy destination needs host access,
+review that original configuration and use `git remote add` or
+`git remote set-url` from the migrated checkout. A withheld push destination
+is disabled instead of falling back to the fetch destination. Set the intended
+URL with `git remote set-url --push <remote> <url>`, and point
+`branch.<name>.pushRemote` or `remote.pushDefault` at that remote if needed.
+Trusted worktree-specific transport settings stay with their recorded checkout.
+Git retains this one-time
+operator choice; creating later worktrees does not ask again.
+
+Repositories with Git metadata or repository-local ignore files outside the source and checkout need an explicit
+operator-configured sandbox bind for that metadata, at its original absolute
+path. The existing external-bind policy still applies. Use a read-only bind for source capture. A legacy checkout migration also
+needs write access while it holds Git's native locks. If that storage is not
+already admitted, add the narrow bind and retry; OpenClaw does not infer host
+storage access from a checkout's `.git` pointer.
+
+If capture cannot preserve the checkout, OpenClaw leaves its files in place and
+reports the required recovery step. Finish any active Git operation and retry
+after the Gateway is ready. Keep the state database and its migration backup
+together with the original repository when moving or restoring this state. A
+downgrade can restore the older database and each migrated checkout's recorded
+original `.git` pointer only if no Git work has continued after migration. If
+commits, branches, stashes, or staging changed, keep the current version running
+until that newer Git state has been copied back and verified. Restoring only
+the old database and pointers would hide those later changes. Back up both the
+current state directory and the original repositories before recovery.
+
 Keep disposable builds and temporary clones in the session's `.openclaw/tmp/`,
 which follows the [scratch cleanup policy](#snapshots-cleanup-and-restore). Save durable
 outputs outside that directory. Do not create task worktrees inside a shared

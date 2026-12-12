@@ -1326,6 +1326,42 @@ CREATE TABLE "worktree_provisioned_file_chunks" (
   CHECK (("chunk_index" >= 0))
 );
 
+CREATE TABLE "worktree_source_exposures" (
+  "path" text COLLATE "C" NOT NULL,
+  "first_exposed_at" bigint NOT NULL,
+  PRIMARY KEY ("path")
+);
+
+CREATE TABLE "worktree_source_migrations" (
+  "migration_id" text COLLATE "C" NOT NULL,
+  "worktree_id" text COLLATE "C" NOT NULL,
+  "source_id" text COLLATE "C",
+  "receipt_json" text COLLATE "C" NOT NULL,
+  "created_at" bigint NOT NULL,
+  "updated_at" bigint NOT NULL,
+  PRIMARY KEY ("migration_id")
+);
+
+CREATE TABLE "worktree_sources" (
+  "id" text COLLATE "C" NOT NULL,
+  "origin_key" text COLLATE "C" NOT NULL,
+  "origin_path" text COLLATE "C" NOT NULL,
+  "repo_root" text COLLATE "C" NOT NULL,
+  "repo_fingerprint" text COLLATE "C" NOT NULL,
+  "storage_path" text COLLATE "C" NOT NULL,
+  "common_dir" text COLLATE "C" NOT NULL,
+  "origin_url" text COLLATE "C" NOT NULL,
+  "trusted_transport_json" text COLLATE "C",
+  "captured_stashes_json" text COLLATE "C",
+  "ownership" text COLLATE "C" NOT NULL,
+  "exposed_at" bigint,
+  "project_id" text COLLATE "C",
+  "created_at" bigint NOT NULL,
+  PRIMARY KEY ("id"),
+  CHECK (("ownership" IN ('captured', 'host'))),
+  UNIQUE ("storage_path")
+);
+
 CREATE TABLE "worktrees" (
   "id" text COLLATE "C" NOT NULL,
   "repo_fingerprint" text COLLATE "C" NOT NULL,
@@ -1342,6 +1378,7 @@ CREATE TABLE "worktrees" (
   "removed_at" bigint,
   "run_end_cleanup_json" text COLLATE "C",
   "gc_protection_json" text COLLATE "C",
+  "source_id" text COLLATE "C",
   PRIMARY KEY ("id"),
   CHECK (("owner_kind" IN ('manual', 'workboard', 'session')))
 );
@@ -1583,3 +1620,7 @@ ALTER TABLE "worker_workspace_pending_results" ADD FOREIGN KEY ("session_id") RE
 ALTER TABLE "worker_workspace_reconciliations" ADD FOREIGN KEY ("session_id") REFERENCES "worker_session_placements" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "workspace_generated_bootstrap_hashes" ADD FOREIGN KEY ("workspace_key") REFERENCES "workspace_setup_state" ("workspace_key") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
+
+ALTER TABLE "worktree_source_migrations" ADD FOREIGN KEY ("source_id") REFERENCES "worktree_sources" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION NOT DEFERRABLE;
+
+ALTER TABLE "worktrees" ADD FOREIGN KEY ("source_id") REFERENCES "worktree_sources" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION NOT DEFERRABLE;

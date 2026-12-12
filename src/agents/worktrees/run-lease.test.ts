@@ -47,6 +47,7 @@ import {
 import { hasLiveWorktreeRunLease, testing as runLeaseTesting } from "./run-lease.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
+import { registerAuthorizedHostWorktreeSource } from "./source-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 describe("worktree run lease", () => {
@@ -78,6 +79,11 @@ describe("worktree run lease", () => {
     service = new ManagedWorktreeService({ env });
     created = await service.create({
       repoRoot: repo,
+      source: await registerAuthorizedHostWorktreeSource({
+        env,
+        repoRoot: repo,
+        assertCurrent() {},
+      }),
       name: "run-lease-session",
       baseRef: "HEAD",
       ownerKind: "session",

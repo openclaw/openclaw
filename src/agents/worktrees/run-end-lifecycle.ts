@@ -27,6 +27,7 @@ const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 
 export type WorktreeRegistryField =
   | "identity"
+  | "source"
   | "fingerprint"
   | "activity"
   | "removal"

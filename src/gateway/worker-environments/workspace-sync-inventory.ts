@@ -86,6 +86,9 @@ export async function runWorkspaceInventoryCommandToFile(params: {
   timeoutMs: number;
   maxOutputBytes?: number;
   baseEnv?: NodeJS.ProcessEnv;
+  cwd?: string;
+  prepareCurrent?: () => Promise<void>;
+  assertCurrent?: () => void;
   idleIoPriority?: boolean;
 }): Promise<void> {
   const [command, ...args] = params.argv;
@@ -103,7 +106,9 @@ export async function runWorkspaceInventoryCommandToFile(params: {
   let inputWrite = Promise.resolve();
   try {
     input = params.inputPath ? await fs.open(params.inputPath, "r") : undefined;
+    await params.prepareCurrent?.();
     params.signal.throwIfAborted();
+    params.assertCurrent?.();
     const env = params.baseEnv ?? workerSshCommandOptions({ timeoutMs: params.timeoutMs }).baseEnv;
     const argv = idleIoPriorityArgv(params.argv, params.idleIoPriority);
     const { child, output } = await withGitProcessOperation(
@@ -114,6 +119,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
           argv.slice(1),
           {
             env: command === "git" ? gitReadOnlyEnvironment(args, env) : env,
+            cwd: params.cwd,
             stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
             ...(process.platform !== "win32" ? { detached: true } : {}),
             windowsHide: true,
@@ -121,6 +127,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
           { path: params.outputPath, maxBytes: params.maxOutputBytes },
           (launch) => {
             params.signal.throwIfAborted();
+            params.assertCurrent?.();
             if (timedOut) {
               throw new Error(
                 `Worker workspace file enumeration failed: timed out after ${params.timeoutMs}ms`,

@@ -36,7 +36,6 @@ import {
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { resolveRecordedProjectByRoot } from "../../projects/project-registry.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { operatorRefusalText } from "../operator-refusal.js";
@@ -59,7 +58,7 @@ import type { Validator } from "./validation.js";
 import { resolveWorkspacePathContainment } from "./workspace-path-containment.js";
 
 function publicWorktreeRecord(
-  { gcRetry: _gcRetry, ...record }: ManagedWorktreeRecord,
+  { gcRetry: _gcRetry, source: _source, ...record }: ManagedWorktreeRecord,
   qualified = false,
 ) {
   if (!qualified) {
@@ -478,29 +477,24 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     const cfg = opts.context.getRuntimeConfig();
-    const branches = runGitReadOperation(
-      {
-        type: "repository.branches",
-        input: { repoRoot, includeRepositoryStatus: params.includeRepositoryStatus },
+    const branches = managedWorktrees.listRepositoryBranches(repoRoot, {
+      includeRepositoryStatus: params.includeRepositoryStatus,
+      snapshot: true,
+      signal: opts.signal,
+      onRefresh: () => {
+        if (
+          opts.client?.connId &&
+          opts.hasCurrentClientAuthority?.() !== false &&
+          opts.context.getRuntimeConfig() === cfg
+        ) {
+          opts.context.broadcastToConnIds(
+            "worktrees.branches.changed",
+            { repoRoot: params.repoRoot },
+            new Set([opts.client.connId]),
+          );
+        }
       },
-      {
-        snapshot: true,
-        signal: opts.signal,
-        onRefresh: () => {
-          if (
-            opts.client?.connId &&
-            opts.hasCurrentClientAuthority?.() !== false &&
-            opts.context.getRuntimeConfig() === cfg
-          ) {
-            opts.context.broadcastToConnIds(
-              "worktrees.branches.changed",
-              { repoRoot: params.repoRoot },
-              new Set([opts.client.connId]),
-            );
-          }
-        },
-      },
-    );
+    });
     const [result, clone] = await Promise.all([
       branches,
       params.includeRepositoryStatus

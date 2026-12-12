@@ -29,7 +29,7 @@ const entrySchema = z
     size: z.number().int().nonnegative(),
   })
   .strict();
-const metadataSchema = z
+export const exactStateSnapshotSchema = z
   .object({
     version: z.literal(1),
     sourceIdentity: z
@@ -51,7 +51,7 @@ const metadataSchema = z
     files: z.array(entrySchema),
   })
   .strict();
-export type ExactStateSnapshot = z.infer<typeof metadataSchema>;
+export type ExactStateSnapshot = z.infer<typeof exactStateSnapshotSchema>;
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 export const exactSnapshotPrefix = "refs/openclaw/snapshots/exact-v1/";
 const identity = {
@@ -386,7 +386,7 @@ export async function readExactStateSnapshot(
     }
     return undefined;
   }
-  const metadata = metadataSchema.parse(
+  const metadata = exactStateSnapshotSchema.parse(
     JSON.parse(
       (await requireGitBuffer(cwd, ["show", `${snapshot}^2:manifest.json`], options)).toString(
         "utf8",

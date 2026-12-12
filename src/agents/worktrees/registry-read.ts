@@ -64,14 +64,15 @@ function predicateFields(kind: RowGuardKind): readonly WorktreeRegistryField[] {
     case "exact-owner":
       return ["identity", "activity", "removal"];
     case "binding":
-      return ["identity", "fingerprint", "activity", "removal"];
+      return ["identity", "source", "fingerprint", "activity", "removal"];
     case "exact-snapshot":
-      return ["identity", "fingerprint", "activity", "removal", "snapshot"];
+      return ["identity", "source", "fingerprint", "activity", "removal", "snapshot"];
     case "record":
-      return ["identity", "fingerprint", "activity", "removal", "snapshot", "cleanup"];
+      return ["identity", "source", "fingerprint", "activity", "removal", "snapshot", "cleanup"];
     case "snapshot-retirement":
       return [
         "identity",
+        "source",
         "fingerprint",
         "activity",
         "removal",

@@ -2,6 +2,7 @@ import path from "node:path";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { commandError, runGit, listGitWorktrees, worktreePathExists } from "./git.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const OPENCLAW_LOCK_PATTERN = /^openclaw pid=(\d+)$/;
@@ -16,7 +17,7 @@ export async function lockState(record: ManagedWorktreeRecord): Promise<LockStat
   const checkout = path.resolve(record.path);
   // Git writes canonical registrations, with forward slashes on Windows.
   const gitCheckout = path.sep === "\\" ? checkout.replaceAll("\\", "/") : checkout;
-  const entry = (await listGitWorktrees(record.repoRoot)).find(
+  const entry = (await listGitWorktrees(worktreeGitRoot(record))).find(
     (candidate) => candidate.path === gitCheckout || candidate.path === checkout,
   );
   return classifyLockReason(entry?.lockedReason);
@@ -53,7 +54,7 @@ async function readGcRepositoryEntries(root: string) {
 export function createWorktreeGcPrefilter() {
   const repositories = new Map<string, ReturnType<typeof readGcRepositoryEntries>>();
   return async (record: ManagedWorktreeRecord) => {
-    const root = path.resolve(record.repoRoot);
+    const root = path.resolve(worktreeGitRoot(record));
     let inventory = repositories.get(root);
     if (!inventory) {
       inventory = readGcRepositoryEntries(root);
@@ -80,11 +81,11 @@ type LockOptions = Pick<NonNullable<Parameters<typeof runGit>[2]>, "signal" | "b
 
 /** A pending ref owns recovery even after its remover exits or registry activity changes. */
 export async function assertManagedWorktreeRemovalComplete(
-  record: Pick<ManagedWorktreeRecord, "id" | "repoRoot">,
+  record: Pick<ManagedWorktreeRecord, "id" | "repoRoot" | "source" | "ownerKind">,
   options?: LockOptions,
 ): Promise<void> {
   const pending = await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["show-ref", "--verify", "--quiet", `refs/openclaw/removals/${record.id}`],
     options,
   );
@@ -103,7 +104,7 @@ export async function assertManagedWorktreeRemovalComplete(
 
 async function runLock(record: ManagedWorktreeRecord, options?: LockOptions) {
   return await runGit(
-    record.repoRoot,
+    worktreeGitRoot(record),
     ["worktree", "lock", "--reason", `openclaw pid=${process.pid}`, record.path],
     options,
   );
@@ -139,7 +140,11 @@ export async function unlockWorktree(
   record: ManagedWorktreeRecord,
   options?: Pick<NonNullable<Parameters<typeof runGit>[2]>, "signal" | "beforeRun">,
 ): Promise<void> {
-  const result = await runGit(record.repoRoot, ["worktree", "unlock", record.path], options);
+  const result = await runGit(
+    worktreeGitRoot(record),
+    ["worktree", "unlock", record.path],
+    options,
+  );
   if (result.code !== 0) {
     throw commandError("git worktree unlock", result);
   }

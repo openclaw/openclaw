@@ -1,4 +1,5 @@
 import path from "node:path";
+import { worktreeGitRoot } from "../../agents/worktrees/source-root.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256File } from "../../infra/directory-durability.js";
@@ -74,7 +75,7 @@ async function openRecoverableFile(
     !selected.pending_ref ||
     selected.pending_target !== "canonical" ||
     (await hasWorkerWorkspaceResultRef({
-      root: owner.worktree.repoRoot,
+      root: worktreeGitRoot(owner.worktree),
       stagedResultRef: selected.pending_ref,
     }))
   ) {

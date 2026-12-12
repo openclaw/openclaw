@@ -28,6 +28,7 @@ import {
 } from "./run-lease.js";
 import { captureManagedWorktreeSnapshot } from "./snapshot-host.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type {
   ManagedWorktreeRecord,
   WorktreeRegistryPredicate,
@@ -132,7 +133,7 @@ export async function evictManagedWorktree(params: {
               );
               dirty = Boolean(
                 await git.require(
-                  record.repoRoot,
+                  worktreeGitRoot(record),
                   [
                     "diff-tree",
                     "--no-commit-id",
@@ -146,7 +147,7 @@ export async function evictManagedWorktree(params: {
               );
               if (accepted?.archiveSnapshot) {
                 const snapshotCommit = await git.require(
-                  record.repoRoot,
+                  worktreeGitRoot(record),
                   ["rev-parse", `${snapshotRef}^{commit}`],
                   { signal: guard.signal, beforeRun },
                 );

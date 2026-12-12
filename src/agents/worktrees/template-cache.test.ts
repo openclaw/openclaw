@@ -8,6 +8,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import * as allocation from "./allocation.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import * as worktreeGit from "./git.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import { collectWorktreeTemplates, prepareWorktreeTemplate } from "./template-cache.js";
 import * as templateRegistry from "./template-registry-async.js";
@@ -78,6 +79,18 @@ beforeEach(() => {
     prepare: (record) =>
       fs.mkdir(record.path).then(() => fs.writeFile(path.join(record.path, "source"), "source")),
   };
+});
+
+it("retires an owned legacy template without opening its superseded Git source", async () => {
+  const record = await idle();
+  assert(record);
+  using discovery = vi.spyOn(worktreeGit, "listGitWorktrees");
+  using mutation = vi.spyOn(worktreeGit, "requireGit");
+  await collect();
+  expect(await list()).toEqual([]);
+  await expect(fs.lstat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(discovery).not.toHaveBeenCalled();
+  expect(mutation).not.toHaveBeenCalled();
 });
 
 it("loads, selects, and refreshes a v2026.11.2 template without staging fields", async () => {

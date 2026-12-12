@@ -49,6 +49,7 @@ import {
   verifyManagedWorktreeExactSnapshot,
 } from "./snapshot-host.js";
 import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { worktreeGitRoot } from "./source-root.js";
 import type {
   CreateManagedWorktreeParams,
   ManagedWorktreeRunEndCleanup,
@@ -115,7 +116,7 @@ export async function removeManagedWorktreeWithAllocation(
   if (params.exactState) {
     assertExactStateOwner(record, params.exactState);
     const pending = await runGit(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["show-ref", "--verify", "--quiet", `refs/openclaw/removals/${record.id}`],
       { signal: params.signal, beforeRun: params.commitGuard },
     );
@@ -259,7 +260,7 @@ async function removeSettledManagedWorktree(
   return await withManagedWorktreeGit({ record, env, getConfig, ...gitOptions }, async (git) => {
     const pendingRef = `refs/openclaw/removals/${record.id}`;
     const pending = await git.run(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["show-ref", "--verify", "--quiet", pendingRef],
       gitOptions,
     );
@@ -290,7 +291,7 @@ async function removeSettledManagedWorktree(
     }
     if (state.kind !== "none") {
       params.commitGuard?.();
-      await git.require(record.repoRoot, ["worktree", "unlock", record.path], {
+      await git.require(worktreeGitRoot(record), ["worktree", "unlock", record.path], {
         signal: params.signal,
         beforeRun: params.commitGuard,
         killProcessTree: true,
@@ -372,7 +373,7 @@ async function removeSettledManagedWorktree(
       snapshotError || !snapshotRef
         ? undefined
         : await git.require(
-            record.repoRoot,
+            worktreeGitRoot(record),
             ["rev-parse", "--verify", `${snapshotRef}^{commit}`],
             gitOptions,
           );
@@ -382,7 +383,7 @@ async function removeSettledManagedWorktree(
       snapshotRef &&
       !params.exactState &&
       (await git.require(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["for-each-ref", `--merged=${snapshot}`, "--format=%(refname)", branchRef],
         gitOptions,
       )) === branchRef
@@ -392,7 +393,7 @@ async function removeSettledManagedWorktree(
       (await checkHead()) !== head ||
       (snapshot &&
         (await git.require(
-          record.repoRoot,
+          worktreeGitRoot(record),
           ["rev-parse", worktreeSnapshotBase(snapshotRef!, snapshot)],
           gitOptions,
         )) !== head)
@@ -407,7 +408,7 @@ async function removeSettledManagedWorktree(
     if (params.requireLossless && snapshot) {
       // The snapshot sees hidden index edits that status alone can miss.
       const changed = await git.require(
-        record.repoRoot,
+        worktreeGitRoot(record),
         ["diff-tree", "--no-commit-id", "--name-only", "-r", head, snapshot],
         gitOptions,
       );
@@ -434,7 +435,7 @@ async function removeSettledManagedWorktree(
     // Pin the completed capture before deletion. Failed or interrupted deletion
     // must never replace it with a snapshot of a partially removed checkout.
     await git.require(
-      record.repoRoot,
+      worktreeGitRoot(record),
       ["update-ref", pendingRef, snapshot ?? head, ""],
       gitOptions,
     );
@@ -477,7 +478,7 @@ async function removeSettledManagedWorktree(
       params.onRemovalRecorded?.();
       try {
         if (deletionOptions) {
-          await finalizeGit(record.repoRoot, ["branch", "-d", "--", record.branch], {
+          await finalizeGit(worktreeGitRoot(record), ["branch", "-d", "--", record.branch], {
             ...deletionOptions,
             ...options,
           });
@@ -486,7 +487,7 @@ async function removeSettledManagedWorktree(
         options.beforeRun();
         await fs.rmdir(path.dirname(record.path)).catch(() => undefined);
         await finalizeGit(
-          record.repoRoot,
+          worktreeGitRoot(record),
           ["update-ref", "-d", `refs/openclaw/removals/${record.id}`, snapshot ?? head],
           options,
         );

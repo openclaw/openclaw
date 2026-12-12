@@ -3,6 +3,10 @@ import path from "node:path";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { isMissingPathError } from "../../infra/errors.js";
+import {
+  readGitMetadataDirectories,
+  readGitWorktreeAdministrations,
+} from "../../infra/git-root.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { withWorktreeMutationLease, type WorktreeAllocationGuard } from "./allocation.js";
 import { WorktreeRestoreError } from "./errors.js";
@@ -13,8 +17,14 @@ import { readRegistryWorktree, readRegistryWorktrees } from "./registry-read.js"
 import { insertRegistryWorktree } from "./registry.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
+import { withOwnedWorktreeSource } from "./source-access.js";
+import {
+  listWorktreeSources,
+  readWorktreeSource,
+  readWorktreeSourceMigration,
+} from "./source-store.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
-import type { ManagedWorktreeRecord } from "./types.js";
+import type { ManagedWorktreeRecord, ManagedWorktreeSource } from "./types.js";
 
 export type SessionWorktreeRecoveryTarget = {
   sessionKey: string;
@@ -32,6 +42,42 @@ async function inspectBinding(
   env: NodeJS.ProcessEnv,
   options: InspectOptions,
 ): Promise<RecoveryPlan> {
+  const receipt = await readWorktreeSourceMigration(env, target.binding.id);
+  const retained = receipt?.source_id
+    ? await readWorktreeSource(env, receipt.source_id)
+    : undefined;
+  const source =
+    retained ??
+    (await listWorktreeSources(env))
+      .filter(
+        (candidate) =>
+          candidate.repoRoot === target.binding.repoRoot && candidate.exposedAt === undefined,
+      )
+      .toSorted((a, b) => b.createdAt - a.createdAt)[0];
+  if (!source || source.repoRoot !== target.binding.repoRoot || source.exposedAt !== undefined) {
+    throw new WorktreeRestoreError(
+      "conflict",
+      "The lost worktree registry has no trusted Git source. Restore its registry backup and retry; existing checkout files and snapshots are preserved.",
+    );
+  }
+  return withOwnedWorktreeSource(
+    { env, source, signal: options.signal, commitGuard: options.beforeRun },
+    (access) =>
+      inspectOwnedBinding(
+        target,
+        env,
+        { ...options, signal: access.guard.signal, beforeRun: access.guard.commitGuard },
+        access.source,
+      ),
+  );
+}
+
+async function inspectOwnedBinding(
+  target: SessionWorktreeRecoveryTarget,
+  env: NodeJS.ProcessEnv,
+  options: InspectOptions,
+  source: ManagedWorktreeSource,
+): Promise<RecoveryPlan> {
   const { binding } = target;
   const name = binding.branch.startsWith("openclaw/")
     ? binding.branch.slice("openclaw/".length)
@@ -42,7 +88,7 @@ async function inspectBinding(
       "The recorded branch does not identify a managed checkout",
     );
   }
-  const repository = await resolveRegisteredRepository(binding.repoRoot);
+  const repository = await resolveRegisteredRepository(source.storagePath, source);
   const root = resolveManagedWorktreeRoot(
     env,
     options.configuredRoot ?? getRuntimeConfigSnapshot()?.worktreeRoot,
@@ -89,17 +135,27 @@ async function inspectBinding(
       throw new WorktreeRestoreError("conflict", "The checkout path is occupied");
     }
     if (registration && (await lstatIfExists(path.join(destination, ".git"), "ENOENT"))?.isFile()) {
-      const checkout = await resolveRegisteredRepository(destination);
+      const metadata = readGitMetadataDirectories(destination, options.beforeRun);
+      const administrations = readGitWorktreeAdministrations(
+        repository.commonDir,
+        options.beforeRun,
+      );
+      const matches = administrations.entries.filter((entry) => entry.checkoutPath === destination);
       if (
-        checkout.sourceRoot !== destination ||
-        checkout.commonDir !== repository.commonDir ||
-        (await requireGit(destination, ["symbolic-ref", "HEAD"], options)) !== ref
+        !administrations.complete ||
+        matches.length !== 1 ||
+        metadata?.physicalRoot !== destination ||
+        metadata.commonDir !== repository.commonDir ||
+        metadata.gitDir !== matches[0]?.physicalAdminPath
       ) {
         throw new WorktreeRestoreError("conflict", "The checkout no longer matches this session");
       }
       kind = "live";
     } else if (registration || (await fs.readdir(destination)).length) {
-      throw new WorktreeRestoreError("conflict", "The checkout path is occupied");
+      throw new WorktreeRestoreError(
+        "conflict",
+        "The checkout still contains files but its registry custody was lost. Restore its registry backup before resuming; existing files and snapshots are preserved.",
+      );
     }
   }
   if (kind === "fresh") {
@@ -140,7 +196,8 @@ async function inspectBinding(
       id: binding.id,
       name,
       repoFingerprint: repository.fingerprint,
-      repoRoot: repository.repoRoot,
+      repoRoot: source.repoRoot,
+      source,
       branch: binding.branch,
       path: destination,
       baseRef: "HEAD",

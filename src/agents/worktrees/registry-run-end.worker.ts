@@ -31,7 +31,7 @@ import {
 import {
   findLiveRegistryWorktreeByOwnerInDatabase,
   getRegistryWorktreeInDatabase,
-  rowToRecord,
+  rowToRecordInDatabase,
   WORKTREE_RECORD_COLUMNS,
 } from "./registry-read.kernel.js";
 import {
@@ -40,6 +40,7 @@ import {
   worktreeRunLeaseScope,
   WORKTREE_REMOVING_LEASE_KEY,
 } from "./run-lease-owner.js";
+import { readWorktreeSourceInDatabase } from "./source-store.kernel.js";
 import type {
   ManagedWorktreeRecord,
   ProvisionedFileState,
@@ -65,6 +66,7 @@ const BINDING_FIELDS = [
 export type WorktreeRegistryPatch = Partial<
   Pick<ManagedWorktreeRecord, "lastActiveAt" | "removedAt" | "runEndCleanup" | "snapshotRef">
 > & {
+  sourceId?: string;
   repositoryIdentity?: Pick<ManagedWorktreeRecord, "repoRoot" | "repoFingerprint">;
   provisionedPaths?: readonly string[];
   provisionedState?: readonly ProvisionedFileState[];
@@ -83,6 +85,17 @@ export function insertRegistryWorktreeInDatabase(
   },
   leases?: readonly OpenClawStateLeaseIdentity[],
 ): void {
+  if (record.source) {
+    const source = readWorktreeSourceInDatabase(db, record.source.id);
+    if (
+      !source ||
+      source.exposedAt !== undefined ||
+      source.repoRoot !== record.repoRoot ||
+      source.repoFingerprint !== record.repoFingerprint
+    ) {
+      throw new Error("Managed Git source does not own this worktree");
+    }
+  }
   if (pendingId !== undefined) {
     publishPendingWorktreeInDatabase(db, pendingId, record, leases);
   }
@@ -94,6 +107,7 @@ export function insertRegistryWorktreeInDatabase(
         id: record.id,
         repo_fingerprint: record.repoFingerprint,
         repo_root: record.repoRoot,
+        source_id: record.source?.id ?? null,
         path: record.path,
         branch: record.branch,
         base_ref: record.baseRef,
@@ -140,6 +154,20 @@ export function updateRegistryWorktreeInDatabase(
     publishPendingWorktreeInDatabase(db, id, record, leases);
   }
   const values: Partial<Selectable<DB["worktrees"]>> = {};
+  if (patch.sourceId !== undefined) {
+    const source = readWorktreeSourceInDatabase(db, patch.sourceId);
+    const record = getRegistryWorktreeInDatabase(db, id);
+    if (
+      !source ||
+      !record ||
+      source.exposedAt !== undefined ||
+      source.repoRoot !== record.repoRoot ||
+      source.repoFingerprint !== record.repoFingerprint
+    ) {
+      throw new Error("Managed Git source does not own this worktree");
+    }
+    values.source_id = source.id;
+  }
   if (patch.lastActiveAt !== undefined) {
     values.last_active_at = patch.lastActiveAt;
   }
@@ -166,6 +194,7 @@ export function updateRegistryWorktreeInDatabase(
   const changedColumns = (
     [
       "last_active_at",
+      "source_id",
       "removed_at",
       "snapshot_ref",
       "run_end_cleanup_json",
@@ -289,6 +318,7 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
     case "exact-snapshot":
       if (
         !current ||
+        current.source?.id !== predicate.record.source?.id ||
         BINDING_FIELDS.some((key) => current[key] !== predicate.record[key]) ||
         (predicate.kind === "binding"
           ? current.baseRef !== predicate.record.baseRef
@@ -398,7 +428,7 @@ function assertSnapshotRetirementInDatabase(
   if (
     observed.removedAt === undefined ||
     !row ||
-    JSON.stringify(rowToRecord(row)) !== JSON.stringify(observed)
+    JSON.stringify(rowToRecordInDatabase(row, db)) !== JSON.stringify(observed)
   ) {
     throw registryAuthorityChanged("snapshot-retirement");
   }

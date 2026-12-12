@@ -79,6 +79,7 @@ function createReadCache<Input, Output>(
     signal: AbortSignal,
     timing?: DiffReadTiming,
     preparedRevision?: GitReadOperations["checkout.revision"]["output"],
+    options?: GitReadOptions,
   ) => Promise<Output>,
   freshness: number | { milliseconds: number; joinPending?: true },
   revision?: (input: Input, previous?: Output) => GitReadOperations["checkout.revision"]["input"],
@@ -137,7 +138,8 @@ function createReadCache<Input, Output>(
     const timing = completedTiming ?? options.diffTiming;
     const validationStarted = timing ? performance.now() : 0;
     const environment = preparedEnvironment ?? gitEnvironment();
-    const key = preparedKey ?? JSON.stringify([input, environment]);
+    const key =
+      preparedKey ?? JSON.stringify([input, environment, options.repositoryIdentityOwner?.key]);
     let entry = entries.get(key)?.entry;
     const waitingToRetry = !options.refresh && (entry?.retryAt ?? 0) > monotonicNow();
     let currentRevision = waitingToRetry ? entry!.revision : undefined;
@@ -215,9 +217,9 @@ function createReadCache<Input, Output>(
                 // Serialize display batches; the worker probes four checkouts concurrently.
                 await previousRefresh;
                 controller.signal.throwIfAborted();
-                return load(input, controller.signal, loadTiming, preparedRevision);
+                return load(input, controller.signal, loadTiming, preparedRevision, options);
               }, "runtime:project-discovery")
-            : load(input, controller.signal, loadTiming, preparedRevision),
+            : load(input, controller.signal, loadTiming, preparedRevision, options),
         ),
       };
       pending.add(next);
@@ -330,7 +332,7 @@ function createReadCache<Input, Output>(
         return polling.empty();
       };
       const environment = gitEnvironment();
-      const key = JSON.stringify([input, environment]);
+      const key = JSON.stringify([input, environment, options.repositoryIdentityOwner?.key]);
       const slot = entries.get(key) ?? {};
       if (slot.poll && !slot.poll.pending && slot.poll.expiresAt <= monotonicNow()) {
         releasePoll(key, slot);
@@ -481,8 +483,16 @@ function createReadCaches() {
   return {
     comparisons,
     identities: createReadCache(
-      (input: GitReadOperations["repository.identities"]["input"], signal) =>
-        runGitWorkerOperation({ type: "repository.identities", input }, { signal }),
+      (
+        input: GitReadOperations["repository.identities"]["input"],
+        signal,
+        _timing,
+        _revision,
+        options,
+      ) =>
+        options?.repositoryIdentityOwner
+          ? options.repositoryIdentityOwner.read(input.roots, signal)
+          : runGitWorkerOperation({ type: "repository.identities", input }, { signal }),
       // Display-only discovery never delays a listing, even on a cold checkout set.
       // External Git config/relocations have no complete revision: refresh in the background
       // after one minute; checkout-set/environment changes select an independent snapshot.

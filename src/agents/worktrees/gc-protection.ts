@@ -5,6 +5,7 @@ import { deferWorktreeGcRecord, type WorktreeCleanupOwnerPolicy } from "./gc-rem
 import type { createWorktreeGcPrefilter } from "./git-lock.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { deferFailedWorktreeRemoval, worktreeCleanupProtection } from "./registry-retirement.js";
+import { withManagedWorktreeSource } from "./source-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 export type WorktreeCleanupDeferrals = Map<
@@ -35,6 +36,40 @@ export async function autoRemovalProtectionReason(
   if (hasLiveLease(record.id)) {
     return "run lease is active";
   }
+  return withManagedWorktreeSource(
+    {
+      env: context.env,
+      cfg: context.getConfig,
+      record,
+      signal: context.signal,
+      commitGuard: context.beforeRun,
+    },
+    async (current, beforeRun, signal) => {
+      if (
+        current.repoRoot !== current.source.repoRoot ||
+        current.repoFingerprint !== current.source.repoFingerprint
+      ) {
+        const reason =
+          "Checkout preserved: recorded Git source identity is inconsistent; open its owning worktree or restore its registry record, then retry cleanup";
+        await deferWorktreeGcRecord(context.env, current, reason, beforeRun);
+        return reason;
+      }
+      return inspectRemovalProtection(
+        current,
+        prefilter,
+        { ...context, beforeRun, signal },
+        policy,
+      );
+    },
+  );
+}
+
+async function inspectRemovalProtection(
+  record: ManagedWorktreeRecord,
+  prefilter: ReturnType<typeof createWorktreeGcPrefilter>,
+  context: Parameters<typeof autoRemovalProtectionReason>[3],
+  policy: WorktreeCleanupOwnerPolicy,
+): Promise<string | undefined> {
   const recheckNested = record.gcRetry?.stage === "nested-repository";
   if (record.gcRetry && !recheckNested) {
     // Do not walk or fingerprint a checkout whose last attempt exhausted its budget.

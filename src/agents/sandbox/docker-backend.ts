@@ -70,6 +70,7 @@ async function createContainerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
+  worktreeSourceMounts?: readonly { hostPath: string; containerPath: string; readOnly: boolean }[],
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
   const assertCurrent = () => params.assertRuntimeCurrent?.();
@@ -98,6 +99,7 @@ async function createContainerSandboxBackend(
       agentWorkspaceDir: params.agentWorkspaceDir,
       skillsWorkspaceDir: params.skillsWorkspaceDir,
       readOnlyResourceMounts: params.readOnlyResourceMounts,
+      worktreeSourceMounts,
       cfg: params.cfg,
       ...(params.requireCurrentConfig !== undefined
         ? { requireCurrentConfig: params.requireCurrentConfig }
@@ -481,6 +483,25 @@ export async function createDockerSandboxBackend(
     operatorAuthority,
     githubIdentity,
     stateGuard,
+  );
+}
+
+export async function createWorktreeSourceSandboxBackend(
+  params: CreateSandboxBackendParams,
+  mounts: readonly { hostPath: string; containerPath: string; readOnly: boolean }[],
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+  stateGuard: WorkspaceStateGuard,
+): Promise<SandboxBackendHandle> {
+  if (params.cfg.backend !== "docker" && params.cfg.backend !== "podman") {
+    throw new Error("Worktree source capture requires a local container backend");
+  }
+  return createContainerSandboxBackend(
+    params.cfg.backend === "docker" ? DOCKER_SANDBOX_ENGINE : PODMAN_SANDBOX_ENGINE,
+    params,
+    operatorAuthority,
+    undefined,
+    stateGuard,
+    mounts,
   );
 }
 

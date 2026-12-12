@@ -63,7 +63,7 @@ export async function ensureSandboxWorkspaceLayout(
     if (localWorkspace) {
       await localWorkspace.protectRuntimeScope(scopeKey);
     } else {
-      lifetime.use(await acquireSandboxRuntimeUse({ scopeKey }));
+      lifetime.use(await acquireSandboxRuntimeUse({ scopeKey, workspaceDir }));
     }
     assertCurrent?.();
   }

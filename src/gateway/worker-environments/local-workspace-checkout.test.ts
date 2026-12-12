@@ -19,6 +19,43 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it("refreshes projection fetch destinations from the current protected source", async ({
+  signal,
+}) => {
+  const root = dirs.make("local-checkout-current-origin-");
+  const source = path.join(root, "source");
+  const destination = path.join(root, "workspace");
+  await fs.mkdir(source);
+  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
+  await git("init", "--quiet", "--template=", "-b", "main");
+  await git("config", "user.name", "Checkout Test");
+  await git("config", "user.email", "checkout@example.invalid");
+  let retainedCommit: string | undefined;
+  for (const remote of ["first", "second", undefined]) {
+    if (remote) {
+      await git("config", "remote.origin.url", `https://github.com/example/${remote}.git`);
+    } else {
+      await git("remote", "remove", "origin");
+    }
+    await git("commit", "--allow-empty", "-qm", "next");
+    const baseCommit = await git("rev-parse", "HEAD");
+    await prepareLocalWorkspaceCheckout({
+      source,
+      destination,
+      temporaryRoot: root,
+      baseCommit,
+      retainedCommit,
+      branch: "template",
+      signal,
+      assertCurrent: () => signal.throwIfAborted(),
+    });
+    const result = await worktreeGit.runGit(destination, ["config", "--get", "remote.origin.url"]);
+    expect(result.code).toBe(remote ? 0 : 1);
+    expect(result.stdout.trim()).toBe(remote ? `https://github.com/example/${remote}.git` : "");
+    retainedCommit = baseCommit;
+  }
+});
+
 it("refreshes independent checkouts without replacing unchanged files or dependencies", async ({
   signal,
 }) => {

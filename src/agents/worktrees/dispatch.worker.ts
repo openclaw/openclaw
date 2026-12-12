@@ -29,9 +29,26 @@ import {
   releaseWorktreeRunLeaseInDatabase,
   type WorktreeRunLeaseRowInput,
 } from "./run-lease-store.kernel.js";
+import {
+  recordWorktreeSourceExposureInDatabase,
+  writeWorktreeSourceInDatabase,
+  writeWorktreeSourceMigrationInDatabase,
+} from "./source-store.worker.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 
 export const worktreeOperations = {
+  "worktrees.recordSourceExposure": worktreeRunEndMutation(
+    "worktrees.recordSourceExposure",
+    recordWorktreeSourceExposureInDatabase,
+  ),
+  "worktrees.writeSource": worktreeRunEndMutation(
+    "worktrees.writeSource",
+    writeWorktreeSourceInDatabase,
+  ),
+  "worktrees.writeSourceMigration": worktreeRunEndMutation(
+    "worktrees.writeSourceMigration",
+    writeWorktreeSourceMigrationInDatabase,
+  ),
   "worktrees.assertPredicates": (
     { predicates }: { predicates: readonly WorktreeRegistryPredicate[] },
     { open },

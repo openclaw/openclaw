@@ -30,6 +30,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "../../state/openclaw-state
 import { withLegacyWorkerProvisionSource } from "../../state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../state/openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "../../state/openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyWorktreeSources } from "../../state/openclaw-state-db-schema-v43-worktree-sources.js";
 import { listOpenClawStateFeatureSchemas } from "../../state/openclaw-state-feature-schema.js";
 import { RETAINED_STATE_TABLES } from "../../state/openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
@@ -87,8 +88,8 @@ function createStatePortDescriptor(
     // v29 removes credential tables; v30 fences policies; v31 adds per-path workspace baselines.
     if (
       backup ||
-      OPENCLAW_STATE_SCHEMA_VERSION !== 42 ||
-      ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41].includes(
+      OPENCLAW_STATE_SCHEMA_VERSION !== 43 ||
+      ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42].includes(
         sourceVersion,
       )
     ) {
@@ -112,11 +113,28 @@ function createStatePortDescriptor(
   const legacyProvisionSource = sourceVersion < 40;
   const legacyApprovalProfile = sourceVersion < 41;
   const legacyWorkerLoss = sourceVersion < 42;
+  const legacyWorktreeSources = sourceVersion < 43;
+  const sourceTables = new Set([
+    "worktree_sources",
+    "worktree_source_exposures",
+    "worktree_source_migrations",
+  ]);
   const currentCatalog: PostgresCatalogFact[] = [
     ...statePostgresRuntime.expectedCatalog,
     ...(source?.expectedCatalog ?? []),
   ].filter(
     (fact) =>
+      (!legacyWorktreeSources ||
+        (!sourceTables.has(fact.table) &&
+          !(
+            fact.table === "worktrees" &&
+            ((isColumn(fact) && fact.value.name === "source_id") ||
+              (fact.kind === "foreignKey" &&
+                typeof fact.value === "object" &&
+                fact.value !== null &&
+                "target" in fact.value &&
+                fact.value.target === "worktree_sources"))
+          ))) &&
       (!legacyWorkerLoss ||
         fact.table !== "worker_session_placements" ||
         !isColumn(fact) ||
@@ -180,7 +198,8 @@ function createStatePortDescriptor(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
   );
   const sourceSql = (sql: string, schemaSql = sql) => {
-    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(sql) : sql;
+    const worktrees = legacyWorktreeSources ? withLegacyWorktreeSources(sql) : sql;
+    const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(worktrees) : worktrees;
     const approval = legacyApprovalProfile ? withLegacyApprovalProfile(loss) : loss;
     const bootstrap = hasBootstrapDeferred
       ? approval
@@ -214,6 +233,7 @@ function createStatePortDescriptor(
       )
       .filter(
         (table) =>
+          (!legacyWorktreeSources || !sourceTables.has(table.name)) &&
           (!legacyWorkspace || table.name !== "local_workspace_manifest_nodes") &&
           (!legacyCas || !WORKSPACE_CAS_TABLES.some((name) => name === table.name)),
       );

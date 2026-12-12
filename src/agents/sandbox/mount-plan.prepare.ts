@@ -54,6 +54,11 @@ export type SandboxMountPlanInput = {
   binds?: readonly string[];
   tmpfs?: readonly string[];
   readOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
+  worktreeSourceMounts?: readonly {
+    hostPath: string;
+    containerPath: string;
+    readOnly: boolean;
+  }[];
 };
 
 export async function prepareSandboxMountPlanFilesystem(
@@ -133,6 +138,7 @@ export async function prepareSandboxMountPlanFilesystem(
     params.skillsWorkspaceDir ??
       resolveMaterializedSandboxSkillsWorkspaceDir(params.agentWorkspaceDir),
     ...(params.readOnlyResourceMounts ?? []).map((mount) => mount.hostPath),
+    ...(params.worktreeSourceMounts ?? []).map((mount) => mount.hostPath),
   ];
   const targets = [
     ...selection.mounts.map((mount) => mount.containerPath),

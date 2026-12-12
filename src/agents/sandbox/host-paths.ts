@@ -5,6 +5,7 @@
  */
 import { posix } from "node:path";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { resolveCanonicalWorkspacePathAsync } from "../workspace-state-identity.js";
 
 function stripWindowsNamespacePrefix(input: string): string {
   if (input.startsWith("\\\\?\\")) {
@@ -81,4 +82,16 @@ export function resolveSandboxHostPathViaExistingAncestor(sourcePath: string): s
     return normalizeSandboxHostPath(sourcePath);
   }
   return normalizeSandboxHostPath(resolvePathViaExistingAncestorSync(sourcePath));
+}
+
+export async function resolveSandboxHostPathViaExistingAncestorAsync(
+  sourcePath: string,
+): Promise<string> {
+  if (!isSandboxHostPathAbsolute(sourcePath)) {
+    return sourcePath;
+  }
+  if (isWindowsDriveAbsolutePath(sourcePath) && process.platform !== "win32") {
+    return normalizeSandboxHostPath(sourcePath);
+  }
+  return normalizeSandboxHostPath(await resolveCanonicalWorkspacePathAsync(sourcePath));
 }

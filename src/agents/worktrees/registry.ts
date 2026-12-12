@@ -19,7 +19,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { worktreeRegistryPublication } from "./registry-publication.js";
-import { rowToRecord, WORKTREE_RECORD_COLUMNS } from "./registry-read.kernel.js";
+import { rowToRecordInDatabase, WORKTREE_RECORD_COLUMNS } from "./registry-read.kernel.js";
 import { runWorktreeRunEndCommand } from "./registry-run-end.js";
 import type { WorktreeRegistryPatch } from "./registry-run-end.worker.js";
 import {
@@ -70,7 +70,7 @@ export function listRegistryWorktreesForMigration(
         .selectAll()
         .orderBy("created_at", "desc")
         .orderBy("id", "asc");
-      return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
+      return executeSqliteQuerySync(db, query).rows.map((row) => rowToRecordInDatabase(row, db));
     }) ?? []
   );
 }
@@ -85,7 +85,7 @@ export function listLegacyRegistryWorktreesForMigration(
       if (tableHasColumn(db, "worktrees", "provisioned_paths_json")) {
         query = query.where("provisioned_paths_json", "is", null);
       }
-      return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
+      return executeSqliteQuerySync(db, query).rows.map((row) => rowToRecordInDatabase(row, db));
     }) ?? []
   );
 }

@@ -1,3 +1,4 @@
+import { worktreeGitRoot } from "./source-root.js";
 import type { CreateManagedWorktreeParams, ManagedWorktreeRecord } from "./types.js";
 
 export function assertOwnerWorktreeReuse(
@@ -5,7 +6,7 @@ export function assertOwnerWorktreeReuse(
   params: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId" | "baseRef">,
   repoRoot: string,
 ): void {
-  if (record.repoRoot !== repoRoot) {
+  if (worktreeGitRoot(record) !== repoRoot) {
     throw new Error(
       `worktree owner ${params.ownerKind ?? "manual"} ${params.ownerId} is already bound to another repository`,
     );

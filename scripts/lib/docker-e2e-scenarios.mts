@@ -229,6 +229,12 @@ const bundledPluginInstallUninstallLanes = Array.from(
 );
 
 export const mainLanes: DockerE2eLane[] = [
+  lane("worktree-source-capture", {
+    e2eImageKind: false,
+    resources: ["docker"],
+    timeoutMs: 20 * 60 * 1000,
+    weight: 3,
+  }),
   lane("container-image-upgrade", {
     command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:container-image-upgrade",
     e2eImageKind: false,

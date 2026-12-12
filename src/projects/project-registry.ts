@@ -53,7 +53,13 @@ export async function registerProjectRegistry(
 ): Promise<ProjectRegistryRecord> {
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const context = captureOpenClawStateWorkerContext({ path: options.path, env });
-  const prepared = await prepareProjectRegistration({ ...input, source: "registered" });
+  const prepared = await prepareProjectRegistration(
+    { ...input, source: "registered" },
+    {
+      env: { ...env, ...context.environment },
+      assertCurrent: () => context.admission.assertCurrent(),
+    },
+  );
   return await withProjectCheckoutLifecycle(prepared.project.repoRoot, { context }, (lease) =>
     registerPreparedProjectRegistry(prepared, [lease], context),
   );
@@ -71,8 +77,15 @@ export async function listProjectRegistry(
   cfg: OpenClawConfig,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): Promise<ProjectRegistryRecord[]> {
+  return [...listWorkspaceProjects(cfg), ...(await listStoredProjectRegistry(options))].toSorted(
+    compareProjects,
+  );
+}
+
+export async function listStoredProjectRegistry(
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+): Promise<ProjectRegistryRecord[]> {
   const context = captureOpenClawStateWorkerContext(options);
-  const workspaces = listWorkspaceProjects(cfg);
   const { executeExistingOpenClawStateRead } =
     await import("../state/openclaw-state-db-readonly.js");
   const stored = await executeExistingOpenClawStateRead(
@@ -80,7 +93,7 @@ export async function listProjectRegistry(
     { type: "projects.list", input: undefined },
     { context, current: true },
   );
-  return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
+  return (stored?.projects ?? []).toSorted(compareProjects);
 }
 
 /** Registered projects whose origin is this canonical GitHub clone URL, in list order. */
