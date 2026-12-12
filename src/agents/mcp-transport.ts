@@ -132,18 +132,19 @@ export function resolveMcpTransport(
   }
   // The SDK reuses one fetch for OAuth and long-lived SSE/streamable bodies.
   // Per-RPC deadlines belong to client calls, not this transport fetch.
-  const baseFetch = buildMcpHttpFetch({
+  const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
+  const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
-  });
-  const headers =
-    resolved.auth === "oauth" || authProfileId
-      ? withoutMcpAuthorizationHeader(resolved.headers)
-      : resolved.headers;
+  };
+  const baseFetch = buildMcpHttpFetch(httpFetchOptions);
+  const headers = dynamicAuthorization
+    ? withoutMcpAuthorizationHeader(resolved.headers)
+    : resolved.headers;
   const resourceFetch = withSameOriginMcpHttpHeaders({
     fetchFn: baseFetch,
     headers,
@@ -200,14 +201,22 @@ export function resolveMcpTransport(
   }
   const sseHeaders: Record<string, string> = { ...headers };
   const hasHeaders = Object.keys(sseHeaders).length > 0;
+  const sharedStream = !dynamicAuthorization && !requesterScope && !options?.beforeRequest;
+  const streamFetch = sharedStream
+    ? buildMcpHttpFetch({ ...httpFetchOptions, dedicatedConnection: true })
+    : httpFetch;
   return {
-    transport: new OpenClawSSEClientTransport(new URL(resolved.url), {
-      requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
-      fetch: httpFetch,
-      eventSourceInit: {
-        fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
+    transport: new OpenClawSSEClientTransport(
+      new URL(resolved.url),
+      {
+        requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
+        fetch: httpFetch,
+        eventSourceInit: {
+          fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, streamFetch),
+        },
       },
-    }),
+      sharedStream,
+    ),
     transportType: "sse",
     ...metadata,
   };

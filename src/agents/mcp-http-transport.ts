@@ -12,6 +12,7 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -314,7 +315,11 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   private announcedEndpoint?: string;
   private sessionReplacedError?: McpSseSessionExpiredError;
 
-  constructor(url: URL, options?: SSEClientTransportOptions) {
+  constructor(
+    url: URL,
+    options?: SSEClientTransportOptions,
+    private readonly startInOwnerContext = false,
+  ) {
     super();
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
@@ -344,6 +349,12 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
         },
       },
     });
+  }
+
+  override start(): Promise<void> {
+    return this.startInOwnerContext
+      ? runInDetachedGuardedFetchContext(() => super.start())
+      : super.start();
   }
 
   // The SDK changes its POST endpoint on reconnect without reinitializing it.
