@@ -109,6 +109,14 @@ export function resolveLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: 
   return path.join(resolveLaunchAgentEnvDir(env), `${label}-env-wrapper.sh`);
 }
 
+export function resolveLegacyLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: string) {
+  return path.join(
+    resolveGatewayStateDir(env),
+    LAUNCH_AGENT_ENV_DIR_NAME,
+    `${label}-env-wrapper.sh`,
+  );
+}
+
 // Only exact generated pairs are eligible for repair. A similarly named custom
 // launcher must not be interpreted as a generated wrapper.
 function resolveInstalledStartupPair(
@@ -263,6 +271,7 @@ async function prepareLaunchAgentPlist(
     }
   };
   let installedExtraCa: string | undefined;
+  let installedPair: Awaited<ReturnType<typeof readInstalledStartupPair>>;
   try {
     // Read the actual installed service before replacing its private env file.
     // The invoking updater shell does not own the service's CA configuration.
@@ -271,6 +280,7 @@ async function prepareLaunchAgentPlist(
       requireEffective: true,
     });
     installedExtraCa = installed?.environment?.NODE_EXTRA_CA_CERTS;
+    installedPair = await readInstalledStartupPair(params.env, params.label, params.plistPath);
   } catch (error) {
     rethrowCaMigrationAuthorityError(error);
     warn(
@@ -300,11 +310,6 @@ async function prepareLaunchAgentPlist(
       mode: LAUNCH_AGENT_ENV_FILE_MODE,
       definitionTransaction: params.definitionTransaction,
     });
-    const installedPair = await readInstalledStartupPair(
-      params.env,
-      params.label,
-      params.plistPath,
-    );
     if (installedPair && installedPair.wrapper !== wrapperPath) {
       await warnAboutLaunchAgentWrapperOverwrite(installedPair.wrapper, params.stdout, params.warn);
     }
