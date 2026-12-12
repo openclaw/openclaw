@@ -41,7 +41,10 @@ import {
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
 import { mediaResultsByOutcome, type MediaSendResult } from "./delivery-media-results.js";
-import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
+import {
+  createDeliveryPlacementEvidenceRecorder,
+  isConcreteDeliveryMessageId,
+} from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
   planOutboundMediaMessageUnits,
@@ -58,9 +61,7 @@ import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 const log = createSubsystemLogger("outbound/deliver");
 
 function normalizePlatformIds(values: Array<string | undefined>): string[] {
-  return values
-    .map((value) => value?.trim())
-    .filter((id): id is string => Boolean(id && id !== "unknown" && id !== "suppressed"));
+  return values.map((value) => value?.trim()).filter(isConcreteDeliveryMessageId);
 }
 
 export async function deliverOutboundPayloadsCore(
@@ -81,7 +82,7 @@ export async function deliverOutboundPayloadsCore(
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
-  } = { placement: createDeliveryPlacementEvidenceRecorder() };
+  } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     mediaPlacement?.observe(delivery);
@@ -360,7 +361,7 @@ export async function deliverOutboundPayloadsCore(
     // suppression disposition to a later logical payload.
     reportedResults.clear();
     mediaPlacement = undefined;
-    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder() };
+    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
     payloadSendStarted = false;
@@ -554,7 +555,9 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          mediaPlacement = mediaResults ? createDeliveryPlacementEvidenceRecorder() : undefined;
+          mediaPlacement = mediaResults
+            ? createDeliveryPlacementEvidenceRecorder(channel)
+            : undefined;
           let delivery: OutboundDeliveryResult;
           try {
             delivery = await sendMedia(
@@ -570,7 +573,7 @@ export async function deliverOutboundPayloadsCore(
               ) {
                 mediaResults.push("rejected");
               } else if (results.length > resultIndex || !isRetryableDeliveryNotSentError(error)) {
-                mediaResults.push(mediaPlacement.snapshot());
+                mediaResults.push(mediaPlacement.snapshot(preparedTarget.threadId));
               }
             }
             throw error;
@@ -580,7 +583,7 @@ export async function deliverOutboundPayloadsCore(
           mediaResults?.push(
             !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
               ? undefined
-              : mediaPlacement?.snapshot(),
+              : mediaPlacement?.snapshot(preparedTarget.threadId),
           );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
@@ -599,7 +602,7 @@ export async function deliverOutboundPayloadsCore(
           status: "sent",
           results: deliveredResults,
           ...(incompleteReason ? { incompleteReason } : {}),
-          reportedPlacement: payloadEvidence.placement.snapshot(),
+          reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         // A partially delivered payload cannot prove what the destination showed.
         if (!incompleteReason) {
