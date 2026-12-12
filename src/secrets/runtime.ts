@@ -66,6 +66,8 @@ import {
 export type { SecretResolverWarning } from "./runtime-shared.js";
 export type { PreparedSecretsRuntimeSnapshot } from "./runtime-state.js";
 
+const MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS = 3;
+
 const loadRuntimeManifestHelpers = createLazyRuntimeModule(
   () => import("./runtime-manifest.runtime.js"),
 );
@@ -490,7 +492,7 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
   params: RuntimeConfigSnapshotRefreshParams & { runtimeSourceConfig?: OpenClawConfig },
 ): Promise<boolean> {
   let candidate = coercePreflightRefresh(params.preflightResult, params.sourceConfig);
-  for (;;) {
+  for (let attempt = 0; attempt < MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS; attempt += 1) {
     params.assertCurrent?.();
     candidate ??= await prepareActiveSecretsRuntimeRefresh(
       params.sourceConfig,
@@ -519,6 +521,9 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
     }
     candidate = null;
   }
+  throw new Error(
+    "Secrets runtime refresh could not settle after concurrent changes. Retry the operation.",
+  );
 }
 
 type ResolvedSecretRefPatch = { changed: boolean; value: unknown };
@@ -632,7 +637,7 @@ function createSecretsRuntimeSnapshotActivation(snapshot: PreparedSecretsRuntime
 
 /** Refresh provider credentials without republishing transport-owned config. */
 export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolean> {
-  for (;;) {
+  for (let attempt = 0; attempt < MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS; attempt += 1) {
     const activeSnapshot = getActiveSecretsRuntimeSnapshotState();
     if (!activeSnapshot) {
       return false;
@@ -697,6 +702,9 @@ export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolea
       return true;
     }
   }
+  throw new Error(
+    "Secrets runtime refresh could not settle after concurrent changes. Retry the operation.",
+  );
 }
 
 registerRuntimeAuthProfileExternalRefresh(async (paths) => {
