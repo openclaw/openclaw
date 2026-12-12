@@ -19,6 +19,13 @@ export function sessionBranchSlug(title: string | undefined): string | undefined
   return slugifyWorktreeTitle(title ?? "", 40);
 }
 
+/** Whether the branch is the generated two-word fallback for this worktree. */
+export function isFallbackSessionBranch(worktree: Pick<ManagedWorktreeRecord, "id" | "branch">) {
+  const id = appendWorktreeIdSuffix("", worktree.id);
+  const generated = new RegExp(`^openclaw/(.+)${id}(?:-\\d+)?$`, "u").exec(worktree.branch)?.[1];
+  return generated !== undefined && isCrustaceanSlug(generated);
+}
+
 /**
  * A session created with a first message gets a generated fallback branch
  * (`openclaw/crisp-shrimp-8a82bd`) because its worktree exists before its title. Its first
@@ -29,9 +36,7 @@ export function readableFirstPublicationBranch(
   worktree: Pick<ManagedWorktreeRecord, "id" | "branch">,
   entry: SessionEntry | undefined,
 ): string | undefined {
-  const id = appendWorktreeIdSuffix("", worktree.id);
-  const generated = new RegExp(`^openclaw/(.+)${id}(?:-\\d+)?$`, "u").exec(worktree.branch)?.[1];
-  if (entry?.incognito || !generated || !isCrustaceanSlug(generated)) {
+  if (entry?.incognito || !isFallbackSessionBranch(worktree)) {
     return undefined;
   }
   const slug = sessionBranchSlug(resolveExplicitSessionName(entry));
