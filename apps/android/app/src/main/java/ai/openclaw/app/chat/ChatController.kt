@@ -206,6 +206,7 @@ private class ChatMetadataRefresh(
 ) {
   var job: Job? = null
   var statusRequested = false
+  var invalidated = false
 }
 
 class ChatController internal constructor(
@@ -889,7 +890,6 @@ class ChatController internal constructor(
   private var chatMetadataScope: ChatMetadataScope? = null
   private var chatMetadataLoaded = false
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
-  private var modelDiscoveryRetry: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
   private var sessionsListArchived = false
 
@@ -1070,7 +1070,7 @@ class ChatController internal constructor(
   /** Clears transient chat state when the operator gateway session disconnects. */
   fun onDisconnected(message: String) {
     setReactionAccess(ChatReactionAccess())
-    chatMetadataRequestSequence.incrementAndGet()
+    retireChatMetadataRefresh()
     retireMainSessionReadiness()
     clearOutboxBranchReconciliation()
     synchronized(gatewayScopeApplyLock) {
@@ -1189,7 +1189,7 @@ class ChatController internal constructor(
     val retiredSettings =
       synchronized(gatewayScopeApplyLock) { retireSessionSettingsLanes { _, _ -> true } }
     retiredSettings.forEach { it.complete(false) }
-    chatMetadataRequestSequence.incrementAndGet()
+    retireChatMetadataRefresh()
     retireMainSessionReadiness()
     disableSwarmProgress()
     synchronized(gatewayScopeApplyLock) {
@@ -2605,6 +2605,14 @@ class ChatController internal constructor(
       true
     }
 
+  private fun retireChatMetadataRefresh() {
+    synchronized(gatewayScopeApplyLock) {
+      chatMetadataRequestSequence.incrementAndGet()
+      chatMetadataRefresh = null
+      _modelDiscoveryRetrying.value = false
+    }
+  }
+
   private fun refreshChatMetadata(reason: ChatMetadataRefreshReason): Job? {
     val refresh =
       synchronized(gatewayScopeApplyLock) {
@@ -2612,17 +2620,16 @@ class ChatController internal constructor(
         val cacheScope = currentCacheScope()
         val active = chatMetadataRefresh
         if (
-          reason != ChatMetadataRefreshReason.Invalidation &&
-          reason != ChatMetadataRefreshReason.Retry &&
           active?.sequence == chatMetadataRequestSequence.get() &&
-          active.cacheScope == cacheScope && active.metadataScope == metadataScope
+          active.cacheScope == cacheScope && active.metadataScope == metadataScope &&
+          (active.retryModelDiscovery || reason == ChatMetadataRefreshReason.Health || reason == ChatMetadataRefreshReason.Status)
         ) {
+          if (reason == ChatMetadataRefreshReason.Invalidation) active.invalidated = true
           if (reason == ChatMetadataRefreshReason.Status) active.statusRequested = true
           return active.job
         }
         if (reason == ChatMetadataRefreshReason.Health && hasCurrentChatMetadata()) return null
         if (reason == ChatMetadataRefreshReason.Status && hasCurrentChatMetadata() && !chatMetadataNeedsStatusRefresh) return null
-        // Genuine invalidations fence queued old results immediately; observations join them.
         ChatMetadataRefresh(
           chatMetadataRequestSequence.incrementAndGet(),
           cacheScope,
@@ -2631,18 +2638,7 @@ class ChatController internal constructor(
         ).also { next ->
           next.job = scope.launch(start = CoroutineStart.LAZY) { fetchChatMetadata(next) }
           chatMetadataRefresh = next
-          if (next.retryModelDiscovery) {
-            modelDiscoveryRetry = next
-            _modelDiscoveryRetrying.value = true
-            next.job?.invokeOnCompletion {
-              synchronized(gatewayScopeApplyLock) {
-                if (modelDiscoveryRetry === next) {
-                  modelDiscoveryRetry = null
-                  _modelDiscoveryRetrying.value = false
-                }
-              }
-            }
-          }
+          _modelDiscoveryRetrying.value = next.retryModelDiscovery
         }
       }
     refresh.job?.start()
@@ -3279,7 +3275,7 @@ class ChatController internal constructor(
         lastHandledTerminalRunId = null
         val nextMetadataScope = currentChatMetadataScope()
         if (chatMetadataScope != nextMetadataScope) {
-          chatMetadataRequestSequence.incrementAndGet()
+          retireChatMetadataRefresh()
           clearChatMetadata(nextMetadataScope)
           disableSwarmProgress(key)
         }
@@ -5505,15 +5501,18 @@ class ChatController internal constructor(
     val requestCacheScope = refresh.cacheScope
     val metadataScope = refresh.metadataScope
 
-    fun isCurrent(): Boolean =
+    fun ownsScope(): Boolean =
       requestSequence == chatMetadataRequestSequence.get() &&
         requestCacheScope == currentCacheScope() &&
         metadataScope == currentChatMetadataScope()
 
+    fun isCurrent(): Boolean = ownsScope() && !refresh.invalidated
+
+    var metadataLoaded = false
     try {
       val requestSelection =
         synchronized(gatewayScopeApplyLock) {
-          if (requestSequence != chatMetadataRequestSequence.get()) return
+          if (!isCurrent()) return
           if (chatMetadataScope != metadataScope) {
             clearChatMetadata(metadataScope)
             disableSwarmProgress()
@@ -5521,7 +5520,6 @@ class ChatController internal constructor(
           currentSessionActionSnapshot(_sessionKey.value)
         }
       var requestedSwarmState: Boolean? = null
-      var metadataLoaded = false
       runCatchingCancellable {
         val root =
           requestGatewayJson(
@@ -5597,9 +5595,13 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         if (chatMetadataRefresh === refresh) {
           chatMetadataRefresh = null
-          // A clean response already observes settlement. Only incomplete status needs catch-up.
-          if (isCurrent() && refresh.statusRequested && (!chatMetadataLoaded || chatMetadataNeedsStatusRefresh)) {
-            refreshChatMetadata(ChatMetadataRefreshReason.Status)
+          if (refresh.invalidated && ownsScope()) {
+            refreshChatMetadata(if (metadataLoaded) ChatMetadataRefreshReason.Invalidation else ChatMetadataRefreshReason.Retry)
+          } else {
+            _modelDiscoveryRetrying.value = false
+            if (isCurrent() && refresh.statusRequested && (!chatMetadataLoaded || chatMetadataNeedsStatusRefresh)) {
+              refreshChatMetadata(ChatMetadataRefreshReason.Status)
+            }
           }
         }
       }
