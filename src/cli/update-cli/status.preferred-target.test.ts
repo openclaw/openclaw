@@ -74,27 +74,19 @@ it.each(["checkout", "linked"])(
     );
     const configPath = path.join(base, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    const read = async (config: object, fetchedRef?: string) => {
+    const read = async (config: object) => {
       await fs.writeFile(configPath, JSON.stringify(config));
       const refs = await git(root, "show-ref");
       const gitConfig = await git(root, "config", "--show-origin", "--list");
       await updateStatusCommand({ json: true });
       const currentRefs = await git(root, "show-ref");
-      if (fetchedRef) {
-        expect(new Set(currentRefs.split("\n"))).toEqual(
-          new Set([...refs.split("\n"), fetchedRef]),
-        );
-      } else {
-        expect(currentRefs).toBe(refs);
-      }
+      expect(currentRefs).toBe(refs);
       expect(await git(root, "config", "--show-origin", "--list")).toBe(gitConfig);
       expect(await git(root, "rev-parse", "HEAD")).toBe(sha);
       return runtime.writeJson.mock.lastCall?.[0];
     };
-    const expectNoTarget = async (
-      config: object = { update: { channel: "stable" } },
-      fetchedRef?: string,
-    ) => expect(await read(config, fetchedRef)).not.toHaveProperty("update.git.preferredTarget");
+    const expectNoTarget = async (config: object = { update: { channel: "stable" } }) =>
+      expect(await read(config)).not.toHaveProperty("update.git.preferredTarget");
     const expectTarget = async (channel: string, tag: string, targetSha: string) =>
       expect(await read({ update: { channel } })).toHaveProperty("update.git.preferredTarget", {
         channel,
@@ -133,15 +125,23 @@ it.each(["checkout", "linked"])(
       { update: { channel: "extended-stable" } },
       { update: { channel: "stable" }, $include: "missing.json" },
     ]) {
-      // Dev status intentionally fetches its invoking worktree's upstream, unlike release hints.
-      const fetchedRef =
-        kind === "linked" && config.update?.channel === "dev"
-          ? `${nextSha} refs/remotes/alternate/main`
-          : undefined;
-      await expectNoTarget(config, fetchedRef);
+      const status = await read(config);
+      expect(status).not.toHaveProperty("update.git.preferredTarget");
+      if (config.update?.channel === "dev") {
+        expect(status).toMatchObject({
+          update: { git: { upstream: "upstream/main", upstreamSha: nextSha } },
+        });
+        if (kind === "linked")
+          expect(await git(root, "show-ref")).not.toContain("refs/remotes/alternate/main");
+      }
     }
     await git(root, "remote", "set-url", "upstream", path.join(base, "missing-remote"));
     await expectNoTarget();
+    const failedDev = await read({ update: { channel: "dev" } });
+    expect(failedDev).toMatchObject({
+      update: { git: { root, sha, fetchOk: false }, error: { status: "failed" } },
+      availability: { available: false },
+    });
     await git(root, "remote", "remove", "upstream");
     if (kind === "linked") {
       await git(root, "remote", "remove", "alternate");

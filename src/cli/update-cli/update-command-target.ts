@@ -325,7 +325,7 @@ export async function resolveUpdateCommandTarget(
         root = gitUpdateInstallation?.root ?? discoveredRoot;
         if (gitUpdateInstallation) {
           // Preparation selects from the common checkout, independently of the serving worktree.
-          root = await resolveGitReleaseCheckout(root, root, updateStepTimeoutMs);
+          root = await resolveGitReleaseCheckout(root, discoveredRoot, updateStepTimeoutMs);
         }
         managedServiceRoot = undefined;
       }

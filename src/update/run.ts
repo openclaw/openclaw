@@ -421,7 +421,7 @@ export async function prepareUpdate(params: {
         : params.admittedInstallKind === "git"
           ? {
               kind: "git" as const,
-              checkout: await resolveGitReleaseCheckout(runningRoot, runningRoot, remainingMs()),
+              checkout: await resolveGitReleaseCheckout(runningRoot, admittedRoot, remainingMs()),
             }
           : await detectUpdateInstall(runningRoot);
       if (params.admittedInstallKind === "git" && install.kind !== "git") {

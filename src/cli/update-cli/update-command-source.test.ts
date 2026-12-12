@@ -88,13 +88,16 @@ it.each([
   { channel: "stable", ownerVersion: null, selected: true },
   { channel: "dev", ownerVersion: "2026.9.1" },
   { channel: "dev", ownerVersion: "2026.9.1", failCommon: true },
+  { channel: "dev", ownerVersion: "2026.9.1", failCommon: "reject" },
+  { channel: "dev", ownerVersion: "2026.9.1", bare: true },
+  { channel: "stable", ownerVersion: "2026.9.1", bare: true },
 ] as const)(
   "infers configless $channel from the serving Git installation (version=$ownerVersion)",
   async (scenario) => {
     const { channel, ownerVersion } = scenario;
     const selected = "selected" in scenario;
     const home = dirs.make("git-channel-target-");
-    const root = path.join(home, "source");
+    let root = path.join(home, "source");
     const runGit = (...args: string[]) => execFileSync("git", ["-C", root, ...args]);
     fs.mkdirSync(root);
     runGit("init", "--quiet", "--initial-branch=main");
@@ -103,6 +106,14 @@ it.each([
     fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.1"}');
     runGit("add", "package.json");
     runGit("-c", "commit.gpgsign=false", "commit", "-m", "fixture");
+    if ("bare" in scenario) {
+      const bare = path.join(home, "repository.git");
+      execFileSync("git", ["clone", "--bare", root, bare]);
+      root = path.join(home, "admitted");
+      execFileSync("git", ["-C", bare, "worktree", "add", "--detach", root, "HEAD"]);
+      runGit("config", "user.name", "OpenClaw Test");
+      runGit("config", "user.email", "test@openclaw.invalid");
+    }
     let servingRoot = root;
     if (channel !== "dev") {
       runGit("tag", channel === "beta" ? "v2026.9.2-beta.1" : "v2026.9.1");
@@ -150,7 +161,9 @@ it.each([
       ...(failCommon ? { sha: runGit("rev-parse", "HEAD").toString().trim() } : {}),
     };
     const prepared = await prepareUpdateCommand(opts);
-    const indexPath = path.join(root, ".git", "index");
+    const indexPath = runGit("rev-parse", "--path-format=absolute", "--git-path", "index")
+      .toString()
+      .trim();
     const index = fs.readFileSync(indexPath);
     const stale = new Date(1_234_567_890_000);
     fs.utimesSync(path.join(root, "package.json"), stale, stale);
@@ -159,8 +172,11 @@ it.each([
       const failed = vi
         .spyOn(processExec, "runCommandWithTimeout")
         .mockImplementation(async (argv, options) => {
-          if (argv.includes("--git-common-dir") && argv.includes(servingRoot))
+          if (argv.includes("--git-common-dir") && argv.includes(servingRoot)) {
+            if ("failCommon" in scenario && scenario.failCommon === "reject")
+              throw Object.assign(new Error("common checkout could not start"), { code: "ENOENT" });
             return createCommandResult({ code: 1, stderr: "common checkout unavailable" });
+          }
           return run(argv, options);
         });
       await expect(
@@ -186,7 +202,7 @@ it.each([
         timeoutMs: 5000,
         fetchGit: true,
         includeRegistry: false,
-        usePreparationGitSource: true,
+        preparationSourceRoot: root,
         resolveRegistryChannel: (identity) =>
           resolveStatusRegistryUpdateChannel({ ...identity, currentVersion: ownerVersion }),
       });
@@ -233,7 +249,7 @@ it.each([
         timeoutMs: 5000,
         fetchGit: true,
         includeRegistry: false,
-        usePreparationGitSource: true,
+        preparationSourceRoot: root,
         resolveRegistryChannel: (identity) =>
           resolveStatusRegistryUpdateChannel({ ...identity, currentVersion: ownerVersion }),
       });

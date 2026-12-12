@@ -243,7 +243,7 @@ async function inspectUpdateStatus(
             timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
             signal,
             fetchGit: true,
-            usePreparationGitSource: true,
+            preparationSourceRoot: root ?? undefined,
             useDetachedDevUpstream: configChannel === "dev",
             includeRegistry: true,
             resolveRegistryChannel: (identity) => {
@@ -283,9 +283,15 @@ async function inspectUpdateStatus(
     }
   }
   const inspectionError =
-    updateInspectionError ?? (resolvedChannel === "dev" ? update.git?.error : undefined);
+    updateInspectionError ??
+    (resolvedChannel === "dev"
+      ? (update.git?.error ??
+        (update.git?.fetchOk === false
+          ? "The Git update source could not be fetched. Check repository access and retry update status."
+          : undefined))
+      : undefined);
   if (inspectionError) {
-    update.error = { status: "failed", message: inspectionError };
+    update = { ...update, error: { status: "failed", message: inspectionError } };
   }
   const git = update.git;
   const currentSha = git?.sha;

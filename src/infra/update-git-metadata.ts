@@ -1,8 +1,13 @@
 import path from "node:path";
 import hostedGitInfo from "hosted-git-info";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { isAbortError } from "./abort-signal.js";
 import { executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
@@ -59,7 +64,20 @@ export async function resolveGitReleaseCheckout(
   const res = await runCommand(
     ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
     { timeoutMs, terminateOnOutputLimit: true },
-  );
+  ).catch((error: unknown) => {
+    if (
+      error instanceof UpdatePreMutationError ||
+      hasCommandProcessCleanupError(error) ||
+      isAbortError(error) ||
+      readCommandProcessFailure(error)?.termination === "signal"
+    )
+      throw error;
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not inspect the release checkout's common directory. Check repository access and retry the update.",
+      { cause: error },
+    );
+  });
   assertCompleteGitMetadata(res);
   const commonDir = res.stdout.trim();
   if (res.code !== 0 || !commonDir || !path.isAbsolute(commonDir)) {

@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { readConfigFileSnapshot } from "../../config/config.js";
 import * as databaseEngine from "../../infra/database-engine/context.js";
 import { resolveGitReleaseCheckout } from "../../infra/update-git-metadata.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as updateRuns from "../../infra/update-run-ledger.js";
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
@@ -14,6 +15,10 @@ import {
   readGitReleaseSource,
   readRemoteTagRevisions,
 } from "../../infra/update-runner-git-target.js";
+import {
+  CommandProcessCleanupError,
+  recordCommandProcessFailure,
+} from "../../process/exec-result.js";
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -57,6 +62,38 @@ it.each([
     ),
   ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
 });
+
+it("normalizes an ordinary rejected common-checkout command with its cause", async () => {
+  const cause = Object.assign(new Error("Git could not start"), { code: "ENOENT" });
+  await expect(
+    resolveGitReleaseCheckout("/release", "/fallback", 1000, async () => {
+      throw cause;
+    }),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed", cause });
+});
+
+it.each(["typed", "cleanup", "abort", "signal"] as const)(
+  "preserves %s failure identity from common-checkout inspection",
+  async (kind) => {
+    const failure =
+      kind === "typed"
+        ? new UpdatePreMutationError("fixture", "unchanged")
+        : kind === "cleanup"
+          ? new CommandProcessCleanupError()
+          : kind === "abort"
+            ? new DOMException("cancelled", "AbortError")
+            : recordCommandProcessFailure(new Error("cancelled"), {
+                code: null,
+                termination: "signal",
+                cleanup: "normal",
+              });
+    await expect(
+      resolveGitReleaseCheckout("/release", "/fallback", 1000, async () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+  },
+);
 
 it.each([true, false])(
   "resolves a complete common-directory observation (standard=%s)",

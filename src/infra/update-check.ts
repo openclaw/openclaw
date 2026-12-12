@@ -408,6 +408,7 @@ async function checkGitUpdateStatus(params: {
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
   sourceChannel?: Promise<UpdateChannel | null | undefined>;
+  sourceFallback?: string;
 }): Promise<GitUpdateStatus> {
   const timeoutMs = params.timeoutMs ?? (params.fetch ? UPDATE_NETWORK_TIMEOUT_MS : 6000);
   const root = path.resolve(params.root);
@@ -468,8 +469,11 @@ async function checkGitUpdateStatus(params: {
     Object.assign(base, { sha, commitAtMs, dirty });
     const preparationSource = params.sourceChannel && (await params.sourceChannel) === "dev";
     if (preparationSource) {
-      sourceRoot = await resolveGitReleaseCheckout(root, root, timeoutMs, (argv, options) =>
-        runCommandWithTimeout(argv, { ...options, signal: params.signal }),
+      sourceRoot = await resolveGitReleaseCheckout(
+        root,
+        params.sourceFallback ?? root,
+        timeoutMs,
+        (argv, options) => runCommandWithTimeout(argv, { ...options, signal: params.signal }),
       );
     }
     const trackingBranch = preparationSource
@@ -603,6 +607,7 @@ async function checkGitUpdateStatus(params: {
     };
   } catch (error) {
     if (error instanceof UpdatePreMutationError) {
+      params.signal?.throwIfAborted();
       return { ...base, ...identity, error: error.message };
     }
     throw error;
@@ -710,7 +715,7 @@ export async function checkUpdateStatus(params: {
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
   /** Keep serving observations local while dev source policy follows release preparation. */
-  usePreparationGitSource?: boolean;
+  preparationSourceRoot?: string;
   includeRegistry?: boolean;
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel | null;
 }): Promise<UpdateCheckResult> {
@@ -827,7 +832,8 @@ export async function checkUpdateStatus(params: {
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
           gitSourceHint: params.gitSourceHint,
-          sourceChannel: params.usePreparationGitSource ? sourceChannel : undefined,
+          sourceChannel: params.preparationSourceRoot ? sourceChannel : undefined,
+          sourceFallback: params.preparationSourceRoot,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),
