@@ -709,6 +709,31 @@ describe("preparing the selected Git release", () => {
     },
   );
 
+  it.each(["first install", "reinstall"])("refuses blocked forwarding on %s", async (mode) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("HOME", root);
+    const selected = mode === "reinstall" ? await selectedRelease() : undefined;
+    const { checkout } = selected ?? (await repository(false, ">=1", true));
+    await fs.mkdir(path.join(checkout, ".git", "openclaw-launcher"));
+    if (!selected) {
+      openOpenClawStateDatabase({ env: process.env });
+    }
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: selected?.targetSha,
+      node,
+    });
+    expect(result.status).toBe("failed");
+    expect(await readTrial()).toBeNull();
+    expect(
+      (await getUpdateRunAsync(runId))?.steps.find((s) => s.step === "outcome")?.detail,
+    ).toContain("openclaw-launcher");
+  });
+
   it.each(["serving", "updater", "checkout", "nested", "deferred", "failed", "keep"] as const)(
     "preserves the dirty repository and running release (%s)",
     async (scenario) => {

@@ -150,8 +150,9 @@ export async function prepareUpdate(params: {
   let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
-  const finishPublication = async (trial: Trial | null, checkout?: string) => {
+  const finishPublication = async (trial: Trial | null) => {
     if (fallback) {
+      const { checkout } = fallback;
       try {
         await attachLauncher({
           prefix,
@@ -165,9 +166,6 @@ export async function prepareUpdate(params: {
         await writeTrial(trial, prefix);
         throw error;
       }
-    }
-    undoPinChannel = false;
-    if (checkout && checkout !== serving.root) {
       try {
         await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
       } catch (error) {
@@ -176,6 +174,7 @@ export async function prepareUpdate(params: {
         );
       }
     }
+    undoPinChannel = false;
     const superseded = trial?.phase === "pending" ? trial.runId : undefined;
     if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
       await finishUpdateRunAsync(superseded, { status: "failed", reason: "interrupted" }, { env });
@@ -221,7 +220,7 @@ export async function prepareUpdate(params: {
       if (deferred) {
         await writeTrial(null, prefix);
       }
-      await finishPublication(deferred, fallback?.checkout);
+      await finishPublication(deferred);
     }
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
@@ -713,6 +712,9 @@ export async function prepareUpdate(params: {
             env,
             warn: (message) => warnings.push(message),
           });
+      if (!fallback && target.kind === "git" && target.checkout !== runningRoot) {
+        await markForwarding(target.checkout, launcher, prefix);
+      }
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",
@@ -786,7 +788,7 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
-      await finishPublication(trial, target.kind === "git" ? target.checkout : undefined);
+      await finishPublication(trial);
       // Return the pre-publication snapshot: a newly started target may already have
       // migrated the database beyond this CLI's reader floor.
       return {
