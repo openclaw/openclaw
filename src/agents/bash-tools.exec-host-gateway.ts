@@ -754,14 +754,14 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
+    const approval = { command: params.command, host: "gateway" } as const;
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
-        command: params.command,
+        ...approval,
         env: params.requestedEnv,
         workdir: params.workdir,
-        host: "gateway",
         security: hostSecurity,
         ask: hostAsk,
         ...unavailableDecisionRequestParams,
@@ -972,7 +972,14 @@ export async function processGatewayAllowlist(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
             stream: "lifecycle",
-            data: { phase, approvalId, toolCallId: params.toolCallId },
+            data: {
+              phase,
+              approvalId,
+              toolCallId: params.toolCallId,
+              ...(phase === "waiting-approval" && preResolvedDecision === undefined
+                ? { approval }
+                : {}),
+            },
           });
         }
       };
@@ -1199,8 +1206,7 @@ export async function processGatewayAllowlist(
 
     return {
       pendingResult: buildExecApprovalPendingToolResult({
-        host: "gateway",
-        command: params.command,
+        ...approval,
         cwd: params.workdir,
         warningText,
         approvalId,
