@@ -669,6 +669,7 @@ export async function resolveGatewayScopedTools(
     params.messageProvider,
   );
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));
+  let nativeSpawnTools = (params.nativeSpawnToolAllowlist ?? []).map((name) => ({ name }));
   const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
     config: params.cfg,
     workspaceDir,
@@ -719,6 +720,7 @@ export async function resolveGatewayScopedTools(
   }
   const policyFiltered = filterGatewayToolPolicies(params.cfg, ({ policy }) => {
     nativeCreatorTools = filterToolsByPolicy(nativeCreatorTools, policy);
+    nativeSpawnTools = filterToolsByPolicy(nativeSpawnTools, policy);
   });
 
   const gatewayDenySet = new Set(
@@ -766,7 +768,11 @@ export async function resolveGatewayScopedTools(
       (!includeNodeExecTool || tool.name.trim().toLowerCase() !== "exec"),
   );
   if (shouldInheritEffectiveToolAllowlist) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, inheritableTools);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
+      ...inheritableTools,
+      ...nativeCreatorTools,
+      ...nativeSpawnTools,
+    ]);
   }
   const nativeCapture = {
     canonicalToolNames: params.nativeCronCreatorToolAllowlist,
@@ -795,7 +801,11 @@ export async function resolveGatewayScopedTools(
           );
           // A finite MCP grant caps children even when the parent has no configured allowlist.
           if (params.toolsAllow !== undefined) {
-            replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, grantedTools);
+            replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
+              ...grantedTools,
+              ...nativeCreatorTools,
+              ...nativeSpawnTools,
+            ]);
           }
           captureFinalEffectiveCronCreatorToolAllowlist(
             cronCreatorToolAllowlist,
