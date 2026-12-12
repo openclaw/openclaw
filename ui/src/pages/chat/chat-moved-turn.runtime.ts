@@ -4,9 +4,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { isHistoryCursor, type ChatHistoryResponse } from "./chat-history-snapshot.ts";
+import { readLiveAgentEvent } from "./chat-live-events.runtime.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
-import type { AgentEventPayload, ToolStreamHost } from "./tool-stream-contract.ts";
+import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
@@ -120,9 +121,7 @@ export function observeMovedTurn(
       if (typeof key !== "string" || !areUiSessionKeysEquivalent(key, sessionKey)) {
         return;
       }
-      if (event.event === "agent" || event.event === "session.tool") {
-        handleAgentEvent(holder, event.payload as AgentEventPayload);
-      }
+      handleAgentEvent(holder, readLiveAgentEvent(event));
       read();
     });
     void load();

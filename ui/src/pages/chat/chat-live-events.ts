@@ -16,13 +16,8 @@ const pendingByPane = new WeakMap<ChatPageHost, PendingEvents>();
 let runtime: LiveEvents | undefined;
 let loading: Promise<LiveEvents> | undefined;
 
-async function importChatLiveEvents(): Promise<LiveEvents> {
-  const { handleChatLiveEvent } = await import("./chat-live-events.runtime.ts");
-  return { handleChatLiveEvent };
-}
-
 function loadChatLiveEvents(): Promise<LiveEvents> {
-  return (loading ??= importChatLiveEvents().then(
+  return (loading ??= import("./chat-live-events.runtime.ts").then(
     (loaded) => (runtime = loaded),
     (error: unknown) => {
       loading = undefined;
