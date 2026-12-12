@@ -387,7 +387,7 @@ function registerPresenters(...presenters: WidgetPresenter[]) {
 
 describe("gateway client capability tool filtering", () => {
   it("exposes one core widget tool for a matching current-channel presenter", async () => {
-    const present = vi.fn(async () => ({
+    const present = vi.fn<ChannelPresenter["present"]>(async () => ({
       ok: true as const,
       value: {
         kind: "message" as const,
@@ -406,6 +406,8 @@ describe("gateway client capability tool filtering", () => {
         agentChannel: "discord",
         agentAccountId: "configured",
         nativeChannelId: "channel-1",
+        currentChannelId: "channel:channel-1",
+        loopbackDeliveryThreadId: "channel-1",
         agentSessionKey: "agent:main:discord",
       });
       const widgetTools = tools.filter((tool) => tool.name === "show_widget");
@@ -424,6 +426,7 @@ describe("gateway client capability tool filtering", () => {
         },
       });
       expect(present).toHaveBeenCalledOnce();
+      expect(present.mock.calls[0]?.[0].context.deliveryContext?.threadId).toBe("channel-1");
     } finally {
       resetPluginRuntimeStateForTest();
     }
