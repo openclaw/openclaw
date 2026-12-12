@@ -150,6 +150,18 @@ describe("web fetch runtime", () => {
     expectProvider({ config: selectedProviderConfig("does-not-exist") });
   });
 
+  it("falls back only within sandbox candidates when startup selected a host provider", () => {
+    useFirecrawl(firecrawlCredential);
+    const options = {
+      ...runtimeOptions(selectedProviderConfig("thirdparty"), "thirdparty"),
+      sandboxed: true,
+    };
+    expectProvider(options);
+    expect(pluginProviders).toHaveBeenCalledWith({ config: options.config, sandboxed: true });
+    expect(resolveWebFetchDefinition({ ...options, providerId: "thirdparty" })).toBeNull();
+    expect(resolveWebFetchDefinition({ ...options, sandboxed: false })).toBeNull();
+  });
+
   it("keeps sandboxed web fetch on trusted providers", () => {
     useFirecrawl({ getConfiguredCredentialValue: () => "bundled-key" });
 

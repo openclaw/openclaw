@@ -100,12 +100,19 @@ export function resolveWebFetchDefinition(
     return null;
   }
   const configuredProviderId = normalizeLowercaseStringOrEmpty(fetch?.provider);
+  const configured = configuredProviderId
+    ? providers.find((entry) => entry.id === configuredProviderId)
+    : undefined;
+  const filteredSelection =
+    options?.sandboxed &&
+    configuredProviderId &&
+    !configured &&
+    runtimeWebFetch?.selectedProvider === configuredProviderId;
+  const runtimeMetadata = filteredSelection ? undefined : runtimeWebFetch;
   const providerId =
     options?.providerId ??
-    (configuredProviderId
-      ? providers.find((entry) => entry.id === configuredProviderId)?.id
-      : undefined) ??
-    runtimeWebFetch?.selectedProvider ??
+    configured?.id ??
+    runtimeMetadata?.selectedProvider ??
     resolveAutoWebFetchProviderId();
   const provider = providers.find((entry) => entry.id === providerId);
   if (!provider) {
@@ -114,7 +121,7 @@ export function resolveWebFetchDefinition(
   const definition = provider.createTool({
     config: options?.config,
     fetchConfig: fetch as Record<string, unknown> | undefined,
-    runtimeMetadata: runtimeWebFetch,
+    runtimeMetadata,
   });
   return definition ? { provider, definition } : null;
 }

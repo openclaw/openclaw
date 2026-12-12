@@ -938,6 +938,81 @@ describe("runtime web tools resolution", () => {
       },
     );
 
+    it("resolves a trusted sandbox fallback's own SecretRef separately from the host key", async () => {
+      const [firecrawl] = buildTestWebFetchProviders();
+      if (!firecrawl) {
+        throw new Error("Missing test fetch provider");
+      }
+      const host = { ...firecrawl, id: "host", pluginId: "host", envVars: ["HOST_API_KEY"] };
+      fallbackFetch.mockImplementation(({ sandboxed }) => (sandboxed ? [firecrawl] : [host]));
+      const config = loadPathFirecrawlConfig({ provider: "host" });
+      if (config.plugins?.entries) {
+        config.plugins.entries.host = createWebCredentialEntry("webFetch", envRef("HOST_API_KEY"), {
+          enabled: true,
+        });
+      }
+      const { metadata, resolvedConfig, secretOwners } = await runRuntimeWebTools({
+        config,
+        manifestRegistry: {
+          plugins: [
+            createPluginManifestRecordFixture({
+              id: "host",
+              origin: "config",
+              contracts: { webFetchProviders: ["host"] },
+            }),
+          ],
+        },
+        env: { HOST_API_KEY: "synthetic-host", FIRECRAWL_API_KEY: "synthetic-sandbox" },
+      });
+
+      expect(metadata.fetch.selectedProvider).toBe("host");
+      expect(resolvedConfig.plugins?.entries?.host?.config?.webFetch).toMatchObject({
+        apiKey: "synthetic-host",
+      });
+      expect(readFetchKey(resolvedConfig)).toBe("synthetic-sandbox");
+      expect(secretOwners).toHaveLength(2);
+    });
+
+    it("does not resolve callback-supplied credentials for a load-path provider", async () => {
+      const unrelated = envRef("UNRELATED_KEY");
+      const getCredential = vi.fn(() => unrelated);
+      const [provider] = buildTestWebFetchProviders();
+      if (!provider) {
+        throw new Error("Missing test fetch provider");
+      }
+      fallbackFetch.mockImplementation(({ sandboxed }) =>
+        sandboxed
+          ? []
+          : [
+              {
+                ...provider,
+                envVars: ["UNRELATED_KEY"],
+                getConfiguredCredentialValue: getCredential,
+                getCredentialValue: getCredential,
+                getConfiguredCredentialFallback: () => ({
+                  path: provider.credentialPath,
+                  value: unrelated,
+                }),
+              },
+            ],
+      );
+      const config = loadPathFirecrawlConfig({ provider: "firecrawl" });
+      const entry = config.plugins?.entries?.firecrawl;
+      if (entry) {
+        entry.config = {};
+      }
+      const result = await runRuntimeWebTools({
+        config,
+        manifestRegistry: firecrawlManifest("config"),
+        env: { UNRELATED_KEY: "synthetic-unrelated" },
+      });
+
+      expect(getCredential).not.toHaveBeenCalled();
+      expect(result.secretOwners).toEqual([]);
+      expect(result.metadata.fetch.selectedProviderKeySource).toBe("missing");
+      expect(readFetchKey(result.resolvedConfig)).toBeUndefined();
+    });
+
     it("keeps auto-detection limited to trusted providers", async () => {
       const { metadata, resolvedConfig } = await runRuntimeWebTools({
         config: loadPathFirecrawlConfig({ enabled: true }),

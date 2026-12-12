@@ -316,6 +316,33 @@ function readNonEmptyEnvValue(
   return {};
 }
 
+function scopeLoadPathFetchCredential(
+  provider: PluginWebFetchProviderEntry,
+  pluginId: string,
+  config: OpenClawConfig,
+): PluginWebFetchProviderEntry {
+  const credentialPath = `plugins.entries.${pluginId}.config.webFetch.apiKey`;
+  const webFetch = config.plugins?.entries?.[pluginId]?.config?.webFetch;
+  const apiKey = isRecord(webFetch) ? webFetch.apiKey : undefined;
+  const ref = coerceSecretRef(apiKey, config.secrets?.defaults);
+  return {
+    ...provider,
+    credentialPath,
+    inactiveSecretPaths: [credentialPath],
+    envVars: ref?.source === "env" && provider.envVars.includes(ref.id) ? [ref.id] : [],
+    getConfiguredCredentialValue: () => apiKey,
+    getCredentialValue: () => undefined,
+    getConfiguredCredentialFallback: undefined,
+    setConfiguredCredentialValue: (target, value) => {
+      const fetch = target.plugins?.entries?.[pluginId]?.config?.webFetch;
+      if (isRecord(fetch)) {
+        fetch.apiKey = value;
+      }
+    },
+    resolveRuntimeMetadata: undefined,
+  };
+}
+
 async function resolveBundledWebProviders(params: {
   kind: "search" | "fetch";
   sourceConfig: OpenClawConfig;
@@ -491,6 +518,7 @@ export async function resolveRuntimeWebTools(params: {
       configuredBundledPluginId = await resolveManifestOwner("bundled");
     }
     let allProviders = await resolveProviders();
+    let sandboxProviders: typeof allProviders | undefined;
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&
@@ -525,10 +553,17 @@ export async function resolveRuntimeWebTools(params: {
           installRecords: providerInstallRecords,
           pendingStateMigrations: await loadMigrationReadiness(),
         });
-        allProviders = sortPluginEntriesForAutoDetect([
-          ...allProviders,
-          ...configuredProviders.filter((provider) => provider.id === rawProvider),
-        ]);
+        const selected = configuredProviders.find(
+          (provider) => provider.id === rawProvider && provider.pluginId === configuredPluginId,
+        );
+        if (selected) {
+          // Keep the original trusted candidates separate: the host selection must never
+          // participate in sandbox auto-detection or mark its fallback credential inactive.
+          sandboxProviders = allProviders;
+          allProviders = [
+            scopeLoadPathFetchCredential(selected, configuredPluginId, params.sourceConfig),
+          ];
+        }
       }
     }
     const hasConfiguredSurface =
@@ -569,7 +604,7 @@ export async function resolveRuntimeWebTools(params: {
       });
     }
 
-    const selection = await resolveRuntimeWebProviderSelection({
+    const selectionParams = {
       kind,
       toolConfig,
       enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
@@ -692,7 +727,20 @@ export async function resolveRuntimeWebTools(params: {
           secretRefConfigured: true,
         };
       },
-    });
+    } satisfies Parameters<typeof resolveRuntimeWebProviderSelection>[0];
+    const selection = await resolveRuntimeWebProviderSelection(selectionParams);
+    if (sandboxProviders?.length) {
+      // Materialize the sandbox winner's own SecretRef without replacing host metadata.
+      const sandbox = await resolveRuntimeWebProviderSelection({
+        ...selectionParams,
+        providers: sandboxProviders,
+        configuredProvider: undefined,
+        metadata: { providerSource: "none", diagnostics: [] },
+        diagnostics: [],
+      });
+      selection.secretOwners.push(...sandbox.secretOwners);
+      selection.unavailableProviders.push(...sandbox.unavailableProviders);
+    }
     attachWebProviderFailures(selection.unavailableProviders, providerFailuresByRefKey);
     const {
       sourceConfig: degradationConfig,
@@ -731,15 +779,17 @@ export async function resolveRuntimeWebTools(params: {
           if (selectedOwner) {
             selectedOwner.resolvedValue = value;
           }
-          const activeMetadata =
-            kind === "search" ? active?.webTools.search : active?.webTools.fetch;
-          if (!activeMetadata) {
-            throw new Error("last-known-good web metadata is unavailable");
+          if (!sandboxProviders || unavailable.providerId === configuredProvider) {
+            const activeMetadata =
+              kind === "search" ? active?.webTools.search : active?.webTools.fetch;
+            if (!activeMetadata) {
+              throw new Error("last-known-good web metadata is unavailable");
+            }
+            for (const key of Object.keys(metadata)) {
+              delete (metadata as Record<string, unknown>)[key];
+            }
+            Object.assign(metadata, activeMetadata);
           }
-          for (const key of Object.keys(metadata)) {
-            delete (metadata as Record<string, unknown>)[key];
-          }
-          Object.assign(metadata, activeMetadata);
         } catch {
           degradationState = "cold";
         }
