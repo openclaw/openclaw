@@ -104,6 +104,22 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("shares the dependency template across agents with identical builder settings", async () => {
+  const sandbox = { docker: { image: "fixture:mutable" } };
+  const config = { agents: { entries: { builder: { sandbox }, reviewer: { sandbox } } } };
+  const options = { assertCurrent: () => {} };
+  const builder = await resolveSandboxDependencyTemplateIdentity(
+    resolveSandboxConfigForAgent(config, "builder"),
+    options,
+  );
+  const reviewer = await resolveSandboxDependencyTemplateIdentity(
+    resolveSandboxConfigForAgent(config, "reviewer"),
+    options,
+  );
+  expect(builder?.image).toBe(image);
+  expect(reviewer?.key).toBe(builder?.key);
+});
+
 it("changes dependency identity when a mutable image is rebuilt or the engine target changes", async () => {
   const config = { ...cfg, backend: "podman" };
   const target = { key: "first", globalArgs: ["--url", "unix:///first.sock"] };
