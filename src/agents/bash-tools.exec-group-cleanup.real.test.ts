@@ -965,11 +965,11 @@ it.skipIf(process.platform === "win32")(
       using spawnSpy = vi.spyOn(supervisor, "spawn");
       spawnSpy.mockImplementationOnce(async (input) => {
         const run = await spawn(input);
-        const wait = run.waitForExtinction!;
-        run.waitForExtinction = async () => {
+        const wait = run.waitForSurvivors!;
+        run.waitForSurvivors = async () => {
           const result = await wait();
-          if (result?.status === "released") {
-            for (const child of result.survivors) {
+          if (result) {
+            for (const child of result) {
               blocked.add(child.pid);
               started.push(child.pid);
             }
