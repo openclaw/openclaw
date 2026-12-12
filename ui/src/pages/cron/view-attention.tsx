@@ -14,6 +14,8 @@ export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void
   const attention = () => resolveCronJobAttention(props.job);
   const executionFailed = () => attention() === "error";
   const formatTimestamp = () => createMsFormatter(undefined, t("common.na"));
+  // While a new run is going, the retained outcome is the previous run's result.
+  const previous = () => !props.job.state.autoDisabled && isCronJobRunning(props.job);
   const cause = () => {
     const error = formatUiExternalText(props.job.state.lastError, t("cron.attention.causeUnknown"));
     const diagnostic = formatUiExternalText(props.job.state.lastDiagnosticSummary);
@@ -24,7 +26,7 @@ export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void
     if (props.job.state.autoDisabled) {
       return t("cron.attention.effectsUnknown");
     }
-    if (isCronJobRunning(props.job)) {
+    if (previous()) {
       return t("cron.attention.running");
     }
     const nextRunAtMs = props.job.state.nextRunAtMs;
@@ -32,20 +34,26 @@ export function AttentionDetails(props: { job: CronJob; onReviewRun?: () => void
       ? t("cron.attention.nextRun", { time: formatTimestamp()(nextRunAtMs) })
       : t("cron.attention.noNextRun");
   };
+  const title = () => {
+    if (props.job.state.autoDisabled) {
+      return t("cron.attention.autoDisabledTitle");
+    }
+    if (executionFailed()) {
+      return t(previous() ? "cron.attention.previousRunFailed" : "cron.attention.title");
+    }
+    return previous()
+      ? t("cron.attention.previousRunResult", { result: t(`cron.result.${attention()}`) })
+      : t(`cron.result.${attention()}`);
+  };
   return (
-    <div class="cron-failure-details" role="alert">
+    <div
+      class={["cron-failure-details", { "cron-failure-details--previous": previous() }]}
+      role={previous() ? "status" : "alert"}
+    >
       <div class="cron-failure-details__line">
         <span class="cron-failure-details__dot" aria-hidden="true" />
         <span class="cron-failure-details__copy">
-          <strong>
-            {t(
-              props.job.state.autoDisabled
-                ? "cron.attention.autoDisabledTitle"
-                : executionFailed()
-                  ? "cron.attention.title"
-                  : `cron.result.${attention()}`,
-            )}
-          </strong>
+          <strong>{title()}</strong>
           <span class="cron-failure-details__outcome">
             {" · "}
             {outcome()}

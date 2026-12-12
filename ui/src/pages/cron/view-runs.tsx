@@ -10,6 +10,7 @@ import type {
   CronRunsStatusValue,
 } from "../../api/types.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
+import { ElapsedTime } from "../../components/elapsed-time.tsx";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -47,7 +48,9 @@ type CronRunsSectionProps = Pick<
   | "onRunMount"
 > & {
   /** Runs still in progress have no history entry until they finish. */
-  runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
+  runsInProgress?: Array<
+    Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs"> & { model?: string }
+  >;
   emptyHint?: string;
   scriptOffer?: CronScriptOffer | null;
   conditionActivity?: {
@@ -351,7 +354,10 @@ export function RunsSection(
               ) : undefined}
               <span class="cron-run-entry__status">{t("cron.runs.runStatusRunning")}</span>
             </span>
-            <span class="cron-run-entry__facts" />
+            <span class="cron-run-entry__facts">
+              <ElapsedTime startMs={job().runningAtMs} />
+              {job().model ? ` · ${job().model}` : undefined}
+            </span>
             <span class="cron-run-entry__time">{formatTimestamp()(job().runningAtMs)}</span>
           </div>
         </div>
