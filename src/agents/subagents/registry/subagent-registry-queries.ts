@@ -32,6 +32,7 @@ import {
   isSubagentRunPausedForContinuation,
   resolveSubagentSessionStatus,
 } from "./subagent-session-metrics.js";
+import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
 
 function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: number) {
   if (!entry) {
@@ -143,7 +144,9 @@ export function selectConnectedSettledSubagentWave(
 }
 
 export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
-  runs: ReadonlyMap<string, T>,
+  runs: ReadonlyMap<string, T> & {
+    readLookup?: Pick<SubagentSessionReadLookup, "selectControllers">;
+  },
   controllerSessionKey: string,
   controllerAgentId?: string,
 ): T[] {
@@ -152,7 +155,9 @@ export function listRunsForControllerFromRuns<T extends SubagentRunReadRecord>(
     return [];
   }
   const keyOwner = parseAgentSessionKey(key)?.agentId;
-  return [...runs.values()].filter(
+  const ids = runs.readLookup?.selectControllers(new Set([key]));
+  const candidates = ids?.map((id) => runs.get(id)!) ?? [...runs.values()];
+  return candidates.filter(
     (entry) =>
       resolveControllerSessionKey(entry) === key &&
       (!controllerAgentId || (keyOwner ?? entry.requesterAgentId) === controllerAgentId),
@@ -186,7 +191,7 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
   hasUnendedRuns(rootSessionKey: string): boolean;
   countPendingDescendantRuns(
     rootSessionKey: string,
-    options?: { excludeSettledDelivery?: boolean },
+    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
   ): number;
   hasDescendantRunAwaitingSettle(
     rootSessionKey: string,
@@ -404,16 +409,25 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     };
     const countPendingDescendantRuns = (
       rootSessionKey: string,
-      options?: { excludeSettledDelivery?: boolean },
-    ) =>
+      options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+    ) => {
+      if (options?.childSessionKeys) {
+        const descendants = new Set(getDescendantKeys(rootSessionKey.trim()));
+        const scoped = options.childSessionKeys.filter((key) => descendants.has(key));
+        return countDescendantRuns(
+          [...new Set([...scoped, ...scoped.flatMap((key) => getDescendantKeys(key))])],
+          options,
+        );
+      }
       // Admission follows delivery settlement while cleanup may still retain the result.
-      cachedDescendantCount(
+      return cachedDescendantCount(
         rootSessionKey,
         options?.excludeSettledDelivery
           ? admissionPendingDescendantCountBySessionKey
           : pendingDescendantCountBySessionKey,
         options,
       );
+    };
 
     const hasDescendantRunAwaitingSettle = (
       rootSessionKey: string,

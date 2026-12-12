@@ -981,6 +981,9 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         tagName: process.env.FIXTURE_RELEASE_TAG,
         isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else if (args[0] === 'release' && args[1] === 'view' &&
+      args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft' && option('--jq') === '.isDraft') {
+      console.log(state.isDraft);
+    } else if (args[0] === 'release' && args[1] === 'view' &&
       args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft,isPrerelease') {
       console.log(JSON.stringify({ isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else {
@@ -2333,6 +2336,7 @@ process.exitCode = 1;
 
   it.each([
     ["button", "v2026.9.2-beta.1", "beta", true, false],
+    ["button", "v2026.9.2", "beta", false, false],
     ["button", "v2026.9.2", "latest", false, true],
     ["parent", "v2026.9.2-beta.1", "beta", true, false],
     ["parent", "v2026.9.2", "beta", false, false],
@@ -2358,15 +2362,34 @@ process.exitCode = 1;
         const calls = fixture.trace().map((entry) => entry.args as string[]);
         const writeIndex = calls.findIndex((args) => args[0] === "release" && args[1] === "edit");
         const runIds = latest ? ["700", "900"] : ["700"];
-        expect(calls[writeIndex - runIds.length - 1]).toEqual([
-          "api",
-          `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`,
-          "--method",
-          "GET",
+        const draftLookup =
+          channel === "beta"
+            ? [
+                [
+                  "release",
+                  "view",
+                  tag,
+                  "--repo",
+                  REPOSITORY,
+                  "--json",
+                  "isDraft",
+                  "--jq",
+                  ".isDraft",
+                ],
+              ]
+            : [];
+        expect(
+          calls.slice(writeIndex - runIds.length - draftLookup.length - 1, writeIndex),
+        ).toEqual([
+          ["api", `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`, "--method", "GET"],
+          ...runIds.map((id) => [
+            "api",
+            `repos/${REPOSITORY}/actions/runs/${id}`,
+            "--method",
+            "GET",
+          ]),
+          ...draftLookup,
         ]);
-        expect(calls.slice(writeIndex - runIds.length, writeIndex)).toEqual(
-          runIds.map((id) => ["api", `repos/${REPOSITORY}/actions/runs/${id}`, "--method", "GET"]),
-        );
       }
     },
   );

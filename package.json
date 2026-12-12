@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.8",
+  "version": "2026.12.10",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -18,7 +18,7 @@
     ],
     "schemaVersions": {
       "state": 42,
-      "agent": 47
+      "agent": 48
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",
@@ -2482,7 +2482,7 @@
     "@mozilla/readability": "0.6.0",
     "@openclaw/ai": "workspace:*",
     "@openclaw/fs-safe": "0.28.2",
-    "@openclaw/proc-safe": "0.6.0",
+    "@openclaw/proc-safe": "0.7.0",
     "@openclaw/proxyline": "0.4.3",
     "@opentelemetry/semantic-conventions": "1.44.0",
     "@resvg/resvg-js": "2.6.2",

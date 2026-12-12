@@ -3,6 +3,7 @@
 import { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts";
+import { cancelLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
@@ -41,7 +42,6 @@ import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import {
   applyPendingScrollOffset,
-  cancelPendingScrollRetry,
   type TranscriptScrollRestoreHost,
 } from "./chat-transcript-scroll-restore.ts";
 import { TranscriptSearchReturn } from "./chat-transcript-search-return.ts";
@@ -227,7 +227,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         // A caller render can replace the queued redraw without replacing this geometry receipt.
         // Retiring a reader correction can grow the native extent without changing row totals.
         this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
-        this.#position.syncVirtual();
+        if (offsetState.scrollCommand?.target !== "end") {
+          this.#position.syncVirtual();
+        }
         this.#position.queueReconcile();
         if (!view.isScrolling) {
           this.#position.settle();
@@ -324,7 +326,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       isContentReady: () => this.layout.ready,
       getRowCount: () => this.#rowKeys.length,
       isConnected: () => this.connected,
-      pendingScrollFrame: null,
       onReaderScroll: () => {
         // An applied offset supersedes end intent the composer recorded while it was pending.
         this.#endAnchor.cancelComposerResize();
@@ -437,7 +438,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#position.reset();
     this.#renderPreviousRows = null;
     this.#messageReveal.clear();
-    cancelPendingScrollRetry(this.#scrollRestoreHost);
+    cancelLayout(this.#scrollRestoreHost);
     this.#threadInnerElement = null;
     this.connected = false;
     this.#stopGeometry?.();
@@ -672,10 +673,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     const measureSkippedRows = this.offsetState.scrollCommand?.behavior === "smooth";
     this.offsetState.scrollCommand = null;
     this.offsetState.pendingScrollOffset = null;
-    cancelPendingScrollRetry(this.#scrollRestoreHost);
+    cancelLayout(this.#scrollRestoreHost);
     // The smooth journey may already be automatic when its skipped sizes settle.
     if (measureSkippedRows) {
       this.#presentation.measureRowsWithoutScrollAdjustment();
+    }
+    if (preserveEnd && this.layout.rowShift !== 0) {
+      this.#position.syncVirtual(true);
     }
     const element = this.scrollElement;
     // The end anchor owns later measurements. A completed dynamic destination
@@ -778,6 +782,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.offsetState.syncNativeOffset?.();
     }
     if (isTranscriptRangeCommitted(this.#threadInnerElement, this.virtualizer)) {
+      if (
+        this.canFollowEnd &&
+        !this.offsetState.touchActive &&
+        this.callbacks.deferInitialReveal?.()
+      ) {
+        return;
+      }
       applyRail?.();
       this.initialRange.complete();
       this.renderer.syncInitialPosition();

@@ -161,9 +161,28 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     );
   });
   createEffect(
-    () => ({ context: context(), predictions: readPredictionSource() }),
-    ({ context: current, predictions }, previous) => {
+    () => ({
+      context: context(),
+      predictions: readPredictionSource(),
+      commands: currentProps.getSkillCommands?.(),
+    }),
+    ({ context: current, predictions, commands }, previous) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
+      // An open menu follows its pane's republished catalog without another keystroke.
+      const before = previous?.commands;
+      if (
+        previous &&
+        (commands?.length !== before?.length ||
+          commands?.some((command, index) => command !== before?.[index]))
+      ) {
+        const textarea = state.composerTextarea;
+        if (textarea && state.slashMenu.state.slashMenuOpen) {
+          state.slashMenu.update(textarea.value, current.slashMenuHost);
+        }
+        if (textarea && state.skillMenu.state.skillMenuTarget) {
+          state.skillMenu.update(textarea.value, textarea.selectionStart, current.skillMenuHost);
+        }
+      }
       if (current.clearSlashMenu) {
         state.slashMenu.reset();
       }
