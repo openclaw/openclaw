@@ -12,8 +12,10 @@ import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.type
  * author, and `unavailable` is the placeholder for a missing original (after
  * the snapshot's sender name, when it has one).
  */
-export type ReplyLine = {
-  state: "hidden" | "reserved" | "named" | "unavailable";
+export type ReplyLine = (
+  | { state: "hidden" | "reserved" | "named" | "unavailable"; externalReply?: never }
+  | { state: "external"; externalReply: NonNullable<NormalizedMessage["externalReply"]> }
+) & {
   name?: string;
   text?: string;
   sender?: SenderIdentity;
@@ -137,6 +139,9 @@ export function resolveMessageReplyLine(
   userId: string | null | undefined,
   shared: boolean | undefined,
 ): ReplyLine {
+  if (message.externalReply) {
+    return { state: "external", externalReply: message.externalReply };
+  }
   const target = message.replyTarget;
   // A bare reply_to_current names no origin outside its turn context.
   if (target?.kind !== "id") {

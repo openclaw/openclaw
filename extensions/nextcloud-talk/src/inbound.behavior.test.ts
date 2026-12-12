@@ -279,6 +279,10 @@ describe("nextcloud-talk inbound behavior", () => {
       },
     };
     const request = await allowedInbound({ message });
+    expect(request.ctxPayload.ExternalReply).toEqual({
+      channelLabel: "Nextcloud",
+      messageId: "quoted-parent",
+    });
     expect(request.ctxPayload.ReplyChain).toEqual([
       {
         messageId: "quoted-parent",
@@ -319,6 +323,9 @@ describe("nextcloud-talk inbound behavior", () => {
         },
       },
     });
+    expect(request.ctxPayload.ExternalReply).toEqual(
+      visible ? { channelLabel: "Nextcloud", messageId: "parent" } : undefined,
+    );
     expect(request.ctxPayload.ReplyChain?.[0]?.body).toBe(visible ? "Quoted" : undefined);
     expect(request.ctxPayload.SenderId).toBe("user-1");
   });

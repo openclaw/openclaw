@@ -5,6 +5,7 @@ import type {
 import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 /** Shared inbound message context types used by prompt templating and reply dispatch. */
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
+import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
@@ -197,6 +198,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ReplyToBody?: string;
   ReplyToQuoteText?: string;
   ReplyToSender?: string;
+  ExternalReply?: ExternalReplyReference;
   ReplyChain?: Array<{
     messageId?: string;
     threadId?: string;
