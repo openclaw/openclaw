@@ -44,7 +44,6 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option(
       "--tz <iana>",
       "Timezone for cron expressions (IANA; cron default: Gateway host local timezone)",
-      create ? "" : undefined,
     )
     .option("--stagger <duration>", "Cron stagger window (e.g. 30s, 5m)")
     .option("--exact", "Disable cron staggering (set stagger to 0)", create ? false : undefined)
