@@ -106,6 +106,8 @@ import {
   preparedOutboundSuppressionOutcomes,
 } from "./prepared-batch.js";
 
+const CONNECTION_RETRY_DELAY_MS = 30_000;
+
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
 export type DeliverFn = (params: DeliverOutboundPayloadsParams) => Promise<unknown>;
@@ -911,7 +913,7 @@ async function drainQueuedEntry(
         isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
     ) {
       await restoreDeliveryAttemptBeforeDispatch(
-        entry,
+        stopped ? entry : { ...entry, connectionRetryAt: Date.now() + CONNECTION_RETRY_DELAY_MS },
         reservation.attemptCount,
         opts.stateDir,
         producerClaimId,
