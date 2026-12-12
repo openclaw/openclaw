@@ -907,7 +907,10 @@ extension OpenClawChatViewModel {
         guard request.deltaCursor == self.historyDeltaCursor else { return false }
         guard let decoded = decodedMessages, !isDelta || request.deltaCursor != nil else { return false }
         let incoming = self.adoptingProvisionalFinalMessageIDs(in: decoded)
-        let canonical = Self.reconcileMessageIDs(previous: self.messages, incoming: incoming)
+        let candidates = isDelta && !incoming.isEmpty ? self.messages.filter {
+            !self.historyDeltaMessageIDs.contains($0.id) && !self.olderHistoryMessageIDs.contains($0.id)
+        } : self.messages
+        let canonical = Self.reconcileMessageIDs(previous: candidates, incoming: incoming)
         // These local echoes outlive old route run IDs until history confirms them.
         self.historyRouteLocalUserEchoIDs.subtract(canonical.map(\.id))
         let unmatchedProvisionalFinalIDs = Set(provisionalFinalMessagesMissing(from: incoming).map(\.id))
