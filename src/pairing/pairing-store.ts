@@ -64,19 +64,49 @@ type PairingOptions = {
 async function mutatePairing(params: PairingOptions, mutation: PairingMutation) {
   const channel = safeChannelKey(params.channel);
   const assertCurrent = params.assertCurrent;
-  if (mutation.action === "resolve" && mutation.approval !== "dismiss") {
-    mutation.approval = "host";
-  }
   const context = captureOpenClawStateWorkerContext({ env: params.env ?? process.env });
   for (let attempt = 0; ; attempt++) {
     let preparationFailure: unknown;
     try {
+      let adapter: ChannelPairingAdapter | undefined;
+      let preparedMutation = mutation;
+      if (mutation.action === "resolve" && mutation.approval !== "dismiss") {
+        const prepare = () => {
+          adapter =
+            attempt === 0
+              ? resolvePairingAdapter(params.channel, params.pairingAdapter)
+              : resolveChannelPluginRegistration(params.channel, { loadedOnly: true })?.plugin
+                  .pairing;
+          if (attempt !== 0 && !adapter) {
+            throw new Error(
+              `Channel ${params.channel} pairing is unavailable after plugin replacement; check the channel plugin and retry approval.`,
+            );
+          }
+          preparedMutation = {
+            ...mutation,
+            approval:
+              adapter?.normalizeAllowEntry || adapter?.resolveApprovalStoreEntry
+                ? "host"
+                : "sender",
+          };
+        };
+        try {
+          if (attempt === 0) {
+            prepare();
+          } else {
+            runOutsidePluginRuntimeRegistryScope(prepare);
+          }
+        } catch (error) {
+          preparationFailure = error;
+          throw error;
+        }
+      }
       return await runOpenClawStateWorkerOperation(
         context,
         (scope) =>
           scope.execute({
             type: "channelPairing.mutate",
-            input: { channel, mutation },
+            input: { channel, mutation: preparedMutation },
           }),
         {
           assertCurrent,
@@ -92,8 +122,8 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
               if (
                 request.stage === "prepare" &&
                 facts.kind === "channel-pairing-approval" &&
-                mutation.action === "resolve" &&
-                mutation.approval === "host" &&
+                preparedMutation.action === "resolve" &&
+                preparedMutation.approval === "host" &&
                 isRecord(facts.entry) &&
                 typeof facts.entry.id === "string" &&
                 facts.replyPort instanceof MessagePort
@@ -112,16 +142,6 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
                 }
                 const entry = { id: facts.entry.id, ...(facts.entry.meta ? { meta } : {}) };
                 const normalize = () => {
-                  const adapter =
-                    attempt === 0
-                      ? resolvePairingAdapter(params.channel, params.pairingAdapter)
-                      : resolveChannelPluginRegistration(params.channel, { loadedOnly: true })
-                          ?.plugin.pairing;
-                  if (attempt !== 0 && !adapter) {
-                    throw new Error(
-                      `Channel ${params.channel} pairing is unavailable after plugin replacement; check the channel plugin and retry approval.`,
-                    );
-                  }
                   const approval = adapter?.resolveApprovalStoreEntry
                     ? adapter.resolveApprovalStoreEntry({
                         id: entry.id,

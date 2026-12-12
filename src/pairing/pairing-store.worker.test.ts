@@ -5,6 +5,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { getBundledChannelPlugin } from "../channels/plugins/bundled.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
@@ -100,7 +101,10 @@ it("keeps the request-scoped adapter on the first approval attempt", async () =>
 it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
   "preserves pairing state after replacement is %s",
   async (outcome) => {
-    const channel = "pairing-replacement";
+    const channel = outcome === "removed" ? "telegram" : "pairing-replacement";
+    if (outcome === "removed") {
+      expect(getBundledChannelPlugin(channel)?.pairing).toBeDefined();
+    }
     const f = fixture(channel, [request("alice")]);
     const original = captureActivePluginRegistrySnapshot();
     const previous = createOwnedTestInstance(channel);
@@ -140,8 +144,16 @@ it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
           allowFrom: { alpha: [outcome === "replaced" ? "current-alice" : "alice"] },
         });
       } else {
-        await expect(pending).rejects.toThrow(/pairing.*unavailable|does not support pairing/i);
+        const failure: unknown = await pending.then(
+          () => null,
+          (error: unknown) => error,
+        );
         expect(f.read()).toEqual(f.before);
+        expect(failure).toEqual(
+          expect.objectContaining({
+            message: expect.stringMatching(/pairing.*unavailable|does not support pairing/i),
+          }),
+        );
       }
     } finally {
       release();
