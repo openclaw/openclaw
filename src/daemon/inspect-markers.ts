@@ -173,7 +173,7 @@ export function isOpenClawGatewayTaskName(name: string): boolean {
 const WINDOWS_GATEWAY_RECOVERY_ALIAS =
   /^openclaw-gateway-recovery(?:-[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?)?\.exe$/i;
 
-export function isWindowsGatewayRecoveryExecutable(command: string): boolean {
+function isWindowsGatewayRecoveryExecutable(command: string): boolean {
   const executable = command.trim().replace(/^"+|"+$/g, "");
   return WINDOWS_GATEWAY_RECOVERY_ALIAS.test(path.win32.basename(executable));
 }

@@ -370,8 +370,9 @@ report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without
 `offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
-from that read. If the prompt says scratch was shortened, reread the complete
-content before replacing it. On a revision conflict, read again and reconcile
+from that read. If the prompt says scratch was shortened, read the complete
+content with the `automations` tool's `scratch_get` action before replacing it.
+On a revision conflict, read again and reconcile
 the content instead of overwriting another edit.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence.
