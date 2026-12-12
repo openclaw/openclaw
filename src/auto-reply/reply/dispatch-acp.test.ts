@@ -1255,6 +1255,58 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(auditMocks.emitAcpLifecycleEnd).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["restricted group sender", "3333", true],
+    ["allowed group sender", "4444", false],
+  ] as const)(
+    "applies the bound group's sender policy to a %s",
+    async (_name, senderId, blocked) => {
+      const { dispatcher } = createDispatcher();
+      await runDispatch({
+        bodyForAgent: "read the note",
+        dispatcher,
+        sessionKeyOverride: "agent:codex-acp:acp:binding:telegram:default:abc123",
+        cfg: createAcpTestConfig({
+          channels: {
+            telegram: { groups: { "-100500": { toolsBySender: { "id:3333": { deny: ["*"] } } } } },
+          },
+        }),
+        ctxOverrides: {
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "group",
+          From: "telegram:group:-100500",
+          SenderId: senderId,
+        },
+      });
+      expect(managerMocks.runTurn).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    },
+  );
+
+  it("blocks a bound direct chat whose sender is restricted by global sender policy", async () => {
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "read the note",
+      dispatcher,
+      sessionKeyOverride: "agent:codex-acp:acp:binding:telegram:default:dm123",
+      cfg: createAcpTestConfig({
+        tools: { toolsBySender: { "id:3333": { deny: ["exec"] } } },
+      }),
+      ctxOverrides: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        From: "telegram:3333",
+        SenderId: "3333",
+      },
+    });
+    expect(managerMocks.runTurn).not.toHaveBeenCalled();
+    expect(dispatcherCall(dispatcher.sendFinalReply)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("cannot enforce its permission or tool policy"),
+    });
+  });
+
   it.each(["resolution", "runtime"] as const)(
     "only unbinds stale ACP conversations after a %s failure",
     async (failure) => {

@@ -111,6 +111,11 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "automation-create-agent-scope": {
+    why: "This chat can only create automations for the agent you’re talking to.",
+    nextStep:
+      "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:
@@ -120,6 +125,10 @@ const refusalCauses = {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-requester-source-required": {
+    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
+    nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",

@@ -125,7 +125,6 @@ openclaw-board-view {
 
 .board-tabs__overflow-trigger {
   height: 30px;
-  width: 34px;
 }
 
 .board-tabs__overflow-trigger:hover,
@@ -375,6 +374,10 @@ openclaw-board-widget-cell {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+.board-widget__mcp-app:focus-visible {
+  outline-offset: -2px;
 }
 
 .board-view--loading .board-widget__frame-pane > .board-widget__frame {

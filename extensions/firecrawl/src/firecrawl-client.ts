@@ -70,6 +70,13 @@ const FIRECRAWL_SELF_HOSTED_PRIVATE_ERROR =
 const FIRECRAWL_HTTP_PRIVATE_ERROR =
   "Firecrawl HTTP baseUrl must target a private or internal self-hosted endpoint. Use https:// for public hosts.";
 
+function firecrawlUnresolvableHostError(hostname: string, cause: unknown): Error {
+  return new Error(
+    `Unable to resolve Firecrawl baseUrl host: ${hostname}. Verify the hostname or DNS configuration.`,
+    { cause },
+  );
+}
+
 type FirecrawlEndpointMode = "selfHosted" | "strict";
 type FirecrawlResolvedEndpoint = {
   url: string;
@@ -158,8 +165,11 @@ async function firecrawlEndpointTargetsPrivateNetwork(url: URL): Promise<boolean
       policy: { allowPrivateNetwork: true },
     });
     return pinned.addresses.every((address) => isPrivateIpAddress(address));
-  } catch {
-    return false;
+  } catch (error) {
+    // With allowPrivateNetwork and no host lists, the resolver only fails when
+    // DNS does (empty answer or a lookup rejection such as ENOTFOUND). Report
+    // that directly instead of as a private-endpoint policy violation.
+    throw firecrawlUnresolvableHostError(url.hostname, error);
   }
 }
 

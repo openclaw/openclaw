@@ -123,7 +123,7 @@ whitespace. For example, `SearXNG` selects the existing `searxng` provider.
     Structured results. Best paired with `firecrawl_search` and `firecrawl_scrape` for deep extraction.
   </Card>
   <Card title="Gemini" icon="sparkles" href="/tools/gemini-search">
-    AI-synthesized answers with citations via Google Search grounding.
+    AI-synthesized answers with Google Search citations. Uses a Gemini API key or Google AI Ultra plan sign-in.
   </Card>
   <Card title="Grok" icon="zap" href="/tools/grok-search">
     AI-synthesized answers with citations via xAI web grounding.
@@ -294,7 +294,7 @@ API-backed providers first:
 
 1. **Brave** -- `BRAVE_API_KEY` or `plugins.entries.brave.config.webSearch.apiKey` (order 10)
 2. **MiniMax Search** -- `MINIMAX_CODE_PLAN_KEY` / `MINIMAX_CODING_API_KEY` / `MINIMAX_OAUTH_TOKEN` / `MINIMAX_API_KEY` or `plugins.entries.minimax.config.webSearch.apiKey` (order 15)
-3. **Gemini** -- `plugins.entries.google.config.webSearch.apiKey`, `GEMINI_API_KEY`, or `models.providers.google.apiKey` (order 20)
+3. **Gemini** -- `plugins.entries.google.config.webSearch.apiKey`, `GEMINI_API_KEY`, `models.providers.google.apiKey`, or a configured Google account (order 20)
 4. **Grok** -- xAI OAuth, `XAI_API_KEY`, or `plugins.entries.xai.config.webSearch.apiKey` (order 30)
 5. **Kimi** -- `KIMI_API_KEY` / `MOONSHOT_API_KEY` or `plugins.entries.moonshot.config.webSearch.apiKey` (order 40)
 6. **Perplexity** -- `PERPLEXITY_API_KEY` / `OPENROUTER_API_KEY` or `plugins.entries.perplexity.config.webSearch.apiKey` (order 50)
@@ -322,11 +322,14 @@ select them explicitly with `tools.web.search.provider` or through
 `web_search` queries to a key-free provider just because no API-backed
 provider is configured.
 
-OpenAI Responses models are an exception: while `tools.web.search.provider`
-is unset, they use OpenAI's native web search instead of the managed
-providers above (see below). Set `tools.web.search.provider` to
-`parallel-free` (or another provider) to route them through the managed path
-instead.
+Auto-detection runs only when the turn's runtime has no native search. While
+`tools.web.search.provider` is unset, a runtime or model with its own search
+uses it instead of the managed providers above: direct OpenAI Responses
+models, Codex, and Claude Code's `WebSearch` on `claude-cli` turns (see below).
+A credential added for models, voice, or transcription, such as a Google key,
+therefore does not replace native search. Set `tools.web.search.provider` to
+`parallel-free` (or another provider) to route these turns through the managed
+path instead.
 
 <Note>
   All provider key fields support SecretRef objects. Plugin-scoped SecretRefs
@@ -464,10 +467,12 @@ and invocation grant, while leaving unrelated tools available.
 On OpenClaw-managed Claude Code (`claude-cli`) turns, Claude Code's native
 `WebSearch` is kept by default, billed to the Claude login. It is kept only when
 the agent's tool policy allows `web_search` (so `tools.deny: ["group:web"]`
-removes it), search is enabled, and no OpenClaw provider is pinned or configured.
-A configured provider keeps priority: the agent then gets OpenClaw's `web_search`
-and no native duplicate. Turn native search off with
-`plugins.entries.anthropic.config.managedNativeTools.default: []`. Native
+removes it), search is enabled, and no OpenClaw provider is pinned. While it is
+kept, OpenClaw's managed `web_search` is left out of the turn, even when a
+provider's credentials are configured, so the agent sees one search tool. Pin
+`tools.web.search.provider` to use a managed provider instead, or turn native
+search off with `plugins.entries.anthropic.config.managedNativeTools.default: []`,
+which also restores credential auto-detection. Native
 `WebFetch` stays unavailable; use OpenClaw's `web_fetch`. See
 [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
@@ -513,10 +518,12 @@ queries. A shorter positive TTL limits reuse by entry age; a longer TTL does
 not extend an entry's original expiry. Provider-side caching is separate.
 
 Provider-specific config (API keys, base URLs, modes) lives under
-`plugins.entries.<plugin>.config.webSearch.*`. Gemini can also reuse
-`models.providers.google.apiKey` and `models.providers.google.baseUrl` as lower-priority
-fallbacks after its dedicated web-search config and `GEMINI_API_KEY`. See the
-provider pages for examples.
+`plugins.entries.<plugin>.config.webSearch.*`. Gemini uses its dedicated search
+API key first, then `GEMINI_API_KEY`, then `models.providers.google.apiKey`.
+Without those keys, it can use your Google AI Ultra plan sign-in and plan
+allowance in the normal auto-detection order. Set `tools.web.search.provider` to
+`gemini` to select it explicitly. Both methods can reuse `models.providers.google.baseUrl`.
+See [Gemini search](/tools/gemini-search) for setup and model selection.
 Grok can also reuse an xAI OAuth auth profile from `openclaw models auth login
 --provider xai --method oauth`; API-key config remains the fallback.
 
@@ -616,8 +623,10 @@ provider, OpenClaw does not show the `x_search` prompt.
   freshness ranges require both start and end dates.
   Gemini and Grok return one synthesized answer with citations. They
   accept `count` for shared-tool compatibility, but it does not change the
-  grounded answer shape. Gemini treats `day` freshness as a recency hint; wider
-  freshness values and explicit dates set Google Search grounding time ranges.
+  grounded answer shape. Gemini treats `day` freshness as a recency hint with
+  either a Gemini API key or a Google AI Ultra plan sign-in. Wider freshness
+  values and explicit dates set Google Search grounding time ranges only with
+  an API key. Plan searches reject those filters. See [Gemini search](/tools/gemini-search#supported-parameters).
   Perplexity behaves the same way when you use the Sonar/OpenRouter
   compatibility path (`plugins.entries.perplexity.config.webSearch.baseUrl` /
   `model` or `OPENROUTER_API_KEY`); that path also drops `max_tokens` and

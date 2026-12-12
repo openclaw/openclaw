@@ -11,7 +11,6 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -36,6 +35,7 @@ type HFModelEntry = {
   architecture?: {
     input_modalities?: string[];
   };
+  reasoning?: unknown;
   providers?: Array<{
     status?: string;
     context_length?: number;
@@ -47,11 +47,6 @@ export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestM
   providerId: "huggingface",
   catalog: HUGGINGFACE_MANIFEST_CATALOG,
 }).models;
-
-function isReasoningModelHeuristic(modelId: string): boolean {
-  const lower = normalizeLowercaseStringOrEmpty(modelId);
-  return ["r1", "reason", "thinking", "grok", "qwq"].some((hint) => lower.includes(hint));
-}
 
 function displayNameFromApiEntry(entry: HFModelEntry): string {
   const fromApi = readLiveModelCatalogStringField(entry, ["name", "title", "display_name"]);
@@ -126,7 +121,7 @@ export async function discoverHuggingfaceModels(
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
-          reasoning: isReasoningModelHeuristic(id),
+          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
           input:
             Array.isArray(modalities) && modalities.includes("image")
               ? ["text", "image"]

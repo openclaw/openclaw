@@ -277,6 +277,81 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
     },
   ));
 
+it("resolves only the selected audio model's request secrets", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, UNSET_MEDIA_TEST_TOKEN: undefined } },
+    async (state) => {
+      vi.mocked(media.transcribeAudioFile).mockRestore();
+      const model = (name: string, id: string) => ({
+        provider: "openai",
+        model: name,
+        capabilities: ["audio" as const],
+        request: {
+          headers: { "X-Proxy-Key": { source: "env" as const, provider: "default", id } },
+          auth: {
+            mode: "authorization-bearer" as const,
+            token: { source: "env" as const, provider: "default", id },
+          },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://proxy.example",
+              apiKey: "fixture-provider-key",
+              models: [],
+            },
+          },
+        },
+        tools: {
+          media: {
+            models: [model("selected", envKey), model("unused", "UNSET_MEDIA_TEST_TOKEN")],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map([
+          [
+            "openai",
+            {
+              id: "openai",
+              capabilities: ["audio"],
+              transcribeAudio: async ({ request }) => {
+                expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey });
+                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+                return { text: "fixture transcript" };
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, "input.wav");
+      await writeFile(file, Buffer.alloc(4096));
+      for (const override of [[], ["--model", "openai/selected"]]) {
+        await runLocalCapability(["audio", "transcribe", "--file", file, ...override]);
+        expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+          expect.objectContaining({
+            ok: true,
+            model: "selected",
+            outputs: [
+              {
+                path: file,
+                text: "fixture transcript",
+                kind: "audio.transcription",
+              },
+            ],
+          }),
+        );
+      }
+    },
+  ));
+
 it.each([
   ["image", "generate", "--prompt", "a red square"],
   ["image", "describe", "--file", "input.png"],

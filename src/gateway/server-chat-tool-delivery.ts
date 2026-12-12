@@ -113,12 +113,15 @@ export function createAgentToolEventDelivery({
     // tool recipients. Mirror tool lifecycle onto a session-scoped event so
     // they can render live pending tool cards without polling history.
     if (isControlUiVisible && sessionKey) {
-      const sessionSubscribers = new Set(outputRecipients ?? sessionEventSubscribers.getAll());
-      for (const connId of runToolRecipients ?? []) {
-        sessionSubscribers.delete(connId);
+      if (outputRecipients && runToolRecipients) {
+        for (const connId of runToolRecipients) {
+          outputRecipients.delete(connId);
+        }
       }
+      const sessionSubscribers = outputRecipients ?? sessionEventSubscribers.getAll();
       if (sessionSubscribers.size > 0) {
         broadcastToConnIds("session.tool", agentPayload, sessionSubscribers, {
+          excludeConnIds: outputRecipients ? undefined : runToolRecipients,
           sessionKeys: resolveSessionDeliveryKeys(sessionKey, sessionAgentId),
           dropIfSlow: true,
           liveText: liveTextDelivery(chatRunState, clientRunId),

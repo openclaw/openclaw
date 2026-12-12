@@ -33,7 +33,9 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
-  brokerNativeResourceBuildEntries,
+  getSharedRuntimeProcessMinify,
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -307,7 +309,7 @@ function nodeBuildConfig(
     minify:
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
-        : { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } },
+        : getSharedRuntimeProcessMinify(),
     ...config,
     // Recovery diagnostics must parse on Node 22; runtime admission still guards live writers.
     target: "node22",
@@ -640,6 +642,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
     "infra/device-identity": "src/infra/device-identity.ts",
+    "process/supervisor/service-child-windows-task-launcher":
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -665,7 +669,6 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/loader": "src/plugins/loader.ts",
     "plugins/sdk-alias": "src/plugins/sdk-alias.ts",
     "facade-activation-check.runtime": "src/plugin-sdk/facade-activation-check.runtime.ts",
-    "plugin-metadata-readers.runtime": "src/plugins/plugin-metadata-readers.runtime.ts",
     "legacy-config-binding-repair.runtime":
       "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
     "infra/warning-filter": "src/infra/warning-filter.ts",
@@ -1109,23 +1112,9 @@ const configs: UserConfig[] = [
     ),
   ).map((entry) => {
     const firstEntry = Object.keys(entry)[0]!;
-    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
-    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
-      [
-        "config/sessions/disk-budget.worker",
-        "infra/fs-safe-copy.worker",
-        "infra/sqlite-readonly-location.worker",
-        "plugins/plugin-generation-preparation.worker",
-        "process/supervisor/service-child-group-anchor",
-        "state/openclaw-state-read.worker",
-        // Hosts the state reader and must load fs-safe the same way.
-        "infra/shared-worker-host.worker",
-      ].includes(name),
-    );
-    const bundleFsSafe =
-      isBrokerNativeResource ||
-      bundleWorkerHelpers ||
-      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
+    const minify = getStandaloneRuntimeProcessMinify(firstEntry);
+    const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(Object.keys(entry));
+    const bundleFsSafe = bundledDependencies.includes("@openclaw/fs-safe");
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
@@ -1133,9 +1122,7 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         entry,
         // Attached modules retain ordinary runtime codegen and module ownership labels.
-        ...(isBrokerNativeResource
-          ? {}
-          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
+        ...(minify ? { minify } : {}),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -1144,12 +1131,9 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe && isFsSafe(id)) ||
-            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
-            (bundleWorkerHelpers &&
-              ["semver", "tslog"].some(
-                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-              )),
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
         },
         outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
         ...(Object.keys(entry).length === 1 &&
@@ -1263,42 +1247,50 @@ const configs: UserConfig[] = [
           entry,
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
-          ...(retention && {
-            outputOptions: { codeSplitting: false },
-            plugins: [
-              {
-                name: "openclaw:retained-state-chunks",
-                generateBundle(_options, bundle) {
-                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
-                  // Keep every facade (including emitted URL targets) and its dependencies.
-                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
-                  const live = new Set(
-                    chunks
-                      .filter(
-                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
-                      )
-                      .map((chunk) => chunk.fileName),
-                  );
-                  for (const name of live) {
-                    const chunk = bundle[name];
-                    if (chunk?.type === "chunk") {
-                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                        live.add(dep);
-                      }
-                    }
-                  }
-                  for (const chunk of chunks) {
-                    if (!live.has(chunk.fileName)) {
-                      delete bundle[chunk.fileName];
-                      if (chunk.sourcemapFileName) {
-                        delete bundle[chunk.sourcemapFileName];
-                      }
-                    }
-                  }
+          ...(!retention && {
+            treeshake: {
+              moduleSideEffects: [
+                {
+                  test: /[\\/]src[\\/]plugin-sdk[\\/]doctor-migration-plan-adapter\.ts$/u,
+                  sideEffects: false,
                 },
-              } satisfies TsdownPlugin,
-            ],
+              ],
+            },
           }),
+          ...(retention && { outputOptions: { codeSplitting: false } }),
+          plugins: [
+            {
+              name: "openclaw:retained-doctor-chunks",
+              generateBundle(_options, bundle) {
+                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                const live = new Set(
+                  chunks
+                    .filter(
+                      (chunk) =>
+                        chunk.isEntry ||
+                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                    )
+                    .map((chunk) => chunk.fileName),
+                );
+                for (const name of live) {
+                  const chunk = bundle[name];
+                  if (chunk?.type === "chunk") {
+                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                      live.add(dep);
+                    }
+                  }
+                }
+                for (const chunk of chunks) {
+                  if (!live.has(chunk.fileName)) {
+                    delete bundle[chunk.fileName];
+                    if (chunk.sourcemapFileName) {
+                      delete bundle[chunk.sourcemapFileName];
+                    }
+                  }
+                }
+              },
+            } satisfies TsdownPlugin,
+          ],
         },
         false,
       ),

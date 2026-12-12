@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   expressionBuilder,
   sql,
@@ -11,7 +10,6 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -25,6 +23,7 @@ import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
@@ -35,8 +34,10 @@ import {
   type SessionTranscriptProjectionCursor,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -190,10 +191,15 @@ function readProjectionSource(
   if (!session) {
     return undefined;
   }
+  const payload = [
+    transcriptEventJsonSql(db).as("event_json"),
+    "created_at",
+    ...projectionFactsColumns(db),
+  ] as const;
   const query = kysely
     .selectFrom("transcript_events")
-    .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
-    .select(projectionFactsColumns(db))
+    .select("seq")
+    .select(payload)
     .where("session_id", "=", sessionId);
   const read = prepareSqliteQuerySync<number, InferResult<typeof query>[number]>(db, (parameter) =>
     query.where(
@@ -207,33 +213,34 @@ function readProjectionSource(
     transcriptGeneration: session.generation,
     transcriptUpdatedAt: session.transcript_updated_at,
     rows: (navigationOnly) =>
-      iterateSqliteQuerySync(
-        db,
-        (navigationOnly
-          ? query
-              .clearSelect()
-              .select([transcriptEventNavigationSql(db).as("event_json"), "seq", "created_at"])
-          : query
-        ).orderBy("seq", "asc"),
+      iterateTranscriptPayloadRows(db, sessionId, (page) =>
+        navigationOnly
+          ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
+          : page.select(payload),
       ),
     row: (seq) => read(seq).rows[0],
   };
 }
 
-function visitProjectionSource(
-  source: SessionTranscriptProjectionSource,
-  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
-): PreparedSessionTranscriptProjectionMetadata | undefined {
+export function selectSessionTranscriptProjectionReadSelection(
+  navigationRows: Iterable<{ event_json: string; seq: number }>,
+):
+  | {
+      sourceIndexedSeq: number;
+      visibleSeqs: number[] | undefined;
+      leafEventId: string | null;
+      sourceHasInvalidLeafControl: boolean;
+    }
+  | undefined {
   let sourceIndexedSeq = -1;
+  let sourceRowCount = 0;
   const tree = scanSessionTranscriptTree(
     (function* () {
-      for (const row of source.rows(true)) {
+      for (const row of navigationRows) {
         sourceIndexedSeq = row.seq;
-        const event: unknown = JSON.parse(row.event_json);
-        yield {
-          seq: row.seq,
-          ...(isRecord(event) ? projectTranscriptNavigationFields(event) : {}),
-        };
+        sourceRowCount += 1;
+        const navigation = readTranscriptNavigation(row.event_json);
+        yield { seq: row.seq, ...navigation };
       }
     })(),
   );
@@ -241,19 +248,41 @@ function visitProjectionSource(
     return undefined;
   }
   const visiblePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  return {
+    sourceIndexedSeq,
+    visibleSeqs:
+      visiblePath.length === 0
+        ? tree.hasLeafControl
+          ? []
+          : undefined
+        : visiblePath.length === sourceRowCount
+          ? undefined
+          : visiblePath.map((node) => node.entry.seq),
+    leafEventId: tree.appendParentId,
+    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
+  };
+}
+
+function visitProjectionSource(
+  source: SessionTranscriptProjectionSource,
+  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
+): PreparedSessionTranscriptProjectionMetadata | undefined {
+  const selection = selectSessionTranscriptProjectionReadSelection(source.rows(true));
+  if (!selection) {
+    return undefined;
+  }
+  const visibleSeqs = selection.visibleSeqs;
   const rows =
-    visiblePath.length > 0
-      ? (function* () {
-          for (const node of visiblePath) {
-            const row = source.row(node.entry.seq);
+    visibleSeqs === undefined
+      ? source.rows()
+      : (function* () {
+          for (const seq of visibleSeqs) {
+            const row = source.row(seq);
             if (row) {
               yield row;
             }
           }
-        })()
-      : tree.hasLeafControl
-        ? []
-        : source.rows();
+        })();
   let activeEventCount = 0;
   let activeMessageCount = 0;
   for (const row of rows) {
@@ -278,10 +307,10 @@ function visitProjectionSource(
   return {
     activeEventCount,
     activeMessageCount,
-    leafEventId: tree.appendParentId,
+    leafEventId: selection.leafEventId,
     sessionId: source.sessionId,
-    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
-    sourceIndexedSeq,
+    sourceHasInvalidLeafControl: selection.sourceHasInvalidLeafControl,
+    sourceIndexedSeq: selection.sourceIndexedSeq,
     sourceTranscriptGeneration: source.transcriptGeneration,
     sourceTranscriptUpdatedAt: source.transcriptUpdatedAt,
   };

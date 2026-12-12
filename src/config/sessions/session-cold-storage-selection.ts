@@ -1,4 +1,4 @@
-import type { ExpressionBuilder } from "kysely";
+import type { ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -20,6 +20,7 @@ import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-refere
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -28,6 +29,44 @@ import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
 } from "./transcript-payload.js";
+
+export type SessionDetachmentCursor = { archived_at: number; session_key: string };
+
+export function selectArchivedSessionDetachmentCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  cutoff: number,
+  limit: number,
+  cursor?: SessionDetachmentCursor,
+) {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  return executeSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_nodes")
+      .select(["session_key", "current_session_id", "archived_at"])
+      .where("archived_at", "is not", null)
+      .where("archived_at", "<=", cutoff)
+      .$if(cursor !== undefined, (q) =>
+        q.where((eb) =>
+          eb.or([
+            eb("archived_at", ">", cursor!.archived_at),
+            eb.and([
+              eb("archived_at", "=", cursor!.archived_at),
+              eb("session_key", ">", cursor!.session_key),
+            ]),
+          ]),
+        ),
+      )
+      .$narrowType<{ archived_at: NotNull }>()
+      .orderBy("archived_at")
+      .orderBy("session_key")
+      .limit(limit),
+  ).rows.map((row) => Object.assign(row, { cutoff }));
+}
+
+export type SessionDetachmentCandidate = ReturnType<
+  typeof selectArchivedSessionDetachmentCandidates
+>[number];
 
 export function selectSessionColdBatch(input: SessionColdBatchInput) {
   return withOpenClawAgentDatabaseReadOnly(
@@ -145,6 +184,15 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             plans,
             externalizations,
             freePages,
+            detachCandidates:
+              input.detachBeforeMs === undefined
+                ? undefined
+                : selectArchivedSessionDetachmentCandidates(
+                    database,
+                    input.detachBeforeMs,
+                    SESSION_DETACH_BATCH_SIZE,
+                    input.detachCursor,
+                  ),
             ...cleanup,
             needsReconcile: plans.some(({ sessionId }) =>
               sessionTranscriptIndexNeedsReconcile(database.db, sessionId),
@@ -161,7 +209,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
 const RETAINED_WITH_NAVIGATION = 1;
 
 function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_events">) {
-  return (
+  return [
     eb
       .case()
       .when(eb.and([eb("event_json", "is", null), eb("event_zstd", "is", null)]))
@@ -174,8 +222,14 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
       .then(eb.ref("event_json"))
       .end()
-      .as("candidate")
-  );
+      .as("candidate"),
+    eb
+      .case()
+      .when(eb.and([eb("event_json", "is", null), eb("navigation_json", "is", null)]))
+      .then(eb.ref("event_utf8_bytes"))
+      .end()
+      .as("event_utf8_bytes"),
+  ];
 }
 
 /** Bound discovery even when no archive needs cleanup; cursors wrap to revisit interrupted work. */
@@ -238,7 +292,7 @@ function selectSessionColdCleanupSessions(
         .orderBy("seq")
         .limit(remainingRows);
       // Apply the row budget before filtering so stripped events still advance discovery.
-      const page = events.select(["seq", "event_utf8_bytes"]);
+      const page = events.select("seq");
       const rows = filterCleanupPage
         ? iterateSqliteQuerySync(
             database.db,

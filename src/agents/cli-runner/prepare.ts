@@ -24,6 +24,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -31,6 +32,7 @@ import type {
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   isSubagentSessionKey,
@@ -70,6 +72,7 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
@@ -84,7 +87,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
-import { resolveImageSanitizationLimits } from "../image-sanitization.js";
+import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -93,6 +96,7 @@ import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
@@ -135,7 +139,7 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount } from "./history-boundary.js";
+import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -168,7 +172,7 @@ import {
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
 import {
-  buildCliSessionHistoryPrompt,
+  prepareCliSessionHistoryInput,
   hasCliSessionTranscript,
   loadCliSessionHistoryMessages,
   loadCliSessionPromptContext,
@@ -212,6 +216,11 @@ async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
   let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
+  const cliSessionResumeAt =
+    params.cliSessionResumeAt ?? params.cliSessionBinding?.resumeCheckpointId;
+  if (cliSessionResumeAt !== params.cliSessionResumeAt) {
+    params = { ...params, cliSessionResumeAt };
+  }
   if (params.sessionManager) {
     // Caller-owned memory is authoritative even when empty. Correlation and native
     // bindings survive; borrowed durable paths, writers, and turn leases do not.
@@ -346,12 +355,28 @@ async function prepareCliRunContextWithinReadFence(
   });
   params = toolPolicy.params;
   const { runtimeToolsAllowPolicy, managedNativeTools } = toolPolicy;
-  const internalParams = params as RunCliAgentPrepareParams;
   const nodeClaudePlacement = detectNodeClaudePlacement({
     backendId: backendResolved.id,
     execHost: params.sessionEntry?.execHost,
     execNode: params.sessionEntry?.execNode,
   });
+  const sideQuestionDisablesNativeTools =
+    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
+  await assertAgentHarnessExecutionEnvironment(
+    cliRuntimeExecutionMetadata(backendResolved, {
+      nativeTools: params.cliToolAvailability?.native,
+      toolsDisabled: sideQuestionDisablesNativeTools,
+      nodePlacement: nodeClaudePlacement,
+    }),
+    {
+      ...params,
+      agentId: workspaceResolution.agentId,
+      sandboxSessionKey: policySessionKey,
+      sandboxAgentId: policyAgentId,
+      permissionMode: params.sessionEntry?.permissionMode,
+    },
+  );
+  const internalParams = params as RunCliAgentPrepareParams;
   params.assertCurrent?.();
   params.abortSignal?.throwIfAborted();
   if (nodeClaudePlacement && params.cliToolAvailability) {
@@ -371,8 +396,6 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend "${backendResolved.id}" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
   }
-  const sideQuestionDisablesNativeTools =
-    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
   const requestedNoNativeTools = params.cliToolAvailability?.native.length === 0;
   if (
     params.disableTools === true &&
@@ -639,6 +662,7 @@ async function prepareCliRunContextWithinReadFence(
     },
   );
   const promptBuildHookRunner = skipsTurnPreparation ? undefined : getGlobalHookRunner();
+  const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
     try {
@@ -648,6 +672,7 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        projectMemoryBudget,
       });
     } catch (error) {
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
@@ -724,17 +749,25 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -787,6 +820,9 @@ async function prepareCliRunContextWithinReadFence(
         context: mcpContextBase,
         runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
+        resources: callerToolAuthorityResources,
+        policySessionKey,
+        policyAgentId,
         scope: {
           cfg: runConfig,
           ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -798,9 +834,9 @@ async function prepareCliRunContextWithinReadFence(
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
         resolveScopedTools: resolveMcpLoopbackScopedTools,
       })
-    : { params, tools: [], grantAudience: undefined };
+    : { params, tools: [], grantAudience: undefined, preparedSandbox: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,
@@ -834,7 +870,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
@@ -965,6 +1005,7 @@ async function prepareCliRunContextWithinReadFence(
       {
         ...projection,
         sessionEventSourcePolicy,
+        preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
@@ -1013,12 +1054,17 @@ async function prepareCliRunContextWithinReadFence(
       revokeProcessToken: () => {
         revokeMcpLoopbackClientGrant(activeToken);
       },
-      activate: (captureKey: string, assertCurrent: () => void) => {
+      activate: (
+        captureKey: string,
+        assertCurrent: () => void,
+        getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"],
+      ) => {
         const activated = activateMcpLoopbackClientGrantCapture({
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
           captureKey,
           userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          getCurrentUserMessages,
           assertCurrent,
         });
         if (!activated) {
@@ -1383,6 +1429,7 @@ async function prepareCliRunContextWithinReadFence(
       (await claudeCliSessionTranscriptHasOrphanedToolUse({
         sessionId: candidateClaudeCliSessionId,
         workspaceDir: cwd,
+        throughCheckpointId: params.forkCliSessionOnResume ? params.cliSessionResumeAt : undefined,
       }));
     const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
       claudeCliTranscriptMissing && !hasManagedClaudeLiveSession
@@ -1482,10 +1529,8 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
-      throw new Error(
-        "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
-      );
+    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
+      throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     // Saved history replays unless another account already ran this session. Caller-owned
     // memory cannot authorize durable history; a session-less backend's only continuity is
@@ -1505,11 +1550,16 @@ async function prepareCliRunContextWithinReadFence(
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            recoverForkImages:
+              Boolean(forkSource) &&
+              !reusableCliSessionId &&
+              !cliHistoryAdmission?.forkRequesterUserEntryId &&
+              executionTarget.kind === "plugin",
             forkImageInput:
               (params.forkCliSessionOnResume ||
                 (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
               executionTarget.kind === "plugin"
-                ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
+                ? { workspaceDir, config: runConfig }
                 : undefined,
             tools: promptTools,
           });
@@ -1521,6 +1571,7 @@ async function prepareCliRunContextWithinReadFence(
       admitted: historyParams,
       toolAuthorityFingerprint,
       hookCtx: promptBuildHookContext,
+      projectMemoryBudget,
       messages: async () =>
         (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
       activeToolNames: promptTools.map((tool) => tool.name),
@@ -1618,11 +1669,14 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
-    const openClawHistoryPrompt = shouldPrepareOpenClawHistoryPrompt
-      ? buildCliSessionHistoryPrompt({
+    const historyInput = shouldPrepareOpenClawHistoryPrompt
+      ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
           maxHistoryChars: autoReseedHistoryChars,
+          workspaceDir,
+          config: runConfig,
+          abortSignal: params.abortSignal,
         })
       : undefined;
     systemPrompt = skipsSystemPromptBuild
@@ -1638,7 +1692,7 @@ async function prepareCliRunContextWithinReadFence(
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
-      provider: params.provider,
+      provider: modelProvider,
       model: modelId,
       workspaceDir,
       bootstrapMaxChars,
@@ -1846,7 +1900,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(promptContext ? { promptContext } : {}),
       ...(promptForHooks !== undefined ? { promptForHooks } : {}),
       ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
-      ...(openClawHistoryPrompt ? { openClawHistoryPrompt } : {}),
+      ...historyInput,
     });
   } catch (err) {
     // Keep caller authority alive until the composed preparation cleanup settles.

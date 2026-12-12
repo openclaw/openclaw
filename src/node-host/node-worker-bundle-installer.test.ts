@@ -39,6 +39,7 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 import { requireNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
@@ -903,12 +904,9 @@ describe("node worker bundle installer", () => {
     }
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      NODE_COMPILE_CACHE: cache.path,
+      ...snapshotNodeWorkerEnv({ NODE_COMPILE_CACHE: cache.path }),
       NODE_DEBUG_NATIVE: "COMPILE_CACHE",
     };
-    delete env.NODE_DISABLE_COMPILE_CACHE;
-    delete env.NODE_OPTIONS;
     const argv = resolveRuntimeWorkerArgv(
       resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
     );

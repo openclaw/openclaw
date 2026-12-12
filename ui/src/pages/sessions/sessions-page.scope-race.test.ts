@@ -172,6 +172,36 @@ describe("sessions page agent-scope retirement", () => {
     },
   );
 
+  it("keeps a replacement archive preparation busy when the retired list replies", async () => {
+    const first = createDeferred<SessionsListResult>();
+    const replacement = createDeferred<SessionsListResult>();
+    const list = vi
+      .fn<SessionCapability["list"]>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(replacement.promise);
+    const sessions = createSessions({ list });
+    const { page, changeScope } = await setupArchivedPage(sessions);
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+
+    const retired = page.deleteAllArchived();
+    changeScope("main");
+    await page.updateComplete;
+    await vi.waitFor(() => expect(page.loading).toBe(false));
+    const current = page.deleteAllArchived();
+    expect(list).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentId: "main" }));
+
+    first.resolve(archivedWriterRows());
+    await retired;
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+    await page.deleteAllArchived();
+    expect(list).toHaveBeenCalledTimes(2);
+
+    replacement.resolve(sessionsResult([archivedRow("agent:main:current")], 1));
+    await current;
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("retries a failed deep-link delete without letting retired completion release new work", async () => {
     const oldDelete = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const newDelete = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();

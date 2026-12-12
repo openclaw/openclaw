@@ -17,11 +17,13 @@ import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
+import { peekSystemEvents } from "../infra/system-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -353,6 +355,52 @@ describe("gateway server cron", () => {
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("accepts a deferred event for the first main conversation", async () => {
+    testState.cronEnabled = true;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    const { request } = await startCronClient();
+    await request("cron.add", makeCronJob("First reminder"));
+    const wake = (text: string) => request("wake", { mode: "next-heartbeat", text });
+    expect((await wake("x".repeat(2001))).error?.message).toContain("prompt limit");
+    const savedNotice = openOpenClawStateDatabase().db.prepare(
+      "SELECT 1 FROM plugin_state_entries WHERE plugin_id = 'core:cron-deferred-notices' AND json_extract(value_json, '$.text') = ?",
+    );
+    const writer =
+      await import("../config/sessions/session-accessor.sqlite-replacement-projection.js");
+    const reader = await import("../config/sessions/session-entry-read-runtime.js");
+    using readback = vi.spyOn(reader, "readSessionEntryReadOnlyInWorker");
+    const write = writer.applySessionEntryCreationReplacement;
+    using writes = vi.spyOn(writer, "applySessionEntryCreationReplacement");
+    for (const canRead of [true, false]) {
+      writes.mockImplementationOnce(async () => {
+        expect(savedNotice.get("No destination")).toBeDefined();
+        if (!canRead) {
+          readback.mockRejectedValueOnce(new Error("session readback failed"));
+        }
+        throw new Error("session write refused");
+      });
+      expect((await wake("No destination")).error?.message).toContain(
+        canRead ? "session write refused" : "session readback failed",
+      );
+      expect(Boolean(savedNotice.get("No destination"))).toBe(!canRead);
+      expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
+    }
+    writes.mockImplementationOnce(async (params) => {
+      await write(params);
+      throw new Error("session commit result lost");
+    });
+    expect(
+      (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,
+    ).toEqual({ ok: false });
+    expect((await wake("Deploy finished")).payload).toEqual({ ok: true });
+    expect(writes).toHaveBeenCalledTimes(3);
+    expect(savedNotice.get("No destination")).toBeUndefined();
+    expect(savedNotice.get("Deploy finished")).toBeDefined();
+    expect((await request("sessions.resolve", { key: "main" })).payload).toMatchObject({
+      key: "agent:main:main",
+    });
   });
 
   test("saves one job after correcting a rejected schedule in its original plan", async ({
@@ -922,7 +970,7 @@ describe("gateway server cron", () => {
         fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error(error));
       } else if (outcome === "unreached") {
         sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
-          params.onDeliveryAttempt?.(false);
+          params.onDeliveryState?.("not-delivered");
           return { status: "suppressed", reason: "adapter_returned_no_send" };
         });
       }
@@ -1014,6 +1062,65 @@ describe("gateway server cron", () => {
   });
 
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
+
+  test("explains how to keep an automation after its destination gains a worktree", async () => {
+    const ownerKey = "agent:main:dashboard:cron-workspace-owner";
+    const targetKey = "agent:main:dashboard:cron-workspace-target";
+    const foreignTarget = `session:${targetKey}`;
+    const ownerTarget = `session:${ownerKey}`;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [ownerKey]: { sessionId: "workspace-owner", updatedAt: Date.now() },
+        [targetKey]: { sessionId: "workspace-target", updatedAt: Date.now() },
+      },
+    });
+    const { request } = await startCronClient();
+    const job = makeCronJob("workspace target validation", {
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: foreignTarget,
+      payload: { kind: "agentTurn", message: "Check the dashboard." },
+      delivery: { mode: "none" },
+      owner: { agentId: "main", sessionKey: ownerKey },
+    });
+    const id = expectCronJobIdFromResponse(await request("cron.add", job));
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [targetKey]: {
+          sessionId: "workspace-target",
+          updatedAt: Date.now(),
+          worktree: {
+            id: "workspace-target-tree",
+            branch: "workspace-target-tree",
+            repoRoot: caseDir,
+          },
+        },
+      },
+    });
+    const refused = {
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining(
+          "Edit it to run there or choose “Its own session” instead.",
+        ),
+      },
+    };
+    expect(await request("cron.add", job)).toMatchObject(refused);
+    expect(await request("cron.update", { id, patch: { enabled: false } })).toMatchObject({
+      ok: true,
+    });
+    expect(await request("cron.update", { id, patch: { enabled: true } })).toMatchObject(refused);
+    expect(await request("cron.get", { id })).toMatchObject({
+      ok: true,
+      payload: { id, sessionTarget: foreignTarget, enabled: false },
+    });
+    expect(
+      await request("cron.update", { id, patch: { sessionTarget: ownerTarget, enabled: true } }),
+    ).toMatchObject({ ok: true, payload: { id, sessionTarget: ownerTarget, enabled: true } });
+  });
 
   test.for(["success", "error"] as const)(
     "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",

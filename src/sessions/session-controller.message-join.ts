@@ -136,7 +136,10 @@ export async function prepareReplyMessageContinuation(params: {
     if (error instanceof MessageInjectionTargetUnavailableError) {
       return {
         kind: "deferred" as const,
-        reason: "reply-owner-ended" as const,
+        reason:
+          error.runtimeReason === "availability_check_failed"
+            ? ("injection_unavailable" as const)
+            : ("reply-owner-ended" as const),
         errorMessage: error.message,
       };
     }

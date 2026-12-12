@@ -28,6 +28,10 @@ import {
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
+import {
+  bindSubagentExecRequestOwners,
+  readSubagentExecRequestOwners,
+} from "./subagent-exec-request-ownership.js";
 import { SubagentRunIndex } from "./subagent-registry-memory-index.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import {
@@ -453,7 +457,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   runWithCompletionBatchAuthority<T>(
     observed: readonly SubagentRunRecord[],
-    run: (authority?: SubagentCompletionCustody["authority"]) => T,
+    run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
   ): T {
     return runWithSubagentCompletionBatchAuthority(
       {
@@ -662,6 +666,14 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.publishRuntimeOwner(previous, current);
   }
 
+  bindExecRequestOwners(...args: Parameters<typeof bindSubagentExecRequestOwners>): void {
+    bindSubagentExecRequestOwners(...args);
+    const current = this.get(args[0].runId);
+    if (current) {
+      this.readLookup.set(current.runId, current, readSubagentExecRequestOwners(current));
+    }
+  }
+
   override set(runId: string, entry: SubagentRunRecord): this {
     const prev = this.get(runId);
     retainSubagentRunRuntimeOwner(prev, entry);
@@ -669,7 +681,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       this.publishRuntimeOwner(prev, entry);
     }
     super.set(runId, entry);
-    this.readLookup.set(runId, entry);
+    this.readLookup.set(runId, entry, readSubagentExecRequestOwners(entry));
     for (const index of runIndexes) {
       index.update(prev, entry);
     }
@@ -737,7 +749,8 @@ subscribeSubagentRunChanges("projection", ({ runIds: ids }) => {
     subagentRuns.readLookup.invalidateSessions();
   } else {
     for (const id of ids) {
-      subagentRuns.readLookup.set(id, subagentRuns.get(id));
+      const entry = subagentRuns.get(id);
+      subagentRuns.readLookup.set(id, entry, entry && readSubagentExecRequestOwners(entry));
     }
   }
 });

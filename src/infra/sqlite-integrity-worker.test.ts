@@ -295,6 +295,18 @@ describe("SQLite integrity child", () => {
     expect(stat.mock.calls.filter(([pathname]) => pathname === source)).toHaveLength(0);
   });
 
+  it("selects the standalone image for its embedded child over Bun's disk runner", async () => {
+    const { source } = fixture("embedded", "CREATE TABLE records(value INTEGER)");
+    vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => true);
+    vi.mocked(fork).mockClear();
+    try {
+      await inspect(source);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(vi.mocked(fork).mock.lastCall?.[2]?.env).toMatchObject({ BUN_BE_BUN: "0" });
+  });
+
   it("reports a SIGTERM close without an integrity verdict as an interruption", async () => {
     const { source } = fixture("signal");
     const worker = createIntegrityChild();

@@ -4,7 +4,10 @@ import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oau
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
-import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
+import {
+  renderStorageFailureSummary,
+  SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
+} from "../../agents/failover/assistant-request-failure-copy.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   getFailoverErrorCode,
@@ -18,6 +21,8 @@ import {
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -226,10 +231,31 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      if (terminalPhase === "error" && isFailoverError(terminalValue)) {
+        const observation = isRecord(data.errorObservation) ? data.errorObservation : {};
+        const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);
+        if (rateLimitResetAt !== undefined || observation.rateLimitResetAt !== undefined) {
+          data.errorObservation = {
+            ...observation,
+            provider: terminalValue.provider ?? observation.provider,
+            failoverReason: terminalValue.reason,
+            rateLimitResetAt,
+          };
+        }
+      }
       // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }
+    }
+    const replayAdmissionConflict =
+      data.phase === "error" &&
+      data.aborted !== true &&
+      terminalValue instanceof SessionReplayAdmissionConflictError;
+    if (replayAdmissionConflict) {
+      data.error = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
+      data.errorNotice = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
+      data.summaryAsTitle = true;
     }
     return {
       runId: params.runId,
@@ -237,6 +263,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       stream: "lifecycle",
       data,
+      ...(replayAdmissionConflict ? { replayAdmissionConflict: true } : {}),
     };
   };
 

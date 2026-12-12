@@ -49,6 +49,7 @@ import {
 } from "./refresh-remote.js";
 import {
   bumpSkillsSnapshotVersion,
+  getSkillsResourceVersion,
   markSkillsSupportingFilesChanged,
   notifySkillsWatchAvailable,
   resetSkillsRefreshStateForTest,
@@ -69,6 +70,8 @@ type Source = {
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
   syncedContentDigest?: string;
+  syncedContentStamp?: string;
+  syncedContentVersion?: number;
   unavailable?: boolean;
   watchDirectories?: string[];
   observations: Map<string, ReturnType<typeof observeOwnedDirectory>>;
@@ -211,6 +214,12 @@ function scanDirtySources(): Promise<void> {
       if (!selected.length) {
         return;
       }
+      const resourceVersions = new Map(
+        selected.map(([, source]) => [
+          source.workspaceDir,
+          getSkillsResourceVersion(source.workspaceDir),
+        ]),
+      );
       for (const [, source] of selected) {
         source.dirty = false;
       }
@@ -254,6 +263,10 @@ function scanDirtySources(): Promise<void> {
       }
       const changed = new Set<string>();
       const syncedContentChanged = new Set<string>();
+      const previouslyObserved = [...state.sources.values()].filter(
+        (source) => source.sources || source.unavailable,
+      );
+      const currentObservations: Source[] = [];
       const recovered: Source[] = [];
       // Install the completed batch before publishing any revision or listener event.
       for (const result of results) {
@@ -268,6 +281,42 @@ function scanDirtySources(): Promise<void> {
         if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
           changed.add(source.workspaceDir);
         }
+        const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+        const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+        if (contentChanged) {
+          const peers =
+            current && stamp !== undefined && !source.sources && !source.unavailable
+              ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+              : [];
+          if (
+            peers.length === 0 ||
+            peers.some(
+              (peer) =>
+                peer.unavailable ||
+                peer.syncedContentVersion !== resourceVersion ||
+                peer.syncedContentDigest !== digest ||
+                peer.syncedContentStamp !== stamp ||
+                peer.fingerprint !== result.fingerprint,
+            )
+          ) {
+            syncedContentChanged.add(source.workspaceDir);
+          }
+        }
+        if (
+          current &&
+          stamp !== undefined &&
+          (contentChanged ||
+            (source.syncedContentStamp === stamp &&
+              source.syncedContentVersion === resourceVersion))
+        ) {
+          currentObservations.push(source);
+        } else {
+          source.syncedContentVersion = undefined;
+        }
+        source.syncedContentDigest = digest;
+        source.syncedContentStamp = stamp;
         if (source.unavailable) {
           source.unavailable = false;
           recovered.push(source);
@@ -281,14 +330,6 @@ function scanDirtySources(): Promise<void> {
         }
         source.sources = result.sources;
         source.fingerprint = result.fingerprint;
-        // An unreadable tree has no digest and always invalidates copies.
-        if (
-          result.syncedContentDigest === undefined ||
-          source.syncedContentDigest !== result.syncedContentDigest
-        ) {
-          syncedContentChanged.add(source.workspaceDir);
-        }
-        source.syncedContentDigest = result.syncedContentDigest;
         source.watchDirectories = result.watchDirectories;
         observeSource(source);
       }
@@ -301,6 +342,9 @@ function scanDirtySources(): Promise<void> {
       }
       for (const workspaceDir of changed) {
         bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+      }
+      for (const source of currentObservations) {
+        source.syncedContentVersion = getSkillsResourceVersion(source.workspaceDir);
       }
       for (const source of recovered) {
         notifySkillsWatchAvailable({

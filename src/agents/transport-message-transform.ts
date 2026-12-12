@@ -21,6 +21,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isSyntheticMissingToolResult,
   isToolUseResultPairingCanonical,
+  isStoppedRunToolResultText,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { Context } from "../llm/types.js";
@@ -57,7 +58,8 @@ export function transformTransportMessages(
         isSyntheticMissingToolResult(msg) &&
         (msg.content.length !== 1 ||
           msg.content[0]?.type !== "text" ||
-          msg.content[0].text !== syntheticToolResultText);
+          (msg.content[0].text !== syntheticToolResultText &&
+            !isStoppedRunToolResultText(msg.content[0].text)));
       const result = normalizeRepairText
         ? {
             ...msg,

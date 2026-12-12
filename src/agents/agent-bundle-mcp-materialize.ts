@@ -362,7 +362,7 @@ export async function materializeBundleMcpToolsForRun(params: {
     viewLifetime?.signal,
   );
   let disposal: Promise<void> | undefined;
-  let allowedAppToolsByServer: Map<string, Set<string>> | undefined;
+  let allowedAppToolsByServer: Map<string, Map<string, string>> | undefined;
   let releaseLease: (() => void) | undefined;
   const dispose = async () => {
     viewLifetime?.abort(new Error("Requester MCP view has been released."));
@@ -455,6 +455,7 @@ export async function materializeBundleMcpToolsForRun(params: {
                     sessionKey: runtime.sessionKey,
                     requesterId: appRequester?.profileId,
                     assertCurrent,
+                    appToolPolicyNames: allowedAppToolsByServer?.get(serverName),
                     /** Model-run forms retain their allowlist, then borrow current App approval for each preview. */
                     prepareToolCall: async (action) => {
                       const assertToolCallCurrent = () => {
@@ -475,7 +476,8 @@ export async function materializeBundleMcpToolsForRun(params: {
                             sessionId: origin.runtime.sessionId,
                             agentId: origin.agentId,
                             requesterId: origin.requesterId,
-                            allowedAppToolNames: allowedAppToolsByServer?.get(serverName),
+                            allowedAppToolNames: new Set(origin.appToolPolicyNames?.keys()),
+                            appToolPolicyNames: origin.appToolPolicyNames,
                           },
                         },
                         { ...action, assertCurrent: assertToolCallCurrent },
@@ -524,8 +526,8 @@ export async function materializeBundleMcpToolsForRun(params: {
           // Transport sender ids are not Gateway profiles. Keep private channel
           // views suppressed until an identity owner supplies a mapped profile.
           if (runtime.mcpAppsEnabled && tool.uiResourceUri && (!scopedServer || requesterId)) {
-            const allowedAppToolNames = allowedAppToolsByServer
-              ? (allowedAppToolsByServer.get(serverName) ?? new Set<string>())
+            const appToolPolicyNames = allowedAppToolsByServer
+              ? (allowedAppToolsByServer.get(serverName) ?? new Map<string, string>())
               : undefined;
             const view = await fetchMcpAppView({
               runtime,
@@ -550,7 +552,9 @@ export async function materializeBundleMcpToolsForRun(params: {
               toolCallId,
               toolInput: input,
               toolResult: result,
-              ...(allowedAppToolNames ? { allowedAppToolNames } : {}),
+              ...(appToolPolicyNames
+                ? { allowedAppToolNames: new Set(appToolPolicyNames.keys()), appToolPolicyNames }
+                : {}),
             });
             if (view) {
               (agentResult.details as Record<string, unknown>).mcpAppPreview =
@@ -583,12 +587,13 @@ export async function materializeBundleMcpToolsForRun(params: {
       createPromptGetExecute: getPrompt
         ? (serverName) => (_toolCallId: string, input: unknown, signal?: AbortSignal) =>
             runWithSessionMcpRequestSignal(signal, async () => {
-              runtime.markUsed();
               return projectMcpGetPromptResult(
-                await getPrompt(
-                  serverName,
-                  requireStringArg(input, "name"),
-                  optionalStringRecordArg(input, "arguments"),
+                await withRunElicitation(serverName, signal, resolveAppRequester(), () =>
+                  getPrompt(
+                    serverName,
+                    requireStringArg(input, "name"),
+                    optionalStringRecordArg(input, "arguments"),
+                  ),
                 ),
                 {
                   mcpServer: serverName,
@@ -649,14 +654,14 @@ export async function materializeBundleMcpToolsForRun(params: {
         ? { diagnostics: catalog.diagnostics }
         : {}),
       restrictAppTools: (allowedTools) => {
-        const next = new Map<string, Set<string>>();
+        const next = new Map<string, Map<string, string>>();
         for (const allowedTool of allowedTools) {
           const mcp = getPluginToolMeta(allowedTool)?.mcp;
           if (!mcp || mcp.operation !== "tool") {
             continue;
           }
-          const names = next.get(mcp.serverName) ?? new Set<string>();
-          names.add(mcp.toolName);
+          const names = next.get(mcp.serverName) ?? new Map<string, string>();
+          names.set(mcp.toolName, allowedTool.name);
           next.set(mcp.serverName, names);
         }
         allowedAppToolsByServer = next;

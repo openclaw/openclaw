@@ -295,15 +295,8 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
 }
 
 // Linux and Windows publish the same caption width, so one platform covers both.
-// The dock opens at its 320px minimum so the title and actions share the narrowest header.
 async function keepsHomeActionsClearOfCaption(page: Page) {
   await installWindowChrome(page, "linux");
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "openclaw.custodian.panel.v1",
-      JSON.stringify({ dock: "right", width: 320 }),
-    ),
-  );
   // Home opens the side dock from a conversation, and stays disabled until the
   // Gateway advertises chat history.
   const sessionKey = "agent:main:work";

@@ -89,6 +89,7 @@ function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliPro
           tool_use_id: toolUseId,
           ...(block.is_error === true ? { is_error: true } : {}),
           content: OVERSIZED_HISTORY_PLACEHOLDER,
+          __openclaw: { truncated: true, reason: "oversized" },
         });
       }
     }

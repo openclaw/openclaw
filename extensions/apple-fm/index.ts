@@ -87,6 +87,7 @@ export default defineSingleProviderPluginEntry({
       buildMissingAuthMessage: () =>
         "Run openclaw onboard and select Apple Foundation Models on a supported Mac to prepare local inference. No API key is required.",
       createStreamFn: nativeStream,
+      transportIgnoresBaseUrl: true,
       wrapSimpleCompletionStreamFn: nativeStream,
     };
   },

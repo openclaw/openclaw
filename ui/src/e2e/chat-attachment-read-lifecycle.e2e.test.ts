@@ -841,10 +841,7 @@ suite.define(() => {
         { name: "second.txt", mimeType: "text/plain", buffer: Buffer.alloc(200, 0x62) },
       ]);
 
-      await page
-        .locator(".app-toast")
-        .filter({ hasText: "File too large. Try a smaller file." })
-        .waitFor();
+      await page.locator(".app-toast").getByText("Over the size limit.", { exact: true }).waitFor();
       await expect
         .poll(() => page.locator('.chat-attachment-thumb[aria-busy="false"]').count())
         .toBe(1);
@@ -1015,7 +1012,7 @@ suite.define(() => {
       // Failed reads leave the composer and report through the shared toast.
       await page
         .locator(".app-toast")
-        .getByText("Could not attach file. Try again.", { exact: true })
+        .getByText("Couldn’t attach this file.", { exact: true })
         .waitFor();
       await expect.poll(() => send.isEnabled()).toBe(true);
       await captureProof(

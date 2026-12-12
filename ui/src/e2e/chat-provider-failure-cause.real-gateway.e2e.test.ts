@@ -275,10 +275,21 @@ suite.define(() => {
         { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const observations: unknown[] = [];
+          let runId: string | undefined;
           page.on("websocket", (socket) => {
+            socket.on("framesent", ({ payload }) => {
+              const request = JSON.parse(payload.toString());
+              if (request.method === "chat.send") {
+                runId = request.params.idempotencyKey;
+              }
+            });
             socket.on("framereceived", ({ payload }) => {
               const event = JSON.parse(payload.toString());
-              if (event.event === "chat" && event.payload?.state === "error") {
+              if (
+                event.event === "chat" &&
+                event.payload?.state === "error" &&
+                event.payload.runId === runId
+              ) {
                 observations.push(event.payload.errorDetail);
               }
             });
@@ -299,9 +310,9 @@ suite.define(() => {
           await page.reload();
           await waitForControlUiGatewayReady(page);
           await page.getByText(prompt, { exact: true }).waitFor();
-          const failure = page.locator(".chat-run-failure").last();
+          const failure = page.locator(`[data-run-failure="${runId}"] .chat-run-failure`);
           await failure.locator(".chat-run-failure__toggle").click();
-          const detail = page.locator(".chat-run-failure__log:visible");
+          const detail = failure.locator(".chat-run-failure__log:visible");
           await detail.waitFor();
           const shot = process.env.OPENCLAW_E2E_SHOT;
           if (shot) {

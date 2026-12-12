@@ -85,6 +85,19 @@ it("preserves native per-million prices and exact zero rates during discovery", 
   });
 });
 
+it("takes reasoning from listed features, not from TEE or reasoning-like ids", async () => {
+  const models = await discoverRows([
+    { id: "Qwen/Qwen3.6-27B-TEE" },
+    { id: "fixture/model-r1-thinking-reasoner" },
+    { id: "fixture/unnamed-reasoner-tee", supported_features: ["reasoning"] },
+  ]);
+  expect(models.map(({ id, reasoning }) => [id, reasoning])).toEqual([
+    ["Qwen/Qwen3.6-27B-TEE", false],
+    ["fixture/model-r1-thinking-reasoner", false],
+    ["fixture/unnamed-reasoner-tee", true],
+  ]);
+});
+
 it("scopes discovery cache by access token", async () => {
   const modelIds: Record<string, string> = {
     "Bearer a": "private/a",

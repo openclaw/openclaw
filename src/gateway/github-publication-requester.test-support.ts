@@ -34,7 +34,7 @@ import {
 } from "../state/user-profile-writes.js";
 import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-config.test-support.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
 import {
@@ -204,7 +204,7 @@ export async function createGitHubPublicationRequesterFixture(params: {
     getCommittedRuntimeConfig: params.getCommittedRuntimeConfig ?? currentGitHubPublicationConfig,
   };
   const session = { sessionKey: params.sessionKey, agentId: params.agentId };
-  const captured = await prepareGitHubPublicationRequesterV2({ client, context }, session);
+  const captured = await admitGitHubPublicationRequester(session, { request: { client, context } });
   onTestFinished(captured.release);
   return { ...captured, client, context, session };
 }
@@ -252,7 +252,9 @@ async function createRequesterPolicySources(
   const publishedTitles: string[] = [];
   const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
+  const hooks: { onCommand?: (argv: readonly string[]) => void } = {};
   overrideCommands((argv, input) => {
+    hooks.onCommand?.(argv);
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
@@ -275,6 +277,7 @@ async function createRequesterPolicySources(
     publishedTitles,
     publishedBodies,
     externalWrites,
+    hooks,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
       invalidateOperatorRolePolicy(guestProfile);
@@ -532,6 +535,7 @@ async function prepareVisitorPublicationFixture(f: {
     openPluginPanel: unexpected,
     readSessionFacts: unexpected,
     withSessionFacts: unexpected,
+    notifyPage: unexpected,
     appendAgentMessage: unexpected,
     subscribeSessionChanges: unexpected,
     request: async () => unexpected(),

@@ -86,6 +86,7 @@ export function buildStrictAnthropicReplayPolicy(
     repairToolUseResultPairing: true,
     validateAnthropicTurns: true,
     allowSyntheticToolResults: true,
+    supportsTurnInstructionReferences: true,
     ...(options.dropThinkingBlocks ? { dropThinkingBlocks: true } : {}),
   };
 }
@@ -144,6 +145,7 @@ function markGoogleTurnOrderingMarker(sessionState: ProviderReplaySessionState):
 /** @deprecated Google provider replay helper; prefer provider-local replay hooks. */
 export function buildGoogleGeminiReplayPolicy(): ProviderReplayPolicy {
   return {
+    preserveSignedThinkingBeforeCompaction: true,
     sanitizeMode: "full",
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",

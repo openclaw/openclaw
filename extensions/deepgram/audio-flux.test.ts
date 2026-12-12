@@ -171,6 +171,13 @@ it.each([
   expect(Buffer.concat(server.audioFrames)).toEqual(pcm);
 });
 
+it.each([" auto ", " multi "])("omits the Flux language hint for %s", async (language) => {
+  const server = await createFluxServer();
+  await server.transcribe({ language });
+  const { url } = expectDefined(server.requests[0], "Flux request");
+  expect(url.searchParams.has("language_hint")).toBe(false);
+});
+
 it("returns an empty transcript when the flushed stream has no turns", async () => {
   const server = await createFluxServer();
   await expect(server.transcribe()).resolves.toMatchObject({ text: "" });

@@ -31,10 +31,9 @@ Test on 3–5 items before the rest.
 
 ## Scribe runs
 
-Both scribes apply the rules above. For Memory, save single-passage lessons with
-`knowledge_remember`, its `excerpt` the cited passage and its `attribution`
-the source and date; do not attach whole transcripts or files. When a lesson
-changes what an existing page's State says, rewrite that topic too.
+Both scribes apply the rules above. Use the source-specific save and completion
+steps below. When a lesson changes what an existing page’s State says, rewrite
+that topic too.
 
 ### Learn from conversations
 
@@ -91,15 +90,20 @@ owner's time zone).
    milliseconds, not the session activity time), and `lessons`. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
-   array. Never call it for an unread or missing source. The operation publishes
-   the new claims and this window's checkpoint in the same batch. It supplies
-   the mutation UUID. Inspect and recover an uncertain receipt before moving on.
+   array. Never call it for an unread or missing source. A source whose complete
+   history is empty (every page read through its continuation, zero messages) is
+   skipped for this run: never call it for that source either, never synthesize
+   a timestamp from listing metadata, and leave its checkpoint unchanged. The
+   operation publishes the new claims and this window's checkpoint in the same
+   batch. It supplies the mutation UUID. Inspect and recover an uncertain
+   receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Its items count as zero new writes in this run. Continue with the next window or the
    next listed source. Only report success after every pending key has either
-   a published checkpoint covering the messages read or a genuine missing
-   history response. If incomplete histories remain, finish the other sources
+   a published checkpoint covering the messages read, a genuine missing
+   history response, or a complete empty history counted as skipped. If
+   incomplete histories remain, finish the other sources
    first, then end with `Scribe status: needs attention` and counts of learned,
    skipped, incomplete, claims and pages written. Say their checkpoints were
    left unchanged and a later run can retry them; never include source text or
@@ -108,8 +112,9 @@ owner's time zone).
 ### Learn from Memory
 
 The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
+agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
+saved by `/new` or `/reset`.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
@@ -119,20 +124,23 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. A daily note’s date dates its facts unless
-   the text gives another.
+2. Read each pending file through its final page with `read`, following each
+   continuation. A daily note’s date dates its facts unless the text gives another.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, and
-   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
-   the excerpt. Give each supported decision, preference, fact, commitment or
+   `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
+   `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from
+   **that source** as the excerpt. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
    citation, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only
-   import that exposes `knowledge_remember` uses it for workspace claims and
-   retains its original path-and-hash completion call.
+   and cite the diary entry. A legacy file-only import that exposes `knowledge_remember`
+   can save a file excerpt in one call. Set
+   `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
+   `end_line`. For previously retained files, use `evidence.source` as `source`
+   in place of `filePath`.
+   In both cases, complete with the original path and hash and the final page’s `readReceipt`.
 5. Follow each `nextAction`. Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.

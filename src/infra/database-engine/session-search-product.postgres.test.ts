@@ -555,7 +555,10 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       old.close();
       fixture.invalidate();
       const upgraded = fixture.open(agentEngineSchema);
-      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({ version: 47, minReader: 45 });
+      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
+        version: agentEngineSchema.version,
+        minReader: 45,
+      });
       fixture.invalidate();
       const previousReader = fixture.open(source);
       expect(

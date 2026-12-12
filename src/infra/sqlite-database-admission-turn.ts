@@ -7,8 +7,8 @@ import { isMissingPathError } from "./errno.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import {
   canShareSqliteDatabaseAdmissions,
-  getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForIdentity,
+  hasSqliteDatabaseSchemaAdmissionForPath as hasPublishedSchema,
   prepareSqliteDatabaseAdmissionAsync,
 } from "./sqlite-database-admission.js";
 import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
@@ -27,11 +27,6 @@ const turns = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseAdmissio
 const current = new AsyncContext<AdmissionTurnScope>(
   Symbol.for("openclaw.sqliteDatabaseAdmissionTurnContext"),
 );
-
-function hasPublishedSchema(location: string): boolean {
-  const identity = getSqliteDatabaseAdmissionIdentityForPath(location);
-  return identity !== undefined && hasSqliteDatabaseSchemaAdmissionForIdentity(identity);
-}
 
 function reserveAdmissionTurn(keys: ReadonlySet<string>) {
   if (keys.size === 0) {
@@ -134,7 +129,7 @@ export function acquireSqliteDatabaseAdmissionTurn(
   if (
     current.getStore()?.active ||
     !canShareSqliteDatabaseAdmissions() ||
-    (!turns.discovering && !prepared && !families.length && paths.every(hasPublishedSchema))
+    (!prepared && !families.length && paths.every(hasPublishedSchema))
   ) {
     return undefined;
   }

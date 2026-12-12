@@ -101,6 +101,22 @@ export function pluginMutationBlockedReason(params: {
   return params.mutationAllowed === false ? t("pluginsPage.changesDisabled") : null;
 }
 
+export function dictationInstall(result: PluginDiscoveryDetailResult | null | undefined) {
+  const contracts = result?.detail.contracts;
+  const ids = contracts?.selectDictationOnInstall;
+  const provider = ids?.length === 1 ? ids[0] : undefined;
+  if (!provider || !contracts?.realtimeTranscriptionProviders?.includes(provider)) {
+    return undefined;
+  }
+  const download = contracts.downloadDictationModelOnInstall?.includes(provider) ?? false;
+  return {
+    approval: { provider, download },
+    notice: t(download ? "pluginsPage.installDictationDownload" : "pluginsPage.installDictation", {
+      provider,
+    }),
+  };
+}
+
 export function installRequestForDiscoveryDetail(
   result: PluginDiscoveryDetailResult,
 ): PluginInstallRequest | null {

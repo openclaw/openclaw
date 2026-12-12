@@ -53,6 +53,10 @@ public struct OpenClawSessionSuggestionEvent: Codable, Sendable, Equatable {
     public let suggestion: OpenClawSessionSuggestion
 }
 
+struct OpenClawSessionSuggestionResult: Decodable {
+    let suggestion: OpenClawSessionSuggestion
+}
+
 struct OpenClawSessionSuggestionsList: Decodable {
     let suggestions: [OpenClawSessionSuggestion]
     let role: String?
@@ -62,6 +66,8 @@ struct OpenClawSessionSuggestionsList: Decodable {
 /// session the list was read for.
 struct ChatSessionSuggestionsState {
     var target: OpenClawChatSessionTarget?
+    var addLease: OpenClawChatCollaborationRouteLease?
+    var isAdding = false
     var pending: [OpenClawSessionSuggestion] = []
     /// Your role in the session; only an owner or admin decides suggestions.
     var role: String?

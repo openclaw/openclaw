@@ -152,7 +152,10 @@ type RuntimeParityObservedToolCall = RuntimeParityToolCall & {
 };
 
 type RuntimeParityCaptureSources = {
+  incompleteSelectedTranscript: boolean;
   sessions: Array<{
+    sessionId: string;
+    events: unknown[];
     transcriptBytes: string;
     trajectoryToolCalls: RuntimeParityObservedToolCall[];
   }>;
@@ -976,7 +979,10 @@ async function readRuntimeParitySessionEntries(params: {
   gateway: QaGatewayLike;
   agentId: string;
   preferredSessionKeys?: ReadonlySet<string>;
-}): Promise<RuntimeParitySessionCandidate[]> {
+}): Promise<{
+  sessionEntries: RuntimeParitySessionCandidate[];
+  incompleteSelectedTranscript: boolean;
+}> {
   // This feeds release evidence: after bounded FTS-settle retries, a persistent
   // store failure must fail capture instead of becoming an empty false green.
   const store = await readRawQaSessionStore(
@@ -995,11 +1001,23 @@ async function readRuntimeParitySessionEntries(params: {
     : entries;
   const rootEntries = selectedEntries.filter(({ entry }) => isRuntimeParityRootSession(entry));
   const candidates = rootEntries.length > 0 ? rootEntries : selectedEntries;
-  return candidates.toSorted((left, right) => {
-    const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
-    const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
-    return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+  const incompleteSelectedTranscript = [...(params.preferredSessionKeys ?? [])].some((key) => {
+    const entry = store[key];
+    return (
+      !entry ||
+      (!readNonEmptyString(entry.sessionId) &&
+        (rootEntries.length === 0 || isRuntimeParityRootSession(entry)) &&
+        !readNonEmptyString(entry.heartbeatIsolatedBaseSessionKey))
+    );
   });
+  return {
+    incompleteSelectedTranscript,
+    sessionEntries: candidates.toSorted((left, right) => {
+      const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
+      const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
+      return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+    }),
+  };
 }
 
 async function loadRuntimeParityCaptureSources(params: {
@@ -1009,22 +1027,25 @@ async function loadRuntimeParityCaptureSources(params: {
 }): Promise<RuntimeParityCaptureSources> {
   const env = { ...process.env, OPENCLAW_STATE_DIR: `${params.gateway.tempRoot}/state` };
   const storePath = resolveStorePath(undefined, { agentId: params.agentId, env });
-  const sessionEntries = await readRuntimeParitySessionEntries({
-    gateway: params.gateway,
-    agentId: params.agentId,
-    ...(params.preferredSessionKeys?.length
-      ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
-      : {}),
-  });
+  const { sessionEntries, incompleteSelectedTranscript: unresolvedSelectedTranscript } =
+    await readRuntimeParitySessionEntries({
+      gateway: params.gateway,
+      agentId: params.agentId,
+      ...(params.preferredSessionKeys?.length
+        ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
+        : {}),
+    });
   const sessions: RuntimeParityCaptureSources["sessions"] = [];
+  let incompleteSelectedTranscript = unresolvedSelectedTranscript;
   for (const { entry, sessionKey } of sessionEntries) {
     const sessionId = readNonEmptyString(entry.sessionId);
     if (!sessionId) {
       continue;
     }
     let transcriptBytes = "";
+    let events: unknown[] = [];
     try {
-      const events = await loadTranscriptEvents({
+      events = await loadTranscriptEvents({
         agentId: params.agentId,
         env,
         sessionId,
@@ -1040,6 +1061,8 @@ async function loadRuntimeParityCaptureSources(params: {
     } catch {
       // Ignore missing transcript files so failed cells still render.
     }
+    incompleteSelectedTranscript ||=
+      !transcriptBytes && params.preferredSessionKeys?.includes(sessionKey) === true;
     let trajectoryToolCalls: RuntimeParityObservedToolCall[] = [];
     try {
       const trajectoryEvents = await loadSqliteTrajectoryRuntimeEvents({
@@ -1053,10 +1076,11 @@ async function loadRuntimeParityCaptureSources(params: {
       // Transcript evidence remains authoritative when diagnostics are unavailable.
     }
     if (transcriptBytes || trajectoryToolCalls.length > 0) {
-      sessions.push({ transcriptBytes, trajectoryToolCalls });
+      sessions.push({ sessionId, events, transcriptBytes, trajectoryToolCalls });
     }
   }
   return {
+    incompleteSelectedTranscript,
     sessions,
     transcriptBytes: sessions
       .map((session) => session.transcriptBytes)
@@ -1133,13 +1157,14 @@ export async function captureRuntimeParityCell(
 ): Promise<RuntimeParityCell> {
   const agentId = params.agentId ?? DEFAULT_AGENT_ID;
   const preferredSessionKeys = params.scenarioResult.runtimeParitySessionKeys ?? [];
-  const { sessions, transcriptBytes } = await loadSettledRuntimeParityCaptureSources({
-    gateway: params.gateway,
-    agentId,
-    poll: params.pendingToolResultPoll,
-    preferredSessionKeys,
-    waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
-  });
+  const { sessions, transcriptBytes, incompleteSelectedTranscript } =
+    await loadSettledRuntimeParityCaptureSources({
+      gateway: params.gateway,
+      agentId,
+      poll: params.pendingToolResultPoll,
+      preferredSessionKeys,
+      waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
+    });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
   // Runtime-tool fixtures split happy and failure paths across root sessions.
   // Resolve each session separately so repeated tool-call ids cannot cross-link.
@@ -1174,6 +1199,123 @@ export async function captureRuntimeParityCell(
     (OPENCLAW_FALLBACK_SELECTION_RE.test(gatewayLogs ?? "") ||
       hasForcedCodexOpenClawResponsesRecord(transcriptRecords));
   const terminalImageResultProven = hasProvenTerminalImageResult(params.scenarioResult);
+  const usage = aggregateUsage(transcriptRecords);
+  let cacheEvidenceComplete = !incompleteSelectedTranscript && sessions.length > 0;
+  const cacheTurns = sessions.flatMap(({ sessionId, events }) => {
+    let compaction = 0;
+    let nativeCompactionTurnId: string | undefined;
+    return events.flatMap((event) => {
+      if (!isMessageRecord(event)) {
+        cacheEvidenceComplete = false;
+        return [];
+      }
+      const message = asOptionalRecord(event.message);
+      if (event.type === "compaction") {
+        if (
+          readNonEmptyString(event.id) &&
+          typeof event.summary === "string" &&
+          readNonEmptyString(event.firstKeptEntryId) &&
+          readFiniteNumber(event.tokensBefore) !== undefined
+        ) {
+          compaction += 1;
+          nativeCompactionTurnId = undefined;
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      } else if (
+        message?.role === "custom" &&
+        message.customType === "openclaw.context-compaction"
+      ) {
+        const details = asOptionalRecord(message.details);
+        if (
+          details?.kind === "context_compaction" &&
+          details.backend === "codex-app-server" &&
+          readNonEmptyString(details.threadId) &&
+          readNonEmptyString(details.turnId) &&
+          readNonEmptyString(details.itemId)
+        ) {
+          compaction += 1;
+          nativeCompactionTurnId = readNonEmptyString(details.turnId);
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      }
+      if (message?.role !== "assistant") {
+        return [];
+      }
+      const provider = readNonEmptyString(message.provider);
+      const model = readNonEmptyString(message.model);
+      if (!provider || !model) {
+        cacheEvidenceComplete = false;
+      }
+      const mirrorIdentity = readNonEmptyString(
+        asOptionalRecord(message["__openclaw"])?.mirrorIdentity,
+      );
+      if (nativeCompactionTurnId !== undefined && !mirrorIdentity) {
+        cacheEvidenceComplete = false;
+      }
+      const rawUsage = asOptionalRecord(message.usage);
+      if (
+        ![
+          rawUsage?.input,
+          rawUsage?.inputTokens,
+          rawUsage?.input_tokens,
+          rawUsage?.output,
+          rawUsage?.outputTokens,
+          rawUsage?.output_tokens,
+          rawUsage?.total,
+          rawUsage?.totalTokens,
+          rawUsage?.total_tokens,
+          rawUsage?.cacheRead,
+          rawUsage?.cache_read_tokens,
+          rawUsage?.cacheWrite,
+          rawUsage?.cache_write_tokens,
+        ].every(
+          (count) =>
+            count === undefined ||
+            (typeof count === "number" && Number.isSafeInteger(count) && count >= 0),
+        )
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      const turnUsage = readAssistantUsage(message);
+      const measured =
+        [
+          rawUsage?.input ?? rawUsage?.inputTokens ?? rawUsage?.input_tokens,
+          rawUsage?.output ?? rawUsage?.outputTokens ?? rawUsage?.output_tokens,
+        ].every(
+          (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+        ) &&
+        Object.values(turnUsage).every(
+          (count) => count === undefined || (Number.isSafeInteger(count) && count >= 0),
+        );
+      const accounted =
+        turnUsage.inputTokens +
+        turnUsage.outputTokens +
+        (turnUsage.cacheRead ?? 0) +
+        (turnUsage.cacheWrite ?? 0);
+      if (
+        !measured ||
+        asOptionalRecord(rawUsage?.usageReport)?.state === "unavailable" ||
+        accounted > turnUsage.totalTokens ||
+        (turnUsage.cacheRead !== undefined &&
+          turnUsage.cacheWrite !== undefined &&
+          accounted !== turnUsage.totalTokens)
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      return [
+        {
+          ...turnUsage,
+          cacheScope: JSON.stringify([sessionId, provider, model, compaction]),
+          cacheWarmthEligible:
+            nativeCompactionTurnId === undefined ||
+            (mirrorIdentity !== undefined &&
+              !mirrorIdentity.startsWith(`${nativeCompactionTurnId}:`)),
+        },
+      ];
+    });
+  });
   return {
     runtime: params.runtime,
     transcriptBytes,
@@ -1184,12 +1326,11 @@ export async function captureRuntimeParityCell(
     ...(mockToolCalls ? { providerPlanToolCalls: mockToolCalls } : {}),
     finalText: extractFinalAssistantText(transcriptRecords),
     runtimeSelection: params.runtimeSelection ?? "forced",
-    ...aggregateUsage(transcriptRecords),
-    cacheDiagnostics: buildRuntimeParityCacheDiagnostics(
-      transcriptRecords
-        .filter((record) => record.role === "assistant")
-        .map((record) => readAssistantUsage(record.message)),
-    ),
+    ...usage,
+    cacheDiagnostics: {
+      ...buildRuntimeParityCacheDiagnostics(cacheTurns),
+      evidenceComplete: cacheEvidenceComplete,
+    },
     wallClockMs: params.wallClockMs,
     ...(params.bootstrapWallClockMs === undefined
       ? {}

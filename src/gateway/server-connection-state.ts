@@ -26,8 +26,9 @@ import { GatewayClientRegistry } from "./server/client-registry.js";
 import { ConnectionSessionRows } from "./session-ancestor-references.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
+import { prepareSessionRowSharing } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { canReceiveSessionEvent, prepareProjectedSessionSharing } from "./session-sharing.js";
+import { canReceiveSessionEvent } from "./session-sharing.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
 /** Creates transport-independent connection, subscription, and run state. */
@@ -145,26 +146,11 @@ export function createGatewayConnectionState(params: {
     canReceiveSessionEvent: (client, sessionKeys, agentId, event, payload) => {
       try {
         const projection = sessionRowProjection;
-        const cfg = loadRuntimeConfig();
-        const policyConfig = projection?.getPolicyConfig() ?? cfg;
-        const prepared = projection
-          ? {
-              sharing: () =>
-                prepareProjectedSessionSharing({
-                  cfg: policyConfig,
-                  client,
-                  isMember: (target, identity) =>
-                    projection.hasMembership(target.storePath, target.storeKey, identity),
-                }),
-              target: (key: string, owner?: string) => {
-                const scope = resolveSessionEventAgentScope(cfg, key, owner);
-                return scope?.[1] ? projection.sharingTarget({ key, agentId: scope[1] }) : null;
-              },
-            }
-          : undefined;
-        if (!prepared) {
+        if (!projection) {
           return false;
         }
+        const cfg = loadRuntimeConfig();
+        const policyConfig = projection.getPolicyConfig();
         return canReceiveSessionEvent({
           cfg,
           policyConfig,
@@ -173,7 +159,13 @@ export function createGatewayConnectionState(params: {
           agentId,
           event,
           payload,
-          prepared,
+          prepared: {
+            sharing: () => prepareSessionRowSharing(policyConfig, client),
+            target: (key, owner) => {
+              const scope = resolveSessionEventAgentScope(cfg, key, owner);
+              return scope?.[1] ? projection.sharingTarget({ key, agentId: scope[1] }) : null;
+            },
+          },
         });
       } catch {
         return false;

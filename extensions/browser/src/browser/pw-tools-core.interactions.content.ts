@@ -49,7 +49,11 @@ import {
   type RawAnnotationInput,
   scaleAnnotations,
 } from "./screenshot-annotate.js";
-import type { ScreenshotCapture } from "./screenshot.js";
+import {
+  readScreenshotViewport,
+  SCREENSHOT_VIEWPORT_EXPRESSION,
+  type ScreenshotCapture,
+} from "./screenshot.js";
 import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
@@ -273,7 +277,11 @@ async function capturePageScreenshot(
   page: Page,
   opts: ScreenshotOptions,
   locator?: Locator,
-): Promise<{ buffer: Buffer; clip?: { x: number; y: number; width: number } }> {
+): Promise<
+  Pick<ScreenshotCapture, "buffer" | "viewport"> & {
+    clip?: { x: number; y: number; width: number };
+  }
+> {
   opts.signal?.throwIfAborted();
   if (locator && opts.fullPage) {
     throw new Error("fullPage is not supported for element screenshots");
@@ -303,9 +311,14 @@ async function capturePageScreenshot(
         await element?.scrollIntoViewIfNeeded(preparation);
         opts.signal?.throwIfAborted();
         if (!owner) {
+          const viewport =
+            locator || opts.fullPage
+              ? undefined
+              : readScreenshotViewport(await page.evaluate(SCREENSHOT_VIEWPORT_EXPRESSION));
           // The outer deadline owns cancellation. Playwright's timeout rejects
           // before native capture/restoration finishes, releasing the queue too early.
           return {
+            ...(viewport && { viewport }),
             buffer: await (element
               ? element.screenshot({ type, timeout: 0 })
               : page.screenshot({ type, fullPage: Boolean(opts.fullPage), timeout: 0 })),
@@ -352,7 +365,11 @@ async function capturePageScreenshot(
           clip,
           captureBeyondViewport,
         });
-        return { buffer: Buffer.from(result.data, "base64"), clip };
+        return {
+          buffer: Buffer.from(result.data, "base64"),
+          clip,
+          ...(!box && !opts.fullPage && visual.scale === 1 && { viewport: owner.viewport }),
+        };
       } finally {
         try {
           if (emulation?.touch) {
@@ -375,17 +392,18 @@ async function capturePageScreenshot(
 export async function takeScreenshotViaPlaywright(
   opts: InteractionTargetOptions &
     ScreenshotOptions & { ref?: string; element?: string; selectMenuId?: string },
-): Promise<Pick<ScreenshotCapture, "buffer" | "closedSelectMenuId">> {
+): Promise<Pick<ScreenshotCapture, "buffer" | "closedSelectMenuId" | "viewport">> {
   const page = await getPageForTargetId(opts);
   return await runScreenshotOperation(page, opts, async (signal) => {
     restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
-    const { buffer } = await capturePageScreenshot(
+    const { buffer, viewport } = await capturePageScreenshot(
       page,
       { ...opts, signal },
       screenshotLocator(page, opts.ref, opts.element),
     );
     return {
       buffer,
+      ...(viewport && { viewport }),
       ...(opts.selectMenuId && !(await isPanelSelectOpen(page, opts.selectMenuId))
         ? { closedSelectMenuId: opts.selectMenuId }
         : {}),
@@ -547,6 +565,7 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
       // (in-viewport, within budget); off-viewport refs are surfaced via
       // `annotations` but not drawn, and are reflected in `skipped`.
       buffer: capture.buffer,
+      ...(capture.viewport && { viewport: capture.viewport }),
       labels: plan.overlayItems.length,
       skipped: plan.skipped + skippedRefs,
       annotations: scaleAnnotations(plan.annotations, scale, scale, {

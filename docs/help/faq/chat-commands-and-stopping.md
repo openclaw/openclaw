@@ -27,7 +27,7 @@ read_when:
   </Accordion>
 
   <Accordion title="How do I stop/cancel a running task?">
-    Send any of these **as a standalone message** (no slash) to trigger an abort: `stop`, `stop action`, `stop current action`, `stop run`, `stop current run`, `stop agent`, `stop the agent`, `stop openclaw`, `openclaw stop`, `stop don't do anything`, `stop do not do anything`, `stop doing anything`, `do not do that`, `please stop`, `stop please`, `abort`, `esc`, `exit`, `interrupt`, `halt`. Common non-English triggers (French, German, Spanish, Chinese, Japanese, Hindi, Arabic, Russian) also work.
+    Send `/stop` as a standalone message, or use the **Stop** button if your client has one. Plain text such as `stop`, `please stop`, or `abort` goes to the agent as a normal message. It does not automatically cancel a run.
 
     For background processes started by the exec tool, ask the agent to run:
 

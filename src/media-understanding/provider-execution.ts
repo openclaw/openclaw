@@ -262,6 +262,7 @@ export async function resolveProviderExecutionAuth(params: {
   try {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.providerId,
+      capability: params.capability,
       cfg: params.cfg,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
