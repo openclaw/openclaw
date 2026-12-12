@@ -483,6 +483,10 @@ describe("subagent announce formatting", () => {
         expect(message).toContain(
           "Convert the reviewed outcome into a concise internal orchestration update for your parent agent",
         );
+      } else {
+        expect(message).toContain(
+          "Address that update to the user of this conversation directly, in second person",
+        );
       }
     },
   );
@@ -624,8 +628,18 @@ describe("subagent announce formatting", () => {
     expectInputProvenance(call.params, childKey);
     expectText(
       getAgentCallContext(call),
-      [findings, "Keep this internal context private"],
-      [SILENT_REPLY_TOKEN, "✅ Subagent", "There are still", "wait for the remaining results"],
+      [
+        findings,
+        "Keep this internal context private",
+        "if replies there must go through the message tool, send the update with it",
+      ],
+      [
+        SILENT_REPLY_TOKEN,
+        "✅ Subagent",
+        "There are still",
+        "wait for the remaining results",
+        "is delivered to the user",
+      ],
     );
   });
 
