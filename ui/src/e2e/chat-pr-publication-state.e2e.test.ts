@@ -383,7 +383,7 @@ suite.define(() => {
         sharedOptions({
           ...failure,
           requestId: "18bcedb0-bc8f-468d-88e8-6a048b8e9ed9",
-          message: "Publish the new changes.",
+          nextAction: "Publish the new changes.",
         }),
       );
       await gateway.emitGatewayEvent("sessions.changed", {
