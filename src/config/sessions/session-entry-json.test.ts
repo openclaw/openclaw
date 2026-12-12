@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import {
   admitCanonicalSessionEntry,
   parseCanonicalSqliteSessionEntry,
 } from "./session-entry-json.js";
-import { projectPublicSessionEntry } from "./session-entry-projection.js";
+import {
+  projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
+} from "./session-entry-projection.js";
 import { preserveGenerationPrivateFields } from "./session-entry-public-patch.js";
+import { splitSessionEntrySnapshots } from "./session-entry-snapshots.js";
 import { applySessionEntryWritePolicy } from "./session-entry-write-policy.js";
 
 describe("persisted delegated operator sources", () => {
@@ -175,4 +180,23 @@ describe("canonical session numeric metadata", () => {
       );
     }
   });
+});
+
+it("keeps a saved ordinary continuation named =read inert when it is read and saved again", () => {
+  const marker = {
+    phase: "ready",
+    basePersisted: true,
+    lifecycleRevision: "same",
+    toolsAllow: ["=read"],
+  };
+  const row = { sessionId: "run", updatedAt: 1, cronRunContinuation: marker };
+  const entry = parseCanonicalSqliteSessionEntry({ entry_json: JSON.stringify(row) })!;
+  expect(isRuntimeToolAllowed("read", entry.cronRunContinuation!.toolsAllow)).toBe(false);
+  const publicEntry = projectPublicSessionEntry(entry);
+  expect(publicEntry.cronRunContinuation?.toolsAllow).toEqual(["=read"]);
+  const written = projectPublicSessionEntryPatch(publicEntry);
+  expect(isRuntimeToolAllowed("read", written.cronRunContinuation?.toolsAllow)).toBe(false);
+  expect(JSON.parse(splitSessionEntrySnapshots(written).entryJson).cronRunContinuation).toEqual(
+    marker,
+  );
 });
