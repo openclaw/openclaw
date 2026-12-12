@@ -279,7 +279,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   const run = async (
     fork: Record<string, unknown>,
     tools: { capability?: string[]; built?: string[] } = {},
-    entry?: Record<string, unknown>,
+    entry?: Awaited<ReturnType<typeof mocks.readEntry>>,
   ) => {
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(entry);
@@ -334,7 +334,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     sessionId: "parent-session",
     updatedAt: 1,
     forkSource: { sessionId: "p", sessionKey: "parent" },
-    createdVia: "operator",
+    createdVia: "operator" as const,
   };
   expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
   // An idle summary (cached reply) and other detached forks read the whole history.

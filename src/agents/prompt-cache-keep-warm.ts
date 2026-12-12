@@ -7,6 +7,7 @@ import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
@@ -132,6 +133,8 @@ type Series = {
   promptTokens: number;
   /** Set when the series ends with an idle summary. */
   compaction?: { settings: CompactionSettings; contextWindow: number };
+  /** A person started the last turn, so an ordinary ping is eligible without the summary. */
+  interactive: boolean;
 };
 
 // Omit tool result bodies: the plan reads usage and timestamps only.
@@ -354,12 +357,22 @@ async function readPlan(
   // summary, unless compaction is off or a selected context engine may own it.
   // A session another model answered may send this route a bounded switch view. Its pings warm
   // that view, but an idle summary needs the whole history, so such a session only pings.
-  let compaction: Series["compaction"];
+  const switchView = mayUseSwitchView(
+    manager.buildSessionContext().messages,
+    `${route.provider}/${route.model}`,
+  );
+  // A copied chat fork's turns replay its own working-context projection, which a prewarm
+  // cannot rebuild, so a ping would write a different prefix.
   if (
-    idleEnabled &&
-    promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
-    !mayUseSwitchView(manager.buildSessionContext().messages, `${route.provider}/${route.model}`)
+    switchView &&
+    entry.forkSource !== undefined &&
+    entry.forkSource.entryId === undefined &&
+    isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth)
   ) {
+    return "copied chat fork with a switch view";
+  }
+  let compaction: Series["compaction"];
+  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS && !switchView) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -377,7 +390,8 @@ async function readPlan(
     .findLast((item) => item.type === "message" && item.message.role === "user");
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
-  if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
+  const interactive = (entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000;
+  if (!compaction && !interactive) {
     return "not interactive";
   }
   const { pings, pingedAt } = readStoredPromptCacheKeepWarm(entry, last.id, route);
@@ -393,6 +407,7 @@ async function readPlan(
       : (entry.lastInteractionAt ?? anchorAt),
     promptTokens,
     ...(compaction ? { compaction } : {}),
+    interactive,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -793,8 +808,9 @@ async function processCandidate(
         signal,
       })
     : await ping();
-  // The full source can show a switch view the bounded plan missed: ping instead.
-  if (summarize && !outcome.ok && outcome.switchView) {
+  // The full source can show a switch view the bounded plan missed: an interactive session
+  // pings instead; an automation-driven one was eligible only for the summary.
+  if (summarize && !outcome.ok && outcome.switchView && series.interactive) {
     summarize = undefined;
     outcome = await ping();
   }

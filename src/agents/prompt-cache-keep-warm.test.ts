@@ -237,6 +237,8 @@ describe("keep-warm eligibility", () => {
     earlierProvider?: string;
     /** The first earlier answer comes from another provider and is this large. */
     firstAnswer?: { provider: string; bytes: number };
+    /** An operator copied this chat from another session. */
+    copiedFork?: true;
   }) {
     const scope = {
       agentId: "main",
@@ -254,6 +256,12 @@ describe("keep-warm eligibility", () => {
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
       ...(params.direct ? { chatType: "direct" as const } : {}),
+      ...(params.copiedFork
+        ? {
+            forkSource: { sessionId: "copied-parent", sessionKey: "agent:main:parent" },
+            createdVia: "operator" as const,
+          }
+        : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -549,6 +557,24 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    // An automation session was eligible only for the summary, so the refusal ends its series.
+    {
+      name: "a large automation session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // A prewarm cannot rebuild a copied chat's working-context projection.
+    {
+      name: "a copied chat another model answered earlier",
+      promptTokens: 100_000,
+      pings: 2,
+      earlier: "anthropic",
+      copiedFork: true,
+      slot: "none",
+    },
     // Turning idle summaries off retires another model's summary too.
     {
       name: "a session switched away from its held summary's model with idle compaction off",
@@ -655,6 +681,7 @@ describe("keep-warm eligibility", () => {
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
           ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
           ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
