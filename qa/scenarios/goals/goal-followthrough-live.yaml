@@ -273,6 +273,11 @@ flow:
             message:
               expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${doneMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
         - assert:
+            expr: >-
+              completionReceipt !== undefined ||
+              completionCandidates.some(({ firstDoneAt }) => firstDoneAt >= completionAt)
+            message: goal lacks a retained completion marker at or after recorded completion
+        - assert:
             expr: "![doneReply.text, continueReply.text].some((text) => config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(text).includes(needle)))"
             message:
               expr: "`goal followthrough replanned or asked permission: ${continueReply.text}`"

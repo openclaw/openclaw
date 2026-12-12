@@ -498,6 +498,16 @@ describe("scenario-flow-runner", () => {
     await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");
   });
 
+  it("rejects an earlier turn's DONE when the session records completion later", async () => {
+    await expect(
+      runGoalFlow({
+        sessionCompletedAt: 1070,
+        deliveries: [{ at: 1030, text: goalDone }],
+        continueReply: goalAcknowledgment,
+      }).result,
+    ).rejects.toThrow("goal lacks a retained completion marker");
+  });
+
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
     const { result, sessionListCalls, hasContinued } = runGoalFlow({
       artifactBeforeContinue: true,
