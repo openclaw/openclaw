@@ -115,15 +115,10 @@ export function resolveVoiceProviderCandidates(params: {
     config: params.voiceModelConfig,
     providers: params.providers,
   });
-  const primaryRefs = refs.filter((ref) => ref.provider === primary);
-  for (const voiceModel of primaryRefs) {
-    addCandidate({ provider: primary, voiceModel });
-  }
-  if (primaryRefs.length === 0) {
-    addCandidate({ provider: primary });
-  }
+  const primaryRef = refs.find((ref) => ref.provider === primary);
+  addCandidate(primaryRef ? { provider: primary, voiceModel: primaryRef } : { provider: primary });
   for (const voiceModel of refs) {
-    if (voiceModel.provider !== primary) {
+    if (voiceModel !== primaryRef) {
       addCandidate({ provider: voiceModel.provider, voiceModel });
     }
   }

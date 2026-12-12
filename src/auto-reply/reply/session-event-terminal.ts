@@ -31,11 +31,20 @@ export function resolveSessionEventTerminalOutcome(params: {
   failure?: Error | string;
   genericFailure?: string;
   terminalOutcome?: AgentRunTerminalOutcome;
+  previouslyCommitted?: true;
 }): {
   failure: Error | string | undefined;
   terminalOutcome: AgentRunTerminalOutcome;
   status: SessionEventOutcome["status"];
 } {
+  // A producer retry acknowledges an input, not the original execution's outcome.
+  if (params.previouslyCommitted) {
+    return {
+      failure: undefined,
+      terminalOutcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({ phase: "end" }),
+      status: "completed",
+    };
+  }
   const { operation, signal, genericFailure } = params;
   let { failure, terminalOutcome } = params;
   const result = operation?.result;
@@ -110,6 +119,7 @@ type SessionEventReadmissionFacts = {
   adopted: boolean;
   started: boolean;
   conversationResultCommitted?: true;
+  previouslyCommitted?: true;
   delivery: { delivered: boolean; deliveryAttempted: boolean; deliveryAmbiguous: boolean };
   abandoned: boolean;
 };
@@ -132,8 +142,15 @@ function resolveSessionEventReadmissionKind(
   readmission: SessionEventReadmission,
   facts: SessionEventReadmissionFacts,
   signal: AbortSignal,
-): "config" | "reconnect" | undefined {
-  if (facts.started || facts.delivery.deliveryAttempted || signal.aborted || facts.abandoned) {
+  solePrivateExec: boolean,
+): "config" | "reconnect" | "operator" | undefined {
+  if (
+    facts.previouslyCommitted ||
+    facts.started ||
+    facts.delivery.deliveryAttempted ||
+    signal.aborted ||
+    facts.abandoned
+  ) {
     return undefined;
   }
   // A policy publication that rejected an unstarted occurrence re-admits it under the
@@ -141,8 +158,6 @@ function resolveSessionEventReadmissionKind(
   if (facts.configPolicy.changed && facts.configPolicy.canReadmit(readmission.configAttempt)) {
     return "config";
   }
-  // A restart input that reached its workspace node before the node reconnected was
-  // never dispatched. Anything that may have had effects stays terminal.
   const untouched =
     facts.inputSettled &&
     !facts.accepted &&
@@ -150,8 +165,19 @@ function resolveSessionEventReadmissionKind(
     !facts.conversationResultCommitted &&
     !facts.delivery.delivered &&
     !facts.delivery.deliveryAmbiguous;
-  return untouched &&
-    facts.source === "restart" &&
+  if (!untouched) {
+    return undefined;
+  }
+  // Only an unstored private notice needs to keep its own claim for a policy retry.
+  if (
+    solePrivateExec &&
+    readmission.attempt === 0 &&
+    isOperatorAuthorityUnavailable(facts.failure)
+  ) {
+    return "operator";
+  }
+  // A restart input that never dispatched can wait for its workspace node to reconnect.
+  return facts.source === "restart" &&
     Date.now() < readmission.reconnectDeadline &&
     isUndispatchedWorkspaceDisconnect(facts.failure)
     ? "reconnect"
@@ -163,22 +189,25 @@ async function prepareSessionEventReadmission(
   readmission: SessionEventReadmission,
   signal: AbortSignal,
   facts: () => SessionEventReadmissionFacts,
+  solePrivateExec: boolean,
 ): Promise<SessionEventReadmission | undefined> {
-  const pending = resolveSessionEventReadmissionKind(readmission, facts(), signal);
+  const resolveKind = () =>
+    resolveSessionEventReadmissionKind(readmission, facts(), signal, solePrivateExec);
+  const pending = resolveKind();
   if (!pending) {
     return undefined;
   }
   const delayMs =
-    pending === "config"
-      ? 100 * 2 ** readmission.configAttempt
-      : RESTART_WORKSPACE_RECONNECT_POLL_MS;
+    pending === "reconnect"
+      ? RESTART_WORKSPACE_RECONNECT_POLL_MS
+      : 100 * 2 ** readmission.configAttempt;
   // Cancellation can end retention during the wait.
   await delay(delayMs, undefined, { signal }).catch((error: unknown) => {
     if (!signal.aborted) {
       throw error;
     }
   });
-  const kind = resolveSessionEventReadmissionKind(readmission, facts(), signal);
+  const kind = resolveKind();
   return kind
     ? {
         ...readmission,
@@ -241,6 +270,7 @@ export async function settleSessionEventAttempt(params: {
   occurrenceId: string;
   ownership: { release: () => void; cancel: () => void };
   retry: SessionEventReadmission;
+  privateExec: boolean;
   facts: () => SessionEventReadmissionFacts;
   waitingProvider?: string;
   onSettling: (error?: Error | string) => SessionEventTerminal;
@@ -255,7 +285,7 @@ export async function settleSessionEventAttempt(params: {
   receipt?: SessionEventReceipt;
   failure?: Error | string;
 }> {
-  const { signal, ownership, options } = params;
+  const { signal, ownership, options, privateExec } = params;
   const finish = (terminal: SessionEventTerminal) => {
     if (terminal.status === "failed") {
       params.log.error("session event execution failed", {
@@ -268,12 +298,18 @@ export async function settleSessionEventAttempt(params: {
     }
     return { terminal };
   };
-  const next = await prepareSessionEventReadmission(params.retry, signal, params.facts);
+  const next = await prepareSessionEventReadmission(
+    params.retry,
+    signal,
+    params.facts,
+    privateExec && !options.execResultStored,
+  );
   const facts = params.facts();
   const provider =
     !next &&
     facts.inputSettled &&
     !facts.started &&
+    !facts.previouslyCommitted &&
     !facts.conversationResultCommitted &&
     !facts.delivery.delivered &&
     !facts.delivery.deliveryAttempted &&
@@ -283,6 +319,7 @@ export async function settleSessionEventAttempt(params: {
       ? params.waitingProvider
       : undefined;
   const terminal = params.onSettling();
+  const unavailable = !signal.aborted && isOperatorAuthorityUnavailable(terminal.failure);
   if (next || provider !== undefined) {
     try {
       const automation = options.scheduledAutomation;
@@ -319,8 +356,8 @@ export async function settleSessionEventAttempt(params: {
     };
   }
   if (
-    (options.preserveOccurrenceOnRejection ||
-      (!signal.aborted && isOperatorAuthorityUnavailable(terminal.failure))) &&
+    !facts.previouslyCommitted &&
+    (options.preserveOccurrenceOnRejection || (!privateExec && unavailable)) &&
     !facts.adopted &&
     !facts.started
   ) {

@@ -50,8 +50,11 @@ For coordinated change sets that genuinely need more than 20 PRs, join the **#cl
 
 Run `pnpm install --frozen-lockfile` from the workspace root. Source checkouts use
 pnpm's isolated linker, which keeps dependencies in `node_modules/.pnpm` and links
-them into each workspace package. On supported macOS volumes, this also lets pnpm
-reuse whole-package APFS clones instead of importing every file separately.
+them into each workspace package. The workspace pins pnpm's project virtual store,
+so a user-level `virtualStoreType: global` setting does not apply to source
+checkouts; the build requires dependencies inside the checkout. On supported
+macOS volumes, this also lets pnpm reuse whole-package APFS clones instead of
+importing every file separately.
 
 Installation also prepares Kysely declarations from the SQL schemas in `src/state`.
 The generated files live in ignored `.artifacts/kysely/`; build, typecheck,
@@ -137,13 +140,13 @@ changes generally require a repository admin or an active member of
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
 
-Maintain authors also qualify when all dependency-sensitive edits are release-version
-alignment in existing manifests: top-level `version` in the root, the `ai`,
-`gateway-client`, and `gateway-protocol` packages, and `extensions/*/package.json`;
-bundled plugins may also update existing `devDependencies.openclaw` and
-`peerDependencies.openclaw` release floors. This exemption does not let Maintain
-commenters approve another author's dependencies. See the
-[exact release-alignment scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
+Maintain authors also qualify when all dependency-sensitive edits update versions
+or remove existing direct dependency declarations, with their companion lockfile
+changes, or align existing release-manifest versions. New declarations, dependency
+source changes, patches, and workspace policy changes (including release-age
+exceptions) still require admin or SecOps approval. This exemption does not let
+Maintain commenters approve another author's dependencies. See the
+[exact dependency-review scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
 
 Wait for the guard notice to show the current PR commit, then post the applicable
 command on its own line in a new PR comment. Use only command lines in that

@@ -1,24 +1,24 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { retainEntryForPublication } from "@openclaw/fs-safe/advanced";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { digest, MAX_ENTRIES } from "./scan-primitives.js";
+import { digest, MAX_ENTRIES, stampedScanEntry, type ScanDirectories } from "./scan-primitives.js";
 import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
 
 // Backslash or any C0 control character.
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
-export type PublicationRole = "record" | "auxiliary" | "source-descriptor";
+export type PublicationRole = "record" | "auxiliary" | "source-descriptor" | "artifact";
 /** Classify only canonical destinations; retained names inherit their destination role. */
 export function publicationRole(relative: string): PublicationRole {
   if (/\/artifacts\/sources\/[^/]+\.json$/.test(relative)) {
     return "source-descriptor";
   }
-  if (
-    relative.endsWith(".md") &&
-    !relative.includes("/artifacts/") &&
-    !relative.includes("/.knowledge-history/")
-  ) {
+  if (relative.includes("/artifacts/")) {
+    return "artifact";
+  }
+  if (relative.endsWith(".md") && !relative.includes("/.knowledge-history/")) {
     return "record";
   }
   return "auxiliary";
@@ -148,7 +148,9 @@ export class PublicationFiles {
       ) {
         throw new Error("Publication file changed");
       }
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used));
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(
+        bytes.subarray(0, used),
+      );
     } finally {
       fs.closeSync(fd);
     }
@@ -201,11 +203,82 @@ export class PublicationFiles {
       this.sync(path.dirname(this.guard(change.path)));
     }
   }
-  publish(change: FileChange, checkpoint: (stage: string) => void) {
-    this.repairStageLink(change);
+  private installStage(stage: string, destination: string) {
+    const parent = (file: string) => {
+      const dir = path.dirname(file);
+      return { path: dir, identity: fs.statSync(dir, { bigint: true }) };
+    };
+    const result = retainEntryForPublication({
+      source: {
+        parent: parent(stage),
+        basename: path.basename(stage),
+        expected: { ...fs.lstatSync(stage, { bigint: true }), kind: "file" },
+      },
+      destination: { parent: parent(destination), basename: path.basename(destination) },
+      assertBeforeMutation: () => {
+        if (this.identity() !== this.stamp) {
+          throw new Error("Vault root changed");
+        }
+      },
+    }).publish();
+    if (result.issues.length) {
+      const cause = result.issues[0]!.cause;
+      if (cause instanceof Error && "code" in cause && cause.code === "EEXIST") {
+        throw new Error("conflict", { cause });
+      }
+      throw cause;
+    }
+    if (
+      result.transition !== "committed" ||
+      result.verification !== "verified" ||
+      result.resources !== "closed"
+    ) {
+      throw new Error("Could not confirm file installation. Retry the publication.");
+    }
+  }
+
+  /** Exercise each planned destination before a mount boundary can strand the journal. */
+  checkBulkInstall(scope: string, changes: FileChange[]) {
+    const parents = new Set(changes.map((change) => path.dirname(this.guard(change.path, true))));
+    const staging = fs.mkdtempSync(this.guard(`${scope}/.knowledge-history/probe-`, true));
+    try {
+      const source = path.join(staging, "stage");
+      for (const parent of parents) {
+        const target = fs.mkdtempSync(path.join(parent, ".knowledge-probe-"));
+        try {
+          fs.writeFileSync(source, "", { flag: "wx", mode: 0o600 });
+          this.installStage(source, path.join(target, "installed"));
+        } finally {
+          fs.rmSync(target, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  private syncInstall(change: FileChange) {
+    this.sync(path.dirname(this.guard(change.path)));
+    this.sync(path.dirname(this.guard(change.stage)));
+  }
+  publish(change: FileChange, checkpoint: (stage: string) => void, grouped = false) {
+    if (!grouped) {
+      this.repairStageLink(change);
+    }
     let current = this.read(change.path),
       retained = this.read(change.backup, true, publicationRole(change.path));
+    const ready = grouped ? this.read(`${change.stage}.ready`) : null;
     if (current === change.after && (change.before === null || retained === change.before)) {
+      if (grouped) {
+        // A grouped install consumes its stage. Matching destination bytes alone
+        // cannot distinguish our install from a racing editor's file.
+        if (ready !== "" || this.read(change.stage, false, publicationRole(change.path)) !== null) {
+          throw new Error("conflict");
+        }
+        // The move can be visible after a failed directory sync. Finish the
+        // durability fence on resume before any member can report publication.
+        this.syncInstall(change);
+      }
       return;
     }
     if (retained !== null && retained !== change.before) {
@@ -239,29 +312,42 @@ export class PublicationFiles {
     if (current !== null) {
       throw new Error("conflict");
     }
-    let staged = this.read(change.stage, true, publicationRole(change.path));
-    if (staged === null) {
+    if (grouped && ready === null) {
+      // Without a ready witness no move has started. A crash or ENOSPC can
+      // leave a partial private stage; rebuild it from the immutable plan.
+      fs.rmSync(this.guard(change.stage, true), { force: true });
       this.exclusive(change.stage, change.after, publicationRole(change.path));
-      staged = change.after;
-    }
-    if (staged !== change.after) {
-      throw new Error("conflict");
-    }
-    checkpoint("before-install");
-    try {
-      fs.linkSync(this.guard(change.stage), this.guard(change.path, true));
-    } catch (e) {
-      // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new Error("conflict", { cause: e });
+      this.sync(path.dirname(this.guard(change.stage)));
+      checkpoint("before-install");
+      this.exclusive(`${change.stage}.ready`, "");
+    } else {
+      const staged = this.read(change.stage, !grouped, publicationRole(change.path));
+      if (staged === null && !grouped) {
+        this.exclusive(change.stage, change.after, publicationRole(change.path));
+      } else if (staged !== change.after || (grouped && ready !== "")) {
+        throw new Error("conflict");
       }
-      throw e;
+      checkpoint("before-install");
     }
-    checkpoint("after-link");
-    // The only link we remove is our known, journal-owned staging name.
-    fs.unlinkSync(this.guard(change.stage));
-    this.sync(path.dirname(this.guard(change.stage)));
-    this.sync(path.dirname(this.guard(change.path)));
+    if (grouped) {
+      this.sync(path.dirname(this.guard(change.stage)));
+      // A failed no-replace move leaves its source. A completed move consumes
+      // it, even if the user subsequently removes the destination.
+      this.installStage(this.guard(change.stage), this.guard(change.path, true));
+    } else {
+      try {
+        fs.linkSync(this.guard(change.stage), this.guard(change.path, true));
+      } catch (e) {
+        // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new Error("conflict", { cause: e });
+        }
+        throw e;
+      }
+      checkpoint("after-link");
+      fs.unlinkSync(this.guard(change.stage));
+    }
+    this.syncInstall(change);
     checkpoint("after-install");
     if (
       this.read(change.path) !== change.after ||
@@ -275,27 +361,32 @@ export class PublicationFiles {
    * snapshots mean no file was added, removed or rewritten: any rewrite
    * changes ctime. Reading stamps keeps each publication independent of how
    * much knowledge the scope holds. */
-  snapshot(scope: string, tolerateUnsafe = false): string {
+  snapshot(scope: string, tolerateUnsafe = false, captured?: ScanDirectories): string {
     const entries: [string, string][] = [];
     let count = 0;
     const walk = (relative: string, depth = 0) => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
       }
-      // Guard each directory once; its entries are then lstat'ed in place and
-      // subdirectories are guarded again when walked.
-      let names: string[], directory: string;
-      try {
-        directory = path.dirname(this.guard(`${relative}/.probe`));
-        names = fs.readdirSync(directory);
-      } catch (e) {
-        // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-          return;
+      const observed = captured?.get(
+        relative === scope ? "" : `${relative.slice(scope.length + 1)}/`,
+      );
+      let names: string[] = [];
+      let directory: string | undefined;
+      if (!observed) {
+        try {
+          directory = path.dirname(this.guard(`${relative}/.probe`));
+          names = fs.readdirSync(directory).toSorted();
+        } catch (e) {
+          // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+            return;
+          }
+          throw e;
         }
-        throw e;
       }
-      for (const name of names.toSorted()) {
+      for (const entry of observed ?? names) {
+        const name = typeof entry === "string" ? entry : entry.name;
         if (
           name === ".knowledge-history" ||
           name.toLowerCase() === ".git" ||
@@ -309,25 +400,25 @@ export class PublicationFiles {
         if (UNSAFE_PATH_CHARACTER.test(name)) {
           throw new Error("Unsafe publication path");
         }
-        const target = `${relative}/${name}`,
-          stat = fs.lstatSync(path.join(directory, name), { bigint: true });
-        if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1n)) {
+        const target = `${relative}/${name}`;
+        const observedEntry =
+          typeof entry === "string"
+            ? stampedScanEntry(name, fs.lstatSync(path.join(directory!, name), { bigint: true }))
+            : entry;
+        if (observedEntry.isSymbolicLink || observedEntry.hardlinked) {
           if (tolerateUnsafe) {
             continue;
           } // Read-side Git observation never follows unsafe entries.
           throw new Error("Unsafe publication directory entry");
         }
-        if (stat.isDirectory()) {
+        if (observedEntry.isDirectory) {
           entries.push([target, "directory"]);
           walk(target, depth + 1);
         }
         // Stamps only: two snapshots of an unchanged file must compare equal
         // whenever they are taken. accept() re-verifies record contents.
-        else if (stat.isFile() && /\.(md|ya?ml)$/.test(name)) {
-          entries.push([
-            target,
-            `${stat.mode}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-          ]);
+        else if (observedEntry.isFile && /\.(md|ya?ml)$/.test(name)) {
+          entries.push([target, observedEntry.stamp]);
         }
       }
     };

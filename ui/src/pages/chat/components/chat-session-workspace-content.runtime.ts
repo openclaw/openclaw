@@ -21,6 +21,7 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.generated/session-input.js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "./chat-attachment-text-reader.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
@@ -91,18 +92,18 @@ export async function loadSessionWorkspaceFileContent(
       "The document’s workspace changed. Reopen the document before following its links.",
     );
   }
-  return (
-    reference && {
-      result: reference.result,
-      content: createSessionWorkspaceFileContent(
-        state,
-        workspace,
-        reference,
-        options,
-        refreshFiles,
-      ),
-    }
-  );
+  if (!reference) {
+    return null;
+  }
+  const { result } = reference;
+  const canonicalPath = result.file?.workspacePath || result.file?.path;
+  return {
+    canonicalKey: canonicalPath
+      ? sessionWorkspaceFileKey(result.sessionKey, result.root, canonicalPath)
+      : undefined,
+    label: result.file?.name,
+    content: createSessionWorkspaceFileContent(state, workspace, reference, options, refreshFiles),
+  };
 }
 
 function createSessionWorkspaceFileContent(
@@ -438,7 +439,8 @@ export async function loadSessionWorkspaceArtifactContent(
   const result = await read(previewSignal);
   return result?.artifact
     ? {
-        artifact: result.artifact,
+        canonicalKey: `artifact:${result.artifact.id}`,
+        label: result.artifact.title,
         content: await loadArtifactSidebarContent(result, readDownload, state.resourceBasePath),
       }
     : null;

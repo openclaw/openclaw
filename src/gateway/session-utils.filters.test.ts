@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -54,7 +55,7 @@ function rows(fieldsByName: Record<string, Partial<SessionEntry>>) {
     ]),
   );
 }
-function list(store: Record<string, SessionEntry>, opts: SessionsListParams = {}, config = cfg) {
+function list(store: Record<string, SessionEntry>, opts: SessionsListParams, config = cfg) {
   return listSessionFixture({ cfg: config, storePath, store, opts });
 }
 function projectionFixture(
@@ -141,6 +142,71 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
       ],
     });
   }
+});
+
+it("pages snoozed sessions before counting and expires the window when any match wakes", () => {
+  const opts = { snoozedOnly: true, limit: 1 };
+  expect(validateSessionsListParams(opts)).toBe(true);
+  const projection = projectionFixture({
+    store: rows({
+      active: {},
+      expired: { snoozedUntil: now },
+      later: { snoozedUntil: now + 50 },
+      earlier: { snoozedUntil: now + 10 },
+    }),
+  });
+  const read = (at: number, offset = 0) =>
+    selectSessionEntries(
+      prepareSessionRowSelection(projection, { ...opts, offset }, { ordered: true, now: at }),
+    );
+  const first = read(now);
+  expect(first.entries.map(([key]) => key)).toEqual([sessionKey("later")]);
+  expect(first).toMatchObject({ totalCount: 2, nextOffset: 1, activityExpiresAt: now + 9 });
+  expect(read(now, 1).entries.map(([key]) => key)).toEqual([sessionKey("earlier")]);
+  expect(read(now + 10)).toMatchObject({
+    totalCount: 1,
+    hasMore: false,
+    activityExpiresAt: now + 49,
+  });
+  const expired = read(now + 50);
+  expect(expired.entries).toEqual([]);
+  expect(expired.activityExpiresAt).toBeUndefined();
+});
+
+it("stops ordered activity pages at expiry and keeps snoozed pin wakeups", () => {
+  const cutoff = now - 60_000;
+  const projection = projectionFixture({
+    store: rows({
+      oldest: { lastActivityAt: cutoff - 2, snoozedUntil: now + 10 },
+      expired: { lastActivityAt: cutoff - 1 },
+      current: { lastActivityAt: now },
+      boundary: { lastActivityAt: cutoff },
+    }),
+  });
+  const opts = { ...activityOpts, activeMinutes: 1 };
+  const select = (ordered: boolean, at: number, personalPins?: ReadonlyMap<string, number>) => {
+    const prepared = prepareSessionRowSelection(projection, opts, { ordered, now: at });
+    const getTarget = vi.fn(prepared.getTarget);
+    const page = selectSessionEntries({
+      ...prepared,
+      entriesSorted: ordered,
+      personalPins,
+      getTarget,
+    });
+    return { page, getTarget };
+  };
+
+  const first = select(true, now);
+  expect(first.page.entries.map(([key]) => key)).toEqual([sessionKey("current")]);
+  expect(first.page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+  expect(first.getTarget).not.toHaveBeenCalledWith(sessionKey("oldest"));
+  expect(select(false, now).page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+
+  const pins = new Map([[sessionKey("oldest"), 1]]);
+  expect(select(true, now + 1, pins).page).toMatchObject({
+    totalCount: 1,
+    activityExpiresAt: now + 9,
+  });
 });
 
 it("reports the age boundary of people outside the selected profile and returned page", async () => {

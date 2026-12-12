@@ -269,9 +269,7 @@ suite.define(() => {
               expect(await message.textContent()).toBe(workerFailureDiagnostic);
               expect(
                 await notice
-                  .locator(
-                    "img, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-                  )
+                  .locator("img, details, [aria-expanded], .lazy-view-error__detail")
                   .count(),
               ).toBe(0);
               expect(await message.evaluate((node) => getComputedStyle(node).textOverflow)).toBe(

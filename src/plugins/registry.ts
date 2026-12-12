@@ -83,6 +83,7 @@ const loadSteering = createLazyRuntimeModule(() => import("./host-hook-steering.
 const HOST_OWNED_AGENT_EVENT_STREAMS = new Set<string>([
   "lifecycle",
   "tool",
+  "exec_audit",
   "assistant",
   "error",
   "item",

@@ -12,10 +12,10 @@ import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
-import { retireStandaloneGitWrapper } from "./update-command-git.js";
 import {
   recordOwedUpdateStep,
   retryOwedPluginSteps,
@@ -40,7 +40,7 @@ import {
 import { createPostUpdateExceptionResult } from "./update-command-terminal-publication.js";
 
 /** The package route leaves node-owned runtimes alone and names their activation commands. */
-export function appendNodeOnlyPackageUpdateAdvice(
+function appendNodeOnlyPackageUpdateAdvice(
   params: Pick<FinishUpdateParams, "root" | "opts" | "preManagedServiceStop">,
   result: UpdateRunResult,
 ): void {

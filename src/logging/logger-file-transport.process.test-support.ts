@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
@@ -59,7 +60,7 @@ async function proveDefaultTargets(): Promise<void> {
   const child = getChildLogger({ subsystem: "session-sqlite" });
   let initialFile = "";
   await withoutSyncFs(async () => {
-    initialFile = (await getResolvedLoggerSettings()).file;
+    initialFile = (await getResolvedLoggerSettings()).file!;
   });
   assert.equal(path.dirname(initialFile), preferred);
   const old = path.join(preferred, "openclaw-2000-01-01.log");
@@ -92,7 +93,7 @@ async function proveDefaultTargets(): Promise<void> {
   await withoutSyncFs(async () => {
     child.warn("captured default fallback");
     process.env.OPENCLAW_STATE_DIR = path.join(directory, "later-state");
-    fallbackFile = (await getResolvedLoggerSettings()).file;
+    fallbackFile = (await getResolvedLoggerSettings()).file!;
     await fileLogTransport.flush();
   });
   assert.equal(path.dirname(path.dirname(fallbackFile)), path.join(state, "tmp"));
@@ -105,7 +106,7 @@ async function proveDefaultTargets(): Promise<void> {
   let rolledFile = "";
   try {
     await withoutSyncFs(async () => {
-      rolledFile = (await getResolvedLoggerSettings()).file;
+      rolledFile = (await getResolvedLoggerSettings()).file!;
       assert.notEqual(path.basename(rolledFile), path.basename(fallbackFile));
       assert.equal(path.dirname(rolledFile), path.dirname(fallbackFile));
       child.warn("next day same directory");
@@ -121,7 +122,8 @@ async function proveDefaultTargets(): Promise<void> {
   process.env.OPENCLAW_STATE_DIR = path.join(unsafe, "rejected-state");
   applyLoggingConfig(undefined);
   await withoutSyncFs(async () => {
-    await assert.rejects(getResolvedLoggerSettings(), /No safe OpenClaw temp root/);
+    // An unsafe default directory drops file logs; reporting the path must not fail the caller.
+    assert.equal((await getResolvedLoggerSettings()).file, undefined);
     child.warn("refused default target");
     await fileLogTransport.flush();
   });
@@ -141,7 +143,7 @@ async function proveDefaultTargets(): Promise<void> {
   child.warn("forced default rescue");
   fileLogTransport.drainSync();
   assert.match(
-    fs.readFileSync((await getResolvedLoggerSettings()).file, "utf8"),
+    fs.readFileSync((await getResolvedLoggerSettings()).file!, "utf8"),
     /forced default rescue/,
   );
   assert.equal(starts.length, 1);
@@ -220,8 +222,26 @@ await runWithWorkerStartObserver(
       sourceMapPolicy,
       "Logger construction must preserve the environment captured by runtime workers",
     );
-    await fileLogTransport.flush();
+    let lateWriterImport: string | undefined;
+    // An in-place update can remove the old hashed writer chunk before this first flush.
+    const hooks = isMainThread
+      ? undefined
+      : registerHooks({
+          resolve(specifier, context, nextResolve) {
+            if (/\/logger-file-worker(?:-[\w-]+)?\.[cm]?js$/.test(specifier)) {
+              lateWriterImport = specifier;
+              throw new Error("The old writer chunk is no longer installed");
+            }
+            return nextResolve(specifier, context);
+          },
+        });
+    try {
+      await fileLogTransport.flush();
+    } finally {
+      hooks?.deregister();
+    }
     if (!isMainThread) {
+      assert.equal(lateWriterImport, undefined, "Worker logging must not load the writer pool");
       if (!workerData.interruptAppend) {
         await proveInFlightRescue();
       }
@@ -246,7 +266,7 @@ await runWithWorkerStartObserver(
       const reloaded = await getResolvedLoggerSettings();
       assert.equal(reloaded.file, initial.file);
       assert.equal(reloaded.level, "debug");
-      assert.ok(path.isAbsolute(reloaded.file));
+      assert.ok(path.isAbsolute(reloaded.file!));
       setLoggerOverride({ level: "info", file, maxFileBytes: 1024 });
       for (let index = 0; index < 23; index++) {
         logger.info({ index }, "synthetic file transport record");

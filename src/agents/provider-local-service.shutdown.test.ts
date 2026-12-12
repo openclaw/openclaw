@@ -235,6 +235,35 @@ describe("provider local service shutdown", () => {
     },
   );
 
+  it("protects only the child serving the outstanding request", async ({ signal }) => {
+    const port = await fixture.claimPort();
+    const target = serviceTarget(
+      port,
+      "local-process-leases",
+      `let status=200;require("node:http").createServer((req,res)=>{if(req.url==="/busy")status=503;res.writeHead(status);res.end(String(process.pid));}).listen(${port},"127.0.0.1");`,
+    );
+    const { healthUrl } = target.service;
+    const oldLease = await acquireService(target);
+    const oldPid = captureServicePid(healthUrl);
+    await killOwnedServices(new Set([oldPid]), signal);
+
+    const replacement = await acquireService(target);
+    const replacementPid = captureServicePid(healthUrl);
+    expect(replacementPid).not.toBe(oldPid);
+    expect((await fetch(new URL("/busy", healthUrl), { signal })).status).toBe(503);
+    const overlapping = await acquireService(target);
+    expect(captureServicePid(healthUrl)).toBe(replacementPid);
+    overlapping.release();
+    replacement.release();
+
+    // The unreleased request belonged to the dead child, not this idle replacement.
+    const recovered = await acquireService(target);
+    expect(captureServicePid(healthUrl)).not.toBe(replacementPid);
+    expect((await fetch(healthUrl, { signal })).status).toBe(200);
+    oldLease.release();
+    recovered.release();
+  });
+
   it("keeps a replacement service owned when a retired lease releases late", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
@@ -338,4 +367,85 @@ describe("provider local service shutdown", () => {
     expect(isPidAlive(replacementPid)).toBe(false);
     expect(hasManagedProviderLocalServices()).toBe(false);
   });
+
+  function denySignals(
+    denied: (pid: number, processSignal: string | number | undefined) => boolean,
+  ) {
+    const realKill = process.kill.bind(process);
+    return vi.spyOn(process, "kill").mockImplementation((pid, processSignal) => {
+      if (denied(pid, processSignal)) {
+        throw Object.assign(new Error(`kill ${pid}: operation not permitted`), { code: "EPERM" });
+      }
+      return realKill(pid, processSignal);
+    });
+  }
+
+  // Some sandboxes refuse group signals (kill(-pgid)) with EPERM and deliver only single-pid signals.
+  it.runIf(process.platform === "linux")(
+    "stops a detached service and its SIGTERM-resistant group member when group signals are denied",
+    async () => {
+      const port = await fixture.claimPort();
+      const memberPidPath = path.join(tempDirs.make("local-service-group-"), "member.pid");
+      let pid: number | undefined;
+      let memberPid: number | undefined;
+      const lease = await acquireService(
+        serviceTarget(
+          port,
+          "local-group-signal-denied",
+          `const {spawn}=require("node:child_process");const fs=require("node:fs");const http=require("node:http");const child=spawn(process.execPath,["-e",'process.on("SIGTERM",()=>{});setInterval(()=>{},1000);'],{stdio:"ignore"});fs.writeFileSync(${JSON.stringify(memberPidPath)},String(child.pid));http.createServer((req,res)=>res.end("ok")).listen(${port},"127.0.0.1");`,
+        ),
+      );
+      const kill = denySignals((signalled) => signalled < 0);
+      try {
+        pid = captureServicePid(`http://127.0.0.1:${port}/v1/models`);
+        memberPid = Number(await fs.readFile(memberPidPath, "utf8"));
+        lease.release();
+
+        await stopManagedProviderLocalServices();
+
+        expect(isPidAlive(pid)).toBe(false);
+        expect(isPidAlive(memberPid)).toBe(false);
+        expect(hasManagedProviderLocalServices()).toBe(false);
+      } finally {
+        kill.mockRestore();
+        killPidIfAlive(memberPid);
+        killPidIfAlive(pid);
+      }
+    },
+    20_000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "reuses a healthy service after a stop that could not signal it",
+    async () => {
+      const port = await fixture.claimPort();
+      const healthUrl = `http://127.0.0.1:${port}/v1/models`;
+      const target = serviceTarget(port, "local-stop-denied-reuse");
+      const lease = await acquireService(target);
+      const originalPid = captureServicePid(healthUrl);
+      const kill = denySignals(
+        (signalled, processSignal) =>
+          processSignal !== 0 && (signalled === originalPid || signalled === -originalPid),
+      );
+      try {
+        lease.release();
+        await expect(stopManagedProviderLocalServices()).rejects.toThrow(
+          `Local model service process tree ${originalPid} did not stop`,
+        );
+        expect(isPidAlive(originalPid)).toBe(true);
+
+        // Signals are still denied: the next acquisition must not re-run the failed stop.
+        const reused = await acquireService(target);
+        expect(captureServicePid(healthUrl)).toBe(originalPid);
+        expect((await fetch(healthUrl)).ok).toBe(true);
+        reused.release();
+      } finally {
+        kill.mockRestore();
+      }
+      await stopManagedProviderLocalServices();
+      expect(isPidAlive(originalPid)).toBe(false);
+      expect(hasManagedProviderLocalServices()).toBe(false);
+    },
+    20_000,
+  );
 });

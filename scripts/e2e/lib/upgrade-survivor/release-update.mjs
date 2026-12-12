@@ -8,6 +8,7 @@ import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { readDatabase } from "./observations.mjs";
+import { runReaderCommand } from "./reader-fixture.mjs";
 import { mapRegistryHosts, prepareRegistryTls, startRegistryTlsRelay } from "./registry-tls.mjs";
 import { startNodeFixture } from "./release-process.mjs";
 
@@ -26,7 +27,10 @@ fixture.next.tarball = path.join(fixtureRoot, "next.tgz");
 const expected = crash ? fixture.previous : fixture.next;
 fs.mkdirSync(artifacts, { recursive: true });
 // openclaw-temp-dir: allow standalone Docker lane owns its runtime until container removal.
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-release-survivor-"));
+// Root's converted launcher needs a root-controlled parent chain, unlike /tmp.
+const root = fs.mkdtempSync(
+  path.join(process.geteuid?.() === 0 ? "/opt" : os.tmpdir(), "openclaw-release-survivor-"),
+);
 const state = path.join(root, "home", ".openclaw");
 const prefix = path.join(root, "prefix");
 fs.mkdirSync(state, { recursive: true });
@@ -88,6 +92,35 @@ const ready = async () => {
   }
 };
 const database = path.join(state, "state", "openclaw.sqlite");
+const agentPath = path.join(state, "agents", "main", "agent", "openclaw-agent.sqlite");
+const agentSession = "agent:main:release-survivor";
+const agentIdentity = () => {
+  const { dev, ino } = fs.statSync(agentPath);
+  return { dev, ino };
+};
+const agentSchema = () =>
+  readDatabase(agentPath, (db) =>
+    db
+      .prepare("SELECT schema_version, min_reader FROM schema_meta WHERE meta_key = 'primary'")
+      .get(),
+  );
+const agentRows = (sessionId) =>
+  readDatabase(agentPath, (db) =>
+    db.prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq").all(sessionId),
+  );
+const gatewayCall = (codeRoot, method, params) =>
+  runReaderCommand({ env }, codeRoot, [
+    "gateway",
+    "call",
+    method,
+    "--url",
+    `ws://127.0.0.1:${port}`,
+    "--token",
+    seedConfig(port).gateway.auth.token,
+    "--json",
+    "--params",
+    JSON.stringify(params),
+  ]);
 const readRun = () =>
   readDatabase(database, (db) =>
     db.prepare("SELECT * FROM update_runs ORDER BY created_at_ms DESC LIMIT 1").get(),
@@ -363,6 +396,41 @@ try {
   const gateway = start("openclaw", ["gateway", "run"], "gateway.log", { detached: true });
   await waitFor(ready, "T did not become ready");
   assert.equal(gateway.exitCode, null, "T exited before the API update");
+  let agentBefore;
+  if (crash) {
+    const codeRoot = path.join(prefix, "lib", "node_modules", "openclaw");
+    const created = await gatewayCall(codeRoot, "sessions.create", {
+      agentId: "main",
+      key: agentSession,
+    });
+    assert(
+      created.ok && created.sessionId && created.key === agentSession,
+      "Agent seed session was not created",
+    );
+    const seeded = await gatewayCall(codeRoot, "chat.inject", {
+      sessionKey: agentSession,
+      message: "Original agent row",
+    });
+    assert(seeded.ok && seeded.messageId, "Agent seed write did not succeed");
+    const rows = agentRows(created.sessionId);
+    assert(
+      rows.some(({ event_json }) => event_json.includes("Original agent row")),
+      "Seed did not reach the live agent file",
+    );
+    const schema = agentSchema();
+    assert.equal(schema.schema_version, fixture.previous.agentSchema);
+    assert(
+      Number.isInteger(schema.min_reader) && schema.min_reader > 0,
+      "Seed needs a recorded reader floor",
+    );
+    assert.equal(
+      readDatabase(agentPath, (db) =>
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'fixture_agent_addition'").get(),
+      ),
+      undefined,
+    );
+    agentBefore = { sessionId: created.sessionId, rows, schema, ...agentIdentity() };
+  }
   assert(
     !fs
       .readFileSync(`/proc/${gateway.pid}/environ`, "utf8")
@@ -418,7 +486,7 @@ try {
     ),
     !crash,
   );
-  if (crash) {
+  if (agentBefore) {
     const evidence = JSON.parse(
       fs.readFileSync(path.join(path.dirname(database), "crash-after-migration.json"), "utf8"),
     );
@@ -429,8 +497,44 @@ try {
     );
     assert.equal(evidence.rows[0].migrated_to, fixture.next.schema);
     assert.notEqual(evidence.pid, gateway.pid, "the old Gateway crashed, not the candidate");
-    save("crash-after-migration.json", evidence);
     assert.equal(verification.rollbackOutcome.status, "succeeded");
+    const expectedSchema = {
+      schema_version: fixture.next.agentSchema,
+      min_reader: agentBefore.schema.min_reader,
+    };
+    const { dev, ino } = agentBefore;
+    assert.deepEqual(
+      evidence.agent.schema,
+      expectedSchema,
+      "Candidate did not commit the agent migration at the old reader floor",
+    );
+    assert.equal(
+      evidence.agent.added,
+      true,
+      "Candidate did not create the additive table before crashing",
+    );
+    assert.deepEqual(
+      { dev: evidence.agent.dev, ino: evidence.agent.ino },
+      { dev, ino },
+      "Candidate replaced the live agent file",
+    );
+    assert.deepEqual(evidence.agent.images, [], "Additive agent migration copied a rollback image");
+    assert.deepEqual(
+      evidence.agent.restoreEntries,
+      [],
+      "Additive agent migration registered a rollback action",
+    );
+    assert.deepEqual(agentIdentity(), { dev, ino }, "Rollback replaced the live agent file");
+    assert.deepEqual(
+      { ...agentSchema() },
+      expectedSchema,
+      "Rollback did not retain the candidate agent schema",
+    );
+    assert.deepEqual(
+      agentRows(agentBefore.sessionId),
+      agentBefore.rows,
+      "Rollback did not preserve the original agent rows",
+    );
   }
   const releasePrefix = path.join(state, "git-install");
   const trial = JSON.parse(fs.readFileSync(path.join(releasePrefix, "releases", ".trial"), "utf8"));
@@ -447,6 +551,52 @@ try {
     JSON.parse(fs.readFileSync(path.join(selected, "dist", "build-info.json"), "utf8")).buildId,
     expected.buildId,
   );
+  if (agentBefore) {
+    const appended = await gatewayCall(previous, "chat.inject", {
+      sessionKey: agentSession,
+      message: "Written after rollback",
+    });
+    assert(
+      appended.ok && appended.messageId,
+      "Previous build could not write to the migrated agent store",
+    );
+    const history = await gatewayCall(previous, "chat.history", {
+      sessionKey: agentSession,
+      limit: 20,
+    });
+    assert.equal(history.sessionId, agentBefore.sessionId);
+    assert(
+      JSON.stringify(history.messages).includes("Original agent row"),
+      "Previous build could not read the original row",
+    );
+    assert(
+      JSON.stringify(history.messages).includes("Written after rollback"),
+      "Previous build could not read its new row",
+    );
+    assert.deepEqual(
+      agentIdentity(),
+      { dev: agentBefore.dev, ino: agentBefore.ino },
+      "Previous writer replaced the agent file",
+    );
+    const rows = agentRows(agentBefore.sessionId);
+    assert.deepEqual(
+      rows.slice(0, agentBefore.rows.length),
+      agentBefore.rows,
+      "Previous writer changed original rows",
+    );
+    assert(
+      rows
+        .slice(agentBefore.rows.length)
+        .some(({ event_json }) => event_json.includes("Written after rollback")),
+      "Previous build did not persist its write in the same file",
+    );
+    const file = "crash-after-migration.json";
+    const evidence = JSON.parse(fs.readFileSync(path.join(path.dirname(database), file), "utf8"));
+    save(file, {
+      ...evidence,
+      agentRollback: { before: agentBefore, after: rows, messageId: appended.messageId },
+    });
+  }
   assert(
     fs
       .readFileSync(path.join(artifacts, "gateway.log"), "utf8")

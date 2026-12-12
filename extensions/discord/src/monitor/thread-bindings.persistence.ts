@@ -3,11 +3,11 @@ import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripUndefinedFields } from "../internal/undefined-fields.js";
-import { getDiscordRuntime } from "../runtime.js";
 import {
   BINDINGS_BY_THREAD_ID,
   PERSIST_BY_ACCOUNT_ID,
   THREAD_BINDINGS_STATE,
+  getThreadBindingsRuntime,
   openThreadBindingsStore,
   openThreadBindingsStoreAsync,
   removeBindingRecord,
@@ -135,7 +135,7 @@ export async function commitBindingRecord(params: {
       }
       if (authorityRefused) {
         createPluginStateErrorReporter(
-          getDiscordRuntime,
+          getThreadBindingsRuntime,
           "discord",
           "thread-bindings",
           "Discord thread binding save interrupted; acknowledged writes were retained.",

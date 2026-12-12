@@ -7,15 +7,12 @@ import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isToolWrappedWithBeforeToolCallHook } from "./before-tool-call-metadata.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { captureDelegatedToolPolicyAssertion } from "./delegated-tool-policy.js";
-import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
-  buildPluginToolGroups,
-  expandPolicyWithPluginGroups,
-  normalizeToolPolicyName,
-  toolPolicyRestrictsTools,
-} from "./tool-policy.js";
+  createDelegatedToolExecutionAssertion,
+  isConversationToolAllowed,
+} from "./conversation-tool-policy-pipeline.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
+import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "./tool-policy.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -37,27 +34,19 @@ export function createCodingToolsGatewayCaller(params: {
   for (const tool of params.tools ?? []) {
     const meta = getPluginToolMeta(tool);
     if (meta) {
-      toolMetadata.set(normalizeToolPolicyName(tool.name), {
-        pluginId: meta.pluginId,
-        ...(meta.ownerUnverified ? { ownerUnverified: true as const } : {}),
-      });
+      for (const id of toolPolicyNames(tool)) {
+        toolMetadata.set(normalizeToolPolicyName(id), {
+          pluginId: meta.pluginId,
+          ...(meta.ownerUnverified ? { ownerUnverified: true as const } : {}),
+        });
+      }
     }
   }
   const activeCaller = getGatewayToolCallerIdentity();
-  const delegatedPolicy = capabilityProfile.policy.delegatedToolPolicy;
-  if (delegatedPolicy && !options?.config) {
-    throw new Error("Delegated execution requires its source configuration.");
-  }
-  const assertDelegationCurrent = options?.config
-    ? captureDelegatedToolPolicyAssertion(options.config, delegatedPolicy)
-    : undefined;
-  const allowedWithoutDelegation = (tool: Parameters<typeof getPluginToolMeta>[0]) =>
-    createToolPolicyMatcher(
-      expandPolicyWithPluginGroups(
-        capabilityProfile.policy.inheritedToolPolicyForSpawn,
-        buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
-      ),
-    )(tool.name);
+  const delegationAssertionForTool = createDelegatedToolExecutionAssertion({
+    config: options?.config,
+    capabilityProfile,
+  });
   const settleBatch =
     capabilityProfile.policy.requesterPolicySource === "completion-handoff"
       ? options?.trustedInternalHandoff?.settleBatch
@@ -72,6 +61,11 @@ export function createCodingToolsGatewayCaller(params: {
               ? (activeCaller.requesterOrigin ?? capabilityProfile.requesterOrigin)
               : capabilityProfile.requesterOrigin,
           sessionEventToolsAllow: params.sessionEventSourcePolicy?.toolsAllow,
+          // The captured surface is host-built (a CLI pin or this turn's finalized catalog), so
+          // the event bound guards only adapters that never mark their capture as prepared.
+          ...(params.sessionEventSourcePolicy
+            ? { sessionEventToolsAllowHostPrepared: true as const }
+            : {}),
           // A conversation-scoped list is this session's own policy, which its follow-ups re-derive.
           // Group, per-DM and sender policy come from the inbound request, so they keep the cap.
           ...(!options.sessionEventSourcePolicy &&
@@ -90,6 +84,11 @@ export function createCodingToolsGatewayCaller(params: {
           ...(options.sourceReplyDeliveryMode === "message_tool_only"
             ? { sessionEventDelivery: false as const }
             : {}),
+          ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
+          sessionEventCwd:
+            options.sandbox?.enabled && options.sandbox.workspaceSource === "managed-worktree"
+              ? undefined
+              : options.cwd,
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
@@ -115,7 +114,8 @@ export function createCodingToolsGatewayCaller(params: {
         }
       : undefined;
   return (tool: Parameters<typeof wrapToolWithGatewayCallerIdentity>[0]) => {
-    if (!identity || !assertDelegationCurrent || allowedWithoutDelegation(tool)) {
+    const assertDelegationCurrent = delegationAssertionForTool?.(tool);
+    if (!identity || !assertDelegationCurrent) {
       return wrapToolWithGatewayCallerIdentity(tool, identity);
     }
     const guarded = bindAgentToolSourceExecutionGuard(tool, assertDelegationCurrent);

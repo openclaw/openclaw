@@ -95,6 +95,8 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "effectiveCommunication",
   "hasActiveRun",
   "backgroundProcessCount",
+  "waitingForBackgroundProcess",
+  "yieldWaitReasons",
   "hasActiveSubagentRun",
   "activeRunIds",
   "subagentRunState",

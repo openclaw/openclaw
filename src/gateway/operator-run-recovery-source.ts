@@ -1,14 +1,18 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -18,15 +22,35 @@ import {
   type OperatorRunRecoverySnapshot,
   type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
-import { resolveGatewayUiAdminSource } from "./operator-scopes.js";
+import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
+
+export function captureMemoryImportStart(
+  runId: string,
+  memoryImport: unknown,
+  authority: AdmittedRunOperatorAuthority | undefined,
+  originatingChannel: string | undefined,
+) {
+  if (originatingChannel !== INTERNAL_MESSAGE_CHANNEL || !isMemoryScribeSelection(memoryImport)) {
+    return undefined;
+  }
+  const admittedSource = captureQueuedOperatorRecoverySource(authority);
+  return admittedSource?.kind === "gateway"
+    ? {
+        resumeAfterRestart: createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          memoryImport,
+        }),
+      }
+    : undefined;
+}
 
 /** Durable evidence when serializable; same-process starts also pass their original live facts. */
 export function captureQueuedOperatorRecoverySource(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): QueuedOperatorRecoverySource | undefined {
-  // A configured channel owner records no source: each start re-admits it from config.
-  if (!authority || authority.channelOwner) {
+  if (!authority) {
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
@@ -35,7 +59,24 @@ export function captureQueuedOperatorRecoverySource(
   if (authority.participationCeiling && !snapshot) {
     return { kind: "unavailable", reason: "decode-failed" };
   }
-  if (snapshot) {
+  if (authority.channelOwner) {
+    // Only the sender is saved: each start admits it again from `commands.ownerAllowFrom`.
+    const { channelId, accountId, senderId } = authority.channelOwner;
+    captured = { kind: "channel-owner", sender: { channelId, accountId, senderId } };
+  } else if (authority.localOwner) {
+    const modelPolicy = captureOperatorModelPolicySnapshot(authority.modelPolicy);
+    if (authority.modelPolicy && !modelPolicy) {
+      return { kind: "unavailable", reason: "model-policy" };
+    }
+    captured = {
+      kind: "local-owner",
+      snapshot: {
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: [...authority.scopes],
+        ...(modelPolicy ? { modelPolicy } : {}),
+      },
+    };
+  } else if (snapshot) {
     captured = {
       kind: "gateway",
       snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
@@ -204,7 +245,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
       generation: "",
       fallbackCredentialGeneration: authPolicy.fallbackCredentialGeneration,
     },
-    automationAdmin: resolveGatewayUiAdminSource(client) !== undefined,
+    automationAdmin: isGatewayUiAdmin(client),
     controlUiAdmin: client.internal?.controlUiAdmin === true,
     localOperator: client.internal?.isLocalClient === true,
     sourceIngress: isBrowserOperatorUiClient(client.connect.client) ? "control-ui" : "internal",

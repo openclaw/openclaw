@@ -1,14 +1,9 @@
 /** Command detectors used by inbound authorization and control-command routing. */
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
-import { normalizeCommandBody } from "./commands-registry-normalize.js";
+import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
-import { isAbortTrigger } from "./reply/abort-trigger-text.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
 import { stripInboundMetadata } from "./reply/strip-inbound-meta.js";
 
@@ -20,19 +15,9 @@ function hasNormalizedControlCommand(normalizedBody: string, cfg?: OpenClawConfi
   if (!normalizedBody) {
     return false;
   }
-  const lowered = normalizeLowercaseStringOrEmpty(normalizedBody);
-  const commands = cfg ? listChatCommandsForConfig(cfg) : listChatCommands();
-  return commands.some((command) =>
-    command.textAliases.some((alias) => {
-      const normalized = normalizeOptionalLowercaseString(alias);
-      return Boolean(
-        normalized &&
-        (lowered === normalized ||
-          (command.acceptsArgs &&
-            lowered.startsWith(normalized) &&
-            /\s/.test(normalizedBody.charAt(normalized.length)))),
-      );
-    }),
+  return matchesNormalizedTextAlias(
+    normalizedBody,
+    cfg ? listChatCommandsForConfig(cfg) : listChatCommands(),
   );
 }
 
@@ -45,15 +30,7 @@ export function hasControlCommand(
   return hasNormalizedControlCommand(normalizeControlCommandBody(text, options), cfg);
 }
 
-/** Returns true for exact control commands or abort triggers after metadata stripping. */
-export function isControlCommandMessage(
-  text?: string,
-  cfg?: OpenClawConfig,
-  options?: CommandNormalizeOptions,
-): boolean {
-  const normalizedBody = normalizeControlCommandBody(text, options);
-  return hasNormalizedControlCommand(normalizedBody, cfg) || isAbortTrigger(normalizedBody);
-}
+export { hasControlCommand as isControlCommandMessage };
 
 /** Returns true when a command starts a new transcript rather than resetting in place. */
 export function isSessionBoundaryCommandText(
@@ -85,7 +62,7 @@ function hasCommandSyntax(
 ): boolean {
   if (
     isBangCommandInput(text) ||
-    isControlCommandMessage(text, cfg, options) ||
+    hasControlCommand(text, cfg, options) ||
     hasInlineCommandTokens(text)
   ) {
     return true;

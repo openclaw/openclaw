@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Api, Model, ModelRequestHeaders, StreamFn, StreamOptions } from "@openclaw/llm-core";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ApiRegistry } from "../api-registry.js";
 import {
   getAiTransportHost,
@@ -125,8 +126,9 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
   cfg?: unknown;
   auth?: AiProviderStreamHookContext["auth"];
   agentId?: string;
+  agentDir?: string;
 }): Model {
-  const { apiRegistry, model, cfg, auth, agentId } = params;
+  const { apiRegistry, model, cfg, auth, agentId, agentDir } = params;
   const wrap = (prepared: Model): Model => {
     const hookSourceApi = model.api;
     if (prepared.api.startsWith(PROVIDER_SIMPLE_COMPLETION_API_PREFIX)) {
@@ -155,6 +157,7 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
         sourceApi: hookSourceApi,
         auth,
         agentId,
+        agentDir,
         streamFn: sourceStreamFn,
       },
     });
@@ -169,13 +172,16 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
     const registeredStreamFn: StreamFn = (runtimeModel, context, options) =>
       streamFn(projectModel(runtimeModel, { api: hookSourceApi }), context, options);
     const parts = [prepared.provider, prepared.id, prepared.api, prepared.baseUrl || "default"];
-    // Registered wrappers retain their preparation context. A credential switch
-    // must select its own policy instead of reusing another grant's wrapper.
+    // Registered wrappers retain their preparation context, so distinct
+    // credentials and agent directories need distinct aliases.
     if (auth) {
       parts.push(auth.mode, auth.authFlow ?? "");
     }
     if (agentId) {
       parts.push("agent", agentId);
+    }
+    if (agentDir) {
+      parts.push("agent-dir", sha256Hex(agentDir));
     }
     const api = `${PROVIDER_SIMPLE_COMPLETION_API_PREFIX}${parts
       .map((part) => encodeURIComponent(part))

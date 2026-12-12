@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "../../../infra/errors.js";
+import type { UserMessage } from "../../../llm/types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { log } from "../logger.js";
 
@@ -6,6 +7,7 @@ export type EmbeddedAttemptSteeringAdmission = {
   accepting: boolean;
   readonly closed: boolean;
   readonly closedSignal: AbortSignal;
+  readonly withdrawnYieldMail: UserMessage[];
   stop: () => void;
   bindStreamUnsubscribe: (unsubscribe: () => void) => () => void;
 };
@@ -25,7 +27,7 @@ export function withEmbeddedAttemptSteeringAdmission<T>(
       return;
     }
     phase = "closed";
-    closure.abort();
+    closure.abort(signal.reason);
     signal.removeEventListener("abort", stop);
     unsubscribeSteering?.();
   };
@@ -50,6 +52,7 @@ export function withEmbeddedAttemptSteeringAdmission<T>(
     }
     return prepare({
       closedSignal: closure.signal,
+      withdrawnYieldMail: [],
       get closed() {
         return phase === "closed";
       },

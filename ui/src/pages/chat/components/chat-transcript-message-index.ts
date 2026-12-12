@@ -1,3 +1,4 @@
+import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
@@ -35,6 +36,7 @@ import {
   resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
@@ -164,6 +166,7 @@ export function projectTranscriptChain(
     sessionKey: string;
     runWorking: boolean;
     searchActive: boolean;
+    showToolCalls?: boolean;
     bubbleMode?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
@@ -183,6 +186,7 @@ export function projectTranscriptChain(
     options.sessionKey,
     options.runWorking,
     options.searchActive,
+    options.showToolCalls,
     options.bubbleMode,
     options.messages,
     options.activeRunId,
@@ -215,6 +219,35 @@ export function projectTranscriptChain(
     // A handoff boundary only shapes the grouping above; it has no row of its own.
     if (isHandoffBoundaryItem(item)) {
       return false;
+    }
+    const activity =
+      item.kind === "activity-run"
+        ? item
+        : item.kind === "agent-run-frame" &&
+            item.outcome.kind === "completed" &&
+            !item.outcome.actionOwner &&
+            !item.detachedGroups &&
+            item.parts.length === 1 &&
+            item.parts[0]?.kind === "activity-run"
+          ? item.parts[0]
+          : undefined;
+    if (activity && !activity.groups.some((group) => group.isStreaming)) {
+      // Don't reserve a row when the activity body renders nothing, even if
+      // the prompt is outside the history window. Frames can also own sign-in cards.
+      return (
+        Boolean(
+          collectRenderableActivityGroup(activity.groups, {
+            showToolCalls: options.showToolCalls,
+            showReasoning: false,
+          }),
+        ) ||
+        (item.kind === "agent-run-frame" &&
+          activity.groups.some((group) =>
+            group.messages.some(({ message }) =>
+              extractToolCardsCached(message).some(readMcpConnectAction),
+            ),
+          ))
+      );
     }
     const previous = collapsedItems[index - 1];
     const activeStatusParts =
@@ -342,16 +375,17 @@ export function projectTranscriptIndex(
   >,
   readerExpandedWork?: ReadonlySet<string>,
 ): TranscriptIndex {
+  const { currentAgentId, messageReactions, assistantName, agents, userId, userName } = props;
   const cacheKey = [
     sharedExpansion,
     getExpansionStateVersion(sharedExpansion),
     readerExpandedWork,
-    props.assistantName,
-    props.currentAgentId,
-    props.agents,
-    props.userId,
-    props.userName,
-    props.messageReactions,
+    assistantName,
+    currentAgentId,
+    agents,
+    userId,
+    userName,
+    messageReactions,
   ];
   return indexes(chain, cacheKey, (): TranscriptIndex => {
     // This derived view is pane-local; it never publishes automatic expansion.
@@ -398,13 +432,13 @@ export function projectTranscriptIndex(
       }
       // Settled items keep their identity across unrelated live-tail changes.
       // Reactions replace their map; active and continuation rows never enter this memo.
-      const revision = rowRevisions(item, [key, props.messageReactions], () => {
+      const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
           group.compaction
             ? [group.compaction]
             : group.messages.map(({ message }) => [
                 message && typeof message === "object" ? messageRevision(message) : message,
-                props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
+                messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
               ]),
         );
         const content = JSON.stringify(
@@ -457,6 +491,13 @@ export function projectTranscriptIndex(
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
+      const senderLabel = firstGroup
+        ? resolveMessageGroupSenderLabel(
+            firstGroup,
+            { assistantName, agents, userId, userName },
+            currentAgentId,
+          )
+        : "";
       const fragmentKeys = new Map<string, string>();
       if (rendered.length > 1) {
         for (const rowItem of rendered) {
@@ -480,11 +521,6 @@ export function projectTranscriptIndex(
           transcriptMessageKeys.set(part.key, item.key);
         }
         for (const group of chatItemGroups(part)) {
-          const senderLabel = resolveMessageGroupSenderLabel(
-            firstGroup ?? group,
-            props,
-            props.currentAgentId,
-          );
           const rowKey =
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key
@@ -645,23 +681,27 @@ export function expandReplyTargetWork(
   transcriptItems: readonly ChatRenderItem[],
   expandedToolCards: Map<string, boolean>,
   messageId: string,
+  messageKeys?: ReadonlySet<string>,
 ): void {
+  const matches = (source: MessageGroup["messages"][number]) =>
+    messageKeys
+      ? messageKeys.has(source.key)
+      : persistedMessageEntryId(source.message) === messageId;
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (
-        part.kind === "group" &&
-        isSessionActivityGroup(part) &&
-        part.messages.some((source) => persistedMessageEntryId(source.message) === messageId)
-      ) {
-        setExpansionState(expandedToolCards, "session-activity:" + part.key, true);
+      if (part.kind === "group" && isSessionActivityGroup(part)) {
+        for (const source of part.messages) {
+          if (matches(source)) {
+            setExpansionState(
+              expandedToolCards,
+              "session-activity:" + (isInterSessionMessage(source.message) ? source.key : part.key),
+              true,
+            );
+          }
+        }
       }
-      if (
-        part.kind === "work-group" &&
-        part.groups.some((group) =>
-          group.messages.some((source) => persistedMessageEntryId(source.message) === messageId),
-        )
-      ) {
+      if (part.kind === "work-group" && part.groups.some((group) => group.messages.some(matches))) {
         setExpansionState(expandedToolCards, part.key, true);
       }
     }

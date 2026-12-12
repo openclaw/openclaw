@@ -610,7 +610,7 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
       const imported = await loadTranscriptEvents(allowedScope);
       const importedText = JSON.stringify(imported);
       expect(importedText.split("Synthetic imported context " + allowed.threadId)).toHaveLength(2);
-      expect(importedText).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(importedText).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(
         (await listSessionStateEventsSince(allowedKey, "main", 0)).events.filter(
           ({ kind }) => kind === "adopted",

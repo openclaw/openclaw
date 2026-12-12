@@ -52,7 +52,7 @@ vi.mock("../session-utils-store-worker.js", () => ({
 }));
 // mock-isolation: Admit the requester without opening profile or session stores.
 vi.mock("../github-publication-requester.js", () => ({
-  prepareGitHubPublicationRequesterV2: async () => ({
+  admitGitHubPublicationRequester: async () => ({
     requester: {
       signal: new AbortController().signal,
       prepareSource: () => {
@@ -238,9 +238,12 @@ it.each(["options", "shared-observation"] as const)(
       readCurrent: () => ({
         target: { ...replacement, storeKey: replacement.canonicalKey },
         membership: new Set(["profile-cache-test"]),
+        memberAccess: {},
         sourcePath: replacement.storePath,
         sourceAgentId: replacement.agentId,
       }),
+      bindCreation: () => {},
+      prepareRead: () => undefined,
       release,
     });
     const first = prepare(request, undefined, undefined, purpose);

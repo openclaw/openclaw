@@ -217,7 +217,13 @@ it("drains admitted workspace preparation before a lifecycle owner removes its b
   });
   const reason = new Error("cron workspace binding removed");
   const pending = run();
-  const stopped = expect(pending).rejects.toBe(reason);
+  // Interrupted while preparing: recorded as a cancellation that names the cause.
+  const stopped = expect(pending).resolves.toMatchObject({
+    status: "error",
+    error: reason.message,
+    errorClassification: { kind: "aborted" },
+    executionStarted: false,
+  });
   await reading.promise;
   const target = {
     scope: session.storePath,

@@ -40,7 +40,7 @@ function readHistory() {
 }
 
 it.each([false, true])(
-  "runs Gateway retention after memory pressure clears (pressure=%s)",
+  "runs Gateway retention after memory pressure clears (initial pressure=%s)",
   async (pressure) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "cron-maintenance-disabled-" },
@@ -52,8 +52,8 @@ it.each([false, true])(
         const clock = createGatewaySchedulerClock(now);
         const wallClock = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
         const gatewayScheduler = createTestGatewayScheduler(clock.clock);
-        const lowMemory = vi
-          .spyOn(hostMemory, "isConstrainedProcessLowOnMemory")
+        const memoryPressure = vi
+          .spyOn(hostMemory, "isMemoryPressureHigh")
           .mockReturnValue(pressure);
         const delay = pressure ? 120_000 : 0;
         const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
@@ -101,7 +101,7 @@ it.each([false, true])(
             expect(
               admission.mock.calls.filter(([, label]) => label === "cron:maintenance"),
             ).toHaveLength(0);
-            lowMemory.mockReturnValue(false);
+            memoryPressure.mockReturnValue(false);
             await clock.advanceBy(60_000);
           }
           await stopCronMaintenance();
@@ -138,7 +138,7 @@ it.each([false, true])(
           resetCronActiveJobs();
           resetGatewayWorkAdmission();
           admission.mockRestore();
-          lowMemory.mockRestore();
+          memoryPressure.mockRestore();
           wallClock.mockRestore();
           resetConfigRuntimeState();
         }
@@ -251,9 +251,7 @@ it("rearms parked retention from a committed worker history write", async () => 
       const now = Date.now();
       const clock = createGatewaySchedulerClock(now);
       const scheduler = createTestGatewayScheduler(clock.clock);
-      const lowMemory = vi
-        .spyOn(hostMemory, "isConstrainedProcessLowOnMemory")
-        .mockReturnValue(false);
+      const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       try {
         // Keep-warm retains its own deadlines across maintenance lifecycles.
         await state.writeConfig({ agents: { defaults: { promptCacheKeepWarm: false } } });

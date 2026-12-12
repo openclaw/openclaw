@@ -279,8 +279,14 @@ function artifactFor(run, workflow, tooling, name) {
   };
 }
 
-async function waitForRun(runId, attempt, workflow, tooling, { allowFailure = false } = {}) {
-  const deadline = Date.now() + 110 * 60_000;
+async function waitForRun(
+  runId,
+  attempt,
+  workflow,
+  tooling,
+  { allowFailure = false, timeoutMinutes = 110 } = {},
+) {
+  const deadline = Date.now() + timeoutMinutes * 60_000;
   while (Date.now() < deadline) {
     const run = api(`actions/runs/${runId}`);
     producer(run, workflow, tooling);
@@ -710,6 +716,7 @@ async function main() {
     const inputs = validateReleaseButtonInputs(readJson(values.inputs));
     const sourceSha = api(`commits/${encodeURIComponent(inputs.tag)}`, ["--jq", "{sha}"]).sha;
     requireValue(SHA.test(sourceSha), "Release tag does not resolve to a commit.");
+    git(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", sourceSha]);
     const packageJson = JSON.parse(git(["show", `${sourceSha}:package.json`]));
     requireValue(
       inputs.tag === `v${packageJson.version}`,
@@ -965,7 +972,8 @@ async function main() {
       request.releaseRunAttempt,
       PUBLISH_WORKFLOW,
       tooling,
-      { allowFailure: true },
+      // The publish job alone may run 270 minutes with hour-long npm readbacks.
+      { allowFailure: true, timeoutMinutes: 330 },
     );
     await verifyPublicationOutcome(run, request, tooling, token, directory);
     output("verified", "true");
