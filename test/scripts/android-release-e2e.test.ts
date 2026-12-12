@@ -48,14 +48,15 @@ const uiHelper =
   "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt";
 const phoneTest =
   "apps/android/app/src/androidTest/java/ai/openclaw/app/AndroidReleasePhoneTest.kt";
+const wearTest =
+  "apps/android/wear/src/androidTest/java/ai/openclaw/wear/AndroidReleaseWearTest.kt";
 function checkout(root: string) {
   initGit(root, { name: "Fixture", email: "fixture@example.invalid" });
-  const helper = path.join(root, uiHelper);
-  mkdirSync(path.dirname(helper), { recursive: true });
-  writeFileSync(helper, path.basename(root));
-  const phone = path.join(root, phoneTest);
-  mkdirSync(path.dirname(phone), { recursive: true });
-  writeFileSync(phone, path.basename(root));
+  for (const fixture of [uiHelper, phoneTest, wearTest]) {
+    const source = path.join(root, fixture);
+    mkdirSync(path.dirname(source), { recursive: true });
+    writeFileSync(source, path.basename(root));
+  }
   writeFileSync(path.join(root, ".gitignore"), "apps/android/**/build/\n");
   writeFileSync(path.join(root, "identity.txt"), path.basename(root));
   return commit(root, "fixture");
@@ -124,6 +125,8 @@ it.each([
   "build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
+  "wear-long-reply",
+  "wear-long-reply-stale",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -145,7 +148,9 @@ it.each([
         : candidateSha;
     const client = path.join(root, "stable");
     const clientSha = checkout(client);
-    const clientTag = /^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1] ?? tag;
+    const clientTag = scenario.startsWith("wear-long-reply")
+      ? "v2026.12.10"
+      : (/^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1] ?? tag);
     const needsPhoneReviewFixture = clientTag !== tag;
     git(client, "tag", clientTag);
     const sdk = path.join(root, "sdk");
@@ -170,6 +175,7 @@ it.each([
     const launchedFrom: string[] = [];
     const helpersAtBuild: string[] = [];
     const phoneTestsAtBuild: string[] = [];
+    const wearTestsAtBuild: string[] = [];
     const apkPaths: string[] = [];
     mocks.gateway.mockImplementation(async (options) => {
       if (separateCandidate) {
@@ -207,6 +213,8 @@ it.each([
     const serialRoles = new Map<string, string>();
     const phasePids = new Map<string, number>();
     const finishes = new Map<string, () => void>();
+    let failWearLongReply: (() => void) | undefined;
+    let wearContinueCount = 0;
     const traffic = Object.fromEntries(
       ["request", "response", "event"].map((kind) => ["/openclaw/wear/v1/" + kind, 1]),
     );
@@ -216,6 +224,9 @@ it.each([
         const role = url.includes(":4001/") ? "phone" : "wear";
         if (url.endsWith("/finish")) {
           finishes.get(role)?.();
+        }
+        if (role === "wear" && url.endsWith("/continue") && ++wearContinueCount === 2) {
+          failWearLongReply?.();
         }
         return {
           ok: true,
@@ -255,6 +266,7 @@ it.each([
         launchedFrom.push(options.cwd);
         helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
+        wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
         if (scenario.endsWith("build-failure")) {
           return 1;
         }
@@ -348,16 +360,26 @@ it.each([
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        const failsLongReply =
+          scenario === "wear-long-reply-stale" && role === "wear" && count === 2;
         emit(
           ["initial", "relaunch", "phone-restart", "long-reply", "reader"]
+            .filter((phase) => !failsLongReply || phase !== "long-reply")
             .map((phase) => "OPENCLAW_ANDROID_PHASE_READY " + phase)
             .join("\n"),
         );
         return new Promise<number>((resolve) => {
+          if (failsLongReply) {
+            failWearLongReply = () => {
+              emit("androidx.test.uiautomator.StaleObjectException\nFAILURES!!!\n");
+              resolve(0);
+            };
+          }
           finishes.set(role, () => {
             emit("OK (1 test)");
             resolve(0);
           });
+          options.signal.addEventListener("abort", () => resolve(1), { once: true });
         });
       }
       return 0;
@@ -401,6 +423,27 @@ it.each([
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
       expect(counters.size).toBe(0);
+    } else if (scenario === "wear-long-reply-stale") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "wear-long-reply",
+        cleanupConfirmed: true,
+        phases: [
+          "phone:initial",
+          "wear:initial",
+          "wear:relaunch",
+          "phone:relaunch",
+          "wear:phone-restart",
+        ],
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "wear-long-reply",
+        kind: "native",
+        details: expect.objectContaining({
+          class: "StaleObjectException",
+          phaseReady: expect.objectContaining({ "long-reply": false }),
+        }),
+      });
     } else if (["candidate-mismatch", "candidate-missing"].includes(scenario)) {
       expect(proof.status).toBe("failed");
       expect(proof.failure).toBe("gateway-install");
@@ -470,6 +513,11 @@ it.each([
       launchedFrom.map(() => (needsPhoneReviewFixture ? "candidate" : path.basename(buildRoot))),
     );
     expect(readFileSync(path.join(client, phoneTest), "utf8")).toBe("stable");
+    expect(wearTestsAtBuild).toEqual(launchedFrom.map(() => path.basename(buildRoot)));
+    expect(readFileSync(path.join(client, wearTest), "utf8")).toBe("stable");
+    if (scenario === "wear-long-reply") {
+      expect(proof.phases).toContain("wear:long-reply");
+    }
     expect(proof.targetSha).toBe(scenario === "candidate-mismatch" ? "0".repeat(40) : targetSha);
     expect(proof.harnessSha).toBe(candidateSha);
     if (scenario === "separate-candidate") {
