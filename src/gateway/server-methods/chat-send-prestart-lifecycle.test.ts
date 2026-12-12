@@ -174,6 +174,15 @@ it.for(["held", "setup-error"] as const)(
           details: expect.objectContaining({ runId }),
         }),
       );
+      fixture.context.dedupe.clear();
+      const retry = await fixture.send();
+      expect(retry).toHaveBeenCalledWith(
+        false,
+        expect.objectContaining({ runId, status: "error" }),
+        expect.objectContaining({ code: "UNAVAILABLE" }),
+        expect.objectContaining({ cached: true }),
+      );
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     }
     expect(fixture.readTranscript()).toContainEqual(
       expect.objectContaining({
