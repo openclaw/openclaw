@@ -315,6 +315,34 @@ it.each([
   },
 );
 
+it("keeps retrying an opening-phase 405 client-version rejection past the attempt budget", async () => {
+  // Failure guarded: WhatsApp retires the advertised Web version (status 405); stopping at
+  // maxAttempts leaves the account deaf until a manual restart even after a later socket
+  // would advertise the live version and connect.
+  let attempts = 0;
+  const listenerFactory = vi.fn(async () => {
+    attempts += 1;
+    if (attempts <= 3) {
+      throw toErrorObject({ output: { statusCode: 405 } }, "Connection Failure");
+    }
+    return createMockWebListener();
+  });
+  const { runtime, controller, run, sleep } = startMonitor({
+    listenerFactory,
+    reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 2, factor: 1.1 },
+  });
+
+  await vi.waitFor(() => expect(listenerFactory).toHaveBeenCalledTimes(4), polling);
+  controller.abort();
+  await run;
+
+  expect(sleep).toHaveBeenCalledTimes(3);
+  expectErrorContaining(runtime.error, "status 405");
+  expect(
+    runtime.error.mock.calls.some((call) => String(call[0]).includes("Stopping web monitoring")),
+  ).toBe(false);
+});
+
 it("retries opening-phase connection wait timeouts through the reconnect policy", async () => {
   vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 408 } });
   const { runtime, controller, run, listenerFactory, sleep } = startMonitor({
