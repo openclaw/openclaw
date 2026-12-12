@@ -336,4 +336,25 @@ struct GatewayHostingChangeTests {
                 profile: profile, requireService: false) != stopped)
         }
     }
+
+    @Test func `recovery starts the original service when its removal left it unchanged`() {
+        let original = ManagedNodeGatewayMigration.ServiceCustody(
+            definition: .init(plist: Data("service".utf8), environment: nil, wrapper: nil), runtimePin: nil)
+        let resumes = { (previous: GatewayHosting, current: ManagedNodeGatewayMigration.ServiceCustody) in
+            GatewayProcessManager.recoveryResumesOriginalService(
+                previous: previous, original: original, current: current)
+        }
+        #expect(resumes(.service, original))
+        #expect(!resumes(.service, original.afterUninstall))
+        #expect(!resumes(.app, original))
+        #expect(!resumes(.service, .init(
+            definition: .init(plist: Data("replacement".utf8), environment: nil, wrapper: nil), runtimePin: nil)))
+        let migrating = ManagedNodeGatewayMigration.ServiceCustody(
+            definition: original.definition,
+            runtimePin: .init(
+                status: .migrationPending, revision: "pending", stored: true, definition: "fixture",
+                pin: nil, nextStep: nil))
+        #expect(!GatewayProcessManager.recoveryResumesOriginalService(
+            previous: .service, original: migrating, current: migrating))
+    }
 }
