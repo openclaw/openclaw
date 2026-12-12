@@ -15,13 +15,16 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../app/stale-chunk-reload.ts";
+import { resolveAgentIdentity } from "../lib/agents/display.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
+import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
 
@@ -47,6 +50,12 @@ export function AssistantPanelView(props: {
   const homePage = createMemo(() =>
     visible() && state().destination() === "home" ? state().homePage() : undefined,
   );
+  const agentRows = createMemo(() => projectAgentRowContext(state().context()));
+  const homeAgent = createMemo(() => {
+    const page = homePage();
+    const context = agentRows().read();
+    return page && context ? resolveAgentIdentity(context, page.agentId) : undefined;
+  });
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
     const destination = state().destination();
@@ -60,7 +69,11 @@ export function AssistantPanelView(props: {
   const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
-      class={["assistant-panel", `assistant-panel--${dock()}`]}
+      class={[
+        "assistant-panel",
+        `assistant-panel--${dock()}`,
+        { "assistant-panel--home": state().destination() === "home" },
+      ]}
       style={style()}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
@@ -89,14 +102,21 @@ export function AssistantPanelView(props: {
         <div class="assistant-panel-title">
           {state().destination() === "home" ? (
             <a
-              class="rail-header__title assistant-panel-session-link"
+              class="assistant-panel-identity"
               href={homePage()?.href}
               aria-label={t("assistantPanel.openSessionChat", {
-                title: homePage()?.title ?? t("assistantPanel.home"),
+                title: homeAgent()?.name ?? t("assistantPanel.home"),
               })}
               onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
             >
-              {homePage()?.title ?? t("assistantPanel.home")}
+              <Show when={homeAgent()}>
+                {(agent) => (
+                  <AgentIdentityAvatar class="assistant-panel-identity__avatar" agent={agent()} />
+                )}
+              </Show>
+              <span class="assistant-panel-identity__name">
+                {homeAgent()?.name ?? t("assistantPanel.home")}
+              </span>
             </a>
           ) : (
             <>

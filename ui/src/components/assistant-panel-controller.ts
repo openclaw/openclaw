@@ -6,7 +6,6 @@ import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { resolveSessionTitleText } from "../lib/session-display.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
@@ -477,7 +476,6 @@ export function createAssistantPanel(
     return {
       sessionKey,
       agentId,
-      title: resolveSessionTitleText(sessionKey, row),
       ...sessionNavigationTarget({
         context,
         face: "chat",

@@ -73,7 +73,7 @@ async function mountPanel({
         scope: global ? "global" : "per-sender",
         agents: [
           { id: "main", model: { primary: "openai/gpt-5.5" } },
-          { id: "research" },
+          { id: "research", name: "Scout" },
           { id: "care", kind: "system" },
         ],
       },
@@ -260,11 +260,29 @@ describe("assistant panel", () => {
     context.agentSelection.state.selectedId = "research";
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
-    expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
-    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
-    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
-      "Open Research notebook chat",
-    );
+    // Home's header names the selected agent, not its conversation.
+    const identity = dom.query(".assistant-panel-identity");
+    expect(identity?.querySelector(".identity-avatar--agent")).not.toBeNull();
+    expect(identity?.querySelector(".assistant-panel-identity__name")?.textContent).toBe("Scout");
+    expect(identity?.getAttribute("href")).toBe("/chat/research");
+    expect(identity?.getAttribute("aria-label")).toBe("Open Scout chat");
+    // Clicking the avatar or the name opens this agent's main session as a full page.
+    const navigate = vi.spyOn(context, "navigate");
+    for (const target of [".identity-avatar--agent", ".assistant-panel-identity__name"]) {
+      const intent = deferHomeIntent();
+      identity!.querySelector<HTMLElement>(target)!.click();
+      expect(intent()).toMatchObject({
+        sessionKey: "agent:research:home",
+        agentId: "research",
+        face: "chat",
+      });
+      expect(intent()!.commit()).toBe(true);
+      expect(navigate).toHaveBeenLastCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: "/chat/research" }),
+      );
+    }
+    expect(navigate).toHaveBeenCalledTimes(2);
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 

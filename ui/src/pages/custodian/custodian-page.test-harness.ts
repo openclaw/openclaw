@@ -205,6 +205,13 @@ export function createContext(
       refreshList: vi.fn(),
     },
     agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+    agentIdentity: {
+      get: () => null,
+      entries: () => [],
+      ensure: async () => undefined,
+      invalidate: () => undefined,
+      subscribe: () => () => undefined,
+    },
     acquireChannels: () => channels,
     overlays,
     basePath: "",
