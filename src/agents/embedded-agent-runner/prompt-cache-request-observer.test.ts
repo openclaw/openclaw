@@ -393,6 +393,25 @@ describe("prompt cache request observer", () => {
     });
   });
 
+  it("keeps explicitly reported cache counts when only the context totals are unavailable", async () => {
+    // OpenAI-compatible streams can omit total_tokens while reporting exact cached tokens.
+    const observer = createObserver(scopedKey("telemetry-available"));
+    const observe = async (input: number, cacheRead: number) => {
+      await requestContext(observer);
+      observer.onModelUsage({
+        input,
+        cacheRead,
+        cacheWrite: 0,
+        cacheTelemetry: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      });
+      return observer.getObservation();
+    };
+    await observe(50, 9_000);
+    expect(await observe(9_050, 0)).toMatchObject({ broke: true, previousReusable: 9_000 });
+    expect((await observe(50, 9_000))?.broke).toBe(false);
+  });
+
   it("attributes a drop after a declared compaction to compaction", async () => {
     const sessionId = scopedKey("compaction");
     const observer = createObserver(sessionId);
