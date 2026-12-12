@@ -8,7 +8,7 @@ function pointer(type: string, pointerId = 7) {
   return new PointerEvent(type, { pointerId, bubbles: true });
 }
 
-function fixture() {
+function fixture(options?: Parameters<typeof createPointerDrag>[0]) {
   const target = document.createElement("div");
   const captured = new Set<number>();
   target.setPointerCapture = vi.fn((id) => captured.add(id));
@@ -18,7 +18,10 @@ function fixture() {
     target.dispatchEvent(pointer("lostpointercapture", id));
   });
   target.releasePointerCapture = releasePointerCapture;
-  const { drag, dispose } = createRoot((stop) => ({ drag: createPointerDrag(), dispose: stop }));
+  const { drag, dispose } = createRoot((stop) => ({
+    drag: createPointerDrag(options),
+    dispose: stop,
+  }));
   onTestFinished(dispose);
   const handlers = { move: vi.fn(), end: vi.fn(), cancel: vi.fn() };
   return { drag, dispose, target, captured, handlers, releasePointerCapture };
@@ -91,4 +94,44 @@ it("tracks synthetic input when the browser has no pointer to capture", () => {
   expect(drag.start(pointer("pointerdown"), target, handlers)).toBe(true);
   window.dispatchEvent(pointer("pointerup"));
   expect(handlers.end).toHaveBeenCalledOnce();
+});
+
+it("coalesces moves to one per frame, flushes the latest on end, and drops it on cancel", () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => frames.delete(id));
+  const runFrames = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach((callback) => callback(0));
+  };
+  const move = (clientX: number) =>
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX }));
+  const { drag, target, handlers } = fixture({ coalesceMoves: true });
+  const positions = () => handlers.move.mock.calls.map(([event]) => event.clientX);
+
+  drag.start(pointer("pointerdown"), target, handlers);
+  move(1);
+  move(2);
+  expect(handlers.move).not.toHaveBeenCalled();
+  runFrames();
+  expect(positions()).toEqual([2]);
+  runFrames();
+  expect(positions()).toEqual([2]);
+  move(3);
+  handlers.end.mockImplementation(() => expect(positions()).toEqual([2, 3]));
+  window.dispatchEvent(pointer("pointerup"));
+  expect(handlers.end).toHaveBeenCalledOnce();
+  expect(frames.size).toBe(0);
+
+  drag.start(pointer("pointerdown"), target, handlers);
+  move(4);
+  drag.cancel();
+  runFrames();
+  expect(positions()).toEqual([2, 3]);
+  expect(handlers.cancel).toHaveBeenCalledOnce();
 });

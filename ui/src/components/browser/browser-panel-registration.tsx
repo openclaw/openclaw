@@ -1,10 +1,12 @@
 import { onSettled } from "solid-js";
+import { shellNavWidthReader } from "../../app/shell-nav-width-preview.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
+import { dockPanelReservationReader } from "../dock-reservation-preview.ts";
 import { nativePanelTabStripCss as tabStyles } from "../panel-tab-strip-styles.ts";
 import {
   createBrowserPanelPresentation,
@@ -36,6 +38,9 @@ function ownerFor(host: Host) {
 export const BrowserPanelHost = defineSolidBridge<BrowserPanelInputs, BrowserPanelMethods>(
   "openclaw-browser-panel",
   (_props, host) => {
+    shellNavWidthReader()(host);
+    // browser-panel.css
+    dockPanelReservationReader(["terminal"])(host);
     const content = browserPanelContent(ownerFor(host));
     return (
       <>

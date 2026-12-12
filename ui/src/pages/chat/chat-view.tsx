@@ -52,6 +52,7 @@ import {
   getTranscriptState,
   toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
+import { chatThreadWidthReader } from "./components/chat-thread-width-preview.ts";
 import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 import { TemplateSetupComposer } from "./template-setup-composer.tsx";
 
@@ -273,7 +274,7 @@ function ChatComposerCompanion(input: ChatViewInput) {
     () => input.getTranscriptElement,
   );
   return (
-    <div class="chat-footer__context">
+    <div class="chat-footer__context" ref={chatThreadWidthReader()}>
       <ChatFooterContent {...input} toolbar={false} />
       <div class="agent-chat__composer-notices">
         <ChatComposerNoticesView {...input.props} presented={input.presented} />

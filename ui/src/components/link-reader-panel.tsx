@@ -7,6 +7,7 @@ import { createScrollStateRef } from "../lib/reactive/scroll-state.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { createTabFocus } from "../lib/tabs.ts";
 import { DockResizer } from "./dock-layout-solid.tsx";
+import { dockPanelReservationReader } from "./dock-reservation-preview.ts";
 import { LinkReaderContent } from "./link-reader-content.tsx";
 import { LinkReaderExternalAction } from "./link-reader-external-action.tsx";
 import type { LinkReaderPanelProps as LinkReaderOwnerProps } from "./link-reader-panel-lifecycle.ts";
@@ -150,6 +151,8 @@ function PanelView(
   props: LinkReaderPanelProps,
   host: SolidBridgeElement<LinkReaderPanelProps, Methods>,
 ) {
+  // link-reader-panel.css
+  dockPanelReservationReader(["terminal", "browser", "desktop"])(host);
   const tabFocus = createTabFocus();
   let address: HTMLInputElement | undefined;
   let panel: HTMLElement | undefined;

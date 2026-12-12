@@ -26,3 +26,39 @@ it("shows an initially open desktop conversation pane without an entrance fade",
     frame.remove();
   }
 });
+
+it("resizes the side surface without changing the transcript's inherited sizes", () => {
+  const frame = document.createElement("iframe");
+  frame.width = "1720";
+  frame.height = "900";
+  document.body.append(frame);
+  try {
+    const document = frame.contentDocument!;
+    const style = document.createElement("style");
+    style.textContent = startupStyles;
+    document.head.append(style);
+    document.body.innerHTML = `
+      <div class="sidebar-region sidebar-region--desktop sidebar-region--right sidebar-region--open" data-sidebar-resizing style="height: 800px; --side-panel-width: 320px; --rail-header-height: 48px; --space-1: 4px; --sidebar-divider-size: 12px">
+        <main class="sidebar-region__primary" data-region="main"><p>Transcript</p></main>
+        <section class="side-panel__panel" data-region="side"><p>Panel</p></section>
+      </div>`;
+    const region = document.querySelector<HTMLElement>(".sidebar-region")!;
+    const side = document.querySelector<HTMLElement>('[data-region="side"]')!;
+    const transcript = document.querySelector<HTMLElement>('[data-region="main"] p')!;
+    const panelContent = side.querySelector("p")!;
+    const computed = (element: Element, name: string) =>
+      frame.contentWindow!.getComputedStyle(element).getPropertyValue(name);
+    const sizes = ["--side-panel-width", "--desktop-panel-width", "--desktop-side-reserve"];
+    const before = [transcript, panelContent].map((element) =>
+      sizes.map((name) => computed(element, name)),
+    );
+    region.style.setProperty("--side-panel-width", "400px");
+    expect(side.getBoundingClientRect().width).toBe(400);
+    // Unchanged computed values let the browser skip restyling these subtrees.
+    expect(
+      [transcript, panelContent].map((element) => sizes.map((name) => computed(element, name))),
+    ).toEqual(before);
+  } finally {
+    frame.remove();
+  }
+});

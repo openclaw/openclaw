@@ -16,6 +16,7 @@ import {
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { chatThreadWidthReader } from "./chat-thread-width-preview.ts";
 import {
   TranscriptRowKeyContext,
   type TranscriptContent,
@@ -437,6 +438,7 @@ export class ChatTranscriptRenderer {
           const snapshot = createMemo(lifecycle.snapshot);
           const capture = (event: Event) => snapshot().captureInteractionResize(event);
           onSettled(() => listen(element, "click", capture, true));
+          chatThreadWidthReader("max-width")(element);
           const content = () => (
             <TranscriptMessageElementsContext value={next.messageElements}>
               <TranscriptMediaDisconnect value={this.mediaDisconnect}>

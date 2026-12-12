@@ -1,5 +1,7 @@
 import { Show } from "solid-js";
+import { isNativeMacWebChromeHost } from "../app/native-web-chrome.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
+import { shellNavWidthReader } from "../app/shell-nav-width-preview.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   type KeyboardShortcutCombo,
@@ -7,8 +9,8 @@ import {
 import { t } from "../lib/reactive/i18n.ts";
 import { defineSolidBridge } from "../lib/solid-bridge.ts";
 import { Icon, type IconName } from "./solid/icon.tsx";
-import { ShortcutHint } from "./solid/kbd.tsx";
 import "./tooltip.ts";
+import { ShortcutHint } from "./solid/kbd.tsx";
 
 type Props = {
   historyOnly: boolean;
@@ -58,6 +60,13 @@ export const MacosTitlebarControls = defineSolidBridge<Props>(
   "openclaw-macos-titlebar-controls",
   (props, host) => {
     host.style.display = "contents";
+    // These controls follow the content column, except in the standard macOS window,
+    // which keeps them beside the traffic lights (layout.css).
+    if (!isNativeMacWebChromeHost()) {
+      shellNavWidthReader((px) => ({
+        "--shell-native-titlebar-controls-left": `calc(${px} + var(--shell-content-leading-inset))`,
+      }))(host);
+    }
     return (
       <nav
         class={[

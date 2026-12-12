@@ -77,9 +77,13 @@
     "nav content"
     "nav save-status";
   gap: 0;
-  /* Route chrome changes atomically; only explicit sidebar resizing animates. */
+  /* The sidebar toggle animates; the pointer resize below follows the pointer directly. */
   transition: grid-template-columns var(--shell-focus-duration) var(--shell-focus-ease);
   overflow: hidden;
+}
+
+.shell--nav-resizing {
+  transition: none;
 }
 
 .control-ui-environment-stripe {

@@ -7,6 +7,7 @@ import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-s
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import "./chatgpt-usage-limit.css";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { chatThreadWidthReader } from "./components/chat-thread-width-preview.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
@@ -24,7 +25,11 @@ export function ChatGPTUsageLimit(props: { presented: boolean; kind: "business" 
   });
   return (
     <>
-      <div class="chat-composer-neighbor-card chat-composer-neighbor-card--warn" role="status">
+      <div
+        ref={chatThreadWidthReader()}
+        class="chat-composer-neighbor-card chat-composer-neighbor-card--warn"
+        role="status"
+      >
         <div class="chat-composer-neighbor-card__copy">
           <strong>{t("chat.usageLimit.title")}</strong>
           <span>{body()}</span>

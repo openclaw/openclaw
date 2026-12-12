@@ -1096,6 +1096,22 @@ openclaw-chat-sidebar-region,
   min-width: 0;
 }
 
+/* A side-panel drag changes these sizes on the region on every frame. Only the
+   region and the side surface boxes read them, but custom properties inherit, so
+   the change would restyle the whole transcript and every panel. Resetting them
+   below those readers keeps the subtrees' computed styles unchanged.
+   Zero specificity lets a nested region declare its own sizes. */
+:where(.sidebar-region [data-region="main"]),
+:where(.sidebar-region [data-region="side"], .sidebar-region [data-region-header="side"]) > * {
+  --side-panel-width: initial;
+  --side-panel-height: initial;
+  --desktop-side-reserve: initial;
+  --desktop-panel-width: initial;
+  --desktop-panel-height: initial;
+  --desktop-panel-start: initial;
+  --desktop-panel-top: initial;
+}
+
 .sidebar-region__primary,
 .chat-pane-primary-column,
 .side-panel__panel {

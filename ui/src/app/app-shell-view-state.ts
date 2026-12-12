@@ -84,7 +84,6 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly openPalette: () => void;
   refreshControlUi: () => Promise<boolean>;
   invalidate(): void;
-  resizeNavigation(splitRatio: number): void;
   readonly toggleNavigationSurface: (trigger?: HTMLElement) => void;
 }
 

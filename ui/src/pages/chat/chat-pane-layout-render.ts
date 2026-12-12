@@ -555,7 +555,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
-      resizePanel: (columnId, size) => this.commitSidebarPanelResize(savedLayout, columnId, size),
+      resizePanel: (columnId, size, options) =>
+        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {

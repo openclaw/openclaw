@@ -26,6 +26,7 @@ const SEVERITY_ICONS = {
 export function ToastNotice(props: {
   toast: ToastOptions;
   class?: string;
+  ref?: (element: HTMLDivElement) => void;
   action?: JSX.Element;
   bodyContent?: JSX.Element;
   dismissLabel?: string;
@@ -91,6 +92,7 @@ export function ToastNotice(props: {
     <>
       <style>{toastStyles}</style>
       <div
+        ref={(element) => props.ref?.(element)}
         class={[
           "app-toast",
           props.class,

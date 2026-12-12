@@ -1,4 +1,5 @@
 import { onSettled } from "solid-js";
+import { shellNavWidthReader } from "../../app/shell-nav-width-preview.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -40,6 +41,7 @@ const styles = `${dockStyles}\n${tabStyles}\n${terminalStyles}`;
 export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanelMethods>(
   "openclaw-terminal-panel",
   (_props, host) => {
+    shellNavWidthReader()(host);
     const content = terminalPanel(ownerFor(host));
     return (
       <>
