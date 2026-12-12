@@ -87,6 +87,7 @@ import Testing
 
     @Test(arguments: ["\u{226E}THÍNK", "<\u{0338}THI\u{0301}NK", "<Thínk"])
     func `folded thinking tags preserve visible segment IDs as text grows`(_ opening: String) {
+        #expect(!AssistantTextParser.hasVisibleContent(in: "\(opening)>hidden</think>"))
         let raw = "first \(opening)>hidden</think> reply"
         let all = AssistantTextParser.segments(from: raw)
         #expect(all.map(\.kind) == [.response, .thinking, .response])
