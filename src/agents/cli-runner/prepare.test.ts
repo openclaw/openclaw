@@ -1531,6 +1531,7 @@ describe("prepareCliRunContext", () => {
           sourceTool: "sessions_send",
         },
       }),
+      expect.any(Object),
     );
   });
 
