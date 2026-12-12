@@ -1,3 +1,4 @@
+import { resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import {
   resolveWindowsExecutablePath,
@@ -28,4 +29,17 @@ export function resolveCliExecutionInvocation(input: {
         : program.command,
     leadingArgv: program.leadingArgv,
   };
+}
+
+export function resolveCliValidationLeadingArgv(input: {
+  command: string;
+  leadingArgv: readonly string[];
+  args: readonly string[];
+}): readonly string[] {
+  if (input.leadingArgv.length > 0) {
+    return input.leadingArgv;
+  }
+  const argv = [input.command, ...input.args];
+  const { position } = resolveRuntimeScriptPosition(argv);
+  return typeof position === "number" ? argv.slice(1, position + 1) : input.leadingArgv;
 }

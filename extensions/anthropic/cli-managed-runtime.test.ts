@@ -51,8 +51,29 @@ it("checks a configured Node entrypoint instead of the interpreter", async () =>
   await expect(
     assertClaudeManagedRuntimeSupported({
       command: "node",
-      leadingArgv: [],
+      leadingArgv: [script],
       args: [script, "-p", "--output-format", "json"],
+      cwd: root,
+      env: process.env,
+    }),
+  ).resolves.toBeUndefined();
+});
+
+it("preserves the configured Node prefix during the probe", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-claude-node-options-"));
+  roots.push(root);
+  const preload = path.join(root, "preload.cjs");
+  const script = path.join(root, "cli.cjs");
+  await writeFile(preload, 'process.env.CLAUDE_FIXTURE_PRELOADED = "1";');
+  await writeFile(
+    script,
+    'if (process.env.CLAUDE_FIXTURE_PRELOADED !== "1" || !process.execArgv.includes("--max-old-space-size=256") || JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["--version"])) process.exit(2); process.stdout.write("2.1.299 (Claude Code)");',
+  );
+  await expect(
+    assertClaudeManagedRuntimeSupported({
+      command: "node",
+      leadingArgv: ["--max-old-space-size=256", "--require", preload, script],
+      args: ["-p", "--settings", "missing-settings.json"],
       cwd: root,
       env: process.env,
     }),

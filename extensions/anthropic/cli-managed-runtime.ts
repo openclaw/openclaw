@@ -4,26 +4,18 @@ import { parseClaudeCodeVersion } from "./cli-shared.js";
 
 export const assertClaudeManagedRuntimeSupported: NonNullable<
   CliBackendPlugin["validateExecution"]
-> = async ({ command, leadingArgv, args, cwd, env, abortSignal }) => {
-  const script =
-    leadingArgv.length === 0 && /(?:^|[\\/])node(?:\.exe)?$/iu.test(command)
-      ? args?.[0]
-      : undefined;
-  const configuredEntrypoint = script && !script.startsWith("-") ? [script] : [];
+> = async ({ command, leadingArgv, cwd, env, abortSignal }) => {
   let version: string | undefined;
   try {
-    const result = await runCommandWithTimeout(
-      [command, ...leadingArgv, ...configuredEntrypoint, "--version"],
-      {
-        cwd,
-        preparedEnv: env,
-        signal: abortSignal,
-        timeoutMs: 5_000,
-        killProcessTree: true,
-        maxOutputBytes: { stdout: 1_024, stderr: 1_024 },
-        terminateOnOutputLimit: true,
-      },
-    );
+    const result = await runCommandWithTimeout([command, ...leadingArgv, "--version"], {
+      cwd,
+      preparedEnv: env,
+      signal: abortSignal,
+      timeoutMs: 5_000,
+      killProcessTree: true,
+      maxOutputBytes: { stdout: 1_024, stderr: 1_024 },
+      terminateOnOutputLimit: true,
+    });
     if (result.code === 0 && !result.outputLimitExceeded) {
       const reportedVersion = parseClaudeCodeVersion(result.stdout);
       if (reportedVersion && result.stdout.trim() === `${reportedVersion} (Claude Code)`) {

@@ -26,6 +26,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
 import {
@@ -167,6 +168,28 @@ describe("runCliAgent spawn path", () => {
       }),
     );
     expect(supervisorSpawnMock).not.toHaveBeenCalled();
+  });
+
+  it("validates a configured Node prefix without forwarding CLI launch options", async () => {
+    const node = resolveTestNodeExecPath();
+    const prefix = [
+      "--max-old-space-size=256",
+      "--dns-result-order",
+      "ipv4first",
+      "--require",
+      "/fixture/preload.cjs",
+      "/fixture/cli.cjs",
+    ];
+    const args = [...prefix, "-p", "--settings", "missing-settings.json"];
+    const context = buildPreparedCliRunContext({ backend: { command: node, args } });
+    const validateExecution = vi.fn(async () => {});
+    context.backendResolved.validateExecution = validateExecution;
+    mockSuccessfulCliRun(CLAUDE_OK_JSONL);
+    const result = await executePreparedCliRun(context);
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ command: await fs.realpath(node), leadingArgv: prefix }),
+    );
+    expect(result.text).toBe("ok");
   });
 
   it("delivers prepared images through the backend's structured input", async () => {
