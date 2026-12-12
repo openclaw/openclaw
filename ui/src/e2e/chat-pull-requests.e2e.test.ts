@@ -931,5 +931,13 @@ suite.define(() => {
     });
     expect(publicationRequestKey(third.params)).not.toBe(publicationRequestKey(second.params));
     expect(third.params).toMatchObject({ selection: { source: "personal" } });
+
+    // Hiding the branch also hides its failed publication instead of leaving it behind.
+    await pollText(failure).toBe(`Couldn’t publish: ${terminalFailure.nextAction}`);
+    await page
+      .getByRole("button", { name: `Hide ${branch} for this session`, exact: true })
+      .first()
+      .click();
+    await pollCount(failure).toBe(0);
   });
 });

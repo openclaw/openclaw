@@ -28,7 +28,9 @@ export function chatBranchId(branch: ControlUiSessionBranch): string {
 /** An outcome that needs the publication surface; published PRs continue as PR rows. */
 export function retainedPublication(publication: GitHubPublicationView | undefined) {
   return Boolean(
-    publication?.error || (publication?.result && publication.result.status !== "published"),
+    publication?.error ||
+    publication?.unconfirmed ||
+    (publication?.result && publication.result.status !== "published"),
   );
 }
 

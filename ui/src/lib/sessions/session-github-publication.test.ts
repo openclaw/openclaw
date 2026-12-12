@@ -502,3 +502,54 @@ it("keeps a My GitHub outcome that settles after the last pane closes until it i
   await vi.waitFor(() => expect(again.view()?.busy).toBeNull());
   expect(again.view()?.result).toBeNull();
 });
+
+it("keeps a newer My GitHub outcome ahead of the session's older shared receipt", async () => {
+  const personal = {
+    ...published,
+    requestId: "request-5",
+    publisher: { source: "personal" as const, ...account },
+  };
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => ({
+      ...options,
+      latestShared: { result: failed, confirmation: null },
+    }),
+    "sessions.github.publish": () => personal,
+  });
+  expect((await settled()).result).toEqual(failed);
+  binding.view()!.select("personal");
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(personal);
+  binding.detach();
+
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+  expect(returned.view()?.result).toEqual(personal);
+});
+
+it("leaves a pending My GitHub receipt to the Gateway after the last pane closes", async () => {
+  const requested = {
+    requestId: "request-6",
+    publisher: { source: "personal" as const, ...account },
+    status: "requested" as const,
+  };
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": () => requested,
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(requested);
+  binding.detach();
+
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(returned.view()?.options).not.toBeNull());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  expect(returned.view()?.result).toBeNull();
+  expect(calls("status")).toHaveLength(0);
+});

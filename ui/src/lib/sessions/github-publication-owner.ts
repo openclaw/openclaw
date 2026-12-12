@@ -154,8 +154,12 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     } catch (error) {
       next = { error: formatUiError(error), failed };
     }
-    // Recorded even when the pane closed meanwhile, so reopening the session still shows it.
-    if (next.result?.publisher?.source === "personal") {
+    // Recorded even when the pane closed meanwhile, so reopening the session still shows it. A
+    // pending one is not: the Gateway returns it as pendingPersonal.
+    if (
+      next.result?.publisher?.source === "personal" &&
+      (next.result.status === "published" || next.result.status === "failed")
+    ) {
       keep(next.result);
     }
     if (!current()) {
@@ -189,21 +193,21 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
         options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
       // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
       // publish settles only by resending its own key.
-      const recovered =
-        (pending?.selection.source === "personal" ? null : options.pendingPersonal) ?? latest;
+      const pendingPersonal =
+        pending?.selection.source === "personal" ? null : options.pendingPersonal;
       // Only this browser saw a finished My GitHub publication, possibly from a pane that has
-      // since closed; shared receipts and pending My GitHub receipts come back from the Gateway.
-      const finished = kept();
-      const personal =
-        finished?.status === "published" || finished?.status === "failed" ? finished : null;
+      // since closed. It outranks the session's older shared receipt until it is hidden or a
+      // shared publish from here replaces it.
+      const personal = kept();
       // The keyed shared read returns only the lost invocation's receipt; finding it settles custody.
       if (pending?.selection.source === "shared" && options.latestShared) {
         release(pending.key);
       }
       return {
         options,
-        result: recovered?.result ?? personal,
-        confirmation: recovered?.confirmation ?? null,
+        result: pendingPersonal?.result ?? personal ?? latest?.result ?? null,
+        confirmation:
+          pendingPersonal?.confirmation ?? (personal ? null : latest?.confirmation) ?? null,
       };
     });
   }
@@ -250,6 +254,9 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
         throw error;
       }
       release(invocation.key);
+      if (result.publisher?.source !== "personal") {
+        keep(null);
+      }
       // The confirmation details are a read; its failure must not resend the publish.
       stale ||= result.status === "needs_confirmation";
       return { result, confirmation: null };

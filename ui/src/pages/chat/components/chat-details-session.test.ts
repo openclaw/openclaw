@@ -848,6 +848,11 @@ it("keeps failed and in-flight publication and a different unpublished branch av
   await waitForSolid(() =>
     expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Publishing…"),
   );
+  // A publish whose outcome is unknown keeps its locked Retry beside the live PR.
+  await updateDetails(element, { githubPublication: publication({ unconfirmed: true }) });
+  await waitForSolid(() =>
+    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Retry"),
+  );
   await updateDetails(element, {
     githubPublication: failed,
     pullRequestsBranch: sessionBranch({ branch: "feature/next", additions: 3 }),

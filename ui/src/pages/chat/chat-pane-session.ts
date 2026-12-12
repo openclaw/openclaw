@@ -224,6 +224,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
   };
 
   protected readonly dismissSessionPullRequestsBranch = (branch: ControlUiSessionBranch): void => {
+    // Hiding the branch also hides its failed publication, which would otherwise keep it shown.
+    if (this.publication.binding?.view()?.result?.status === "failed") {
+      this.publication.binding.view()?.dismiss();
+    }
     this.dismissSessionPullRequestId(chatBranchId(branch));
   };
 
