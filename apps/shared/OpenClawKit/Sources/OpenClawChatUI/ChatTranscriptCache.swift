@@ -287,12 +287,20 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     VALUES (?, ?, ?)
                     ON CONFLICT(gateway_id, agent_id)
                     DO UPDATE SET last_used_at = excluded.last_used_at
+                    WHERE EXISTS (
+                        SELECT 1 FROM cached_session_rosters AS other
+                        WHERE other.gateway_id = excluded.gateway_id AND other.agent_id != excluded.agent_id
+                            AND other.last_used_at >= cached_session_rosters.last_used_at
+                    )
                     """,
                     arguments: [gatewayID, normalizedAgentID, Date().timeIntervalSince1970])
                 try Self.writeSessionRows(rows, gatewayID: gatewayID, agentID: normalizedAgentID, in: db)
                 if let sidebarJSON {
                     try db.execute(
-                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        sql: """
+                        UPDATE cached_session_rosters SET sidebar_json = ?1
+                        WHERE gateway_id = ?2 AND agent_id = ?3 AND sidebar_json IS NOT ?1
+                        """,
                         arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(
