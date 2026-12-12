@@ -229,7 +229,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         queuedPreSendState = await persistQueuedPreSendState(
           {
             owner: params.deliveryQueueOwner,
-            queuePolicy: platformQueuePolicy,
+            queuePolicy: params.completionRetention ? "required" : platformQueuePolicy,
             route,
             // Recovery sends read queue-owned media. Removing the row prevents a
             // duplicate replay, but the active adapter still needs the files.

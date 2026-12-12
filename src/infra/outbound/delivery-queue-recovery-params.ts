@@ -93,6 +93,7 @@ export async function buildRecoveryDeliverParams(
     release: writer.release,
     cfg,
     ...projectQueuedDeliveryOptions(entry),
+    completionRetention: entry.completionRetention,
     ...(entry.queuePolicy !== undefined ? { queuePolicy: entry.queuePolicy } : {}),
     ...(entry.requireUnknownSendReconciliation === true
       ? { requireUnknownSendReconciliation: true }
