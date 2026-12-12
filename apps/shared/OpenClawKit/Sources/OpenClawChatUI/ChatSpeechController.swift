@@ -229,8 +229,13 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         // audible like other tap-to-play media while ducking (not stopping)
         // whatever else is playing.
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        self.ownsAudioSession = (try? session.setActive(true)) != nil
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try session.setActive(true)
+            self.ownsAudioSession = true
+        } catch {
+            self.ownsAudioSession = false
+        }
         #endif
     }
 
