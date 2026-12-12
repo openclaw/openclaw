@@ -686,6 +686,7 @@ it("uses the same scheduled run and transcript for the status and run history", 
     ts: at + 300,
     summary: "Scribe status: on — no pending claims",
   });
+  job.state = { ...job.state, lastRunAtMs: at + 200 };
   const newer = await render();
   expect(newer.querySelector(".scribe-status")?.textContent).toMatch(
     /^On.*1 of 2 recent runs failed/,
@@ -698,22 +699,62 @@ it("uses the same scheduled run and transcript for the status and run history", 
   );
 });
 
-it("keeps a canceled request in history without replacing the last execution", async () => {
+it("shows saves only for the settled run, even when a queued request was canceled", async () => {
   const at = reviewJob.state.lastRunAtMs;
-  const { ui, render } = fixture({
+  const job = { ...reviewJob, sessionTarget: "current", sessionKey: "s-review" };
+  const { ui, render, invoke } = fixture({
     sessions: reviewSession,
-    jobs: [{ ...reviewJob, sessionTarget: "current", sessionKey: "s-review" }],
+    jobs: [job],
     runs: [
       { ts: at + 300, runAtMs: at + 200, status: "skipped", completionStatus: "failed" },
-      { ts: at + 100, runAtMs: at, status: "ok", summary: "Scribe status: on — no pending claims" },
+      {
+        ts: at + 100,
+        runAtMs: at,
+        status: "ok",
+        summary: "Scribe status: on — saved",
+        sessionKey: "child",
+        sessionId: "sid",
+        runId: "r1",
+        usage: { total_tokens: 7000 },
+      },
     ],
+  });
+  invoke.mockResolvedValue({
+    items: [{ at: new Date(at + 50).toISOString(), id: "one", kind: "claim" }],
+    nextBefore: null,
   });
   ui.s.scribe = "claim-consolidation";
   const view = await render();
   expect(view.querySelector(".scribe-status")?.textContent).toMatch(
-    /^On.*1 of 2 recent runs failed/,
+    /^On.*1 claim saved.*1 of 2 recent runs failed/,
   );
   expect(view.querySelectorAll(".scribe-run")).toHaveLength(2);
+  expect(view.textContent).toContain("7k tokens");
+  job.state = { ...job.state, lastRunAtMs: at + 200, lastRunStatus: "skipped" };
+  expect((await render()).textContent).not.toMatch(/1 claim saved|7k tokens/);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("shows a failed delivery in both views of a scribe that runs in its own conversation", async () => {
+  const { ui, render } = fixture({
+    canAdmin: false,
+    sessions: reviewSession,
+    jobs: [reviewJob],
+    runs: [
+      {
+        ts: reviewJob.state.lastRunAtMs + 100,
+        runAtMs: reviewJob.state.lastRunAtMs,
+        status: "ok",
+        completionStatus: "failed",
+        summary: "Scribe status: on — ready",
+      },
+    ],
+  });
+  expect((await render()).querySelector(".scribe-row .scribe-chip-warn")?.textContent).toBe(
+    "Failing",
+  );
+  ui.s.scribe = "claim-consolidation";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toContain("Failing");
 });
 
 it("counts a finished run whose reply reports a failure as failed", async () => {

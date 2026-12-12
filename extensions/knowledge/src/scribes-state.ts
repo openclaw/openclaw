@@ -257,9 +257,8 @@ function deriveStatus(input: {
     if (result?.state === "failed") {
       return "failing";
     }
-    const hasLatest = latest && (latest.runAtMs ?? latest.ts) >= (job.state.lastRunAtMs ?? 0);
     if (
-      hasLatest
+      latest
         ? schedulerFailed(latest)
         : (job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error"
     ) {
@@ -438,25 +437,21 @@ export async function loadScribes(
       const answer = job
         ? parseScribeResult(messages, isRunMessage)
         : { result: said, index: resultIndex };
-      let result = answer.result;
-      // A run of a `current` job answers in its own session; it supersedes the conversation's
-      // answer unless a message was sent after it began.
       const detail = scribe.id === detailId;
-      const child =
-        job?.sessionTarget === SCRIBE_SESSION_TARGET && job.state.lastRunAtMs && session;
-      const runs =
-        job && (detail || child)
+      const settledAt = job?.state.lastRunAtMs;
+      const loaded =
+        job && (detail || (session && settledAt !== undefined))
           ? await loadRuns(host, job, agentId, detail).catch(() => undefined)
           : undefined;
-      const latest = runs?.find((entry) => entry.status !== "skipped");
-      const run =
-        child && latest?.runId && latest.sessionKey && latest.sessionKey !== child.key
-          ? latest
-          : undefined;
-      if (run?.report) {
-        result = run.report;
+      const { latest, runs } = loaded ?? {};
+      const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
+      const result = skipped
+        ? undefined
+        : (latest?.report ??
+          (job?.sessionTarget === SCRIBE_SESSION_TARGET ? undefined : answer.result));
+      if (settledAt !== undefined && (skipped || latest?.report)) {
         const sentAt = messageTime(messages[sentIndex]);
-        if (sentAt === undefined || (run.runAtMs ?? run.ts) > sentAt) {
+        if (sentAt === undefined || settledAt > sentAt) {
           current = result;
         }
       }
@@ -468,15 +463,14 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
-      if (feature && (result?.state === "done" || result?.state === "on")) {
-        const history = run?.report ? run : undefined;
+      if (feature && (!job || latest) && (result?.state === "done" || result?.state === "on")) {
         const beforeAnswer = messages.slice(0, answer.index);
         snapshot.savedRecords = await findSavedRecords(
           feature,
-          history ? history.sessionKey : session?.key,
-          history ? history.sessionId : session?.sessionId,
-          history ? history.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
-          history ? history.ts : messageTime(messages[answer.index]),
+          latest ? latest.sessionKey : session?.key,
+          latest ? latest.sessionId : session?.sessionId,
+          latest ? latest.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
+          latest ? latest.ts : messageTime(messages[answer.index]),
         );
       }
       if (job?.payload?.message !== undefined) {
@@ -493,13 +487,15 @@ async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, det
     agentId,
     scope: "job",
     id: job.id,
-    ...(detail ? { limit: 10 } : { limit: 1, statuses: ["ok", "error"] }),
+    limit: 10,
     sortDir: "desc",
     view: "summary",
   });
   const runs = result?.entries ?? [];
+  const at = job.state.lastRunAtMs;
+  const latest = at === undefined ? undefined : runs.find((run) => run.runAtMs === at);
   await Promise.all(
-    runs.map(async (run) => {
+    (detail ? runs : latest ? [latest] : []).map(async (run) => {
       run.report = statusFromText(run.summary ?? "");
       if (
         run.report ||
@@ -522,7 +518,7 @@ async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, det
       run.report = parseScribeResult(history?.messages ?? []).result;
     }),
   );
-  return runs;
+  return { runs, latest };
 }
 
 // Total rows of one sessions.list query; undefined when the Gateway did not count them.
