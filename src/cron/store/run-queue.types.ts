@@ -64,6 +64,7 @@ export type CronRunQueueOperations = {
       preparingAgentIds?: string[];
       /** Jobs continuing a conversation that is busy now; their timed occurrences stay queued. */
       busyConversationJobIds?: string[];
+      deliveringReceiptIds?: string[];
       /**
        * The draining Gateway process. Private command schedules from another process, or a
        * drain without this identity, retire before spending an attempt.

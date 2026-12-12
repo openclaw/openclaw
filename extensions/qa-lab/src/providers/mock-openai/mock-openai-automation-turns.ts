@@ -1,3 +1,4 @@
+import { planBusyChatAnnounceTurn } from "./mock-openai-busy-chat-announce.js";
 import type { ResponsesInputItem, StreamEvent } from "./mock-openai-contracts.js";
 import { planCronBlockedOutcomeTurn } from "./mock-openai-cron-blocked-outcome.js";
 import { planCronFailureRepairTurn } from "./mock-openai-cron-failure-repair.js";
@@ -25,6 +26,7 @@ export function planAutomationScenarioTurn(params: {
     planCronTrustedOwnerTurn(params) ??
     planCronSelfScratchTurn(params) ??
     planHookAutomationsScopeTurn(params) ??
-    planOwnerCompletionTurn(params)
+    planOwnerCompletionTurn(params) ??
+    planBusyChatAnnounceTurn(params)
   );
 }

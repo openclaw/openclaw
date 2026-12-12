@@ -459,6 +459,11 @@ type ChannelDirectTargetResolution =
       reason: string;
     };
 
+/** @internal A channel may keep the requested address and reuse its lookup during the send. */
+export type PreparedQueuedRecipient =
+  | string
+  | { to: string; run: <T>(send: () => Promise<T>) => Promise<T> };
+
 /** Channel-owned messaging helpers for target parsing, routing, and payload shaping. */
 export type ChannelMessagingAdapter = {
   /**
@@ -646,6 +651,13 @@ export type ChannelMessagingAdapter = {
   }) => ReplyPayload | null;
   hasStructuredReplyPayload?: (params: { payload: ReplyPayload }) => boolean;
   targetResolver?: {
+    /** @internal Prepare a confirmed address for this queued attempt only. Keep thread scope and honor cancellation. */
+    resolveConversationTarget?: (params: {
+      cfg: OpenClawConfig;
+      accountId?: string;
+      to: string;
+      signal?: AbortSignal;
+    }) => Promise<PreparedQueuedRecipient | undefined> | undefined;
     looksLikeId?: (raw: string, normalized?: string) => boolean;
     hint?: string;
     /** Bare words that are command/session references for this channel, not literal destinations. */

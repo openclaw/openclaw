@@ -374,12 +374,13 @@ export async function sendDurableMessageBatchCore(
   admittedReasoning?: true,
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
   cronRunReceipt?: CronRunDeliveryReceipt,
+  beforeQueuedSend?: import("../../infra/outbound/deliver-contracts.js").InternalDeliverOutboundPayloadsParams["beforeQueuedSend"],
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch },
+        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch, beforeQueuedSend },
         queueContext,
         admittedReasoning,
       ),

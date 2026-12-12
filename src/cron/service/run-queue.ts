@@ -12,6 +12,7 @@ import { assertAgentDatabaseAdmitted } from "../../state/agent-database-admissio
 import { waitForAgentDatabasePreparation } from "../../state/agent-database-preparation-context.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { deliveringCronReceiptIds } from "../active-jobs.js";
 import { CronEventClaimInvalidatedError } from "../event-source.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
@@ -373,6 +374,7 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
             schedulingPaused: state.schedulingPaused || isGatewayRestartDraining(),
             preparingAgentIds: preparingCronAgentIds(state.deps.env),
             busyConversationJobIds: busyConversationCronJobIds(state),
+            deliveringReceiptIds: deliveringCronReceiptIds(),
             memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
             providerBackoff: captureCronProviderBackoff(),
             requests: getCronRunQueueRequests(state, { includePendingEvents: true }),

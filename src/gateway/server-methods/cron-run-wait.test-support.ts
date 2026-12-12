@@ -4,12 +4,17 @@ import {
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
+import * as channels from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { destinationReplyCases } from "../../cron/isolated-agent/delivery-dispatch.test-fixtures.js";
 import * as cronDeliveryTarget from "../../cron/isolated-agent/delivery-target.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { routeFixture, routePlugin } from "../../infra/outbound/outbound-session.test-helpers.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import {
   createCronCreatorAuthorityRunScope,
   revokeCronCreatorAuthorityRunScope,
@@ -195,6 +200,88 @@ export function registerCronRunWaitTests({
   );
 
   it.each([
+    {
+      channel: "telegram",
+      callerKey: "agent:ops:telegram:group:-100123",
+      transportKey: "agent:main:main",
+      from: "-100123",
+      to: "@pickup_reports",
+      waits: true,
+      schedule: { kind: "every" as const, everyMs: 60000 },
+      payload: { kind: "agentTurn" as const, message: "Report" },
+    },
+    ...destinationReplyCases.map(({ schedule, payload, holds }) => ({
+      channel: "telegram",
+      callerKey: "agent:ops:telegram:group:-100123",
+      transportKey: "agent:main:telegram:group:-100123",
+      from: "-100123",
+      to: "-100123",
+      schedule,
+      payload,
+      waits: !holds,
+    })),
+    {
+      schedule: { kind: "every" as const, everyMs: 60000 },
+      payload: { kind: "agentTurn" as const, message: "Report" },
+      channel: "whatsapp",
+      callerKey: "agent:ops:main",
+      transportKey: "agent:ops:main",
+      from: "+15550100111",
+      to: "+15550100222",
+      waits: true,
+    },
+  ])(
+    "acknowledges a forced $channel $schedule.kind / $payload.kind run (wait for outcome=$waits)",
+    async ({ channel, callerKey, transportKey, from, to, schedule, payload, waits }) => {
+      const kind = channel === "telegram" ? ("group" as const) : ("direct" as const);
+      const route = vi.spyOn(cronDeliveryTarget, "resolveDeliveryTarget").mockResolvedValue({
+        ok: true,
+        channel,
+        to,
+        mode: "explicit",
+        sessionRoute: {
+          sessionKey: transportKey,
+          baseSessionKey: transportKey,
+          recipientSessionExact: false,
+          peer: { kind, id: to },
+          chatType: kind,
+          from,
+          to,
+        },
+      });
+      const turn = createReplyOperation({
+        sessionKey: callerKey,
+        agentId: "ops",
+        sessionId: "caller",
+        resetTriggered: false,
+      });
+      const prepare = vi.fn(async () => "-100123");
+      const lookup =
+        to === "@pickup_reports"
+          ? vi.spyOn(channels, "getChannelPlugin").mockReturnValue({
+              ...routePlugin(channel, routeFixture()),
+              messaging: { targetResolver: { resolveConversationTarget: prepare } },
+            })
+          : undefined;
+      trackReplyDestination(turn, { channel, to: from });
+      try {
+        const job = createCronJob({
+          agentId: channel === "telegram" ? "main" : "ops",
+          schedule,
+          payload,
+          delivery: { mode: "announce", channel, to },
+        });
+        await runAsAdministrator("ops", callerKey, job, waits);
+        expect(prepare).not.toHaveBeenCalled();
+      } finally {
+        turn.complete();
+        lookup?.mockRestore();
+        route.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     ["command", "main", "agent:main:main", "session:main", true],
     ["own global", "ops", "global", "session:global", false],
     ["other agent's global", "other", "global", "session:global", true],
@@ -211,16 +298,9 @@ export function registerCronRunWaitTests({
       }
       // Command jobs run as processes, so a target naming the caller's session never
       // queues them behind the caller's turn.
-      const client = callerClient(callerAgentId, undefined, callerSessionKey);
-      const identity = client.internal!.agentRuntimeIdentity!;
-      const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
-      identity.delegatedAuthority = { kind: "local", ...authority };
-      const scope = createCronCreatorAuthorityRunScope(
-        identity.operationalRunInstance.runId,
-        { kind: "local" },
-        { source: "operator" },
-      );
-      const context = createCronTestContext(
+      await runAsAdministrator(
+        callerAgentId,
+        callerSessionKey,
         createCronJob({
           id: "cron-1",
           agentId: command ? "main" : "ops",
@@ -230,31 +310,56 @@ export function registerCronRunWaitTests({
             : { kind: "agentTurn", message: "Review the saved plan" },
           delivery: { mode: "none" },
         }),
-        getRuntimeConfig,
+        waits,
       );
-      try {
-        const { respond } = await runWithCronCreatorAuthorityCapability(scope, () =>
-          withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
-            identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.run");
-            return await invokeCron(
-              "cron.run",
-              { id: "cron-1", waitTimeoutMs: 60_000 },
-              { client, context },
-            );
-          }),
-        );
-        expect(context.cron.enqueueRun).toHaveBeenCalledOnce();
-        expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
-        expectCronReply(respond, {
-          ok: true,
-          enqueued: true,
-          runId: "run-1",
-          processInstanceId: getGatewayProcessInstanceId(),
-        });
-      } finally {
-        revokeCronCreatorAuthorityRunScope(scope);
-        releaseAgentRunDelegatedAuthority(authority);
-      }
     },
   );
+
+  async function runAsAdministrator(
+    callerAgentId: string,
+    callerSessionKey: string,
+    job: ReturnType<typeof createCronJob>,
+    waits: boolean,
+  ) {
+    const client = callerClient(callerAgentId, undefined, callerSessionKey);
+    const identity = client.internal!.agentRuntimeIdentity!;
+    const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
+    identity.delegatedAuthority = { kind: "local", ...authority };
+    const scope = createCronCreatorAuthorityRunScope(
+      identity.operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    const context = createCronTestContext(job, getRuntimeConfig);
+    try {
+      const { respond } = await runWithCronCreatorAuthorityCapability(scope, () =>
+        withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
+          identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.run");
+          return await invokeCron(
+            "cron.run",
+            { id: "cron-1", waitTimeoutMs: 60_000 },
+            { client, context },
+          );
+        }),
+      );
+      expect(context.cron.enqueueRun).toHaveBeenCalledOnce();
+      if (job.delivery?.to === "@pickup_reports") {
+        expect(context.cron.waitForManualRun.mock.calls[0]).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ agentId: callerAgentId, sessionKey: callerSessionKey }),
+          ]),
+        );
+      }
+      expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
+      expectCronReply(respond, {
+        ok: true,
+        enqueued: true,
+        runId: "run-1",
+        processInstanceId: getGatewayProcessInstanceId(),
+      });
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+      releaseAgentRunDelegatedAuthority(authority);
+    }
+  }
 }

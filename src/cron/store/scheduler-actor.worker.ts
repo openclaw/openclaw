@@ -628,6 +628,7 @@ export function runCronSchedulerInWorker(
           schedulingPaused: input.paused,
           preparingAgentIds: snapshot.config.preparingAgentIds,
           busyConversationJobIds: snapshot.config.busyConversationJobIds,
+          deliveringReceiptIds: snapshot.config.deliveringReceiptIds,
           memoryAllowsExtraRun: snapshot.config.memoryAllowsExtraRun,
           providerBackoff: snapshot.config.providerBackoff,
           hostProcessId: snapshot.config.hostProcessId,

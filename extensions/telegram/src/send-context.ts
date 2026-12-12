@@ -21,6 +21,7 @@ import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
 import { rethrowTelegramSendError, isSafeToRetrySendError } from "./network-errors.js";
 import type { TelegramOutboundPromptContextMessage as TelegramMessageLike } from "./outbound-message-context.js";
+import { queuedChatId } from "./queued-recipient.js";
 import { getTelegramNativeQuoteReplyMessageId } from "./reply-parameters.js";
 import {
   bindTelegramRequestAuthority,
@@ -217,7 +218,7 @@ async function resolveChatId(
 }
 
 export async function resolveAndPersistChatId(
-  context: Pick<TelegramApiContext, "cfg" | "api">,
+  context: Pick<TelegramApiContext, "cfg" | "api" | "account">,
   params: {
     lookupTarget: string;
     persistTarget: string;
@@ -225,10 +226,12 @@ export async function resolveAndPersistChatId(
     gatewayClientScopes?: readonly string[];
   },
 ): Promise<string> {
-  const chatId = await resolveChatId(params.lookupTarget, {
-    api: context.api,
-    verbose: params.verbose,
-  });
+  const chatId =
+    queuedChatId(context.account.accountId, normalizeTelegramLookupTarget(params.lookupTarget)) ??
+    (await resolveChatId(params.lookupTarget, {
+      api: context.api,
+      verbose: params.verbose,
+    }));
   await maybePersistResolvedTelegramTarget({
     cfg: context.cfg,
     rawTarget: params.persistTarget,

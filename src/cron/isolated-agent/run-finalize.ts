@@ -500,6 +500,7 @@ export async function finalizeCronRun(params: {
     summary,
     outputText,
     abortSignal: prepared.input.abortSignal ?? prepared.input.signal,
+    onLaneWait: prepared.input.onLaneWait,
     isAborted: params.isAborted,
     abortReason: params.abortReason,
   });

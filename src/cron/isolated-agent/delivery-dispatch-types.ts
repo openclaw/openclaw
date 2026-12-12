@@ -13,6 +13,7 @@ import type {
   CronRunDiagnostics,
 } from "../types.js";
 import type { DeliveryTargetResolution } from "./delivery-target.js";
+import type { CronLaneWaitCallback } from "./run.types.js";
 
 export type SuccessfulCronDeliveryTarget = Extract<DeliveryTargetResolution, { ok: true }>;
 
@@ -50,6 +51,7 @@ export type DispatchCronDeliveryParams = {
   summary?: string;
   outputText?: string;
   abortSignal?: AbortSignal;
+  onLaneWait?: CronLaneWaitCallback;
   isAborted: () => boolean;
   abortReason: () => string;
 };

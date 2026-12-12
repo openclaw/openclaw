@@ -64,6 +64,8 @@ import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monit
 import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
+  isMatrixQualifiedUserId,
+  isMatrixRoomId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
   resolveMatrixDirectUserId,
@@ -95,6 +97,15 @@ const loadMatrixMonitorModule = createLazyRuntimeModule(() =>
     loadMatrixMonitorModule.clear();
     throw error;
   }),
+);
+
+const loadMatrixRoomId = createLazyRuntimeNamedExport(
+  () => import("./matrix/send/targets.js"),
+  "resolveMatrixRoomId",
+);
+const loadMatrixClient = createLazyRuntimeNamedExport(
+  () => import("./matrix/send/client.js"),
+  "withResolvedMatrixSendClient",
 );
 
 const loadMatrixResolver = createLazyRuntimeNamedExport(
@@ -481,6 +492,28 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         resolveOutboundSessionRoute: resolveMatrixOutboundSessionRoute,
         prepareConversationRouteOwnersAsync: prepareMatrixConversationRouteOwnersAsync,
         targetResolver: {
+          resolveConversationTarget: ({ cfg, accountId, to, signal }) => {
+            const target = resolveMatrixTargetIdentity(normalizeMatrixResolvableTarget(to));
+            if (
+              !target ||
+              !(target.kind === "room"
+                ? target.id.startsWith("#")
+                : isMatrixQualifiedUserId(target.id)) ||
+              signal?.aborted
+            ) {
+              return undefined;
+            }
+            return Promise.all([loadMatrixClient(), loadMatrixRoomId()])
+              .then(([withClient, resolveRoom]) =>
+                withClient({ cfg, accountId, signal }, async (client) => {
+                  signal?.throwIfAborted();
+                  const id = await resolveRoom(client, to, { persistDirectMapping: false });
+                  signal?.throwIfAborted();
+                  return isMatrixRoomId(id) ? id : undefined;
+                }),
+              )
+              .catch(() => undefined);
+          },
           looksLikeId: (raw) => {
             const trimmed = raw.trim();
             if (!trimmed) {

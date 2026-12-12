@@ -259,7 +259,7 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
-    onLaneWait?: (info?: { waiting?: boolean }) => void;
+    onLaneWait?: import("../isolated-agent/run.types.js").CronLaneWaitCallback;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<
@@ -283,7 +283,7 @@ export type CronServiceDeps = {
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
-    onLaneWait?: (info?: { waiting?: boolean }) => void;
+    onLaneWait?: import("../isolated-agent/run.types.js").CronLaneWaitCallback;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;
@@ -441,6 +441,12 @@ export type CronServiceState = {
   activeManualRunJobIds: Set<string>;
   /** Accepted manual runs until their terminal history row is written, keyed by runId. */
   queuedManualRuns: Map<string, Promise<unknown>>;
+  manualRunDeliveryWaits: Map<
+    string,
+    import("../../shared/deferred.js").Deferred<
+      import("../../infra/outbound/source-delivery-plan.types.js").SourceDeliveryTarget
+    >
+  >;
   manualSetupTimeoutNotified: boolean;
   /** Serializes mutating service operations so store writes and timers stay ordered. */
   op: Promise<unknown>;
@@ -509,6 +515,7 @@ export function createCronServiceState(deps: CronServiceDeps): CronServiceState 
     liveSinceMs: nowMs(),
     activeManualRunJobIds: new Set<string>(),
     queuedManualRuns: new Map<string, Promise<unknown>>(),
+    manualRunDeliveryWaits: new Map(),
     manualSetupTimeoutNotified: false,
     op: Promise.resolve(),
     warnedDisabled: false,
