@@ -316,7 +316,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
       job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
       !watchdog?.observedLaneWait()
-        ? { error, timeoutMs: CRON_AGENT_SETUP_WATCHDOG_MS, otherCronJobsActiveAtTimeout: false }
+        ? {
+            error,
+            timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
+            otherCronJobsActiveAtTimeout: false,
+          }
         : undefined;
     const result: CronCoreRunOutcome = {
       status: "error",
@@ -373,7 +377,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       jobTimeoutMs === undefined
         ? undefined
         : createCronAgentWatchdog({
-            executionKind: job.payload.kind === "command" ? "command" : "agent",
+            executionKind:
+              job.payload.kind === "command"
+                ? "command"
+                : job.payload.kind === "agentTurn" && job.sessionTarget === "isolated"
+                  ? "isolated"
+                  : "agent",
             deferUntilRunner: deferTimeoutUntilExecutionStart,
             jobTimeoutMs,
             triggerTimeout: (reason) => {

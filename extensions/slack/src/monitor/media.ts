@@ -19,6 +19,7 @@ import {
   type FetchLike,
   captureChannelReadAuthority,
   fetchWithRuntimeDispatcher,
+  MediaFetchError,
   saveRemoteMedia,
   slackMediaLog,
   unlinkIfExists,
@@ -231,6 +232,7 @@ async function downloadSlackMediaFile(
   const label = saved.fileName ?? params.file.name;
   return {
     path: saved.path,
+    size: saved.size,
     ...(contentType ? { contentType } : {}),
     ...(label ? { fileName: label } : {}),
     placeholder: `[Slack file: ${formatSlackFileReference({ ...params.file, name: label })}]`,
@@ -258,6 +260,8 @@ export async function resolveSlackMedia(params: {
   isRefreshedFileAllowed?: (file: SlackFile) => boolean;
   token: string;
   maxBytes: number;
+  /** Unavailable-file reason for a file over `maxBytes`; names the limit and how to raise it. */
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -317,6 +321,14 @@ export async function resolveSlackMedia(params: {
         try {
           return await downloadSlackMediaFile({ ...params, file, url, govSlack });
         } catch (error) {
+          if (
+            params.overLimitReason &&
+            error instanceof MediaFetchError &&
+            error.code === "max_bytes"
+          ) {
+            reason = params.overLimitReason;
+            break;
+          }
           // Download errors can contain URLs and response bodies; redact before bounding
           // the text shared by diagnostics and model context, even with log redaction off.
           reason = redactToolPayloadText(formatErrorMessage(error))
@@ -352,6 +364,7 @@ export async function resolveSlackAttachmentContent(params: {
   client?: SlackWebClient;
   token: string;
   maxBytes: number;
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -454,6 +467,7 @@ export async function resolveSlackAttachmentContent(params: {
               const label = saved.fileName ?? "forwarded image";
               attachmentMedia.push({
                 path: saved.path,
+                size: saved.size,
                 contentType: saved.contentType,
                 ...(saved.fileName ? { fileName: saved.fileName } : {}),
                 placeholder: `[Forwarded image: ${label}]`,

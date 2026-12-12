@@ -45,10 +45,10 @@ import type { CommandDispatchParams } from "./commands-types.js";
 import type { buildStatusReply } from "./commands.js";
 import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import type { InlineDirectives } from "./directive-handling.parse.js";
-import { extractExplicitGroupId } from "./group-id.js";
 import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { getStandaloneSlashCommandName } from "./reply-inline.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { TypingController } from "./typing.js";
 
@@ -338,7 +338,7 @@ export async function handleInlineActions(
         senderIsOwner: command.senderIsOwner,
         senderId: command.senderId,
         currentChannelId: command.channelId,
-        groupId: extractExplicitGroupId(ctx.From),
+        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey, command.senderId),
         skillCommand: {
           name: skillInvocation.command.name,
           ...(skillInvocation.command.skillFile

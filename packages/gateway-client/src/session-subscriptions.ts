@@ -547,7 +547,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
         initialHistory: subscription?.initialHistory,
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      {
+        timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        ...(subscription?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
+      },
     );
   }
 

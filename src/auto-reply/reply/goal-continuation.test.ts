@@ -17,6 +17,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
+import { createTestRpcSource } from "../../gateway/agent-turn/rpc-source.test-support.js";
 import {
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
@@ -39,16 +40,18 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { mintReplyMessageActionTurnCapability } from "./agent-runner-utils.js";
 import {
-  bindGoalContinuationExecution,
-  bindCreatedGoalContinuation,
-  promoteGoalContinuationYield,
-  withGoalContinuationSettlement,
-  readGoalContinuationContext,
-  prepareGoalContinuationContext,
-  recordGoalContinuationSettlement,
-  finishGoalContinuationSettlement,
   adoptGoalContinuationReturn,
+  bindGoalContinuationExecution,
+  bindToolGoalContinuation,
+  finishGoalContinuationSettlement,
+  prepareGoalContinuationContext,
+  promoteGoalContinuationYield,
+  readGoalContinuationContext,
+  readGoalStarter,
+  recordGoalContinuationSettlement,
+  recordGoalStarter,
   revokeGoalContinuationReturn,
+  withGoalContinuationSettlement,
 } from "./goal-continuation-return.js";
 import {
   enqueueTurnSuccessor,
@@ -318,6 +321,19 @@ describe("Goal queue custody", () => {
     },
   );
 
+  it.each([
+    { calls: undefined, queued: false },
+    { calls: 0, queued: false },
+    { calls: 2, queued: true },
+  ])("continues after an automatic turn only when it called tools ($calls)", async (row) => {
+    const f = fixture();
+    f.params.base.goalContinuation = identity;
+    if (row.calls !== undefined) {
+      f.params.result.meta.toolSummary = { calls: row.calls, tools: [] };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(row.queued);
+  });
+
   it("queues hidden individual work without cloning the source turn's identity or lifecycle", async () => {
     const f = fixture();
     f.params.base.sourceTurnId = "accepted-source";
@@ -473,6 +489,40 @@ describe("Goal queue custody", () => {
 });
 
 describe("Goal return from committed child custody", () => {
+  it("keeps the original starter when a different operator resumes the goal in chat", () => {
+    const f = fixture();
+    const goal = { sessionKey: f.params.sessionKey, goalId: "resumed-goal" };
+    const starter = createTestOperatorAuthority({
+      profileId: "starter",
+      scopes: ["operator.write"],
+    });
+    const resumer = createTestOperatorAuthority({
+      profileId: "resumer",
+      scopes: ["operator.write"],
+    });
+    f.params.base.controllerInput = createTestRpcSource(
+      {
+        sessionKey: f.params.sessionKey,
+        sessionId: f.params.expectedSession.sessionId,
+        agentId: f.params.base.run.agentId,
+        initiatingPersonalOperator: resumer,
+      },
+      f.params.sourceRunId,
+      f.params.storePath,
+    ).input;
+    recordGoalStarter(goal, starter);
+    createGoalContinuationReturn({ ...f.params, initialGoalId: undefined })(() => {
+      bindGoalContinuationExecution(f.params.sourceRunId, f.params.sessionKey);
+      bindToolGoalContinuation({
+        ...goal,
+        runId: f.params.sourceRunId,
+        agentId: f.params.base.run.agentId,
+        storePath: f.params.storePath,
+      });
+    });
+    expect(readGoalStarter(goal)).toBe(starter);
+  });
+
   it.each([
     "created",
     "no creation",
@@ -526,10 +576,11 @@ describe("Goal return from committed child custody", () => {
         agentId: mode === "other agent" ? "other" : "main",
         storePath: mode === "other store" ? "/other/sessions.json" : f.params.storePath,
         goalId: identity.goalId,
+        created: true as const,
       };
-      bindCreatedGoalContinuation(created);
+      bindToolGoalContinuation(created);
       if (mode === "replacement Goal") {
-        bindCreatedGoalContinuation({ ...created, goalId: "replacement-goal" });
+        bindToolGoalContinuation({ ...created, goalId: "replacement-goal" });
       }
     });
     f.operation.complete();

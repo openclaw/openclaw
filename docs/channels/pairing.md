@@ -80,7 +80,9 @@ CLI approval grants DM access only, matching the Control UI default. Add
 commands and exec approval prompts, using an entry such as
 `telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
 that the sender is not a command owner. After an owner exists, pairing approvals
-never replace or add owners, even with `--owner`.
+never replace or add owners, even with `--owner`. In that case, `--owner`
+prints the exact configuration command for the operator to run if they want
+to add the approved sender as an owner.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact

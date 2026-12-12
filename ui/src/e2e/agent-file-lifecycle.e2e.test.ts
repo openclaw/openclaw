@@ -292,6 +292,10 @@ suite.define(() => {
           expectedWorkspace: workspace,
           expectedHash: newHash,
         });
+        await expect.poll(() => save.textContent()).toBe("Saving…");
+        expect(await focused(save)).toBe(true);
+        await page.keyboard.press("Enter");
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(writeAfter + 1);
         await gateway.rejectDeferred("agents.files.set", {
           code: "UNAVAILABLE",
           message: "Synthetic overwrite refused",
@@ -759,6 +763,47 @@ suite.define(() => {
     );
   });
 
+  it("blocks draft actions during a refresh and recovers after a failed inventory read", async () => {
+    const draft = "Unsaved example instructions";
+    const listError = "Synthetic inventory refresh refused";
+    const writeError = "Synthetic save refused";
+    await withFilePage("Original example instructions", async (fixture) => {
+      const { page, gateway, editor, refresh, reset, save, waitForRequests } = fixture;
+      const alert = page.locator(".agents-main").getByRole("alert");
+      await expect.poll(() => editor.inputValue()).toBe("Original example instructions");
+      await editor.fill(draft);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+
+      await gateway.deferNext("agents.files.list", { agentId: "main" });
+      await refresh.click();
+      await waitForRequests("agents.files.list", 2);
+      await expect.poll(() => save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      expect(await gateway.getRequests("agents.files.set")).toHaveLength(0);
+
+      await gateway.rejectDeferred("agents.files.list", {
+        code: "UNAVAILABLE",
+        message: listError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(listError);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+      expect(await editor.inputValue()).toBe(draft);
+
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
+      await gateway.rejectDeferred("agents.files.set", {
+        code: "UNAVAILABLE",
+        message: writeError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(writeError);
+      expect(await alert.textContent()).not.toContain(listError);
+      expect(await editor.inputValue()).toBe(draft);
+    });
+  });
+
   it("preserves drafts and confirmed saves across overlapping refreshes", async () => {
     await withFilePage("server revision 1", async (fixture) => {
       const { page, gateway, editor, refresh, reset, save } = fixture;
@@ -783,13 +828,18 @@ suite.define(() => {
       await expect.poll(() => reset.isDisabled()).toBe(true);
       await expect.poll(() => save.isDisabled()).toBe(true);
 
+      await editor.fill("Saved latest instructions");
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
       await gateway.deferNext("agents.files.get", { agentId: "main", name: "AGENTS.md" });
       await refresh.click();
       await waitForRequests("agents.files.get", 4);
-      await editor.fill("Saved latest instructions");
-      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
-      await save.click();
+      await gateway.resolveDeferred("agents.files.set", {
+        ok: true,
+        ...fileGet("main", "Saved latest instructions"),
+      });
       await expect.poll(() => save.isDisabled()).toBe(true);
       await gateway.resolveDeferred("agents.files.get", fileGet("main", "server revision 3"));
       await expect.poll(() => refresh.isEnabled()).toBe(true);
@@ -809,11 +859,14 @@ suite.define(() => {
       await refresh.click();
       await waitForRequests("agents.files.list", listsBeforeSave + 1);
       await editor.fill("Saved latest instructions");
+      expect(await save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("agents.files.list", missingList);
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
       await save.click();
       await expect.poll(() => missingHint.count()).toBe(0);
-      await gateway.resolveDeferred("agents.files.list", missingList);
-      await expect.poll(() => refresh.isEnabled()).toBe(true);
       await page.locator(".agents-refresh-btn").click();
       await expect.poll(() => page.locator(".agents-refresh-btn").isEnabled()).toBe(true);
       await expect.poll(() => editor.inputValue()).toBe("Saved latest instructions");

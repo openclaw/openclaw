@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  runSqliteImmediateTransactionSync,
+  sqliteStringSet,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
@@ -10,12 +15,13 @@ import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { claimDateWrite } from "./claim-date-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
+import { checkpointOriginal } from "./git-history.js";
 import { GroupOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
-import { Envelope, RecordAnnotations, type LoadedRecord } from "./model.js";
+import { Envelope, RecordAnnotations, type Evidence, type LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -38,6 +44,7 @@ import {
   recordSourceDependencies,
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
+import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
@@ -530,6 +537,15 @@ export class StoragePublication extends StorageJournal {
       // Batches cite the same retained transcript many times; read each file once.
       const originals = prepared.claims ? new GroupOriginals(scope) : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
+      const retainedPaths: Record<string, string> = {};
+      const inspectOriginal = (evidence: Evidence) => {
+        const { size } = cited.inspect(evidence);
+        if (originals) {
+          originals.collect(evidence, size, cited);
+        } else if (evidence.path.startsWith("artifacts/") && checkpointOriginal(evidence, size)) {
+          retainedPaths[evidence.path] = evidence.sha256;
+        }
+      };
       const records =
         prepared.annotation ||
         prepared.metadataOnly ||
@@ -542,13 +558,29 @@ export class StoragePublication extends StorageJournal {
       for (const record of records) {
         for (const evidence of record.metadata.evidence ?? []) {
           if (!(evidence.path in prepared.artifacts)) {
-            const { size } = cited.inspect(evidence);
-            originals?.collect(evidence, size, cited);
+            inspectOriginal(evidence);
           }
         }
       }
       for (const evidence of prepared.annotationEvidence ?? []) {
-        cited.inspect(evidence);
+        inspectOriginal(evidence);
+      }
+      const paths = Object.keys(retainedPaths);
+      if (paths.length) {
+        const tracked = executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("git_files")
+            .select(["path", "hash"])
+            .where("scope", "=", scope)
+            .where("path", "in", sqliteStringSet(paths.map((p) => `${scope}/${p}`))),
+        );
+        for (const file of tracked.rows) {
+          const relative = file.path.slice(scope.length + 1);
+          if (file.hash === retainedPaths[relative]) {
+            delete retainedPaths[relative];
+          }
+        }
       }
       const references = prepared.batch
         ? []
@@ -618,7 +650,8 @@ export class StoragePublication extends StorageJournal {
       }
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
-        originals: originals?.paths,
+        originals:
+          originals?.paths ?? (Object.keys(retainedPaths).length ? retainedPaths : undefined),
         descriptors,
         activity: access.activity,
         rootIdentity: files.identity(),

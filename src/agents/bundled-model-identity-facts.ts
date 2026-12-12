@@ -1,4 +1,3 @@
-import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelDataMediaInputConfig as ModelMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
 import type { ModelApi } from "../config/model-config-vocabulary.js";
@@ -6,7 +5,7 @@ import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import {
   createBundledStaticCatalogModelResolver,
-  listBundledCatalogRows,
+  resolveBundledCatalogRowsByCanonicalKey,
 } from "./embedded-agent-runner/model.static-catalog.js";
 
 /**
@@ -71,28 +70,6 @@ type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssis
   reasoning?: boolean;
 };
 
-type CanonicalModelRows = {
-  vendor: { provider: string; id: string } | null | undefined;
-  reasoning: boolean | null | undefined;
-};
-
-function indexBundledRowsByCanonicalKey(): Map<string, CanonicalModelRows> {
-  const rowsByKey = new Map<string, CanonicalModelRows>();
-  for (const row of listBundledCatalogRows()) {
-    const key = canonicalModelKey(row.id);
-    const entry = rowsByKey.get(key) ?? { vendor: undefined, reasoning: undefined };
-    if (row.vendor) {
-      entry.vendor = entry.vendor === undefined ? row : null;
-    }
-    if (row.reasoning !== undefined) {
-      entry.reasoning =
-        entry.reasoning === undefined || entry.reasoning === row.reasoning ? row.reasoning : null;
-    }
-    rowsByKey.set(key, entry);
-  }
-  return rowsByKey;
-}
-
 /**
  * Resolves model facts for a route that serves a bundled model under its own id (a vendor-prefixed,
  * dated or tagged id maps to bundled rows by canonical key). Reasoning comes from the vendor row,
@@ -105,10 +82,8 @@ export function createVendorModelFactsResolver(): (route: {
   api?: string;
 }) => VendorModelFacts | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
-  let rowsByKey: Map<string, CanonicalModelRows> | undefined;
   return ({ provider, id, api }) => {
-    rowsByKey ??= indexBundledRowsByCanonicalKey();
-    const rows = rowsByKey.get(canonicalModelKey(id));
+    const rows = resolveBundledCatalogRowsByCanonicalKey(id);
     const vendor = rows?.vendor;
     if (
       vendor &&
@@ -162,10 +137,8 @@ export function createVendorModelRowResolver(): (route: {
   modelId: string;
 }) => VendorModelRow | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
-  let rowsByKey: Map<string, CanonicalModelRows> | undefined;
   return ({ provider, modelId }) => {
-    rowsByKey ??= indexBundledRowsByCanonicalKey();
-    const vendor = rowsByKey.get(canonicalModelKey(modelId))?.vendor;
+    const vendor = resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
     if (
       !vendor ||
       (provider !== undefined &&

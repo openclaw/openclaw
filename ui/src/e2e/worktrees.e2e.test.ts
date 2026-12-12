@@ -38,7 +38,8 @@ suite.define(() => {
       const title = await page
         .getByRole("heading", { name: "Sessions – Worktrees", exact: true, level: 1 })
         .boundingBox();
-      const tabs = await page.getByRole("tablist", { name: "Session sections" }).boundingBox();
+      const hubTabs = page.getByRole("tablist", { name: "Session sections" });
+      const tabs = await hubTabs.boundingBox();
       expect(title).not.toBeNull();
       expect(tabs).not.toBeNull();
       expect(tabs!.y).toBeGreaterThanOrEqual(title!.y + title!.height);
@@ -57,27 +58,27 @@ suite.define(() => {
         });
       expect(firstTab.leadingEdgeClickable).toBe(true);
       if (width > 640) {
-        const readingEdge = await page
-          .locator(".page-subtitle")
-          .evaluate((text) => text.getBoundingClientRect().left);
-        expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
+        expect(Math.abs(firstTab.labelLeft - title!.x)).toBeLessThanOrEqual(1);
       } else {
         const widths = await page
           .getByRole("tab")
           .evaluateAll((items) => items.map((tab) => tab.getBoundingClientRect().width));
         expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
       }
-      for (const [name, heading, subtitle] of [
-        ["Sessions", "Sessions", "Active sessions and defaults."],
-        [
-          "Worktrees",
-          "Sessions – Worktrees",
-          "Isolated agent task checkouts and recovery snapshots.",
-        ],
+      for (const [name, heading] of [
+        ["Sessions", "Sessions"],
+        ["Projects", "Sessions – Projects"],
+        ["Worktrees", "Sessions – Worktrees"],
       ]) {
         await page.getByRole("tab", { name, exact: true }).click();
-        await page.getByRole("heading", { name: heading, exact: true, level: 1 }).waitFor();
-        expect(await page.locator(".page-subtitle").textContent()).toContain(subtitle);
+        const pageTitle = page.getByRole("heading", { name: heading, exact: true, level: 1 });
+        await pageTitle.waitFor();
+        expect(await page.locator(".sessions-hub-header .page-subtitle").isVisible()).toBe(false);
+        if (width > 640) {
+          const headingBox = await pageTitle.boundingBox();
+          const tabBox = await hubTabs.boundingBox();
+          expect(tabBox!.y - (headingBox!.y + headingBox!.height)).toBe(22);
+        }
       }
     }),
   );

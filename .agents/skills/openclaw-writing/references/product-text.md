@@ -26,15 +26,7 @@ Removing ellipses is a copy-only change. Preserve the existing loading behavior.
 
 ## Settings and recovery links
 
-For an error, choose the destination by where the fix is:
-
-| Fix                                                                        | Destination                                                                                            |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| An OpenClaw setting                                                        | The exact setting, not a docs page.                                                                    |
-| An OpenClaw fix outside the Control UI, such as paired-device or CLI setup | An existing docs section that explains that fix.                                                       |
-| Provider-side problem, or neither of the above                             | The sentence alone. An available local recovery action can still be offered under the error reference. |
-
-The destination resolver supplies a reachable address. Render it for the surface:
+For errors, [choose the destination](error-messages.md#link-to-the-fix) first. Render the resolver’s result for the surface:
 
 - **Control UI:** the action opens the exact setting. Verify navigation, scrolling, and highlighting.
 - **Formatted channel:** link the action phrase, such as “Update the OpenAI account”.
@@ -52,4 +44,3 @@ Use display names from the owning provider or model catalog. Test long names and
 - Catalog edits follow the [i18n rules](../../../../ui/AGENTS.md#i18n-rules), including baseline updates.
 - Read the text with its surrounding controls and realistic placeholder values.
 - Follow the [state capture gate](../../openclaw-pr-maintainer/references/media.md#error-empty-and-loading-states) for every added or changed error, empty, or loading state.
-- Copy-only punctuation changes preserve loading behavior. The capture shows what exists, not an added spinner.

@@ -26,8 +26,11 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
+import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
@@ -61,11 +64,15 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 export function createCliToolTracking(context: PreparedCliRunContext) {
   // A retired attempt's callbacks never acquire the replacement process's capture.
   const { mcpClientGrantCapture } = context.preparedBackend;
+  let activeInput =
+    context.params.promptOrigin === "host" ? undefined : context.params.userTurnTranscriptRecorder;
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
   const turnInterrupt = createCliTurnInterruptRequest();
-  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt);
+  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt, {
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(context.params),
+  });
   const shouldSuppressAssistantOutput = yieldTurnEnd.suppressesAssistantOutput;
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
@@ -110,6 +117,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
   let latestMcpConnectAction: McpConnectAction | undefined;
+  let successfulCronAdds = 0;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -302,7 +310,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    mcpClientGrantCapture?.activate(captureKey, assertCurrent);
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () => {
+      const message = activeInput?.getPersistedMessage?.();
+      return message ? [message] : [];
+    });
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -423,6 +434,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ) {
           acceptedSessionSpawns.push(acceptedSessionSpawn);
           bindStartup?.(acceptedSessionSpawn);
+        }
+        if (
+          call.outcome === "completed" &&
+          isAutomationsToolName(toolName) &&
+          isCronAddAction(call.args)
+        ) {
+          successfulCronAdds += 1;
         }
         const candidate = candidates.length === 1 ? candidates[0] : undefined;
         const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
@@ -663,7 +681,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
       }
     },
-    onInputSubmitted: () => yieldTurnEnd.beginInput(),
+    onInputSubmitted: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => {
+      activeInput = recorder;
+      yieldTurnEnd.beginInput();
+    },
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
@@ -697,6 +720,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
         ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
+        ...(successfulCronAdds > 0 ? { successfulCronAdds } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {

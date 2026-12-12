@@ -47,8 +47,6 @@ import {
 import { ProjectsModel } from "./projects-model.ts";
 
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
-const PROJECTS_DOCS_URL =
-  "https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#projects-tab";
 
 export const projectsRouteView = {
   renderSolid: () => (
@@ -312,8 +310,10 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
         <>
           <Icon name="plus" />
           <Show when={!phoneLayout()}>
-            {t("projectsPage.register")}
-            <Icon name="chevronDown" />
+            <span class="projects-register__label">
+              {t("projectsPage.register")}
+              <Icon name="chevronDown" />
+            </span>
           </Show>
         </>
       }
@@ -345,7 +345,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           </>
         }
         tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
-        docsUrl={PROJECTS_DOCS_URL}
+        subtitle=""
         class="sessions-hub-header"
       />
       <SettingsWorkspace id="sessions-hub-panel">
@@ -377,6 +377,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                   onInput={(event) => setSearch(event.currentTarget.value)}
                 />
               </div>
+              <span class="sessions-controls__fill" />
               <Show when={canAdmin()}>
                 <RegisterMenu />
               </Show>

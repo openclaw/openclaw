@@ -117,7 +117,10 @@ describe("gateway cli backend connect", () => {
         expect(connectClient?.displayName).toBe("vitest-live");
         expect(connectClient?.version).toBe("dev");
         expect(connectClient?.mode).toBe(GATEWAY_CLIENT_MODES.TEST);
-        expect(server.connectParams?.caps).toEqual(caps ?? []);
+        expect(server.connectParams?.caps).toEqual([
+          ...(caps ?? []),
+          GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+        ]);
         expect(server.requests).toEqual(["connect", "health"]);
       } finally {
         await client

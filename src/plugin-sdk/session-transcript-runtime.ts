@@ -65,7 +65,10 @@ import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./agent-core.js";
 import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
-import { withProjectedSessionTranscriptWriteLock } from "./session-transcript-lock-runtime.js";
+import {
+  withProjectedSessionTranscriptWriteLock,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   parseSessionTranscriptMemoryHitKey,
@@ -100,6 +103,11 @@ export type {
 export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
+export {
+  withSessionTranscriptWrite,
+  type SessionTranscriptWriteContext,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 export {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
@@ -311,10 +319,6 @@ export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptRead
   updateMode?: SessionTranscriptUpdateMode;
 };
 
-export type SessionTranscriptWriteLockParams = SessionTranscriptTargetParams & {
-  config?: TranscriptMessageAppendOptions<unknown>["config"];
-};
-
 export type SessionTranscriptWriteLockContext = {
   appendMessage: <TMessage>(
     options: Omit<LockedTranscriptMessageAppendOptions<TMessage>, "config">,
@@ -324,22 +328,6 @@ export type SessionTranscriptWriteLockContext = {
   /** Exact-key facts from this captured transcript; never another session or store. */
   readMessageFacts: SessionTranscriptWriteLockAccessorContext["readMessageFacts"];
   target: SessionTranscriptTarget;
-};
-
-/** Optimistic transcript operations; each accepted append commits independently. */
-export type SessionTranscriptWriteContext = Omit<
-  SessionTranscriptWriteLockContext,
-  "appendMessage"
-> & {
-  appendMessage: <TMessage>(
-    options: Omit<
-      LockedTranscriptMessageAppendOptions<TMessage>,
-      | "config"
-      | "prepareMessageAfterIdempotencyCheck"
-      | "prepareMessageAfterIdempotencyCheckAsync"
-      | "beforeFreshMessageCommit"
-    >,
-  ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
 };
 
 type SessionTranscriptMirrorAppendResult =
@@ -733,19 +721,6 @@ export async function withSessionTranscriptWriteLock<T>(
   run: (context: SessionTranscriptWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
   return await withProjectedSessionTranscriptWriteLock(params, run, (context) => context);
-}
-
-/** Runs ordered optimistic writes; captured transcript versions fence later mutations. */
-export async function withSessionTranscriptWrite<T>(
-  params: SessionTranscriptWriteLockParams,
-  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
-): Promise<T> {
-  return await withProjectedSessionTranscriptWriteLock(
-    params,
-    run,
-    (context) => context,
-    "sequence",
-  );
 }
 
 /** Copies only the marker's known fields; caller objects may carry more. */

@@ -13,7 +13,6 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "../chat-assistant-reply.ts";
-import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
@@ -177,15 +176,7 @@ export function prepareMessageGroupFrame(
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const pendingSend = readPendingSendStatus(group.messages.at(-1)?.message);
-  // Normal delivery uses the settled footer; only recovery needs an interruption.
-  const sendStatus =
-    pendingSend &&
-    (pendingSend.state === "failed" ||
-      pendingSend.state === "held" ||
-      isChatSendReconnecting(pendingSend.state, opts.connected))
-      ? pendingSend
-      : null;
+  const sendStatus = readPendingSendStatus(group.messages.at(-1)?.message);
 
   const inlineUserAvatar =
     normalizedRole === "user" &&
@@ -236,7 +227,6 @@ export function prepareMessageGroupFrame(
     // An undelivered steer's footer slot holds only its steer row; identity, time and
     // actions follow delivery.
     pendingSteer,
-    statusFooter: Boolean(sendStatus || pendingSteer),
     sendStatus,
     inlineUserAvatar,
     hasAvatar,

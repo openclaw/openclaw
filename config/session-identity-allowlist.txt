@@ -3,9 +3,9 @@
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
 extensions/acpx/index.ts	6
 extensions/acpx/src/harness-attempt.ts	1
-extensions/acpx/src/runtime-generations.ts	2
+extensions/acpx/src/runtime-generations.ts	1
 extensions/acpx/src/runtime-session-store.ts	5
-extensions/acpx/src/runtime.ts	8
+extensions/acpx/src/runtime.ts	2
 extensions/acpx/src/service.ts	1
 extensions/acpx/src/session-owner-migration.ts	4
 extensions/active-memory/recall-run.ts	4
@@ -233,7 +233,7 @@ extensions/zoom-meetings/src/transports/zoom-meetings-page-scripts.ts	4
 extensions/zoom-meetings/src/transports/zoom-meetings-status-prejoin-source.ts	4
 src/acp/control-plane/manager.cancel-session.ts	3
 src/acp/control-plane/manager.identity-reconcile.ts	4
-src/acp/control-plane/manager.runtime-handle-cache.ts	4
+src/acp/control-plane/manager.runtime-handle-cache.ts	3
 src/acp/control-plane/manager.turn-runner.ts	2
 src/acp/control-plane/spawn.ts	4
 src/acp/runtime/session-control-owner.ts	4
@@ -335,7 +335,7 @@ src/agents/embedded-agent-runner/run/compaction-runtime.ts	19
 src/agents/embedded-agent-runner/run/lane-controller.ts	2
 src/agents/embedded-agent-runner/run/model-setup.ts	7
 src/agents/embedded-agent-runner/run/permission-change.ts	1
-src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	17
+src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	14
 src/agents/embedded-agent-runner/run/provider-review-run.ts	1
 src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts	2
 src/agents/embedded-agent-runner/run/run-settlement.ts	1
@@ -772,21 +772,19 @@ src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
-src/gateway/github-pr-workspace-preparation.ts	7
+src/gateway/github-pr-workspace-preparation.ts	3
 src/gateway/github-publication-availability.ts	11
 src/gateway/github-publication-content.ts	2
-src/gateway/github-publication-coordinator-methods.ts	5
+src/gateway/github-publication-coordinator-methods.ts	2
 src/gateway/github-publication-defer.worker.ts	3
 src/gateway/github-publication-discovery.ts	4
-src/gateway/github-publication-git-index.ts	2
 src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
-src/gateway/github-publication-store.worker.ts	6
+src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
 src/gateway/github-publication-transcript.ts	6
-src/gateway/github-publication-workspace.ts	1
 src/gateway/github-publication-worktree-owner.ts	3
-src/gateway/github-publication.ts	3
+src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1
 src/gateway/github-repository-publication.kernel.ts	2
 src/gateway/github-repository-publication.ts	7
@@ -866,9 +864,8 @@ src/gateway/server-methods/chat-send-commentary-media.ts	5
 src/gateway/server-methods/chat-send-dashboard-authority.ts	1
 src/gateway/server-methods/chat-send-delivery-authority.ts	1
 src/gateway/server-methods/chat-send-dispatch-errors.ts	1
-src/gateway/server-methods/chat-send-goal-admission.ts	5
-src/gateway/server-methods/chat-send-goal-retry.ts	1
 src/gateway/server-methods/chat-send-input-dispatch.ts	3
+src/gateway/server-methods/chat-send-local-input.ts	2
 src/gateway/server-methods/chat-send-pre-admission.ts	2
 src/gateway/server-methods/chat-send-reply-delivery.ts	6
 src/gateway/server-methods/chat-send-reply-dispatch.ts	20
@@ -923,7 +920,6 @@ src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
 src/gateway/server-methods/sessions-fork-runtime-guard.ts	4
 src/gateway/server-methods/sessions-github.ts	2
-src/gateway/server-methods/sessions-goal-replace.ts	15
 src/gateway/server-methods/sessions-goal.ts	9
 src/gateway/server-methods/sessions-mutations.ts	18
 src/gateway/server-methods/sessions-patch-archive.ts	10
@@ -1145,7 +1141,6 @@ src/gateway/worker-environments/prepared-pool-presence.ts	1
 src/gateway/worker-environments/project-seed-script.ts	1
 src/gateway/worker-environments/provider-owner-lifecycle.ts	2
 src/gateway/worker-environments/provider-provisioning-cancellation.ts	1
-src/gateway/worker-environments/repository-publication-preparation.ts	2
 src/gateway/worker-environments/repository-workspace-mutation.ts	4
 src/gateway/worker-environments/repository-workspace-snapshot.ts	6
 src/gateway/worker-environments/retained-owner-recovery.ts	2

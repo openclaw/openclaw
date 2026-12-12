@@ -2402,6 +2402,7 @@ const enSettings = {
     sessionStorage: {
       title: "Session storage",
       description: "Chat counts and disk usage across agent databases.",
+      limits: "Session maintenance limits",
       transcripts: "Chats",
       transcriptCounts: "{hot} uncompressed · {cold} archived",
       database: "Databases",

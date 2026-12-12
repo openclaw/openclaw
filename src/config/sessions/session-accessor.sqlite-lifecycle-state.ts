@@ -63,6 +63,12 @@ export function deleteMaterializedSessionStatePlans(
   protectedSessionIds?: ReadonlySet<string>,
   excludedSessionKeys?: ReadonlySet<string>,
   diskBudget?: { preserveRecentMs?: number | null },
+  detachCold?: (
+    windows: readonly {
+      archive: NonNullable<ReturnType<typeof readSessionColdTranscript>>;
+      ownerKey: string | null;
+    }[],
+  ) => void,
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -77,6 +83,7 @@ export function deleteMaterializedSessionStatePlans(
   for (const sessionId of protectedSessionIds ?? []) {
     referencedSessionIds.add(sessionId);
   }
+  const validated = [];
   for (const plan of plans) {
     if (referencedSessionIds.has(plan.sessionId)) {
       continue;
@@ -84,6 +91,9 @@ export function deleteMaterializedSessionStatePlans(
     const cold = readSessionColdTranscript(database.db, plan.sessionId);
     const reclaimCold = plan.snapshot.coldArchiveSha256 !== undefined;
     if (cold && !reclaimCold) {
+      if (detachCold) {
+        throw new Error("Cold transcript changed before detachment");
+      }
       continue;
     }
     const currentSnapshot = readSessionStateDeleteSnapshot(
@@ -94,10 +104,21 @@ export function deleteMaterializedSessionStatePlans(
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
     }
+    if (detachCold && cold?.storage === "file" && currentSnapshot.generation !== cold.generation) {
+      throw new Error("Cannot verify the generation of the file-backed transcript");
+    }
+    validated.push({ plan, cold });
+  }
+  detachCold?.(
+    validated.flatMap(({ plan, cold }) =>
+      cold?.storage === "file" ? [{ archive: cold, ownerKey: plan.snapshot.sessionKey }] : [],
+    ),
+  );
+  for (const { plan, cold } of validated) {
     if (plan.archive) {
       persistSessionTranscriptArchive(database, plan);
     }
-    if (cold) {
+    if (cold?.storage === "file" && !detachCold) {
       retainSessionColdFilesForReset(database, cold);
     }
     deleteSqliteSessionStateRows(database, plan.sessionId);
@@ -411,7 +432,10 @@ export async function buildProjectedLifecycleUpserts(
   return upsertedEntries;
 }
 
-function deleteSqliteSessionStateRows(database: OpenClawAgentDatabase, sessionId: string): void {
+export function deleteSqliteSessionStateRows(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+): void {
   const db = getSessionKysely(database.db);
   // The window row cascades canonical transcript tables, but FTS is virtual;
   // clear its projection before dropping the owner row.

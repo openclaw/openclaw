@@ -30,6 +30,7 @@ it("fences person-bound credential publication when the profile row ends", async
     },
     isControlUi: false,
     isBrowserOperatorUi: true,
+    isNativeAppUi: false,
     isWebchat: false,
     trustedProxyAuthOk: false,
     sessionUsesSharedGatewayAuth: false,

@@ -545,6 +545,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       pendingProjectGitUrl: normalizeSessionProjectGitUrl(requestedProjectGitUrl),
       incognito: p.incognito,
       ...(client?.connect ? { requestingOperatorScopes: clientScopes } : {}),
+      callerCanConsentToNativeRuntime:
+        clientScopes.includes(ADMIN_SCOPE) && !isSyntheticGatewayCaller(client),
       ...(requestingOperatorProfileId ? { requestingOperatorProfileId } : {}),
       ...(operatorRoleActor ? { operatorRoleActor } : {}),
       visibility: p.visibility,

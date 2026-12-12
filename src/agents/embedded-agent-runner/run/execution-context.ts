@@ -1,6 +1,7 @@
 import type { TranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import type { SessionSuspensionParams } from "../../session-suspension.js";
@@ -19,6 +20,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type PreparedEmbeddedRunInput = {
   modelCallSequence?: { value: number };
+  projectMemoryBudget?: ProjectMemoryBudget;
   /** Retain lazy-writer cleanup with this prepared runtime after its logical result. */
   onInitialWriterPrepared: (resource: AsyncDisposable) => void;
   preReplyGeneration?: TranscriptLease;

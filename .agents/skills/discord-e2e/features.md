@@ -1,8 +1,6 @@
 # Discord feature recipes
 
-Use [bot API readiness](bot-api.md) when the question is only whether the shared
-bot identities and channel reads work. Mutations stay with the existing QA Lab
-lane below, which also owns a SUT Gateway, event recorder, and fixture cleanup.
+For identity and channel reads alone, use [bot API readiness](bot-api.md).
 
 ## Select the boundary
 

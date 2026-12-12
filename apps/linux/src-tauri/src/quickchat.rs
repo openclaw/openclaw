@@ -339,6 +339,27 @@ impl QuickChatState {
         if let Some(message) = result.side_reply() {
             return Ok(vec![message]);
         }
+        let stopped_reply = || {
+            vec![serde_json::json!({
+                "role": "assistant",
+                "content": [],
+                "openclawAbort": {"aborted": true, "runId": run_id},
+            })]
+        };
+        let command_separator = |c: char| c == ':' || c.is_whitespace();
+        let side_question = retry
+            .and_then(|draft| draft.message.split_once(command_separator))
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
+        if side_question
+            && gateway
+                .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation)
+                .await?
+                == Some(ConfirmedTerminalReply::Stopped)
+        {
+            return Ok(stopped_reply());
+        }
         if !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
@@ -423,14 +444,7 @@ impl QuickChatState {
                     .map_err(|_| "Reply recovery timed out.")??
                     {
                         Some(ConfirmedTerminalReply::Silent) => return Ok(Vec::new()),
-                        Some(ConfirmedTerminalReply::Stopped) => {
-                            // An empty stop has no transcript row; project its confirmed outcome.
-                            return Ok(vec![serde_json::json!({
-                                "role": "assistant",
-                                "content": [],
-                                "openclawAbort": {"aborted": true, "runId": run_id},
-                            })]);
-                        }
+                        Some(ConfirmedTerminalReply::Stopped) => return Ok(stopped_reply()),
                         None => break,
                     }
                 }
@@ -1914,9 +1928,15 @@ mod tests {
 
     #[tokio::test]
     async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
+        assert_stopped_retry("same draft", true).await;
+        assert_stopped_retry("/btw question", false).await;
+        assert_stopped_retry("/SIDE: question", false).await;
+    }
+
+    async fn assert_stopped_retry(draft: &str, expect_history: bool) {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
-        let first = start_send(&state, &fixture, "same draft");
+        let first = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         let original = request["params"].clone();
@@ -1925,7 +1945,7 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
 
-        let retry = start_send(&state, &fixture, "same draft");
+        let retry = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
@@ -1934,17 +1954,15 @@ mod tests {
                 "runId": run, "status": "timeout", "summary": "aborted",
             })))
             .unwrap();
-        fixture
-            .request("chat.history")
-            .await
-            .1
-            .send(Ok(history_page(
-                json!([history_anchor(run, 1)]),
-                "physical",
-                false,
-                None,
-            )))
-            .unwrap();
+        if expect_history {
+            let page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(page))
+                .unwrap();
+        }
         let (request, reply) = fixture.request("agent.wait").await;
         assert_eq!(request["params"]["runId"], run);
         reply
@@ -1957,6 +1975,7 @@ mod tests {
             recovered[0]["openclawAbort"],
             json!({"aborted": true, "runId": run})
         );
+        assert!(state.retry_identity.lock().unwrap().is_none());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
     }

@@ -317,10 +317,6 @@
   height: var(--rail-glyph-size);
 }
 
-.sidebar-rail [data-sidebar-entry="route:plugins"] {
-  --rail-glyph-size: 23px;
-}
-
 /* Include Home's wrapper so its inherited resting ink is not dimmed twice. */
 .sidebar-rail :is(.nav-item, .sidebar-footer-bar__home) .nav-item__icon {
   width: var(--rail-glyph-size);

@@ -14,6 +14,11 @@ const reason = {
 
 const catalog = {
   chat: {
+    recovery: {
+      tryAt: "Try at {time}",
+      tryingAt: "Trying again at {time}",
+      limitResetsAt: "limit resets at {time}",
+    },
     pendingInputs: {
       steerRefused: {
         no_active_run: "No reply is running. Your message stays queued.",

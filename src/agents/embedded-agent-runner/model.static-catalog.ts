@@ -1,4 +1,5 @@
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import type { ModelCatalogRef as BundledStaticCatalogLookup } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { NormalizedModelCatalogRow } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
@@ -659,32 +660,49 @@ export async function resolveBundledProviderStaticCatalogModel(
   return createScopedBundledProviderStaticCatalogModelResolver(params)(params);
 }
 
-/**
- * Lists bundled catalog rows. A vendor row belongs to a provider whose manifest family names the
- * provider itself; other routes look up model facts here by canonical model key.
- */
-export function listBundledCatalogRows(): Array<{
-  provider: string;
-  id: string;
-  vendor: boolean;
-  reasoning: boolean | undefined;
-}> {
+type BundledCatalogCanonicalRows = {
+  vendor: { provider: string; id: string } | null | undefined;
+  reasoning: boolean | null | undefined;
+};
+
+const canonicalRowsByState = new WeakMap<
+  BundledStaticCatalogState,
+  Map<string, BundledCatalogCanonicalRows>
+>();
+
+export function resolveBundledCatalogRowsByCanonicalKey(
+  modelId: string,
+): BundledCatalogCanonicalRows | undefined {
   const params = { env: process.env };
-  const plugins = resolveBundledStaticCatalogState(
+  const state = resolveBundledStaticCatalogState(
     params,
     resolveBundledStaticCatalogMetadataSnapshot(params),
-  ).plugins;
-  return plugins.flatMap((plugin) =>
-    Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) => {
-      const vendor =
-        catalog.family !== undefined &&
-        normalizeProviderId(catalog.family) === normalizeProviderId(provider);
-      return (catalog.models ?? []).map((model) => ({
-        provider,
-        id: model.id,
-        vendor,
-        reasoning: typeof model.reasoning === "boolean" ? model.reasoning : undefined,
-      }));
-    }),
   );
+  let rows = canonicalRowsByState.get(state);
+  if (!rows) {
+    rows = new Map<string, BundledCatalogCanonicalRows>();
+    for (const plugin of state.plugins) {
+      for (const [provider, catalog] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
+        const vendor =
+          catalog.family !== undefined &&
+          normalizeProviderId(catalog.family) === normalizeProviderId(provider);
+        for (const model of catalog.models ?? []) {
+          const key = canonicalModelKey(model.id);
+          const entry = rows.get(key) ?? { vendor: undefined, reasoning: undefined };
+          if (vendor) {
+            entry.vendor = entry.vendor === undefined ? { provider, id: model.id } : null;
+          }
+          if (typeof model.reasoning === "boolean") {
+            entry.reasoning =
+              entry.reasoning === undefined || entry.reasoning === model.reasoning
+                ? model.reasoning
+                : null;
+          }
+          rows.set(key, entry);
+        }
+      }
+    }
+    canonicalRowsByState.set(state, rows);
+  }
+  return rows.get(canonicalModelKey(modelId));
 }

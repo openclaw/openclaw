@@ -32,6 +32,7 @@ export type StreamFn = LlmStreamFn;
  *
  * - "sequential": prepare, execute, and finalize each call before the next; steering can skip the tail after one call starts.
  * - "parallel": prepare calls sequentially, then execute allowed tools concurrently without steering skips.
+ *   If undelivered steering is already waiting at launch, the batch runs as "sequential" instead.
  *   `tool_execution_end` is emitted in tool completion order after each tool is finalized,
  *   while tool-result message artifacts are emitted later in assistant source order.
  */
@@ -221,7 +222,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
    *
    * After a call from the assistant message actually starts, sequential execution
    * checks before each later call, including again after asynchronous preparation.
-   * Streamed batches share that started state. Parallel batches never steering-skip.
+   * Streamed batches share that started state. A parallel batch that would launch
+   * while steering is already waiting runs sequentially; launched parallel calls never skip.
    * Both modes check after a batch settles, before stop hooks. Drained messages
    * follow tool results before the next LLM call; already-running calls continue.
    *

@@ -57,6 +57,7 @@ describe("MCP current-conversation provenance", () => {
               currentThreadTs: "bound-thread",
             },
             captureKey: "capture-test",
+            row: {},
             admittedRunContext: {
               operationalRunInstance: { instanceId: "instance-test", runId: "run-test" },
             },

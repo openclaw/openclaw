@@ -5,18 +5,8 @@
   lists and package commands; channel invocations retain four project slots and
   one worker per project. Any nonzero exit stops admission of the next envelope.
   Frozen targets retain their original separate rows.
-- CI matrix caps: fast/check lanes at 12, Node test shards at 130 only for
-  same-repository PR first attempts on a non-frozen Blacksmith or hybrid Node plan, and otherwise 96. When selected outside ordinary PRs, Windows stays at 5.
-  Hosted plans, RunsOn, retries, main, and all manual/qualification dispatches
-  retain 96. This removes a second admission wave for 97–130-row PRs without
-  adding jobs or planned vCPU-minutes. Keep the 130/70 final PR/main row caps and 90 native/96 hosted compact
-  caps and 5,110-registration arrival envelope; it already counts every PR row
-  inside five minutes. Actual provider capacity and the wall need native proof. Native compact profiles have an enforced 90-row budget and hosted profiles 96; plugin
-  fallback has a 50-row budget, and the final Node matrix enforces 70 push or
-  130 PR rows, including precise plans. Preflight reserves actual appended
-  plugin Node rows in compact admission so existing hosted tooling compaction
-  can meet that tighter budget; dist rows remain outside the Node budget and
-  inside the compact cap. Excess inventory fails preflight.
+- Matrix concurrency: fast/check 12; Node 96 (including RunsOn, retries and all manual/qualification dispatches) except 130 for automatic same-repository PR first attempts on non-frozen Blacksmith or hybrid Node plans. Windows: 5 outside ordinary PRs. Measure provider capacity and elapsed time natively.
+- Enforce [compact, final Node and registration caps](investigation.md#registration-budget-math) even for precise plans. Plugin fallback: 50 rows. Reserve appended plugin Node rows before compacting hosted tooling. Dist counts toward compact only. Fail preflight on excess inventory.
 - When selected outside ordinary PRs, Windows consumes the complete two package-script inventories and balances
   whole files into up to five rows. Current measured inputs need five to keep
   the longest prediction below 420 seconds (four predict 489, five predict 412). Each
@@ -27,10 +17,7 @@
   row. Elapsed file costs include imports/hooks instead of concurrent case sums.
   Frozen targets without the planner retain their original two rows. Native
   runner capacity must be measured; a max-parallel setting is not capacity proof.
-  Budget three additional non-Node registrations: the conservative full-tier
-  envelope becomes `4 × 153 + 21 × 213 = 5,085`, with 915 below the historical
-  6,000 target. Earlier 5,010 calculations below describe the two-row inventory;
-  do not spend PR proof savings or raise the final 70/130 Node caps.
+  Count three extra non-Node registrations versus two-row Windows. Do not spend PR proof savings or raise Node caps.
 - PRs and exact-head PR fallback dispatches omit the Docker published-upgrade
   survivor, while retaining owner-selected Docker lanes. They omit QA smoke,
   real-Gateway UI, named built-process verifiers, and the explicit complete-file
@@ -70,15 +57,7 @@
   3.8.0 release pending native compatibility proof for both app scans and both
   shared consumers. Preserve zero findings and exact-USR intersection; selecting
   the new runner is not compatibility proof.
-  The conservative full-tier non-Node inventory, including Control UI performance, is
-  87 rows, or 88 for historical UI targets. Excluding those four hosted rows
-  plus all three macOS Swift phases and the always-hosted aggregate gate leaves at
-  most 80 potentially eligible jobs. The enforced Node caps therefore give
-  150 registrations per main run and 210 per PR:
-  `4 × 150 + 21 × 210 = 5,010` in the retained peak arrival envelope.
-  The old 19-arrival estimate is obsolete. The remaining 990 below
-  the 6,000 reference target must cover adjacent repositories, releases and
-  carryover; the bounded 2026-09-02 census did not prove that upper bound.
+- Count hosted iOS, Swift and aggregate gates separately from registrations. Reserve headroom for adjacent repos, releases and carryover.
   Treat a single PR concurrency trial separately from a global rollout.
   A shared-token quota response does not establish organization-wide usage.
   Budget all six npm qualification jobs and the actual full-release children;
@@ -134,11 +113,7 @@
   packing charges that preparation once. Different preparation modes stay
   separate. Each job retains the 20-file database-worker ceiling and 300-second
   estimated budget; observed hosted durations must be reported separately.
-  The earlier 124-envelope inventory projected 50 extension rows and
-  125/119/130 PR Node rows on Blacksmith/hybrid/GitHub, with 57/46/55 push Node
-  rows and 77/71/82 compact PR rows. Those are historical inventory projections;
-  validate the current inventory against the unchanged 50/130/70/90
-  extension/PR/push/compact caps. Each original envelope retains
+  Validate current extension, PR, push and compact counts against the caps above. Each original envelope retains
   its file/process bounds, native shard arguments and worker limits. The complete supplemental boundary list runs in one job
   with four concurrent checks and one full-root focused-rule scan.
 - Measured Blacksmith chat/session, Gateway core-3 and infrastructure storage/state
@@ -202,8 +177,4 @@
   Main selection uses the existing QA/channel/packaging/orchestration
   owners. Manual and Full Release Validation retain the full profile; unknown
   paths or older selectors retain supported coverage. Integration detection
-  outside these owners now waits for manual/release validation. The burden
-  analysis projects about 1,526 Blacksmith vCPU-minutes/hour saved across Docker
-  and QA; zero failures in 20 Docker and 80 QA main jobs is limited evidence,
-  not a measured post-change saving. Keep backend settings, caps, budgets and
-  timeouts unchanged, and verify actual emitted rows and timings.
+  outside these owners now waits for manual/release validation. Do not infer savings from the limited Docker/QA sample. Keep backend settings, caps, budgets and timeouts unchanged, and verify actual emitted rows and timings.

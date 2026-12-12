@@ -172,7 +172,7 @@ it.each(["openclaw", "codex"])(
   },
 );
 
-it("defaults a model that cannot run at Standard to its one advertised program", () => {
+it("keeps Standard as default and never escalates to Daybreak Red", () => {
   const project = (
     cyber: (typeof observation)["cyber"] | readonly ["daybreak_red"] | readonly [],
     config: Parameters<typeof projectModelCatalogAccessPrograms>[0]["config"] = {},
@@ -188,7 +188,7 @@ it("defaults a model that cannot run at Standard to its one advertised program",
       isCurrent: () => true,
       config,
     }).cyberAccessProgramDefault;
-  expect(project(["daybreak_red"])).toBe("daybreak_red");
+  expect(project(["daybreak_red"])).toBe("standard");
   expect(project(["standard", "daybreak_blue"])).toBe("standard");
   expect(project([])).toBe("standard");
   expect(
@@ -196,6 +196,16 @@ it("defaults a model that cannot run at Standard to its one advertised program",
       agents: { defaults: { params: { accessPrograms: { cyber: "standard" } } } },
     }),
   ).toBe("standard");
+  expect(
+    project(["daybreak_red"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
+    }),
+  ).toBe("daybreak_red");
+  expect(
+    project(["standard", "daybreak_blue"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
+    }),
+  ).toBe("daybreak_blue");
 });
 
 it.each([

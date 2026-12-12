@@ -188,7 +188,10 @@ it("rejects queueing when detached admission is already closed", async () => {
     { deviceId: "closed-admission-device", role: "operator" },
     () => true,
   );
-  const commitGuard = resolveCronMutationCommitGuard(null, context, undefined, {
+  const commitGuard = resolveCronMutationCommitGuard({
+    req: { type: "req", id: "closed-admission", method: "cron.run" },
+    client: null,
+    context,
     hasCurrentClientAuthority: caller.isCurrent,
   });
   const completion = createCronMutationCompletion("cron.run");

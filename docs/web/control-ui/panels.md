@@ -60,7 +60,7 @@ The Home transcript leaves out participant avatars and their columns. Sender nam
 
 Your Home draft and attachments follow the conversation between the page and dock. Files still being prepared keep their progress and Remove action, and Send waits until preparation finishes.
 
-To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer.
+To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer. The dock also skips the temporary notices that appear when chat switches to a fallback model or returns to the selected model.
 
 Opening Home does not automatically attach the current page to your messages. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup. Add an optional comment and save it to the Home composer. Home sends the quoted passage and comment with your message; the source draft stays unchanged.
 
