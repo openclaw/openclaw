@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsCatalogListResult } from "../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { type GatewayBrowserClient, GatewayRequestError } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
@@ -696,5 +697,61 @@ describe("sidebar session feedback", () => {
     expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(201);
     expect(sidebar.collapsedSessionSections.has("category:Design")).toBe(true);
     expect(sidebar.querySelector(`[data-session-key="${sibling}"]`)).toBeNull();
+  });
+
+  async function mountPagedSidebar(key: string, client = createTestGatewayClient(() => ({}))) {
+    const harness = createSessionsHarness("main", [key]);
+    const first = { ...harness.result, hasMore: true, nextOffset: 1 };
+    harness.publishList({ result: first });
+    const { sidebar } = await mountSidebar(createGateway(client), harness.sessions);
+    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
+    const button = sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    return { sidebar, first, button, list: harness.list.mockClear() };
+  }
+
+  it("waits for recovery when the next sidebar page is temporarily unavailable", async () => {
+    const { first, button, list } = await mountPagedSidebar("agent:main:current");
+    vi.useFakeTimers();
+    list
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(
+        new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Preparing sessions",
+          retryable: true,
+          retryAfterMs: 7_000,
+          details: { code: "agent-database-inspection-pending", agentId: "main" },
+        }),
+      )
+      .mockResolvedValue({ ...first, hasMore: false, nextOffset: null });
+    button.click();
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("nests an older conversation through a worker omitted from the sidebar page", async () => {
+    const parent = "agent:main:project";
+    const worker = "agent:main:subagent:review";
+    const child = "agent:main:dashboard:notes";
+    const client = createTestGatewayClient((method, params) =>
+      method === "sessions.describe" && asOptionalRecord(params)?.key === worker
+        ? { session: { key: worker, kind: "direct", spawnedBy: parent } }
+        : {},
+    );
+    const { sidebar, first, button, list } = await mountPagedSidebar(parent, client);
+    list.mockResolvedValue({
+      ...sessionsResult([...first.sessions, { key: child, kind: "direct", spawnedBy: worker }]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    button.click();
+    await vi.waitFor(() =>
+      expect(sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key)).toContain(
+        child,
+      ),
+    );
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
   });
 });
