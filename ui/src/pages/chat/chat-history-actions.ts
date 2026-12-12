@@ -123,38 +123,31 @@ const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
 
 export function restoreChatEditorDraft(
-  { editorText = "", editorAttachments = [], editorAttachmentsIncomplete }: SessionsRewindResult,
+  result: SessionsRewindResult,
   current?: readonly ChatAttachment[],
 ) {
   releaseChatAttachmentPayloads(current);
-  const attachments = editorAttachments.flatMap(({ mimeType, data, fileName }) => {
-    const bytes = estimateBase64DecodedBytes(data);
+  const attachments: ChatAttachment[] = [];
+  let incomplete = result.editorAttachmentsIncomplete;
+  for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
     const limit =
       mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length > Math.ceil(limit / 3) * 4 ||
-      bytes > limit ||
+      estimateBase64DecodedBytes(data) > limit ||
       !isValidBase64(data)
     ) {
-      return [];
+      incomplete = true;
+      continue;
     }
-    return [
-      {
-        id: generateAttachmentId(),
-        mimeType,
-        ...(fileName ? { fileName } : {}),
-        dataUrl: `data:${mimeType};base64,${data}`,
-      },
-    ];
-  });
-  return {
-    draft: editorText,
-    attachments,
-    ...(editorAttachmentsIncomplete || attachments.length < editorAttachments.length
-      ? { editorAttachmentsIncomplete: true }
-      : {}),
-  };
+    attachments.push({
+      id: generateAttachmentId(),
+      mimeType,
+      ...(fileName ? { fileName } : {}),
+      dataUrl: `data:${mimeType};base64,${data}`,
+    });
+  }
+  return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
 }
 
 export async function rewindChatHistory(
