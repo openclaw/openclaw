@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { ATTACHMENT_LINK_HINT_RE } from "./attachment-link-hint.js";
 
 type PositionedMarkdownNode = {
   type: string;
@@ -52,7 +51,7 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   end: number;
   destination: string;
 }> {
-  if (!ATTACHMENT_LINK_HINT_RE.test(markdown)) {
+  if (!/file:|sandbox:\//i.test(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
