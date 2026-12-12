@@ -238,10 +238,9 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         #if os(iOS)
         guard self.ownsAudioSession else { return }
         self.ownsAudioSession = false
-        guard self.playbackAllowed() else { return }
-        try? AVAudioSession.sharedInstance().setActive(
-            false,
-            options: [.notifyOthersOnDeactivation])
+        let session = AVAudioSession.sharedInstance()
+        guard session.category == .playback else { return }
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         #endif
     }
 }
