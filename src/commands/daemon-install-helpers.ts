@@ -7,7 +7,10 @@ import type { OpenClawConfig } from "../config/types.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { resolveGatewayLaunchAgentLabel } from "../daemon/constants.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
-import { resolveLaunchAgentEnvWrapperPath } from "../daemon/launchd-service-files.js";
+import {
+  resolveLaunchAgentEnvWrapperPath,
+  resolveLegacyLaunchAgentEnvWrapperPath,
+} from "../daemon/launchd-service-files.js";
 import { resolveGatewayStateDir, resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import {
   OPENCLAW_WRAPPER_ENV_KEY,
@@ -618,16 +621,20 @@ export async function buildGatewayInstallPlan(params: {
     resolveEnvironmentValue(env, "NODE_EXTRA_CA_CERTS", platform) ??
     resolveEnvironmentValue(existingEnvironment, "NODE_EXTRA_CA_CERTS", platform);
   const wrapperInput = params.wrapperPath ?? env[OPENCLAW_WRAPPER_ENV_KEY];
-  const generatedWrapperPath =
+  const generatedWrapperPaths =
     platform === "win32"
-      ? resolveGatewayTaskScriptPath(env)
+      ? [resolveGatewayTaskScriptPath(env)]
       : platform === "darwin"
-        ? resolveLaunchAgentEnvWrapperPath(env, resolveLaunchAgentLabel(env))
-        : undefined;
-  const wrapperPointsAtGeneratedScript =
-    generatedWrapperPath !== undefined &&
-    normalizeServicePathForCompare(wrapperInput, platform) ===
-      normalizeServicePathForCompare(generatedWrapperPath, platform);
+        ? [
+            resolveLaunchAgentEnvWrapperPath(env, resolveLaunchAgentLabel(env)),
+            resolveLegacyLaunchAgentEnvWrapperPath(env, resolveLaunchAgentLabel(env)),
+          ]
+        : [];
+  const wrapperPointsAtGeneratedScript = generatedWrapperPaths.some(
+    (generatedWrapperPath) =>
+      normalizeServicePathForCompare(wrapperInput, platform) ===
+      normalizeServicePathForCompare(generatedWrapperPath, platform),
+  );
   if (wrapperPointsAtGeneratedScript) {
     params.warn?.(
       platform === "win32"
