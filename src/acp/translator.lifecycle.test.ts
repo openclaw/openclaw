@@ -617,4 +617,44 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
       explicitAcpKey,
     );
   });
+
+  it("reset_on_missing_bridge_key_still_pins", async () => {
+    const { agent, request } = fixture([], async (method) => {
+      if (method === "sessions.resolve") return { ok: false };
+      return method === "sessions.list" ? sessions([]) : { ok: true };
+    });
+    await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey, resetSession: true },
+    });
+
+    const calls = request.mock.calls;
+    const resolveIndex = calls.findIndex(([method]) => method === "sessions.resolve");
+    const resetIndex = calls.findIndex(([method]) => method === "sessions.reset");
+    const createIndex = calls.findIndex(([method]) => method === "sessions.create");
+    const patchIndex = calls.findIndex(([method]) => method === "sessions.patch");
+    expect(resolveIndex).toBeGreaterThanOrEqual(0);
+    expect(resetIndex).toBeGreaterThan(resolveIndex);
+    expect(createIndex).toBeGreaterThan(resetIndex);
+    expect(patchIndex).toBeGreaterThan(createIndex);
+    expect(calls[patchIndex]?.[1]).toEqual({ key: explicitAcpKey, pinned: true });
+  });
+
+  it("reset_on_existing_unpinned_bridge_key_does_not_pin", async () => {
+    const existingRow = row(explicitAcpKey, { spawnedCwd: "/srv/project" });
+    const { agent, request } = fixture([], async (method) => {
+      if (method === "sessions.resolve") return { ok: true, key: explicitAcpKey };
+      return method === "sessions.list" ? sessions([existingRow]) : { ok: true };
+    });
+    await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: explicitAcpKey, resetSession: true },
+    });
+
+    expect(request.mock.calls.some(([method]) => method === "sessions.reset")).toBe(true);
+    expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(false);
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+    expect(existingRow.pinnedAt).toBeUndefined();
+  });
+
 });

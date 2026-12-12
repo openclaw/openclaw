@@ -253,13 +253,19 @@ export class AcpGatewayAgent {
       this.opts.defaultSessionKey ||
       this.opts.defaultSessionLabel,
     );
-    const sessionKey = hasExplicitRouting
-      ? await this.resolveSessionKeyFromMeta({ meta, fallbackKey })
-      : fallbackKey;
+    const routed = hasExplicitRouting
+      ? await this.resolveSessionKeyFromMeta({
+          meta,
+          fallbackKey,
+          beforeReset: (key) =>
+            isBridgeKey(key) ? this.resolveBridgeSession(key) : Promise.resolve(false),
+        })
+      : { sessionKey: fallbackKey };
+    const sessionKey = routed.sessionKey;
     let pinFailed = false;
     if (hasExplicitRouting) {
       if (isBridgeKey(sessionKey)) {
-        const exists = await this.resolveBridgeSession(sessionKey);
+        const exists = routed.preResetExisted ?? (await this.resolveBridgeSession(sessionKey));
         if (!exists) {
           await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
           pinFailed = !(await this.pinBridgeSession(sessionKey));
@@ -310,7 +316,7 @@ export class AcpGatewayAgent {
       handle: params.sessionId,
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
-    const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
+    const { sessionKey } = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
     const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
       readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
@@ -439,7 +445,7 @@ export class AcpGatewayAgent {
         fallbackKey = resolved.key;
       }
     }
-    const sessionKey = await this.resolveSessionKeyFromMeta({
+    const { sessionKey } = await this.resolveSessionKeyFromMeta({
       meta,
       fallbackKey,
     });
@@ -585,7 +591,8 @@ export class AcpGatewayAgent {
   private async resolveSessionKeyFromMeta(params: {
     meta: ReturnType<typeof parseSessionMeta>;
     fallbackKey: string;
-  }): Promise<string> {
+    beforeReset?: (key: string) => Promise<boolean>;
+  }): Promise<{ sessionKey: string; preResetExisted?: boolean }> {
     // A per-session key outranks the server's default label.
     const requestedLabel =
       params.meta.sessionLabel ??
@@ -608,10 +615,12 @@ export class AcpGatewayAgent {
       }
       sessionKey = resolved.key;
     }
+    let preResetExisted: boolean | undefined;
     if (params.meta.resetSession ?? this.opts.resetSession ?? false) {
+      preResetExisted = params.beforeReset ? await params.beforeReset(sessionKey) : undefined;
       await this.gateway.request("sessions.reset", { key: sessionKey });
     }
-    return sessionKey;
+    return { sessionKey, preResetExisted };
   }
 
   private async resolveBridgeSession(sessionKey: string): Promise<boolean> {
