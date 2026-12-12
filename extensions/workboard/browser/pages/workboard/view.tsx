@@ -21,8 +21,17 @@ import {
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
-import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
+import {
+  agentDisplayName,
+  buildAgentFilterOptions,
+  matchesAgentFilter,
+  matchesAgentScope,
+} from "./agent-filter.ts";
+import {
+  buildBoardFilterOptions,
+  matchesBoardFilter,
+  WORKBOARD_ALL_BOARDS_FILTER,
+} from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
 import { openCreateModal, CardModal, workboardCardModalId } from "./view-card-modal.tsx";
@@ -161,10 +170,13 @@ export function WorkboardView(
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const cardsForFilters = (
+      ignore?: "status" | "priority" | "attention",
+      base: WorkboardCard[] = scopedCards,
+    ) => {
       const sessions = props.sessions;
       const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
+      return base.filter((card) => {
         if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
           return false;
         }
@@ -187,6 +199,26 @@ export function WorkboardView(
       });
     };
     const filtered = cardsForFilters();
+    const hiddenByAgentScope = props.scopeAgentId
+      ? cardsForFilters(
+          undefined,
+          unfilteredCards
+            .filter((card) => matchesWorkboardArchiveFilter(current, card))
+            .filter((card) => matchesBoardFilter(card, current.boardFilter))
+            .filter(
+              (card) =>
+                props.showAgentFilter === false || matchesAgentFilter(card, current.agentFilter),
+            )
+            .filter((card) => matchesCardQuery(card, current.query)),
+        ).filter(
+          (card) =>
+            !matchesAgentScope(
+              card,
+              props.agentsList?.defaultId ?? props.defaultAgentId,
+              props.scopeAgentId,
+            ),
+        ).length
+      : 0;
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
     const visibleStatuses = current.statuses.filter(
@@ -323,6 +355,7 @@ export function WorkboardView(
       unfilteredCards,
       activeBoardFilter,
       filtered,
+      hiddenByAgentScope,
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
       selectedCards,
@@ -658,6 +691,18 @@ export function WorkboardView(
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
+                  {view().hiddenByAgentScope > 0 ? (
+                    <span>
+                      {t("workboard.emptyScopeHiddenHint", {
+                        count: String(view().hiddenByAgentScope),
+                      })}
+                    </span>
+                  ) : null}
+                  {view().hiddenByAgentScope > 0 && props.onClearAgentScope ? (
+                    <button class="btn" type="button" onClick={() => props.onClearAgentScope?.()}>
+                      {t("workboard.emptyScopeShowAllAgents")}
+                    </button>
+                  ) : null}
                   {view().hasActiveFilters ? (
                     <button
                       class="btn"
