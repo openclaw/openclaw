@@ -424,6 +424,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
+    projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
     awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
