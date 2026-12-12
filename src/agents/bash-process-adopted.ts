@@ -300,7 +300,7 @@ export function adoptExecSurvivors(
   }
   const stop =
     retainedRun && process.platform === "linux"
-      ? "process kill <session> requests stopping one. A child whose parent is still running may remain unconfirmed; request Stop ends the whole command"
+      ? "process kill <session> requests stopping one. A child whose parent is still running may remain unconfirmed; stopping the active request ends the whole command"
       : "process kill <session> stops one";
   return [`Still running: ${adopted.join(", ")}. ${stop}; their later output is discarded.`];
 }
