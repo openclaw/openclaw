@@ -9,7 +9,6 @@ import type { PluginPackageChannel } from "../plugins/manifest.js";
 export type OpenInboundPolicy = {
   path: string;
   kind: "group" | "dm";
-  /** Account scope from a channel adapter, not a literal config policy value. */
   resolved?: true;
 };
 

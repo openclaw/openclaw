@@ -695,7 +695,6 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
-  /** Report effective unrestricted group sender access on an enabled, configured account. */
   resolveOpenGroupAccess?: (
     ctx: ChannelSecurityContext<ResolvedAccount>,
   ) => { detail: string; remediation: string } | null;
