@@ -327,8 +327,8 @@ group, including forks during grace, not escaped processes. Tracking observed
 escapees remains separate. A listed survivor's `process kill` stops only that
 process. On Linux, a target still owned by its living parent cannot be signaled
 individually through kernel custody. OpenClaw reports that attempt as unconfirmed
-and leaves its parent and siblings running. Retry after the parent exits, or use
-request Stop to end the whole command. A target already confirmed gone reports
+and leaves its parent and siblings running. Retry after the parent exits, or stop
+the active request to end the whole command. A target already confirmed gone reports
 stopped. Lost owner/control means unconfirmed cleanup, never PID-based recovery.
 Manual kill and request Stop share the original owner's signal reservation. On
 macOS, Stop waits for an already accepted manual kill to confirm that its target
