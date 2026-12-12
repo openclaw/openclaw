@@ -421,6 +421,7 @@ export function describeReplyContext(
     id: contextInfo?.stanzaId || undefined,
     body,
     media,
+    contact: extractContactContext(quotedProjection),
     sender,
   };
 }
