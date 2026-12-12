@@ -236,7 +236,7 @@ it("preserves the object-volume capacity refusal before importing or changing th
   expect(outcome.message).toContain("Free space on this volume and retry");
   const homePaths = Array.from(
     new Set([root, await fs.realpath(root)].flatMap((home) => [home, home.replaceAll("\\", "/")])),
-  ).sort((a, b) => b.length - a.length);
+  ).toSorted((a, b) => b.length - a.length);
   const nextAction = homePaths.reduce(
     (message, home) => message.replaceAll(home, "~"),
     outcome.message,
