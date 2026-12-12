@@ -33,6 +33,7 @@ export function withPreparedRuntimeFacts(snapshot: {
   return {
     ...snapshot,
     metadataSnapshot: createEmptyPluginMetadataSnapshot(snapshot.workspaceDir),
+    isCurrent: () => true,
     configuredRuntimeModels: [],
     findConfiguredRuntimeModel: () => undefined,
     inlineProviderModels: [],
