@@ -1,3 +1,5 @@
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 // Gateway boot for continuation custody (RFC docs/design/continue-work-signal-v2.md
 // §5.4.4 crash-boundary table, §5.4.6). The order is fixed: custody readiness
 // (phase A: the projection from one read), then subagent registry activation,
@@ -7,8 +9,6 @@
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { getRuntimeConfig } from "../../config/config.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
 import {

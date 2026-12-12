@@ -41,6 +41,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { listDirectoryTreeStrictSync } from "../../../infra/directory-walk.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -76,10 +77,9 @@ async function closeRuntime(): Promise<void> {
 }
 
 function sqliteFiles(dir: string): string[] {
-  return fs
-    .readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".sqlite"))
-    .map((entry) => path.join(entry.parentPath, entry.name));
+  return listDirectoryTreeStrictSync(dir)
+    .filter(({ dirent }) => dirent.isFile() && dirent.name.endsWith(".sqlite"))
+    .map(({ relativePath }) => path.join(dir, relativePath));
 }
 
 function stateFacts(stateDir: string) {
@@ -93,7 +93,9 @@ function stateFacts(stateDir: string) {
   try {
     const tables = (
       db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'continuation%'")
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'continuation%'",
+        )
         .all() as { name: string }[]
     ).map((row) => row.name);
     return {

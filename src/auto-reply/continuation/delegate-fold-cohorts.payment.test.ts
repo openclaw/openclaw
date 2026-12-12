@@ -82,7 +82,10 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry, upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { resetContinuationTracer } from "../../infra/continuation-tracer.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
@@ -119,13 +122,13 @@ useContinuationCustodyTestState();
 const BASE_TOKENS = 1_000;
 const COHORT = "continuation-fold-paid-once";
 
-function scope(sessionKey: string) {
+function chargeScope(sessionKey: string) {
   return { sessionKey, storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }) };
 }
 
 async function seedChild(sessionKey: string): Promise<void> {
   await upsertSessionEntryCore(
-    { ...scope(sessionKey), agentId: "main" },
+    { ...chargeScope(sessionKey), agentId: "main" },
     {
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
@@ -138,7 +141,7 @@ function entry(sessionKey: string) {
   return loadSessionEntry({
     hydrateSkillPromptRefs: false,
     readConsistency: "latest",
-    ...scope(sessionKey),
+    ...chargeScope(sessionKey),
   });
 }
 
@@ -224,7 +227,9 @@ describe("fold payment across the state and agent databases", () => {
       const [cohort] = await deadPayerIntent(sessionKey, [row.recordId]);
       expect(cohort).toMatchObject({ cohortId: COHORT, state: "paying" });
       if (boundary !== "intent") {
-        await chargeContinuationChainFold(scope(sessionKey), [expectDefined(cohort, "cohort")]);
+        await chargeContinuationChainFold(chargeScope(sessionKey), [
+          expectDefined(cohort, "cohort"),
+        ]);
       }
       if (boundary === "cleanup") {
         await settleContinuationFoldPayment({ cohortIds: [COHORT], now: Date.now() });
@@ -247,7 +252,7 @@ describe("fold payment across the state and agent databases", () => {
     const row = await queuedWithCohort(sessionKey);
     await deadPayerIntent(sessionKey, [row.recordId]);
     // Another completion's cost lands first and lifts the tokens past this payment's target.
-    await chargeContinuationChainFold(scope(sessionKey), [
+    await chargeContinuationChainFold(chargeScope(sessionKey), [
       { cohortId: "continuation-fold-unrelated", amount: 10_000 },
     ]);
 
@@ -265,7 +270,7 @@ describe("fold payment across the state and agent databases", () => {
     const row = await queuedWithCohort(sessionKey);
     await deadPayerIntent(sessionKey, [row.recordId]);
     await upsertSessionEntryCore(
-      { ...scope(sessionKey), agentId: "main" },
+      { ...chargeScope(sessionKey), agentId: "main" },
       { continuationChainCount: 4, continuationChainTokens: 7_000 },
     );
 
@@ -282,8 +287,8 @@ describe("fold payment across the state and agent databases", () => {
     await seedChild(sessionKey);
     const cohort = { cohortId: COHORT, amount: 500 };
 
-    const first = await chargeContinuationChainFold(scope(sessionKey), [cohort]);
-    const replay = await chargeContinuationChainFold(scope(sessionKey), [cohort]);
+    const first = await chargeContinuationChainFold(chargeScope(sessionKey), [cohort]);
+    const replay = await chargeContinuationChainFold(chargeScope(sessionKey), [cohort]);
 
     expect(first.freshCohortIds).toEqual([COHORT]);
     expect(replay.freshCohortIds).toEqual([]);
@@ -320,7 +325,7 @@ describe("fold payment across the state and agent databases", () => {
         maxChainLength: 10,
         config: continuationConfig(),
         applyDelegateChainTokensFold: true,
-        chainTokensFoldScope: scope(sessionKey),
+        chainTokensFoldScope: chargeScope(sessionKey),
         queuedCreatedAtOrBefore: 0,
         queuedOriginRunIds: [runId],
       });
@@ -368,7 +373,7 @@ describe("fold payment across the state and agent databases", () => {
     const row = await queuedWithCohort(sessionKey);
     await deadPayerIntent(sessionKey, [row.recordId]);
     await chargeContinuationChainFold(
-      scope(sessionKey),
+      chargeScope(sessionKey),
       Array.from({ length: CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT }, (_, index) => ({
         cohortId: `continuation-fold-filler-${index}`,
         amount: 1,

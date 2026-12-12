@@ -104,7 +104,10 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry, upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { resetContinuationTracer } from "../../infra/continuation-tracer.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { maintainContinuationCustody } from "./custody-boot.js";
@@ -160,12 +163,12 @@ async function foldInto(sessionKey: string, runId: string, amount: number, cohor
   );
 }
 
-async function record(recordId: string) {
+async function readRow(recordId: string) {
   return expectDefined(await readCustodyRecordForTest(recordId), `custody record ${recordId}`);
 }
 
 async function foldOf(recordId: string): Promise<unknown> {
-  return custodyStateForTest(await record(recordId)).chainTokensFold;
+  return custodyStateForTest(await readRow(recordId)).chainTokensFold;
 }
 
 async function recoverNow(): Promise<void> {
@@ -193,7 +196,7 @@ async function fireHedgesAfter(ms: number): Promise<void> {
 
 function spawnedTasks(): string[] {
   return spawnSubagentDirectMock.mock.calls.map(([request]) =>
-    String((request as { task: string }).task).replace(/^.*: /u, ""),
+    (request as { task: string }).task.replace(/^.*: /u, ""),
   );
 }
 
@@ -240,15 +243,15 @@ describe("chain-cost folds charged by cohort", () => {
       });
       await foldInto(sessionKey, "run-a", 500, "continuation-fold-a");
       await foldInto(sessionKey, "run-b", laterCost, "continuation-fold-b");
-      const laterRevision = (await record(later.recordId)).revision;
+      const laterRevision = (await readRow(later.recordId)).revision;
 
       await recoverNow();
 
       expect(spawnedTasks()).toEqual(["A"]);
-      expect(await record(due.recordId)).toMatchObject({ status: "succeeded" });
+      expect(await readRow(due.recordId)).toMatchObject({ status: "succeeded" });
       expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
       expect(await foldOf(later.recordId)).toBe(laterCost);
-      expect((await record(later.recordId)).revision).toBe(laterRevision);
+      expect((await readRow(later.recordId)).revision).toBe(laterRevision);
 
       await fireHedgesAfter(60_000);
 
@@ -276,8 +279,16 @@ describe("chain-cost folds charged by cohort", () => {
     await seedChild(sessionKey);
     await enqueuePendingDelegate(sessionKey, { task: "A", originRunId: "run-a" });
     const delayed = [
-      await enqueuePendingDelegate(sessionKey, { task: "B", delayMs: 30_000, originRunId: "run-a" }),
-      await enqueuePendingDelegate(sessionKey, { task: "C", delayMs: 60_000, originRunId: "run-a" }),
+      await enqueuePendingDelegate(sessionKey, {
+        task: "B",
+        delayMs: 30_000,
+        originRunId: "run-a",
+      }),
+      await enqueuePendingDelegate(sessionKey, {
+        task: "C",
+        delayMs: 60_000,
+        originRunId: "run-a",
+      }),
     ];
     await foldInto(sessionKey, "run-a", 500, "continuation-fold-shared");
 
@@ -342,7 +353,7 @@ describe("chain-cost folds charged by cohort", () => {
       await restart();
 
       expect(spawnedTasks()).toEqual(["A", "D"]);
-      expect(await record(fresh.recordId)).toMatchObject({ status: "succeeded" });
+      expect(await readRow(fresh.recordId)).toMatchObject({ status: "succeeded" });
       expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
     },
   );
@@ -370,7 +381,7 @@ describe("chain-cost folds charged by cohort", () => {
     await fireHedgesAfter(60_000);
 
     expect(spawnedTasks()).toEqual(["A", "B"]);
-    expect(await record(later.recordId)).toMatchObject({ status: "succeeded" });
+    expect(await readRow(later.recordId)).toMatchObject({ status: "succeeded" });
     expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500 + 77);
   });
 

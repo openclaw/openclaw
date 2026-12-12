@@ -88,14 +88,14 @@ function decodeCohortRow(row: CohortRow): ContinuationFoldCohort {
   return {
     cohortId: row.cohort_id,
     ownerSessionKey: row.owner_session_key,
-    amount: Number(row.amount),
+    amount: row.amount,
     // SAFETY: the table's CHECK constraints admit only these values.
     origin: row.origin as ContinuationFoldCohort["origin"],
     state: row.state as ContinuationFoldCohortState,
     ...(row.payer !== null ? { payer: row.payer } : {}),
     ...(row.target_session_id !== null ? { targetSessionId: row.target_session_id } : {}),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -368,7 +368,7 @@ export function settleFoldPaymentInDatabase(
     let claimedCopies = 0;
     for (const member of members) {
       const record = readRecord(db, member.record_id);
-      const bound = record !== undefined && record.revision === Number(member.record_revision);
+      const bound = record !== undefined && record.revision === member.record_revision;
       if (bound && record.status === "running") {
         claimedCopies += 1;
         continue;

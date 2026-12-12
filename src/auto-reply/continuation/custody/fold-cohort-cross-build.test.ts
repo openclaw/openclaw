@@ -43,6 +43,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { listDirectoryTreeStrictSync } from "../../../infra/directory-walk.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { repairDoctorStateSchemaAsync } from "../../../state/openclaw-state-db-doctor-repair.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
@@ -96,10 +97,9 @@ async function closeRuntime(): Promise<void> {
 }
 
 function sqliteFiles(dir: string): string[] {
-  return fs
-    .readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".sqlite"))
-    .map((entry) => path.join(entry.parentPath, entry.name));
+  return listDirectoryTreeStrictSync(dir)
+    .filter(({ dirent }) => dirent.isFile() && dirent.name.endsWith(".sqlite"))
+    .map(({ relativePath }) => path.join(dir, relativePath));
 }
 
 function withReadOnly<T>(file: string, read: (db: DatabaseSync) => T): T {
@@ -348,9 +348,10 @@ describe.runIf(phase === "rollback")("fold cohorts under an older build", () => 
       report.afterRecover = dumpFiles(stateDir);
       report.annotate = await attempt(() => annotateQueuedDelegatesChainTokensFold(OWNER, 300));
       report.entryAfterWrites = await attempt(readEntry);
-      report.prune = await attempt(async () =>
-        (await pruneContinuationRecords({ endedBefore: Date.now() + HOUR_MS })).deletedRecordIds
-          .length,
+      report.prune = await attempt(
+        async () =>
+          (await pruneContinuationRecords({ endedBefore: Date.now() + HOUR_MS })).deletedRecordIds
+            .length,
       );
       await closeRuntime();
       report.final = dumpFiles(stateDir);
