@@ -69,9 +69,9 @@ media understanding (Voxtral batch transcription), realtime STT for Voice Call
 
 ## Built-in LLM catalog
 
-The table shows the models the plugin ships metadata for, not every model you can use.
+These tables show the models the plugin ships metadata for, not every model you can use.
 After you sign in, OpenClaw asks Mistral which models your API key can access.
-Your picker can include additional models such as Ministral 3, Z.ai GLM, or DeepSeek.
+Your picker can include additional models or omit models that your key cannot access.
 Use the `mistral/` prefix for models served by Mistral, even if another company built them.
 
 Refresh and list your account's models:
@@ -89,6 +89,22 @@ openclaw models list --refresh --provider mistral
 | `mistral/mistral-small-2603`   | text, image | 262,144   | 16,384              | Mistral Small 4 pinned                |
 | `mistral/mistral-medium-3-5`   | text, image | 262,144   | 8,192               | Deprecated; retires April 30, 2027    |
 | `mistral/codestral-latest`     | text        | 128,000   | 4,096               | Deprecated; retires December 31, 2026 |
+| `mistral/ministral-3b-latest`  | text, image | 262,144   | 16,384              | Ministral 3 3B (latest)               |
+| `mistral/ministral-3b-2512`    | text, image | 262,144   | 16,384              | Ministral 3 3B (2512)                 |
+| `mistral/ministral-8b-latest`  | text, image | 262,144   | 16,384              | Ministral 3 8B (latest)               |
+| `mistral/ministral-8b-2512`    | text, image | 262,144   | 16,384              | Ministral 3 8B (2512)                 |
+| `mistral/ministral-14b-latest` | text, image | 262,144   | 16,384              | Ministral 3 14B (latest)              |
+| `mistral/ministral-14b-2512`   | text, image | 262,144   | 16,384              | Ministral 3 14B (2512)                |
+
+Mistral also hosts these third-party models. Use your Mistral API key and
+[Mistral's prices](https://docs.mistral.ai/inference/pricing) for these routes.
+
+| Model ref                          | Input       | Context   | OpenClaw output cap | Notes                                    |
+| ---------------------------------- | ----------- | --------- | ------------------- | ---------------------------------------- |
+| `mistral/zai-glm-5-4`              | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.4                             |
+| `mistral/zai-glm-5-3`              | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3                             |
+| `mistral/zai-glm-5-3-flash`        | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.3 Flash                       |
+| `mistral/deepseek-v4-1-flash-1017` | text, image | 1,048,576 | 16,384              | DeepSeek V4.1 Flash 1017; public preview |
 
 [Mistral](https://docs.mistral.ai/models) has retired Medium 3.1 (`mistral-medium-2508`)
 and Devstral 2 (`devstral-medium-latest`). Switch existing chat configurations to
@@ -178,6 +194,10 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     always reasons. Choose **low**, **medium**, or **high** (default). OpenClaw sends
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;
     Large 4 does not accept `none`.
+
+    For [GLM 5.3 and GLM 5.3 Flash](https://docs.mistral.ai/inference/conversations/reasoning),
+    choose **low**, **high** (OpenClaw default), or **max**. Neither accepts `none`.
+    OpenClaw leaves reasoning effort to Mistral for GLM 5.4 and DeepSeek V4.1 Flash 1017.
 
     Mistral Small 4 and Medium 3.5 default to **off**. For these models, OpenClaw
     sends `none` for **off** or **minimal** and `high` for all other thinking levels.

@@ -71,6 +71,30 @@ describe("applyMistralModelCompat", () => {
     },
   );
 
+  it.each(["zai-glm-5-3", "zai-glm-5-3-flash"])("maps %s to low, high or max", (id) => {
+    expect(applyMistralModelCompat({ id })).toMatchObject({
+      compat: {
+        supportsReasoningEffort: true,
+        reasoningEffortMap: {
+          off: "low",
+          minimal: "low",
+          low: "low",
+          medium: "high",
+          high: "high",
+          adaptive: "high",
+          xhigh: "max",
+          max: "max",
+        },
+      },
+    });
+  });
+
+  it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])("leaves effort to Mistral for %s", (id) => {
+    expect(applyMistralModelCompat({ id })).toMatchObject({
+      compat: { supportsReasoningEffort: false },
+    });
+  });
+
   it("overrides explicit compat values that would trigger 422s", () => {
     const normalized = applyMistralModelCompat({
       id: "mistral-large-2512",
