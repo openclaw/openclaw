@@ -437,12 +437,25 @@ async function closeRing(page: Page) {
 }
 
 const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
-// Costs are hidden for subscription models, so the visible session figure is the cache rate,
-// which stays withheld ("—") until a complete reply for the current token count lands.
-const sessionCell = async (page: Page) =>
-  (await popover(page).locator('[data-chat-session-cost] [role="cell"]').last().textContent()) ??
-  "";
+// The session row's cells follow the header order; the cache rate stays withheld ("—") and the
+// cost carries a lower-bound marker until a complete reply for the current token count lands.
+const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
+  const headers = await popover(page)
+    .locator('[role="table"] [role="columnheader"]')
+    .allTextContents();
+  const index = headers.findIndex((header) => header.trim() === column) - 1;
+  if (index < 0) {
+    return `missing ${column} column: ${headers.join("|")}`;
+  }
+  return (
+    (
+      await popover(page).locator('[data-chat-session-cost] [role="cell"]').nth(index).textContent()
+    )?.trim() ?? ""
+  );
+};
 const settledRate = /^\d+\.\d{2}%$/;
+const displayedUsd = (cell: string) =>
+  /^\$[\d,]+\.\d+$/.test(cell) ? Number(cell.slice(1).replaceAll(",", "")) : null;
 
 async function settle(page: Page, timeout = 30_000) {
   await popover(page).locator(".chat-context__legend").waitFor({ timeout });
@@ -639,7 +652,9 @@ suite.define(() => {
               usage.state.costScale += 1;
               usage.release();
               await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
-              await expect.poll(() => sessionCell(page), { timeout: 30_000 }).toMatch(settledRate);
+              await expect
+                .poll(() => sessionCell(page, "Cache"), { timeout: 30_000 })
+                .toMatch(settledRate);
               knownTotal = await totalText(page);
             }
           });
@@ -739,8 +754,12 @@ suite.define(() => {
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
             runActive: await chatControls(page).stop.isVisible(),
           });
-          const provisional = await sessionCell(page);
-          expect(provisional).toBe("—");
+          const provisional = {
+            cache: await sessionCell(page, "Cache"),
+            cost: await sessionCell(page, "Cost"),
+          };
+          expect(provisional.cache).toBe("—");
+          expect(provisional.cost).toMatch(/^≥ \$/);
           usage.state.costScale += 1;
           gate.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
@@ -754,12 +773,30 @@ suite.define(() => {
                 !response.computing &&
                 !response.partial,
             )?.totalCost;
-          await expect.poll(() => sessionCell(page), { timeout: 90_000 }).toMatch(settledRate);
+          // The settled cost is exactly the newest complete reply's total, with no lower bound.
+          await expect
+            .poll(
+              async () => {
+                const expected = settled();
+                const shown = displayedUsd(await sessionCell(page, "Cost"));
+                return (
+                  expected !== undefined &&
+                  shown !== null &&
+                  Math.abs(shown - expected) < 0.01 &&
+                  settledRate.test(await sessionCell(page, "Cache"))
+                );
+              },
+              { timeout: 90_000 },
+            )
+            .toBe(true);
           record({
             sample,
             scenario: "run-drift-settled",
             provisional,
-            settled: await sessionCell(page),
+            settled: {
+              cache: await sessionCell(page, "Cache"),
+              cost: await sessionCell(page, "Cost"),
+            },
             settledTotalCost: settled(),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
