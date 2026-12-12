@@ -252,8 +252,8 @@ receipt can precede that same agent's final `written` receipt: idle retained dat
 handles still hold leases even when no agent work is running. The final handle must
 release its lease after checkpoint and native close before certifying the seal.
 An `active-leases` receipt means this handle closed; peers prevent seal publication,
-not the close itself. Its message includes the first blocking lease's ID and process
-ID; structured fields also include its path, process start time, and opened time.
+not the close itself. Its message includes the first blocking lease's ID, process ID,
+and kind. Structured fields also include its path, process start time, and opened time.
 Each worker coalesces unchanged outcomes for its 128 most recently observed database
 paths. Changed outcomes or blocking leases still log after commit; rollback cannot suppress the next
 committed receipt. This diagnostic history does not change handle retention or seal checks.
@@ -606,8 +606,10 @@ revoked while its original physical database custody remains held. That cleanup
 authority does not admit new ordinary work or a replacement database.
 After shutdown grace, cached native handles also retire through their normal idle
 eviction path as soon as their final borrower releases them, unless dependent
-resources remain for that path. A final active worker borrower waits for its own
-native connection to close and its lease to be released. If a reader blocked
+resources remain for that path. The final borrower of a worker normally waits for
+its native connection to close and its lease to release. During shutdown, the
+worker defers native close to the database drain while transcript reconciliation
+owns a read lease for the same database. If a reader blocked
 that writer's checkpoint, shutdown can perform a separate writable checkpoint
 on the same physical database after its readers drain. The reader does not
 publish the seal. An incomplete checkpoint or failed close leaves the database

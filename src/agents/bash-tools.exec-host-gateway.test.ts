@@ -57,7 +57,7 @@ type MockAllowlistResult = {
   allowlistSatisfied: boolean;
   segments: MockAllowlistSegment[];
   segmentAllowlistEntries: unknown[];
-  segmentSatisfiedBy?: ExecSegmentSatisfiedBy[];
+  segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
   authorizationPlan?: ExecAuthorizationPlan;
 };
 type MockExecHostApprovalContext = {
@@ -305,6 +305,7 @@ describe("processGatewayAllowlist", () => {
       allowlistSatisfied: false,
       segments: [],
       segmentAllowlistEntries: [],
+      segmentSatisfiedBy: [],
       ...overrides,
     });
   }
@@ -1017,6 +1018,47 @@ describe("processGatewayAllowlist", () => {
       text: `Exec denied (gateway id=${approvalRouteFixture.id}, approval-timeout): echo ok\nCommand did not run: approval timed out.`,
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "requires a package-manager grant and explains an inner-only allowlist miss",
+    async () => {
+      const actualApprovals = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
+        "../infra/exec-approvals.js",
+      );
+      const workdir = makeExecApprovalsTempDir();
+      const executable = makeExecutable(workdir, "uname");
+      const manager = makeExecutable(workdir, "npx");
+      const env = { PATH: workdir };
+      const command = "npx uname -s";
+      durableApprovalMock.mockReturnValue(false);
+      for (const [allowlist, allowed] of [
+        [[{ pattern: executable }], false],
+        [[{ pattern: manager }], true],
+      ] as const) {
+        const entries = [...allowlist];
+        const analysis = await actualApprovals.evaluateShellAllowlistWithAuthorization({
+          command,
+          allowlist: entries,
+          cwd: workdir,
+          env,
+          safeBins: new Set(),
+        });
+        expect(analysis).toMatchObject({ analysisOk: true, allowlistSatisfied: allowed });
+        mockAllowlist(analysis);
+        mockHostPolicy({
+          approvals: { allowlist: entries, file: { version: 1, agents: {} } },
+          hostAsk: "off",
+        });
+        const result = runGatewayAllowlist({ command, workdir, env, ask: "off" });
+        if (allowed) {
+          expect((await result).execCommandOverride).toContain(manager);
+        } else {
+          await expect(result).rejects.toThrow("package-manager commands need their own approval");
+        }
+      }
+      expect(approvalRouteMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("allows durable exact-command trust to bypass the synchronous allowlist miss", async () => {
     const command = "/bin/echo durable";

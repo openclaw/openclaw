@@ -1,4 +1,3 @@
-import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelDataMediaInputConfig as ModelMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
 import type { ModelApi } from "../config/model-config-vocabulary.js";
@@ -6,7 +5,7 @@ import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import {
   createBundledStaticCatalogModelResolver,
-  listBundledCatalogRows,
+  resolveBundledCatalogRowsByCanonicalKey,
 } from "./embedded-agent-runner/model.static-catalog.js";
 
 /**
@@ -71,11 +70,6 @@ type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssis
   reasoning?: boolean;
 };
 
-type CanonicalModelRows = {
-  vendor: { provider: string; id: string } | null | undefined;
-  reasoning: boolean | null | undefined;
-};
-
 /**
  * Resolves model facts for a route that serves a bundled model under its own id (a vendor-prefixed,
  * dated or tagged id maps to bundled rows by canonical key). Reasoning comes from the vendor row,
@@ -88,26 +82,8 @@ export function createVendorModelFactsResolver(): (route: {
   api?: string;
 }) => VendorModelFacts | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
-  let rowsByKey: Map<string, CanonicalModelRows> | undefined;
   return ({ provider, id, api }) => {
-    if (!rowsByKey) {
-      rowsByKey = new Map();
-      for (const row of listBundledCatalogRows()) {
-        const key = canonicalModelKey(row.id);
-        const entry = rowsByKey.get(key) ?? { vendor: undefined, reasoning: undefined };
-        if (row.vendor) {
-          entry.vendor = entry.vendor === undefined ? row : null;
-        }
-        if (row.reasoning !== undefined) {
-          entry.reasoning =
-            entry.reasoning === undefined || entry.reasoning === row.reasoning
-              ? row.reasoning
-              : null;
-        }
-        rowsByKey.set(key, entry);
-      }
-    }
-    const rows = rowsByKey.get(canonicalModelKey(id));
+    const rows = resolveBundledCatalogRowsByCanonicalKey(id);
     const vendor = rows?.vendor;
     if (
       vendor &&
@@ -137,4 +113,62 @@ export function resolveVendorModelFacts(
   route: Parameters<ReturnType<typeof createVendorModelFactsResolver>>[0],
 ) {
   return (resolveSharedVendorModelFacts ??= createVendorModelFactsResolver())(route);
+}
+
+/** The vendor's bundled row for a model a route serves under its own id. */
+export type VendorModelRow = Pick<
+  ModelDefinitionConfig,
+  "id" | "reasoning" | "input" | "contextWindow" | "maxTokens" | "compat" | "mediaInput"
+> & {
+  /** Bundled provider that publishes the vendor row. */
+  provider: string;
+  api: string;
+  thinkingLevelMap?: Record<string, string | null>;
+};
+
+/**
+ * Looks up the vendor's bundled row for a model id by canonical key (vendor-prefixed, dated
+ * or tagged ids match their base model). Returns nothing on the vendor's own route, for an
+ * ambiguous key, or for a model no bundled vendor publishes. Callers translate the row into
+ * their own wire contract; nothing here applies it.
+ */
+export function createVendorModelRowResolver(): (route: {
+  provider?: string;
+  modelId: string;
+}) => VendorModelRow | undefined {
+  const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
+  return ({ provider, modelId }) => {
+    const vendor = resolveBundledCatalogRowsByCanonicalKey(modelId)?.vendor;
+    if (
+      !vendor ||
+      (provider !== undefined &&
+        normalizeProviderId(vendor.provider) === normalizeProviderId(provider))
+    ) {
+      return undefined;
+    }
+    const model = resolveModel({ provider: vendor.provider, modelId: vendor.id });
+    if (!model) {
+      return undefined;
+    }
+    return {
+      provider: vendor.provider,
+      id: model.id,
+      api: model.api,
+      reasoning: model.reasoning,
+      input: model.input,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      ...(model.compat ? { compat: model.compat } : {}),
+      ...(model.mediaInput ? { mediaInput: model.mediaInput } : {}),
+      ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
+    };
+  };
+}
+
+let resolveSharedVendorModelRow: ReturnType<typeof createVendorModelRowResolver> | undefined;
+
+export function resolveVendorModelRow(
+  route: Parameters<ReturnType<typeof createVendorModelRowResolver>>[0],
+) {
+  return (resolveSharedVendorModelRow ??= createVendorModelRowResolver())(route);
 }

@@ -529,19 +529,21 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertSourceCurrent();
     harness = resolved.harness;
     assertParticipationRuntime(sourceAuthority.operatorAuthority?.participationCeiling, harness.id);
-    const nativeToolPolicyRestricted = (
-      await prepareAgentHarnessNativeToolPolicies(
-        {
-          ...params,
-          agentId: compactIdentity.agentId,
-          sandboxAgentId: runtimePolicyAgentId,
-          provider: params.provider ?? "",
-          modelId: params.model ?? "",
-        },
-        harness,
-      )
-    ).toolPolicyRestricted;
+    const nativeToolPolicies = await prepareAgentHarnessNativeToolPolicies(
+      {
+        ...params,
+        agentId: compactIdentity.agentId,
+        sandboxAgentId: runtimePolicyAgentId,
+        provider: params.provider ?? "",
+        modelId: params.model ?? "",
+      },
+      harness,
+    );
+    const nativeToolPolicyRestricted = nativeToolPolicies.toolPolicyRestricted;
     compactParams.nativeToolSurface = nativeToolPolicyRestricted ? "host-isolated" : "unrestricted";
+    if (nativeToolPolicies.safeDeniedToolNames.length > 0) {
+      compactParams.pluginHarnessToolPolicySafeDeniedTools = nativeToolPolicies.safeDeniedToolNames;
+    }
     const resolvedRuntimeAuthPlan = resolved.runtimeAuthPlan ?? runtimeAuthPlan;
     const nativeCompaction = resolveCodexAgentHarnessNativeCompaction(harness);
     if (options.nativeCompactionRequest === "after_context_engine" && !nativeCompaction) {

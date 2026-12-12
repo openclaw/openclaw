@@ -11,6 +11,7 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
@@ -225,6 +226,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           settingsManager,
           resourceLoader,
           callableToolNames: capabilityToolNames,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
         }));
         session[agentSessionSetContextReplacementHook](
           (tokensAfter, tokensBefore, details) =>
@@ -236,7 +239,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           assertActive,
         );
         session.setBaseSystemPrompt(systemPromptText.trim());
-        const { session: streamSession, streamFn } = await prepareCompactionSessionStream(
+        const {
+          session: streamSession,
+          streamFn,
+          cyberAccessProgramFallback,
+        } = await prepareCompactionSessionStream(
           runtime,
           settingsManager,
           assertActive,
@@ -398,6 +405,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         };
         if (params.sessionTarget?.threadId !== undefined) {
           resultSessionTarget.threadId = params.sessionTarget.threadId;
+        }
+        const accessFallback = cyberAccessProgramFallback;
+        if (accessFallback) {
+          await persistAccessProgramFallbackNotice({
+            scope: sessionTarget,
+            fallback: accessFallback,
+            noticeKey: `runtime:${provider}/${modelId}`,
+            assertCurrent: assertActive,
+          });
         }
         return {
           ok: true,

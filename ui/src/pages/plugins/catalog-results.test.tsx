@@ -329,7 +329,7 @@ describe("renderPluginCatalogResults", () => {
       };
       onSettled(() => {
         void discovery.ensureCategories();
-        void discovery.selectCategory("tools");
+        void discovery.select({ intent: "all", category: "tools" });
       });
       return <PluginCatalogResults {...props()} />;
     });

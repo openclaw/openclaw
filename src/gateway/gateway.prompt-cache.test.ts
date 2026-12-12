@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
@@ -15,6 +15,7 @@ const spawnPrompt = "Start the cache-prefix child.";
 const childTask = "Return the child cache-prefix result.";
 const childReply = "Child verification completed.";
 let spawnRequested = false;
+let providerScope: { baseUrl: string; modelId: string };
 const fixture = createChatFixture("prompt-cache", {
   async respond(body, sessionId, response) {
     if (!spawnRequested && body.includes(spawnPrompt)) {
@@ -40,6 +41,7 @@ const fixture = createChatFixture("prompt-cache", {
     return isChild ? childReply : "Fixture reply complete.";
   },
   configure(config, model) {
+    providerScope = { baseUrl: model.config.baseUrl, modelId: model.modelId };
     const modelRef = `openai/${model.modelId}`;
     model.config.models[0].compat = {
       supportsPromptCacheKey: true,
@@ -159,9 +161,12 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
     .slice(requestStart)
     .filter((_body, index) => requestSessionIds[requestStart + index] === parentSessionId);
   expect(turnRequests).toHaveLength(6);
+  const { baseUrl, modelId } = providerScope;
+  const scope = JSON.stringify(["main", "openai", "openai-responses", baseUrl, modelId, null]);
+  const scopedKey = `openclaw-${createHash("sha256").update(scope).digest("hex").slice(0, 32)}`;
   const prefixes = turnRequests.map((body) => {
     const payload = JSON.parse(body) as { prompt_cache_key?: unknown };
-    expect(payload.prompt_cache_key).toBe(`${parentSessionId}:0`);
+    expect(payload.prompt_cache_key).toBe(scopedKey);
     return snapshotProviderPrefix("openai-responses", payload);
   });
   expect(prefixes[4]!.history.join("\n")).toContain(childReply);

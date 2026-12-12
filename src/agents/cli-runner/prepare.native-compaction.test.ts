@@ -81,6 +81,7 @@ beforeEach(() => {
         },
         // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {

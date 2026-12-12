@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { it, vi } from "vitest";
 import { stopChild } from "../../scripts/lib/gateway-bench-child.js";
-import { getFreePort } from "../../scripts/lib/gateway-bench-probes.js";
 import { inspectManagedProcessGroup } from "../../scripts/lib/managed-child-process.mts";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
@@ -128,7 +129,6 @@ it.for(cases)(
         if (queueIsolation) {
           await fs.writeFile(responseControl, JSON.stringify(scriptedResponses));
         }
-        const mockPort = await getFreePort();
         const firstProviderRequest = createDeferred();
         const queuedProviderRequest = createDeferred();
         signal.throwIfAborted();
@@ -137,7 +137,7 @@ it.for(cases)(
           stdio: ["ignore", "pipe", "pipe", "ipc"],
           env: {
             PATH: process.env.PATH,
-            MOCK_PORT: String(mockPort),
+            MOCK_PORT: "0",
             SUCCESS_MARKER: reply,
             MOCK_REQUEST_LOG: requestLog,
             ...(queueIsolation ? { MOCK_RESPONSE_CONTROL: responseControl } : {}),
@@ -164,8 +164,38 @@ it.for(cases)(
           ).toBe("dead");
           childStopped = true;
         });
-        mock.stdout?.resume();
         mock.stderr?.resume();
+        if (!mock.stdout) {
+          throw new Error("Mock OpenAI provider requires piped stdout");
+        }
+        const readiness = new AbortController();
+        const readinessSignal = AbortSignal.any([signal, readiness.signal]);
+        const lines = createInterface({ input: mock.stdout });
+        let mockPort: number;
+        try {
+          const [ready] = await awaitGateBeforeSettlement(
+            once(lines, "line", { signal: readinessSignal }),
+            once(mock, "exit", { signal: readinessSignal }),
+            "Mock OpenAI provider exited before listening",
+          );
+          const match =
+            typeof ready === "string"
+              ? /^mock-openai listening on ([1-9]\d{0,4})$/u.exec(ready)
+              : null;
+          if (!match) {
+            throw new Error("Mock OpenAI provider did not announce its listening port");
+          }
+          mockPort = Number(match[1]);
+          expect(mockPort).toBeLessThanOrEqual(65_535);
+        } finally {
+          readiness.abort();
+          lines.close();
+          mock.stdout.resume();
+        }
+        signal.throwIfAborted();
+        const health = await fetch(`http://127.0.0.1:${mockPort}/health`, { signal });
+        expect(health.status).toBe(200);
+        await health.body?.cancel();
         let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
         const probeRunId = "research-global-probe";
         const queuedRunId = "research-global-queued";
@@ -220,9 +250,6 @@ it.for(cases)(
             },
           );
         });
-        await expect
-          .poll(async () => (await fetch(`http://127.0.0.1:${mockPort}/health`, { signal })).status)
-          .toBe(200);
         signal.throwIfAborted();
         const provider = buildMockOpenAiResponsesProvider(
           `http://127.0.0.1:${mockPort}/v1`,

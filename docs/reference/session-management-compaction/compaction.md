@@ -69,9 +69,10 @@ hard admission. Recovery still requires settled, replay-safe tool work.
 The checkpoint request must also leave room for its output. The warm request
 (the next request plus the checkpoint instruction) is sent only when it fits the
 window together with the requested output; otherwise the cold request serves the
-checkpoint. The cold request scales its history budget by the ratio of the
-session's measured context to its local estimate, so dense content such as JSON
-or source code still leaves room for the summary output.
+checkpoint. The cold request uses the latest context measurement to scale its
+history budget only when the provider, model, and API match the summarizer.
+This leaves room for summary output even with dense content such as JSON or
+source code.
 
 ## Compaction settings
 

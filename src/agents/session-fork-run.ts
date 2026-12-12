@@ -1,11 +1,14 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { SessionModelContextLimits } from "../config/sessions/session-history-read.types.js";
 import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
@@ -27,6 +30,7 @@ import {
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import { getBackgroundOwnerLane } from "../process/background-work.js";
 import { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
@@ -41,6 +45,8 @@ import {
   prepareAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import { resolveContextTokensForModel } from "./context.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import {
   readLiveSessionForkRequest,
@@ -58,6 +64,10 @@ import {
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
+import {
+  compactionEstimateLimit,
+  estimateCompactionHistoryTokens,
+} from "./sessions/context-token-pressure.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 
@@ -186,10 +196,20 @@ export function resolveSessionForkModel(params: {
 }) {
   const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
   const turnModel = params.turnModel ?? sessionModel;
+  const pinnedCliBackend =
+    resolveCollapsedSessionAuthPinSource(params.entry) === "user" &&
+    turnModel &&
+    resolveBundledCliBackendAuthPolicy(turnModel.provider)?.strictSelectedProfile
+      ? resolveRuntimeCliBackends("metadata").find((backend) => backend.id === turnModel.provider)
+      : undefined;
   const sessionProfile =
     turnModel && sessionModel && turnModel.provider === sessionModel.provider
       ? params.entry.authProfileOverride?.trim()
-      : undefined;
+      : sessionModel &&
+          pinnedCliBackend?.subscriptionAuthDispatch &&
+          pinnedCliBackend.modelProvider === sessionModel.provider
+        ? params.entry.authProfileOverride?.trim()
+        : undefined;
   return {
     sessionModel,
     turnModel,
@@ -454,12 +474,56 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     assertPreparationCurrent: () => void,
     fileIdentityKey?: string,
   ) => {
-    const sessionManager = await SessionManager.openModelContextAsync(scoped, {
-      cwd: workspaceDir,
-      through: source,
-      signal: abortSignal,
-    });
+    const open = (limits?: SessionModelContextLimits) =>
+      SessionManager.openModelContextAsync(scoped, {
+        cwd: workspaceDir,
+        through: source,
+        ...(limits ? { limits } : {}),
+        signal: abortSignal,
+      });
+    const full = await open();
     assertPreparationCurrent();
+    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    let sessionManager = full;
+    const contextTokens = resolveContextTokensForModel({
+      cfg: config,
+      provider: params.model.provider,
+      model: params.model.model,
+      allowAsyncLoad: false,
+    });
+    const history = full.buildSessionContext().messages;
+    if (
+      !params.cachePrewarm &&
+      !params.cachedReply &&
+      contextTokens &&
+      estimateCompactionHistoryTokens(history) > compactionEstimateLimit(contextTokens) &&
+      !full
+        .getBranch()
+        .some((entry) => entry.type === "custom" && entry.customType === "openclaw.cache-ttl")
+    ) {
+      const bounded = await open({
+        maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
+        maxEvents: FORK_TURN_SEARCH_LIMITS.maxEvents,
+        toolResultOverflow: "omit",
+      }).catch((error: unknown) => {
+        if (error instanceof RangeError) {
+          return undefined;
+        }
+        throw error;
+      });
+      assertPreparationCurrent();
+      const view = bounded?.buildSessionContext().messages;
+      const turns = (messages: typeof history) =>
+        messages.filter((message) => message.role !== "toolResult").length;
+      if (
+        bounded &&
+        view &&
+        turns(view) === turns(history) &&
+        estimateCompactionHistoryTokens(view) <= compactionEstimateLimit(contextTokens)
+      ) {
+        sessionManager = bounded;
+      }
+    }
     // Deleting, replacing, or resetting the source session must not revive its captured evidence.
     let sourceEntry: SessionTranscriptAnchorEntry | undefined;
     await readSessionTranscriptAnchorsAsync(
@@ -496,9 +560,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     if (!sourceEntry) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    return { scoped, sourceEntry, sessionManager, assertPhysicalCurrent };
+    return { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent };
   };
-  const { scoped, sourceEntry, sessionManager, assertPhysicalCurrent } =
+  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent } =
     await withSessionTranscriptReadSource(
       source,
       ({ scope, expectedIdentity, assertCurrent }) => {
@@ -638,7 +702,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
-  const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
   const cacheRead = params.cachePrewarm ?? params.cachedReply;
   if (cacheRead && (live || !pin || params.tools.length > 0)) {
     throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");

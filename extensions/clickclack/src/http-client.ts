@@ -442,12 +442,9 @@ export function createClickClackClient(options: {
     createThreadReply: async (
       messageId: string,
       body: string,
-      opts?: { provenance?: ClickClackMessageProvenance; nonce?: string },
+      opts?: MessageCreateOptions,
     ): Promise<ClickClackMessage> =>
-      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, {
-        nonce: opts?.nonce,
-        provenance: opts?.provenance,
-      }),
+      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, opts),
     createDirectConversation: async (
       workspaceId: string,
       memberIds: string[],

@@ -267,6 +267,40 @@ describe("openrouter provider hooks", () => {
     }
   });
 
+  it.each(["nitro", "floor:exacto"])(
+    "resolves :%s routing variants from the base catalog row",
+    async (suffix) => {
+      loadedCapabilities.mockReset();
+      loadCapabilities.mockClear();
+      loadedCapabilities.mockImplementation((id: string) =>
+        id === "acme/vision-model"
+          ? {
+              name: "Vision model",
+              reasoning: true,
+              input: ["text", "image"],
+              cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 456_789,
+              maxTokens: 23_456,
+            }
+          : undefined,
+      );
+      const modelId = `openrouter/acme/vision-model:${suffix}`;
+      const context = dynamicContext(modelId);
+
+      await provider.prepareDynamicModel?.(context);
+      const model = provider.resolveDynamicModel?.(context);
+
+      expect(loadCapabilities).toHaveBeenCalledWith("acme/vision-model");
+      expect(model).toMatchObject({
+        id: modelId,
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 456_789,
+        maxTokens: 23_456,
+      });
+    },
+  );
+
   it("normalizes OpenRouter API ids before capability loading and lookup", async () => {
     loadedCapabilities.mockReset();
     loadCapabilities.mockClear();

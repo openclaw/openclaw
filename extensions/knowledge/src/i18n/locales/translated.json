@@ -754,7 +754,8 @@
           "daily": "每日笔记",
           "dailyHint": "memory/ 中的文件。",
           "dreams": "梦境日记",
-          "dreamsHint": "DREAMS.md。主要是上述内容的摘要。"
+          "dreamsHint": "DREAMS.md。主要是上述内容的摘要。",
+          "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。"
         },
         "effect": {
           "once": "Knowledge 会将提示词发送到 {session}，并在需要时创建该会话。不会安排任何定时任务。",
@@ -1839,7 +1840,8 @@
           "daily": "每日筆記",
           "dailyHint": "memory/ 中的檔案。",
           "dreams": "夢境日記",
-          "dreamsHint": "DREAMS.md。主要是上述內容的摘要。"
+          "dreamsHint": "DREAMS.md。主要是上述內容的摘要。",
+          "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。"
         },
         "effect": {
           "once": "知識庫會將提示傳送至 {session}，並在需要時建立該工作階段。不會設定任何排程。",
@@ -2924,7 +2926,8 @@
           "daily": "Notas diárias",
           "dailyHint": "Arquivos em memory/.",
           "dreams": "Diário de sonhos",
-          "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima."
+          "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima.",
+          "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset."
         },
         "effect": {
           "once": "O Knowledge envia o prompt para {session}, criando a sessão se necessário. Nada é agendado.",
@@ -4009,7 +4012,8 @@
           "daily": "Tägliche Notizen",
           "dailyHint": "Dateien in memory/.",
           "dreams": "Traumtagebuch",
-          "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte."
+          "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte.",
+          "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen."
         },
         "effect": {
           "once": "Knowledge sendet den Prompt an {session} und erstellt die Sitzung bei Bedarf. Es wird nichts geplant.",
@@ -5094,7 +5098,8 @@
           "daily": "Notas diarias",
           "dailyHint": "Archivos en memory/.",
           "dreams": "Diario de sueños",
-          "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior."
+          "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior.",
+          "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset."
         },
         "effect": {
           "once": "Knowledge envía la instrucción a {session} y crea la sesión si es necesario. No se programa nada.",
@@ -6179,7 +6184,8 @@
           "daily": "日次メモ",
           "dailyHint": "memory/内のファイル。",
           "dreams": "夢日記",
-          "dreamsHint": "DREAMS.md。主に上記の内容の要約です。"
+          "dreamsHint": "DREAMS.md。主に上記の内容の要約です。",
+          "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。"
         },
         "effect": {
           "once": "Knowledgeは{session}にプロンプトを送信します。必要に応じてセッションを作成します。スケジュールは設定されません。",
@@ -7264,7 +7270,8 @@
           "daily": "일일 노트",
           "dailyHint": "memory/에 있는 파일입니다.",
           "dreams": "꿈 일기",
-          "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다."
+          "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다.",
+          "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다."
         },
         "effect": {
           "once": "Knowledge가 {session}에 프롬프트를 보내며, 필요한 경우 세션을 생성합니다. 예약된 작업은 없습니다.",
@@ -8349,7 +8356,8 @@
           "daily": "Notes quotidiennes",
           "dailyHint": "Fichiers dans memory/.",
           "dreams": "Journal des rêves",
-          "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus."
+          "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus.",
+          "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset."
         },
         "effect": {
           "once": "Knowledge envoie l’invite à {session} et crée la session si nécessaire. Rien n’est planifié.",
@@ -9434,7 +9442,8 @@
           "daily": "दैनिक नोट्स",
           "dailyHint": "memory/ में मौजूद फ़ाइलें।",
           "dreams": "सपनों की डायरी",
-          "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।"
+          "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।",
+          "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।"
         },
         "effect": {
           "once": "Knowledge प्रॉम्प्ट को {session} में भेजता है और ज़रूरत होने पर सत्र बनाता है। कुछ भी शेड्यूल नहीं किया जाता।",
@@ -10519,7 +10528,8 @@
           "daily": "الملاحظات اليومية",
           "dailyHint": "الملفات في memory/.",
           "dreams": "يوميات الأحلام",
-          "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق."
+          "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق.",
+          "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset."
         },
         "effect": {
           "once": "ترسل المعرفة الموجّه إلى {session}، وتنشئ الجلسة عند الحاجة. لا تتم جدولة أي شيء.",
@@ -11604,7 +11614,8 @@
           "daily": "Note giornaliere",
           "dailyHint": "File in memory/.",
           "dreams": "Diario dei sogni",
-          "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti."
+          "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti.",
+          "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset."
         },
         "effect": {
           "once": "Knowledge invia il prompt a {session}, creando la sessione se necessario. Non viene pianificata alcuna esecuzione.",
@@ -12689,7 +12700,8 @@
           "daily": "Günlük notlar",
           "dailyHint": "memory/ içindeki dosyalar.",
           "dreams": "Rüya günlüğü",
-          "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir."
+          "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir.",
+          "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar."
         },
         "effect": {
           "once": "Knowledge, istemi {session} oturumuna gönderir ve gerekirse oturumu oluşturur. Hiçbir işlem zamanlanmaz.",
@@ -13774,7 +13786,8 @@
           "daily": "Щоденні нотатки",
           "dailyHint": "Файли в memory/.",
           "dreams": "Щоденник сновидінь",
-          "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище."
+          "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище.",
+          "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset."
         },
         "effect": {
           "once": "Knowledge надсилає запит до сеансу {session}, за потреби створюючи його. Нічого не заплановано.",
@@ -14859,7 +14872,8 @@
           "daily": "Catatan harian",
           "dailyHint": "File di memory/.",
           "dreams": "Buku harian mimpi",
-          "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas."
+          "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas.",
+          "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset."
         },
         "effect": {
           "once": "Knowledge mengirimkan prompt ke {session} dan membuat sesi tersebut jika diperlukan. Tidak ada yang dijadwalkan.",
@@ -15944,7 +15958,8 @@
           "daily": "Notatki dzienne",
           "dailyHint": "Pliki w memory/.",
           "dreams": "Dziennik snów",
-          "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek."
+          "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek.",
+          "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset."
         },
         "effect": {
           "once": "Wiedza wysyła polecenie do sesji {session}, tworząc ją w razie potrzeby. Żadne zadanie nie jest planowane.",
@@ -17029,7 +17044,8 @@
           "daily": "บันทึกประจำวัน",
           "dailyHint": "ไฟล์ใน memory/",
           "dreams": "บันทึกความฝัน",
-          "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น"
+          "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น",
+          "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset"
         },
         "effect": {
           "once": "Knowledge จะส่งพรอมต์ไปยัง {session} โดยสร้างเซสชันหากจำเป็น ไม่มีการตั้งเวลาทำงาน",
@@ -18114,7 +18130,8 @@
           "daily": "Ghi chú hằng ngày",
           "dailyHint": "Các tệp trong memory/.",
           "dreams": "Nhật ký giấc mơ",
-          "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên."
+          "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên.",
+          "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset."
         },
         "effect": {
           "once": "Knowledge gửi lời nhắc đến {session} và tạo phiên nếu cần. Không có tác vụ nào được lên lịch.",
@@ -19199,7 +19216,8 @@
           "daily": "Dagelijkse notities",
           "dailyHint": "Bestanden in memory/.",
           "dreams": "Droomdagboek",
-          "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande."
+          "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande.",
+          "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset."
         },
         "effect": {
           "once": "Knowledge stuurt de prompt naar {session} en maakt de sessie indien nodig aan. Er wordt niets ingepland.",
@@ -20284,7 +20302,8 @@
           "daily": "یادداشت‌های روزانه",
           "dailyHint": "فایل‌های موجود در memory/.",
           "dreams": "دفتر رؤیاها",
-          "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست."
+          "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست.",
+          "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند."
         },
         "effect": {
           "once": "دانش پرامپت را به {session} می‌فرستد و در صورت نیاز، نشست را ایجاد می‌کند. هیچ کاری زمان‌بندی نمی‌شود.",
@@ -21369,7 +21388,8 @@
           "daily": "Ежедневные заметки",
           "dailyHint": "Файлы в memory/.",
           "dreams": "Дневник сновидений",
-          "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше."
+          "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше.",
+          "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset."
         },
         "effect": {
           "once": "База знаний отправляет запрос в сеанс {session}, при необходимости создавая его. Запуски по расписанию не планируются.",
@@ -22454,7 +22474,8 @@
           "daily": "Dagliga anteckningar",
           "dailyHint": "Filer i memory/.",
           "dreams": "Drömdagbok",
-          "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående."
+          "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående.",
+          "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset."
         },
         "effect": {
           "once": "Knowledge skickar prompten till {session} och skapar sessionen vid behov. Inget schemaläggs.",
@@ -23539,7 +23560,8 @@
           "daily": "Notes diàries",
           "dailyHint": "Fitxers a memory/.",
           "dreams": "Diari de somnis",
-          "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior."
+          "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior.",
+          "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset."
         },
         "effect": {
           "once": "Knowledge envia la instrucció a {session} i crea la sessió si cal. No es programa res.",

@@ -32,7 +32,6 @@ function setup() {
   state.currentSessionId = "physical-session";
   state.chatMessages = [{ role: "user", content: "loaded" }];
   state.chatHasAutoScrolled = true;
-  state.chatUserNearBottom = true;
   const scrollport = document.createElement("div");
   const height = 2000;
   Object.defineProperties(scrollport, {

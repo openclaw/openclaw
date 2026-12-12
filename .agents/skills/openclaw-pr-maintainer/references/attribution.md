@@ -1,6 +1,6 @@
 # Author and regression attribution
 
-- Read for authorship question, contributor identity/history needed for concrete trust decision, or regression attribution. Ordinary review: contributor identity + credit, no history investigation.
+Research history only for authorship, concrete trust questions or regression attribution. Ordinary review needs identity and credit only.
 
 ## Contributor context
 

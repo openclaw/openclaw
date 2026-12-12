@@ -2038,6 +2038,24 @@ EOF
 
   defineInstallerNpmFreshnessContract(installerContract);
 
+  it("only cleans up installer files when the owning shell exits", () => {
+    const root = tempDirs.make("openclaw-install-cleanup-owner-");
+    const result = runInstallShell(
+      `set -e
+      source "${SCRIPT_PATH}"
+      mktempfile installer_log
+      printf 'installer log' > "$installer_log"
+      trap -p EXIT > "$HOME/installer-exit-trap"
+      ( source "$HOME/installer-exit-trap"; exit 0 )
+      cat "$installer_log"
+    `,
+      { TMPDIR: root },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("installer log");
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
     const sleep = join(root, "sleep");

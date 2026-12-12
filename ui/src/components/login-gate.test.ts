@@ -54,6 +54,7 @@ describe("login gate failure recovery", () => {
     );
     expect(pair).toBeDefined();
     pair!.click();
+    await import("./login-gate-browser-pair.tsx");
     await element.updateComplete;
     await vi.waitFor(() => expect(element.textContent).toContain("Get a code"));
   });
@@ -72,6 +73,7 @@ describe("login gate failure recovery", () => {
     const element = await mountFailure("Gateway busy", "GATEWAY_BUSY");
     element.props = { ...element.props, reconnectPending: true, reconnectAt: Date.now() + 5_000 };
     await element.updateComplete;
+    expectText(element, "failure-title").toBe("Gateway is busy");
     const countdown = () => element.querySelector(".login-gate__retry")?.textContent;
     expect(countdown()).toBe("Retrying in 5s…");
 
@@ -201,9 +203,13 @@ describe("login gate failure recovery", () => {
     const element = await mountFailure(error, Codes.AUTHENTICATED_PROFILE_UNAVAILABLE);
     expect(part(element, "failure").dataset.kind).toBe("profile-unavailable");
     expectText(element, "failure-title").toBe("Couldn’t verify your account");
-    expectText(element, "failure-summary").toBe("Couldn’t verify your account. Try again shortly.");
-    expectText(element, "failure-steps").toContain("Retry");
-    expectText(element, "failure-steps").toContain("ask an admin");
+    expectText(element, "failure-summary").toBe(
+      "OpenClaw can’t connect this browser until it verifies your account.",
+    );
+    expectText(element, "failure-steps").toContain("Wait a moment, then choose Connect.");
+    expectText(element, "failure-steps").toContain(
+      "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
+    );
     expect(part(element, "failure-steps").querySelectorAll("code")).toHaveLength(0);
     expectText(element, "failure-raw").toBe(error);
   });

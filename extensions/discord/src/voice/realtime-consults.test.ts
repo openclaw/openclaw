@@ -157,7 +157,13 @@ defineDiscordVoiceTests(
         const fresh = lastRealtimeBridge();
         agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "fresh answer" }] });
         await emitFinalRealtimeUserTranscript(fresh.bridgeParams, "fresh question");
-        expect(fresh.session.sendUserMessage).toHaveBeenCalledWith(
+        // The solo speaker's failure notice reconnected this lane and speaks first.
+        expect(fresh.session.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("Please try speaking again"),
+        );
+        fresh.bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+        fresh.bridgeParams.onResponseDone?.({ status: "completed" });
+        expect(fresh.session.sendUserMessage).toHaveBeenLastCalledWith(
           expect.stringContaining("fresh answer"),
         );
       } finally {

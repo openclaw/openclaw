@@ -12,12 +12,12 @@ import {
   isDirectCdpWebSocketEndpoint,
   isWebSocketUrl,
   normalizeCdpHttpBaseForJsonEndpoints,
+  normalizeCdpWsUrl,
   redactCdpUrl,
   scopeCdpPolicyToConfiguredEndpoint,
   withCdpSocket,
   type CdpEndpointPin,
 } from "./cdp.helpers.js";
-import { normalizeCdpWsUrl } from "./cdp.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 

@@ -589,6 +589,9 @@ export class SessionLinkTitler {
         anchor.setAttribute("href", href);
       }
     }
+    if (anchor.classList.contains("markdown-session-link--stored")) {
+      return;
+    }
     const previous = this.titledAnchors.get(anchor);
     const ownedTitle = previous?.title ?? entry.display?.title;
     if (

@@ -600,7 +600,10 @@ export async function sanitizeGenericReplayHistory(
         ...params.imageLimits,
       }),
     preserveLatestThinking: sanitizers.shouldPreserveLatestAssistantThinking,
-    staleThinking: dropStaleThinking,
+    staleThinking: (messages) =>
+      dropStaleThinking(messages, {
+        preserveSigned: policy.preserveSignedThinkingBeforeCompaction,
+      }),
     invalidSignatures: (messages, preserveLatestAssistant) =>
       sanitizers.stripInvalidThinkingSignatures(messages, { preserveLatestAssistant }),
     reasoning: sanitizers.dropReasoningFromHistory,

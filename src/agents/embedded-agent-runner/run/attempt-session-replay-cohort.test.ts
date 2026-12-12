@@ -3,7 +3,6 @@ import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { loadTranscriptEventsSync } from "../../../config/sessions/session-accessor.sqlite-read.js";
 import * as transcriptReaders from "../../../config/sessions/session-transcript-execution-read.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../../config/sessions/session-transcript-projection-error.js";
-import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import * as historyReaders from "../../../config/sessions/session-transcript-worker-readers.js";
 import { SessionWorkStartChangedError } from "../../../config/sessions/work-start-error.js";
@@ -23,7 +22,59 @@ import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["metadata", "new-user", "keeps-advancing"] as const)(
+  it.each(["metadata", "new-user"] as const)(
+    "revalidates the current input when %s lands during replay hydration without a selected reader",
+    async (change) => {
+      await withInterruptedTurn(false, async (fixture) => {
+        const prepared = await fixture.prepare();
+        const admit = await prepared.prepareInitialUserTurnReplay?.();
+        const writer = await SessionManager.openAsync(fixture.target);
+        const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+        let appends = 0;
+        const spy = vi
+          .spyOn(historyReaders, "createSessionHistoryWorkerReaders")
+          .mockImplementation((runRequest) => {
+            const readers = createReaders(runRequest);
+            return {
+              ...readers,
+              async readTranscript(input, signal) {
+                const snapshot = await readers.readTranscript(input, signal);
+                if (input.caller === "model-reload" && appends < (change === "metadata" ? 2 : 1)) {
+                  appends++;
+                  if (change === "metadata") {
+                    await writer.appendThinkingLevelChange(appends === 1 ? "high" : "low");
+                  } else {
+                    await writer.appendMessageAsync({
+                      role: "user",
+                      content: "A newer request",
+                      timestamp: 2,
+                    });
+                  }
+                }
+                return snapshot;
+              },
+            };
+          });
+        try {
+          const admitted = vi.fn();
+          if (change === "new-user") {
+            await expect(admit!(admitted)).rejects.toBeInstanceOf(SessionWorkStartChangedError);
+            expect(admitted).not.toHaveBeenCalled();
+            expect(appends).toBe(1);
+          } else {
+            await admit!(admitted);
+            expect(admitted).toHaveBeenCalledOnce();
+            expect(appends).toBe(2);
+            expect(prepared.sessionManager.getLeafEntry()?.type).toBe("thinking_level_change");
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each(["metadata", "new-user"] as const)(
     "re-prepares initial admission once after concurrent %s",
     async (change) => {
       await withInterruptedTurn(false, async (fixture) => {
@@ -34,7 +85,7 @@ describe("transcript replay cohorts", () => {
           .mockImplementation(async function (this: SessionManager, ...args) {
             const prepared = await select.apply(this, args);
             selections++;
-            if (selections === 1 || change === "keeps-advancing") {
+            if (selections === 1) {
               const writer = await SessionManager.openAsync(fixture.target);
               if (change === "new-user") {
                 await writer.appendMessageAsync({
@@ -49,17 +100,13 @@ describe("transcript replay cohorts", () => {
             return prepared;
           });
         try {
-          if (change !== "metadata") {
-            await expect(fixture.prepare()).rejects.toBeInstanceOf(
-              change === "new-user"
-                ? SessionWorkStartChangedError
-                : SessionTranscriptReadFenceError,
-            );
-            expect(selections).toBe(2);
+          if (change === "new-user") {
+            await expect(fixture.prepare()).rejects.toBeInstanceOf(SessionWorkStartChangedError);
+            expect(selections).toBe(1);
             return;
           }
           const prepared = await fixture.prepare();
-          expect(selections).toBe(2);
+          expect(selections).toBe(1);
           expect(prepared.sessionManager.getLeafEntry()?.type).toBe("thinking_level_change");
           const admit = await prepared.prepareInitialUserTurnReplay?.();
           const admitted = vi.fn();

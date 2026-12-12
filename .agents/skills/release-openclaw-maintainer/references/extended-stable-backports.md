@@ -14,7 +14,7 @@ extended-stable package and publication constraints.
 
 ## Boundaries
 
-- Generally select only P0 and P1 product hotfixes, plus all applicable
+- Generally select only P0 and P1 product backports, plus all applicable
   release-tooling and validation changes regardless of severity; use the shared
   [release-track selection policy](backport-discovery.md#select-by-release-track).
 - Read `docs/reference/RELEASING.md`,
@@ -43,8 +43,8 @@ extended-stable package and publication constraints.
   publication, or npm dist-tag mutation.
 - Never use `bypass_extended_stable_guard=true` for production.
 - Reject features, broad refactors, speculative hardening, and changes that
-  require new config, migrations, APIs, protocols, dependencies, runtime
-  requirements, or operator action.
+  require new runtime requirements or operator action. Schema, config, SDK, and
+  dependency changes follow the [shared rules](backport-discovery.md#decide-and-present-the-set).
 - Read `SECURITY.md` and use `$security-triage` for security candidates. Route
   unpublished advisory work through `$openclaw-ghsa-maintainer`; never expose
   private details before the security owner authorizes disclosure.
@@ -73,7 +73,7 @@ flag it rather than treating a clean cherry-pick as enough evidence.
 
 The release ledger must show the warning, source commit, published
 maintenance-line impact, no-surface-change adaptation considered, affected
-public SDK/config records, focused proof, and the maintainer decision. Treat a
+public SDK/config records, focused proof, and the release agent's decision. Treat a
 consumer bug that happens to need a new SDK/config capability as particularly
 high risk; a material security or reliability defect owned by the SDK/config
 surface is important context, not an implicit approval.
@@ -115,7 +115,7 @@ git diff --numstat "$baseline_sha".."$candidate_sha" -- \
 Any Plugin SDK API change in the readable report, or nonempty config-manifest
 output, is the warning. Include the report and changed config records in the
 release ledger, then either remove the unnecessary surface change
-or record why the maintainer accepted it. Owner-path output without a public
+or record why it was accepted. Owner-path output without a public
 API or config-manifest change is optional review context, not a warning by
 itself. A recorded decision is not a reusable waiver.
 
@@ -123,7 +123,7 @@ Do not use a SHA of all SDK/config source as an automated warning: it would
 noise on harmless implementation-only repairs. The exact-SHA readable SDK diff
 and config hash manifest are the stable public-contract signals. If this becomes
 CI, run the comparison after `pnpm release:prep` and put the changed records
-and required maintainer decision in the release ledger; do not add a
+and the required decision in the release ledger; do not add a
 caller-controlled bypass.
 
 ## Resolve the Active Line
@@ -188,9 +188,8 @@ order:
 
 Never reuse a cursor from an incomplete, abandoned, partially applied, or rejected
 backport set.
-Load unresolved `blocked` candidates from the accepted prior evidence before
-classifying new commits. Advance the cursor only when those candidates remain
-durably recorded for the next run.
+Load any candidates left unresolved by accepted prior evidence before classifying
+new commits, and give each a final decision in this run.
 
 ```bash
 scan_end=$(git rev-parse origin/main)
@@ -206,7 +205,7 @@ git cherry "<canonical-extended-stable-ref>" "$scan_end" "$scan_start"
 
 If no auditable start exists, stop rather than guessing from dates or titles.
 
-Use the [shared hotfix ledger](hotfix-ledger-management.md) for candidate
+Use the [shared backport ledger](backport-ledger.md) for candidate
 assessments and carry-forward decisions, retaining the complete staging inventory
 from `backport-discovery.md` with one row per non-equivalent commit. If ledger
 access is unavailable, keep the decisions with that local evidence. Process
@@ -256,10 +255,11 @@ backports and independently pinned Q/P tooling.
   Release-only product fixes as `skip` for this Gateway extended-stable line.
   Do not apply this exclusion to tooling or validation used by this line.
 - Include applicable GitHub Release automation changes as release tooling, not
-  product hotfixes. Keep independently pinned publishing tooling P on trusted
+  product backports. Keep independently pinned publishing tooling P on trusted
   `main`; backport branch-owned changes when the selected tooling route needs them.
-- Treat cross-repository or package-topology uncertainty as `blocked` until the
-  shipped npm surface and release owner are proven.
+- Resolve cross-repository or package-topology uncertainty by proving the
+  shipped npm surface and release owner; if it cannot be proven, `skip` with
+  that reason.
 
 Prioritize crashes, hangs, restart loops, data/session/message loss,
 auth/provider failures, serious mature-behavior regressions,
@@ -300,12 +300,13 @@ Classify each plausible fix as:
 - `backport`: applicable, material, isolated, npm-shipped, and testable;
 - `already-covered`: commit or equivalent behavior is present;
 - `not-affected`: the published package set does not contain the defect;
-- `blocked`: useful, but adaptation, package scope, or proof is incomplete;
-- `skip`: feature, low-impact change, refactor, or out-of-scope surface.
+- `skip`: feature, low-impact change, refactor, out-of-scope surface, or
+  too-risky adaptation.
 
 Do not infer that a clean cherry-pick is safe. Treat config/default, persisted
 state, plugin/API boundary, protocol, dependency, packaging, installer, and
-cross-repository changes as high risk requiring maintainer judgment. Collapse
+cross-repository changes as high risk: weigh them with care and record the
+decision. Collapse
 overlapping or dependent commits to the smallest final fix before proposing it.
 
 ## Present the Full Release Set
@@ -318,7 +319,7 @@ Before each approved integration, report the proposed set or exact group:
 Include the published npm selector/version, canonical branch, intended patch,
 protected `main` version, scan bounds, total commits, batch count, dependency
 order, proposed set or exact group, current inventory coverage, unfinished audit
-scope, blocked/high-risk decisions, carry-forward items,
+scope, high-risk decisions,
 affected core/plugin packages, out-of-scope publication surfaces, and
 confidential security status.
 
@@ -339,7 +340,7 @@ complete the inventory and final selection before freezing the candidate.
    `git cherry-pick -x`, one at a time directly to the canonical branch. Keep
    commits separate and avoid unrelated cleanup; no backport PRs.
 3. Compare every result with the source diff and maintenance branch. Return a
-   candidate to `blocked` if adaptation becomes architectural.
+   candidate to `skip` if adaptation becomes architectural.
 4. Backport or add focused regression tests where practical. Run focused proof
    per fix, then combined changed-surface and release-relevant checks. Use
    Crabbox/Testbox for broad, package, cross-OS, release, or E2E proof.
@@ -349,7 +350,7 @@ complete the inventory and final selection before freezing the candidate.
    still require final qualification and their existing authority.
 6. Run the **Flag SDK and Config Backports** comparison against the recorded
    canonical tip. For nonempty manifest output, attach the warning evidence and
-   maintainer decision before continuing.
+   the recorded decision before continuing.
 7. Run `$autoreview` until no accepted/actionable findings remain.
 8. Push the separate backport and release-preparation commits directly to the
    canonical extended-stable branch and verify the remote tip. Do not open a
@@ -362,9 +363,9 @@ inventory, every source commit and optional PR, impact, adaptations, focused
 and combined proof, security status, rollback considerations, exact scan
 bounds, and the SDK/config warning result. For a flagged candidate, include the
 changed path/manifest records, owner-boundary reason, focused proof, and
-maintainer decision; otherwise state that the warning comparison was empty.
-Update the durable ledger with branch/tag/version/SHA provenance and unresolved
-blocked candidates so the next run carries them forward. Dispatch npm preflight
+decision; otherwise state that the warning comparison was empty.
+Update the durable ledger with branch/tag/version/SHA provenance and every
+candidate's final decision. Dispatch npm preflight
 only after the canonical branch or tag has that exact final version and SHA.
 
 ## Stabilize the landed candidate
@@ -390,7 +391,7 @@ Report:
 - mode, published `openclaw@extended-stable` version or approved bootstrap
   base, and canonical branch;
 - intended maintenance tag and verified canonical branch head;
-- included, skipped, blocked, not-affected, and already-covered candidates;
+- included, skipped, not-affected, and already-covered candidates;
 - affected core/plugin packages, adaptations, and commit order;
 - proof commands, run IDs, and autoreview result;
 - candidate-stabilization failures, their classification, every workflow or

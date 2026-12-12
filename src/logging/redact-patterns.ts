@@ -327,7 +327,7 @@ const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
 });
 const TELEGRAM_BOT_TOKEN_REDACT_PATTERN = String.raw`\bbot(\d{6,}:[A-Za-z0-9_-]{20,})\b`;
 const AWS_ARN_ACCOUNT_PATTERN = String.raw`\barn:aws(?:-cn|-us-gov|-iso|-iso-b|-iso-e|-iso-f|-eusc)?:[a-z0-9-]+:[a-z0-9-]*:\d{12}`;
-const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`/\b(\d{6,}(?<!${AWS_ARN_ACCOUNT_PATTERN}):[A-Za-z0-9_-]{20,})\b/g`;
+const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`/\b(\d{6,}(?<!${AWS_ARN_ACCOUNT_PATTERN}):(?![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{20,})\b/g`;
 const CREDENTIAL_STYLE_HEADER_KEYS = "x-goog-api-key|api-key|apikey|x-api-token|x-access-token";
 const GATEWAY_SECURITY_HEADER_KEYS =
   "X-OpenClaw-Token|x-pomerium-jwt-assertion|X-Api-Key|X-Auth-Token";

@@ -123,7 +123,7 @@ export function startNodeHostAutoUpdate(params: {
   onRestartAccepted: () => void;
   log: (message: string) => void;
   signal: AbortSignal;
-}): { stop: () => Promise<void> } {
+}): { stop: () => Promise<void>; wake: () => void } {
   const controller = new AbortController();
   const signal = AbortSignal.any([params.signal, controller.signal]);
   const env = process.env;
@@ -132,6 +132,7 @@ export function startNodeHostAutoUpdate(params: {
   let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
   let handedOff = false;
   let waitingLogged = false;
+  let sleeping: AbortController | undefined;
 
   const readPolicy = async () => {
     const snapshot = await configIO.readConfigFileSnapshot();
@@ -302,7 +303,16 @@ export function startNodeHostAutoUpdate(params: {
       if (handedOff) {
         break;
       }
-      await sleepWithAbort(delay, signal, { ref: false });
+      sleeping = new AbortController();
+      try {
+        await sleepWithAbort(delay, AbortSignal.any([signal, sleeping.signal]), { ref: false });
+      } catch (error) {
+        if (!sleeping.signal.aborted || signal.aborted) {
+          throw error;
+        }
+      } finally {
+        sleeping = undefined;
+      }
     }
   })().catch((error: unknown) => {
     if (!signal.aborted) {
@@ -315,5 +325,6 @@ export function startNodeHostAutoUpdate(params: {
       controller.abort();
       await task;
     },
+    wake: () => sleeping?.abort(),
   };
 }

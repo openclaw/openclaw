@@ -1,7 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { Model } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 
 /** Live serving evidence, separate from authored or static model metadata. Never persisted. */
 export type ModelServingContextLimit = {
@@ -38,7 +38,7 @@ export function recordModelServingContextLimit(
     (entry) => now - entry.observedAt < OVERFLOW_OBSERVATION_TTL_MS,
   );
   const index = limits.findIndex(
-    (entry) => entry.id === limit.id && modelTransportRoutesMatch(entry, limit),
+    (entry) => entry.id === limit.id && modelTransportRoutesPhysicallyMatch(entry, limit),
   );
   const observed = { ...limit, observedAt: limit.observedAt ?? now };
   if (index < 0) {
@@ -68,7 +68,7 @@ export function readRecordedModelServingContextLimit(
       (entry) =>
         now - entry.observedAt < OVERFLOW_OBSERVATION_TTL_MS &&
         entry.id === model.id &&
-        modelTransportRoutesMatch(entry, model),
+        modelTransportRoutesPhysicallyMatch(entry, model),
     );
 }
 
@@ -82,7 +82,7 @@ export function readModelServingContextWindow(
     limit.id === model.id &&
     model.api === limit.api &&
     model.baseUrl &&
-    modelTransportRoutesMatch(limit, model)
+    modelTransportRoutesPhysicallyMatch(limit, model)
       ? limit.tokens
       : undefined;
   const observed = readRecordedModelServingContextLimit(model);
@@ -111,6 +111,6 @@ export function applyModelServingContextLimit(
 ): Model & ModelWithServingContextLimit {
   const servingContextLimit = limits
     .get(model.provider)
-    ?.find((limit) => limit.id === model.id && modelTransportRoutesMatch(limit, model));
+    ?.find((limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model));
   return servingContextLimit ? { ...model, servingContextLimit } : model;
 }

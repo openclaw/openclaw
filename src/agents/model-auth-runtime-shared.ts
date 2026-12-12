@@ -14,10 +14,13 @@ const AWS_ACCESS_KEY_ENV = "AWS_ACCESS_KEY_ID";
 const AWS_SECRET_KEY_ENV = "AWS_SECRET_ACCESS_KEY";
 const AWS_PROFILE_ENV = "AWS_PROFILE";
 
+export const OAUTH_ACCESS_HASH = Symbol.for("openclaw.oauthAccessHash");
+
 export type ResolvedProviderAuth = {
   apiKey?: string;
   profileId?: string;
   accountId?: string;
+  [OAUTH_ACCESS_HASH]?: string;
   source: string;
   mode: "api-key" | "oauth" | "token" | "aws-sdk";
   /** Provider-owned OAuth grant family; distinct from credential renewal mode. */

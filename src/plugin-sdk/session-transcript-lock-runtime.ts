@@ -41,6 +41,35 @@ export type InternalSessionTranscriptWriteLockContext = {
   target: InternalSessionTranscriptTarget;
 };
 
+export type SessionTranscriptWriteLockParams = InternalSessionTranscriptWriteLockParams;
+
+export type SessionTranscriptWriteContext = Omit<
+  InternalSessionTranscriptWriteLockContext,
+  "appendMessage"
+> & {
+  appendMessage: <TMessage>(
+    options: Omit<
+      LockedTranscriptMessageAppendOptions<TMessage>,
+      | "config"
+      | "prepareMessageAfterIdempotencyCheck"
+      | "prepareMessageAfterIdempotencyCheckAsync"
+      | "beforeFreshMessageCommit"
+    >,
+  ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
+};
+
+export async function withSessionTranscriptWrite<T>(
+  params: SessionTranscriptWriteLockParams,
+  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
+): Promise<T> {
+  return await withProjectedSessionTranscriptWriteLock(
+    params,
+    run,
+    (context) => context,
+    "sequence",
+  );
+}
+
 /** Resolves, locks, and publishes one projected transcript write context. */
 export async function withProjectedSessionTranscriptWriteLock<
   T,

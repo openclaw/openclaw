@@ -1,5 +1,6 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
+  endsWithSilentReplyLine,
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../agent-run-terminal-reply.js";
@@ -10,7 +11,7 @@ import {
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { resolveReplyExpectation } from "../reply-completion.js";
+import { isOptionalTopLevelSettleWake, resolveReplyExpectation } from "../reply-completion.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function resolveCliSourceReplyMirror(params: {
@@ -55,7 +56,10 @@ export function resolveCliSourceReplyMirror(params: {
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
-  const prepared = prepareAgentRunTerminalReply({ rawText });
+  const prepared =
+    isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
+      ? { text: "", terminalReply: { disposition: "silent" as const } }
+      : prepareAgentRunTerminalReply({ rawText });
   // Input injected mid-turn runs as its own result after the answer; its silent
   // reply ends the run but does not withdraw answers earlier results completed.
   // Each held answer is prepared alone, like its completed block, and keeps its index.

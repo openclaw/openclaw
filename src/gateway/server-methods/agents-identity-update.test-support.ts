@@ -15,7 +15,7 @@ type IdentityUpdateHarness = {
   mocks: {
     loadConfigReturn: Record<string, unknown>;
     configApplicationStatus: Mock<() => RuntimeConfigWriteApplicationStatus>;
-    applyAgentConfig: Mock<(cfg: unknown, opts: unknown) => unknown>;
+    applyAgentConfig: Mock<typeof import("../../commands/agents.config.js").applyAgentConfig>;
     ensureAgentWorkspace: Mock<
       (params?: { dir?: string }) => Promise<{ dir: string; identityPathCreated: boolean }>
     >;

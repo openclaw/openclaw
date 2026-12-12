@@ -24,8 +24,13 @@ import {
   parseCodexHarnessModelKey as parseModelKey,
   extractAssistantTexts,
 } from "../../test/helpers/gateway-codex-harness.js";
+import {
+  normalizeAcceptedSessionSpawnResult,
+  type AcceptedSessionSpawn,
+} from "../agents/accepted-session-spawn.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import type { GatewayClient } from "./client.js";
 import {
   connectTestGatewayClient,
@@ -42,40 +47,119 @@ type Command = (params: {
   expectedText: string | string[];
 }) => Promise<string>;
 type Log = (step: string, details?: Record<string, unknown>) => void;
+type ParentRun = {
+  runId: string;
+  yielded: boolean;
+  acceptedSessionSpawns?: AcceptedSessionSpawn[];
+};
+
 export async function verifyManagedCodexDelegation(params: {
   client: GatewayClient;
   sessionKey: string;
-  runParent: (message: string) => Promise<void>;
+  runParent: (message: string) => Promise<ParentRun>;
   timeoutMs: number;
 }): Promise<void> {
   const label = `bridge-${randomBytes(4).toString("hex")}`;
-  await params.runParent(
+  const parent = await params.runParent(
     [
       `Use sessions_spawn exactly once with label ${label}, mode run, and cleanup keep.`,
       "Ask the child to choose a fresh UUID and reply with just that UUID.",
       "Wait for the child's result, then reply with just the UUID it returned. Do not generate it yourself.",
     ].join("\n"),
   );
-  const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
-    label,
-    spawnedBy: params.sessionKey,
-  });
-  if (!child.ok) {
-    throw new Error(`No unique managed child for ${label}`);
-  }
-  expect(child.key).toContain(":subagent:");
-  const replies = async (sessionKey: string) => {
-    const history = await params.client.request<{ messages: unknown[] }>("chat.history", {
-      sessionKey,
-      limit: 30,
+  const history = async (sessionKey: string) =>
+    (
+      await params.client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey,
+        limit: 30,
+      })
+    ).messages;
+  const readSpawnReceipts = async () => {
+    const messages = (await history(params.sessionKey)).map(asOptionalRecord);
+    const promptIndex = messages.findLastIndex(
+      (entry) => entry?.role === "user" && extractFirstTextBlock(entry)?.includes(label),
+    );
+    if (promptIndex < 0) {
+      return [];
+    }
+    return messages.slice(promptIndex + 1).flatMap((entry) => {
+      if (entry?.role !== "toolResult" || entry.toolName !== "sessions_spawn") {
+        return [];
+      }
+      const text = extractFirstTextBlock(entry);
+      if (!text) {
+        return [];
+      }
+      try {
+        const receipt = normalizeAcceptedSessionSpawnResult({ details: JSON.parse(text) });
+        return receipt ? [receipt] : [];
+      } catch {
+        return [];
+      }
     });
-    return extractAssistantTexts(history.messages).map((text) => text.trim());
   };
+  const deadline = Date.now() + params.timeoutMs;
+  let receipts = parent.acceptedSessionSpawns ?? [];
+  if (parent.yielded && receipts.length === 0) {
+    await expect
+      .poll(
+        async () => {
+          receipts = await readSpawnReceipts();
+          return receipts.length;
+        },
+        {
+          message: `No accepted sessions_spawn receipt for yielded parent run ${parent.runId} (expected label ${label})`,
+          timeout: params.timeoutMs,
+          interval: 1_000,
+        },
+      )
+      .toBeGreaterThan(0);
+  }
+  let childKey: string;
+  try {
+    const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
+      label,
+      spawnedBy: params.sessionKey,
+    });
+    if (!child.ok) {
+      throw new Error("sessions.resolve did not return a unique child");
+    }
+    childKey = child.key;
+  } catch (cause) {
+    const spawnEvidence = (
+      receipts.length ? receipts : await readSpawnReceipts().catch(() => [])
+    ).map(({ runId, childSessionKey, label: spawnLabel }) => ({
+      runId,
+      childSessionKey,
+      label: spawnLabel ?? null,
+    }));
+    const childRows = await Promise.all(
+      spawnEvidence.map(async ({ childSessionKey: key }) => {
+        try {
+          const { session } = await params.client.request<{
+            session: { label?: string; spawnedBy?: string } | null;
+          }>("sessions.describe", { key });
+          return session
+            ? { key, label: session.label ?? null, spawnedBy: session.spawnedBy ?? null }
+            : { key, missing: true };
+        } catch (error) {
+          return { key, describeError: String(error) };
+        }
+      }),
+    );
+    throw new Error(
+      `Could not resolve managed child label ${label} spawned by ${params.sessionKey} for parent run ${parent.runId}; accepted spawns: ${JSON.stringify(spawnEvidence)}; child rows: ${JSON.stringify(childRows)}; resolver error: ${String(cause)}`,
+      { cause },
+    );
+  }
+  expect(childKey).toContain(":subagent:");
+  const replies = async (sessionKey: string) =>
+    extractAssistantTexts(await history(sessionKey)).map((text) => text.trim());
   await expect
     .poll(
       async () => {
         const [childReplies, parentReplies] = await Promise.all([
-          replies(child.key),
+          replies(childKey),
           replies(params.sessionKey),
         ]);
         return childReplies.some(
@@ -84,7 +168,7 @@ export async function verifyManagedCodexDelegation(params: {
             parentReplies.includes(text),
         );
       },
-      { timeout: params.timeoutMs, interval: 1_000 },
+      { timeout: Math.max(1, deadline - Date.now()), interval: 1_000 },
     )
     .toBe(true);
 }

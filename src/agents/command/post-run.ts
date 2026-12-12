@@ -1,4 +1,5 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -16,6 +17,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -34,6 +36,7 @@ import {
   prepareSessionMaintenanceRequest,
   type SessionMaintenanceRequest,
 } from "../session-maintenance/run.js";
+import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import { persistAssistantTranscriptRepairRecord } from "./assistant-transcript-repair.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import {
@@ -267,9 +270,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
     }
 
     const payloads = result.payloads ?? [];
+    let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       // The runner fact already names the committed writer and accepted successor.
-      admittedSource: compactionFact?.target ?? params.admittedDeliverySource,
+      admittedSource: deliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -397,6 +401,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         });
         sessionEntry = accepted.entry;
         maintenanceLifecycleRevision = accepted.entry.lifecycleRevision;
+        deliverySource = accepted.entry;
         deliveryLifecycleRevision = accepted.entry.lifecycleRevision;
         runOwnedSessionId = accepted.sessionId;
         publishSessionOwnership(
@@ -500,7 +505,19 @@ export async function finalizeEmbeddedAgentCommand(params: {
         params.opts.abortSignal?.throwIfAborted();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       }),
-      onDeliveryResult: (delivered: AgentCommandDeliveryResult) => {
+      onDeliveryResult: (
+        delivered: AgentCommandDeliveryResult,
+        preparedPayloads: ReplyPayload[],
+      ) => {
+        const producer = deliverySource;
+        if (sessionKey && !sessionReboundDuringRun && producer) {
+          SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
+            chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
+            sessionId: runOwnedSessionId,
+            lifecycleRevision: producer.lifecycleRevision,
+            payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
+          }));
+        }
         const deliveryStatus = delivered.deliveryStatus;
         if (deliveryStatus) {
           terminal.metadata.terminalDelivery = {

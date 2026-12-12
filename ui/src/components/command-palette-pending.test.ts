@@ -262,6 +262,41 @@ describe("CommandPalette pending searches", () => {
     expect(palette.textContent).not.toContain("Archived sessions");
   });
 
+  it("coalesces session lists without making live reads wait for archived titles", async () => {
+    const live = createDeferred<SessionsListResult | null>();
+    const archived = createDeferred<SessionsListResult | null>();
+    const result = createSessionResult("agent:main:latest", "zzlatest match");
+    const list = vi.fn<ApplicationContext["sessions"]["list"]>(async (options) => {
+      if (options?.search === "zzfirst") {
+        return options.archivedFilter === "archived" ? archived.promise : live.promise;
+      }
+      return options?.archivedFilter === "archived" ? null : result;
+    });
+    const requests = () =>
+      list.mock.calls.map(([options]) => [options?.search, options?.archivedFilter === "archived"]);
+    const { palette, context } = await mountSearch();
+    Object.assign(context.sessions, { list });
+    await searchPalette(palette, "zzfirst");
+    await searchPalette(palette, "zzsecond");
+    await searchPalette(palette, "zzlatest");
+    expect(requests()).toEqual([
+      ["zzfirst", false],
+      ["zzfirst", true],
+    ]);
+    live.resolve(null);
+    await settlePalette(palette, 0);
+    expect(requests()).toEqual([
+      ["zzfirst", false],
+      ["zzfirst", true],
+      ["zzlatest", false],
+    ]);
+    expect(findPaletteOption(palette, "zzlatest match")).toBeDefined();
+    archived.resolve(null);
+    await settlePalette(palette, 0);
+    expect(requests().at(-1)).toEqual(["zzlatest", true]);
+    expect(requests()).toHaveLength(4);
+  });
+
   it("does not let an old query settle or select rows during a newer debounce", async () => {
     const old = createDeferred<SessionsListResult | null>();
     const current = createDeferred<SessionsListResult | null>();

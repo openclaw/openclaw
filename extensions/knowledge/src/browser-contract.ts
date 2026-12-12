@@ -46,6 +46,7 @@ export const browserContract = {
     grep: { kind: "query" },
     lookup: { kind: "query" },
     records_detail: { kind: "query" },
+    notify_record: { kind: "action" },
     record_detail: { kind: "query" },
     ontology: { kind: "query" },
     diagnostics: { kind: "query" },

@@ -55,7 +55,7 @@ import {
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
 
@@ -186,6 +186,7 @@ type UsageOverviewSqlMatched = Pick<
 
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
+  | "unsupported-engine"
   | "no-fact-columns"
   | "foreign-keys"
   | "split-quarters"
@@ -1366,6 +1367,9 @@ export async function readUsageOverviewSqlInWorker(params: {
   const files = await params.listFiles();
   const read = await params.readCache(
     (db) => {
+      if (isPostgresSqlConnection(db)) {
+        return "unsupported-engine" as const;
+      }
       // All time reports days from the store's first quarter, not from the epoch.
       const dayStart = operation.includeUntimestamped
         ? firstUsageDayStart(db, calendar, operation)
