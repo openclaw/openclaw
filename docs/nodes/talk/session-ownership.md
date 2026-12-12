@@ -38,10 +38,17 @@ browser transport preserves control of its accepted work. The legacy
 `sessionKey`, not by a voice call ID.
 
 Client-owned and Gateway relay Talk transcripts trigger the existing automatic
-session title after a user turn is committed, including voice-only `ios-*`
+session title after a user turn is committed, including `ios-*` native
 sessions. Title generation runs in the background, uses the first usable user
 task, and preserves an existing title. Sessions outside the normal
 automatic-title keys are unchanged.
+
+Shared Apple chat UI code generates `ios-*` conversation keys, and macOS Talk
+can reuse a selected `ios-*` session key while the Gateway preserves the
+requested `sessionKey` regardless of client OS. Because keys can be reused
+across clients and `ios-*` / `node-*` prefixes only classify native keys for
+automatic titling, a session key prefix does not identify the current client
+platform or prove that an iOS device is connected.
 
 If a hot configuration change moves that session's storage route, a new native
 provider consultation rejects the old target before updating consultation metadata
