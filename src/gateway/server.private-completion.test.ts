@@ -161,7 +161,7 @@ describe("private subagent completion processing receipts", () => {
     });
   const dispatch = (message?: string, onAccepted?: () => void) =>
     dispatchInput(request(message), onAccepted);
-  const announce = (overrides: Partial<Parameters<typeof runAnnounceAgentCall>[0]> = {}) =>
+  const announce = (overrides: Partial<Parameters<typeof runAnnounceAgentCall>[0]>) =>
     runAnnounceAgentCall({
       agentParams: request(),
       privateCompletion: true,
