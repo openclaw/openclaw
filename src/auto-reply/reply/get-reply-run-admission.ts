@@ -103,6 +103,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionEntryHandle,
     sessionStore,
   } = params;
+  const preparationSignal = opts?.abortSignal ?? opts?.replyOperation?.abortSignal;
   const assertPreparationActive = composeSessionSourceAssertion(
     [opts?.internalEventExecution?.assertCurrent, opts?.scheduledAutomation?.assertCurrent],
     (assertSourceCurrent) => {
@@ -266,7 +267,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         skillsSnapshot: sessionEntry?.skillsSnapshot,
       }
     : await traceRunPhase("reply.ensure_skill_snapshot", async () => {
-        const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
+        const { ensureSkillSnapshot } = await racePromiseWithAbortSignal(
+          loadSessionUpdatesRuntime,
+          preparationSignal,
+        );
         return await ensureSkillSnapshot({
           agentId,
           // Command continuations prepare the target before adopting its run slot below.
@@ -401,7 +405,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const queueKey = sessionKey ?? sessionIdFinal;
   const embeddedAgentRuntime = useFastReplyRuntime
     ? null
-    : await traceRunPhase("reply.load_embedded_agent_runtime", () => loadEmbeddedAgentRuntime());
+    : await traceRunPhase("reply.load_embedded_agent_runtime", () =>
+        racePromiseWithAbortSignal(loadEmbeddedAgentRuntime, preparationSignal),
+      );
   const resolveSessionlessNativeAttachment = () =>
     !sourceInput && !sessionKey
       ? embeddedAgentRuntime?.resolveActiveEmbeddedRunBySessionFile(
@@ -501,7 +507,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     () => resolveRuntimeAuthProfile(),
   );
   const { runReplyAgent } = await traceRunPhase("reply.load_agent_runner_runtime", () =>
-    loadAgentRunnerRuntime(),
+    racePromiseWithAbortSignal(loadAgentRunnerRuntime, preparationSignal),
   );
 
   preparedSessionState = resolvePreparedSessionState();
