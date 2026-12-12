@@ -546,7 +546,7 @@ function readLinuxProcessGroupMembers(pgid: number): { members: number[]; comple
       complete = false;
     });
     const group = parseProcessGroupId(fields?.[2]);
-    if (fields && group === undefined) {
+    if (fields && group === undefined && fields[2] !== "0") {
       complete = false;
     }
     return group;
