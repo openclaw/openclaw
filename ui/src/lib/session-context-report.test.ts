@@ -181,7 +181,7 @@ it("shares pending reads, cached tab return and explicit refresh while releasing
   updated.resolve(response({ ...report, generatedAt: 2 }));
   await refresh;
   expect(request).toHaveBeenCalledTimes(3);
-  expect(store.get(finalTarget).report).toEqual(report);
+  expect(store.get(finalTarget)).toMatchObject({ report: { generatedAt: 2 }, loading: true });
   const finalRead = store.refresh(finalTarget);
   latest.resolve(response({ ...report, generatedAt: 3 }));
   await finalRead;
@@ -236,6 +236,495 @@ it("fences a pending response across same-client reconnect and reloads only acti
   publish(connected);
   expect(request).toHaveBeenCalledTimes(2);
   store.unwatch(owner);
+});
+
+it("paints the last known breakdown on remount and reconnect, never across scopes", async () => {
+  const { gateway, publish, request, store } = setup();
+  const withCost = (value: SessionSystemPromptReport) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: value,
+        usage: { totalCost: 1.5, missingCostEntries: 0, input: 10, output: 5 },
+      },
+    ],
+  });
+  const first = {};
+  request.mockResolvedValueOnce(withCost(report));
+  store.watch(first, target);
+  await store.refresh(target);
+  store.unwatch(first);
+
+  const pending = createDeferredCore<ReturnType<typeof withCost>>();
+  request.mockReturnValueOnce(pending.promise);
+  const second = {};
+  onTestFinished(() => store.unwatch(second));
+  const later = { ...target, used: target.used + 4000 };
+  store.watch(second, later);
+  expect(store.get(later)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+    loading: true,
+  });
+  expect(store.get({ ...later, sessionId: "other" })).toMatchObject({ report: null, cost: null });
+  expect(store.get({ ...later, model: "other-model" }).report).toBeNull();
+  pending.resolve(withCost({ ...report, generatedAt: 2 }));
+  await store.refresh(later);
+  expect(store.get(later)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { partial: false },
+    loading: false,
+  });
+
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting" });
+  expect(store.get(later)).toMatchObject({ report: { generatedAt: 2 }, offline: true });
+  request.mockReturnValueOnce(new Promise(() => {}));
+  publish(connected);
+  expect(store.get(later)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { usd: 1.5 },
+    loading: true,
+  });
+
+  publish({ ...connected, hello: gatewayHelloForMethods([], ["operator.sessions.read"]) });
+  request.mockResolvedValueOnce(withCost(report));
+  publish(connected);
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+  await store.refresh(later);
+  expect(store.get(later).report).toEqual(report);
+  // A scope change while nothing is subscribed must hide retained values before any watch.
+  store.unwatch(second);
+  expect(store.get(later).report).toEqual(report);
+  Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+  request.mockReturnValue(new Promise(() => {}));
+  store.watch(second, later);
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+});
+
+it("shows a read that lands after the token count moved, then refreshes the total once", async () => {
+  const first = createDeferredCore<ReturnType<typeof response>>();
+  const second = createDeferredCore<ReturnType<typeof response>>();
+  const { request, store } = setup(first.promise, second.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  const latest = { ...target, used: target.used + 16_000 };
+  store.watch(owner, { ...target, used: target.used + 8_000 });
+  store.watch(owner, latest);
+  expect(request).toHaveBeenCalledTimes(1);
+  const read = store.refresh(latest);
+  first.resolve(response());
+  await read;
+  expect(store.get(latest)).toMatchObject({ report, loading: true });
+  expect(request).toHaveBeenCalledTimes(2);
+  const refresh = store.refresh(latest);
+  second.resolve(response({ ...report, generatedAt: 2 }));
+  await refresh;
+  expect(store.get(latest)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a total provisional when the token count returns to the requested value mid-read", async () => {
+  const priced = (generatedAt: number, totalCost: number) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: { ...report, generatedAt },
+        usage: {
+          totalCost,
+          missingCostEntries: 0,
+          input: 10,
+          output: 5,
+          cacheRead: 30,
+          cacheWrite: 0,
+        },
+      },
+    ],
+  });
+  const held = createDeferredCore<ReturnType<typeof priced>>();
+  const final = createDeferredCore<ReturnType<typeof priced>>();
+  const request = createGatewayRequestMock();
+  request.mockResolvedValueOnce(priced(1, 1.5));
+  request.mockReturnValueOnce(held.promise);
+  request.mockReturnValueOnce(final.promise);
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods([]),
+  });
+  const store = sessionContextReportsForGateway(gateway);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false, cacheHitRate: 0.75 });
+
+  const moved = { ...target, used: target.used + 8_000 };
+  store.watch(owner, moved);
+  store.watch(owner, { ...target });
+  // Spend accumulated across the intervening step, so the old total is only a lower bound.
+  expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
+  const read = store.refresh(target);
+  held.resolve(priced(2, 1.75));
+  await read;
+  expect(store.get(target)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { partial: true, cacheHitRate: null },
+    loading: true,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+  const refresh = store.refresh(target);
+  final.resolve(priced(3, 2));
+  await refresh;
+  expect(store.get(target)).toMatchObject({
+    report: { generatedAt: 3 },
+    cost: { usd: 2, partial: false, cacheHitRate: 0.75 },
+    loading: false,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a retained total provisional after a reconnect or remount at the same count", async () => {
+  const priced = {
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: report,
+        usage: {
+          totalCost: 1.5,
+          missingCostEntries: 0,
+          input: 10,
+          output: 5,
+          cacheRead: 30,
+          cacheWrite: 0,
+        },
+      },
+    ],
+  };
+  const { gateway, publish, request, store } = setup();
+  request.mockResolvedValueOnce(priced);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false, cacheHitRate: 0.75 });
+
+  // A run may have added spend and returned to this count while the UI was not observing.
+  const connected = gateway.snapshot;
+  request.mockReturnValue(new Promise(() => {}));
+  publish({ ...connected, phase: "reconnecting" });
+  publish(connected);
+  expect(store.get(target)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  request.mockResolvedValueOnce(priced);
+  store.unwatch(owner);
+  store.watch(owner, target);
+  expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
+});
+
+it("never retains a breakdown for a row without an instance id", async () => {
+  const unidentified = { sessionKey: target.sessionKey, used: target.used };
+  const { gateway, publish, request, store } = setup();
+  request.mockResolvedValueOnce(response());
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, unidentified);
+  await store.refresh(unidentified);
+  expect(store.get(unidentified).report).toEqual(report);
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting" });
+  expect(store.get(unidentified).report).toBeNull();
+  request.mockResolvedValueOnce(response());
+  publish(connected);
+  await store.refresh(unidentified);
+  expect(store.get(unidentified).report).toEqual(report);
+  store.unwatch(owner);
+  request.mockReturnValue(new Promise(() => {}));
+  store.watch(owner, unidentified);
+  expect(store.get(unidentified).report).toBeNull();
+});
+
+it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {
+  const priced = (
+    totalCost: number | null,
+    computing = false,
+    weight: SessionSystemPromptReport | null | "omitted" = report,
+  ) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: weight === "omitted" ? undefined : weight,
+        computing,
+        usage:
+          totalCost === null
+            ? null
+            : {
+                totalCost,
+                missingCostEntries: 0,
+                input: 10,
+                output: 5,
+                cacheRead: 30,
+                cacheWrite: 0,
+              },
+      },
+    ],
+  });
+  const pending = createDeferredCore<ReturnType<typeof priced>>();
+  const next = createDeferredCore<ReturnType<typeof priced>>();
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(priced(1.5))
+    .mockReturnValueOnce(pending.promise)
+    .mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, cacheHitRate: 0.75 });
+  const moved = { ...target, used: target.used + 4000 };
+  store.watch(owner, moved);
+  const latest = { ...target, used: target.used + 8000 };
+  store.watch(owner, latest);
+  const read = store.refresh(latest);
+  pending.resolve(priced(null, true, "omitted"));
+  await read;
+  expect(store.get(latest)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+    loading: true,
+  });
+  const refresh = store.refresh(latest);
+  next.resolve(priced(2.5, false, { ...report, generatedAt: 2 }));
+  await refresh;
+  expect(store.get(latest)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { usd: 2.5, partial: false, cacheHitRate: 0.75 },
+    loading: false,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+  request.mockResolvedValueOnce(priced(2.5, false, null));
+  await store.refresh(latest);
+  expect(store.get(latest).report).toBeNull();
+});
+
+const computingRow = (totalCost: number | null, computing: boolean) => ({
+  sessions: [
+    {
+      key: target.sessionKey,
+      sessionId: target.sessionId,
+      contextWeight: report,
+      computing,
+      usage:
+        totalCost === null
+          ? null
+          : {
+              totalCost,
+              missingCostEntries: 0,
+              input: 10,
+              output: 5,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
+    },
+  ],
+});
+
+it("refreshes a still-computing total while demanded without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(computingRow(1.5, false))
+    .mockResolvedValueOnce(computingRow(null, true))
+    .mockResolvedValueOnce(computingRow(2.5, false));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, partial: true });
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("recovers a breakdown after a time-budget row without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { request, store } = setup();
+  const fresh = { ...report, systemPrompt: { ...report.systemPrompt, chars: 999 } };
+  const withWeight = (contextWeight: unknown) => {
+    const body = computingRow(1.5, false);
+    const [row] = body.sessions;
+    return { ...body, sessions: [{ ...row, contextWeight }] };
+  };
+  const unhydrated = () => {
+    const [row] = computingRow(1.5, false).sessions;
+    return {
+      partial: { reason: "time-budget" as const, message: "budget" },
+      sessions: [{ key: row?.key, sessionId: row?.sessionId, computing: false, usage: row?.usage }],
+    };
+  };
+  request
+    .mockResolvedValueOnce(withWeight(report))
+    .mockResolvedValueOnce(unhydrated())
+    .mockResolvedValueOnce(withWeight(fresh))
+    .mockResolvedValueOnce(unhydrated())
+    .mockResolvedValueOnce(withWeight(null));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target).report).toEqual(report);
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).report).toEqual(fresh);
+  await store.refresh(target);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(store.get(target).report).toBeNull();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
+it("keeps a refreshing summary provisional and recovers it without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { request, store } = setup();
+  const cacheStatus = (status: "fresh" | "refreshing") => ({
+    status,
+    cachedFiles: 1,
+    pendingFiles: status === "fresh" ? 0 : 1,
+    staleFiles: 0,
+  });
+  request
+    .mockResolvedValueOnce({ ...computingRow(1.5, false), cacheStatus: cacheStatus("refreshing") })
+    .mockResolvedValueOnce({ ...computingRow(2.5, false), cacheStatus: cacheStatus("fresh") });
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, partial: true, cacheHitRate: null });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("keeps known values through a budget-expired empty response and clears on an authoritative one", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { request, store } = setup();
+  const expired = {
+    sessions: [],
+    partial: { reason: "time-budget" as const, message: "budget" },
+  };
+  request
+    .mockResolvedValueOnce(computingRow(1.5, false))
+    .mockResolvedValueOnce(expired)
+    .mockResolvedValueOnce(computingRow(2.5, false))
+    .mockResolvedValueOnce({ sessions: [] });
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await store.refresh(target);
+  expect(store.get(target)).toMatchObject({ report: null, cost: null });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("keeps a fresh first response provisional when the token count moved while it was held", async () => {
+  const first = createDeferredCore<ReturnType<typeof computingRow>>();
+  const next = createDeferredCore<ReturnType<typeof computingRow>>();
+  const { request, store } = setup();
+  request.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  first.resolve(computingRow(1.5, false));
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(store.get(moved)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  next.resolve(computingRow(2.5, false));
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false }));
+});
+
+it("marks a shown cost provisional as soon as the token count moves", async () => {
+  const next = createDeferredCore<ReturnType<typeof computingRow>>();
+  const { request, store } = setup();
+  request.mockResolvedValueOnce(computingRow(1.5, false)).mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false });
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  expect(store.get(moved)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  next.resolve(computingRow(2.5, false));
+  await store.refresh(moved);
+  expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false });
+});
+
+it("lets a token change replace a pending still-computing poll", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(computingRow(null, true))
+    .mockResolvedValue(computingRow(2.5, false));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(request).toHaveBeenCalledTimes(1);
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false });
 });
 
 it.each(["sessionId", "model", "provider"] as const)(
