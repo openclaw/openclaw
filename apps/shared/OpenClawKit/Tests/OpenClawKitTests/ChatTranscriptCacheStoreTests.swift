@@ -761,6 +761,22 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         } == 0)
     }
 
+    @Test(arguments: [0.0, 2.0])
+    func `a late confirmation leaves existing positions intact in a partial window`(timestamp: Double) async throws {
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let last = cacheMessage(role: "assistant", text: "last", timestamp: 3)
+        await store.storeTestTranscript(sessionKey: "main", messages: [first, last])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        let key = "ack:user"
+        let ack = cacheMessage(role: "user", text: "late", timestamp: timestamp, idempotencyKey: key)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        let expected = timestamp == 0 ? ["late", "first", "last"] : ["first", "late", "last"]
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == expected)
+    }
+
     @Test func `canonical merge preserves newer cache rows`() async {
         await store.storeTestTranscript(sessionKey: "main", messages: [
             cacheMessage(role: "assistant", text: "newer", timestamp: 2, idempotencyKey: "newer"),
