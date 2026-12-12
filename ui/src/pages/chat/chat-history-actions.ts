@@ -1,4 +1,4 @@
-import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import { inspectBase64 } from "@openclaw/media-core/base64";
 import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
@@ -134,8 +134,8 @@ export function restoreChatEditorDraft(
       mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      estimateBase64DecodedBytes(data) > limit ||
-      !isValidBase64(data)
+      data.length > Math.ceil(limit / 3) * 4 ||
+      (inspectBase64(data, "attachment")?.decodedBytes ?? Infinity) > limit
     ) {
       incomplete = true;
       continue;
@@ -174,48 +174,56 @@ export async function rewindChatHistory(
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   try {
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
+    const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
-    const replaceDraft =
-      connectionIsCurrent() && ownsComposer() && readComposer() === composerSignature;
-    if (replaceDraft) {
-      persistChatComposerState(state, sessionKey, {
-        agentId: agentParams.agentId,
-        draft: result.editorText ?? "",
-        mentions: [],
-        goalMode: null,
-        replyTarget: null,
-        expectedDraftRevision: loadChatComposerState(state, sessionKey, agentParams.agentId)
-          .revisions.committed,
-      });
+    // The restored prompt is the user's next action, so every exit refills the
+    // composer first and reloads the transcript after.
+    const reload = async () => {
       if (!viewMatches()) {
-        return null;
+        return;
       }
-      state.chatGoalDraftMode = null;
-      state.chatReplyTarget = null;
-      const restored = restoreChatEditorDraft(result, state.chatAttachments);
-      state.chatAttachments = restored.attachments;
-      state.handleChatDraftChange(restored.draft, []);
-      if (attachmentReads.readSignal === attachmentReadSignal) {
-        attachmentReads.abortReads();
-      }
-      if (restored.editorAttachmentsIncomplete) {
-        onIncompleteRestore?.();
-      }
-    }
-    if (viewMatches()) {
       const entries = getChatSessionProjection(state).entries;
       const rewindIndex = entries.findIndex((entry) => entry.identity?.id === entryId);
-      const retainedHistory: unknown[] = [];
-      for (let i = 0; i < rewindIndex; i++) {
-        const entry = entries[i]!;
-        if (!entry.pending) {
-          retainedHistory.push(entry.message);
-        }
-      }
+      const retainedHistory = entries
+        .slice(0, Math.max(0, rewindIndex))
+        .filter((entry) => !entry.pending)
+        .map((entry) => entry.message);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
       await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+    };
+    // Rewind commits history independently; only its unchanged composer package
+    // receives the restored prompt.
+    if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
+      await reload();
+      return null;
     }
-    return replaceDraft ? result : null;
+    persistChatComposerState(state, sessionKey, {
+      agentId: agentParams.agentId,
+      draft: editorText,
+      mentions: [],
+      goalMode: null,
+      replyTarget: null,
+      expectedDraftRevision: loadChatComposerState(state, sessionKey, agentParams.agentId).revisions
+        .committed,
+    });
+    if (!viewMatches()) {
+      await reload();
+      return null;
+    }
+    state.chatGoalDraftMode = null;
+    state.chatReplyTarget = null;
+    const restored = restoreChatEditorDraft(result, state.chatAttachments);
+    state.chatAttachments = restored.attachments;
+    state.handleChatDraftChange(restored.draft, []);
+    // Publish the complete restored draft before cancellation notifies the pane.
+    if (attachmentReads.readSignal === attachmentReadSignal) {
+      attachmentReads.abortReads();
+    }
+    if (restored.editorAttachmentsIncomplete) {
+      onIncompleteRestore?.();
+    }
+    await reload();
+    return result;
   } catch (error) {
     if (viewIsCurrent()) {
       setChatError(state, formatUiError(error));
