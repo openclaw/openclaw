@@ -93,6 +93,23 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("offers a retry when the account authorization is temporarily unavailable", async () => {
+    const { ctx, onAgentEvent } = errorContext(
+      "MCP authorization state is temporarily unavailable",
+      { provider: "openai", model: "test-model", errorCode: "MCP_AUTHORIZATION_UNAVAILABLE" },
+    );
+    await handleAgentEnd(ctx);
+    expect(warnMeta(ctx)).toMatchObject({ providerRuntimeFailureKind: "auth_unavailable" });
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: "The account's authorization is still settling. Try again in a moment.",
+      errorObservation: expect.objectContaining({
+        providerRuntimeFailureKind: "auth_unavailable",
+      }),
+      livenessState: "blocked",
+    });
+  });
+
   it.each([
     {
       raw: "x-api-key: sk-abcdefghijklmnopqrstuvwxyz123456",
