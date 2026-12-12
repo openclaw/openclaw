@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
@@ -490,8 +491,17 @@ export function enqueueSessionEventForHost(
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
       : input.claim.eventText;
+    const automationJob = options.scheduledAutomation?.job;
+    const creator = automationJob && {
+      automationCreator: await resolveCronCreatorActor(
+        cfg,
+        automationJob,
+        automationJob.createdActor,
+      ),
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
+      ...creator,
       cfg,
       agentId,
       sessionKey,
