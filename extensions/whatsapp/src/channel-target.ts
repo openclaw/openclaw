@@ -2,14 +2,29 @@ import {
   buildChannelOutboundSessionRoute,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
+import { resolveWhatsAppAccount } from "./accounts.js";
 import { resolveWhatsAppGroupSessionKey } from "./group-session-key.js";
 import {
-  isWhatsAppGroupJid,
-  isWhatsAppNewsletterJid,
   looksLikeWhatsAppTargetId,
   normalizeWhatsAppMessagingTarget,
   normalizeWhatsAppTarget,
 } from "./normalize-target.js";
+import { resolveWhatsAppTargetFacts } from "./target-facts.js";
+
+function resolveWhatsAppTargetInfo(raw: string, allowFrom?: string[]) {
+  const resolution = resolveWhatsAppTargetFacts({ target: raw, allowFrom });
+  if (!resolution.ok || !resolution.facts.authorization.allowed) {
+    return null;
+  }
+  const facts = resolution.facts;
+  return {
+    to: facts.wireDelivery.preserveJidAsAuthorizedTarget
+      ? facts.wireDelivery.jid
+      : facts.normalizedTarget,
+    chatType: facts.chatType,
+    peer: facts.routePeer,
+  };
+}
 
 export const whatsappChannelTargets = {
   bindings: {
@@ -29,28 +44,22 @@ export const whatsappChannelTargets = {
     targetPrefixes: ["whatsapp"],
     normalizeTarget: normalizeWhatsAppMessagingTarget,
     resolveOutboundSessionRoute: (params) => {
-      const normalized = normalizeWhatsAppTarget(params.target);
-      if (!normalized) {
+      const target = resolveWhatsAppTargetInfo(params.target);
+      if (!target) {
         return null;
       }
-      const isGroup = normalized.endsWith("@g.us");
-      const isNewsletter = normalized.endsWith("@newsletter");
-      const chatType = isGroup ? "group" : isNewsletter ? "channel" : "direct";
       const route = buildChannelOutboundSessionRoute({
         cfg: params.cfg,
         agentId: params.agentId,
         channel: "whatsapp",
         accountId: params.accountId,
         recipientSessionExact: true,
-        peer: {
-          kind: chatType,
-          id: normalized,
-        },
-        chatType,
-        from: normalized,
-        to: normalized,
+        peer: target.peer,
+        chatType: target.chatType,
+        from: target.to,
+        to: target.to,
       });
-      return isGroup
+      return target.chatType === "group"
         ? {
             ...route,
             sessionKey: resolveWhatsAppGroupSessionKey({
@@ -60,19 +69,22 @@ export const whatsappChannelTargets = {
           }
         : route;
     },
-    inferTargetChatType: ({ to }) => {
-      const normalized = normalizeWhatsAppTarget(to);
-      return !normalized
-        ? undefined
-        : isWhatsAppGroupJid(normalized)
-          ? "group"
-          : isWhatsAppNewsletterJid(normalized)
-            ? "channel"
-            : "direct";
-    },
+    inferTargetChatType: ({ to }) => resolveWhatsAppTargetInfo(to)?.chatType,
     targetResolver: {
       looksLikeId: looksLikeWhatsAppTargetId,
       hint: "<E.164|group JID|newsletter JID>",
+      resolveTarget: async ({ cfg, accountId, input }) => {
+        const { allowFrom } = resolveWhatsAppAccount({ cfg, accountId });
+        const target = resolveWhatsAppTargetInfo(input, allowFrom);
+        if (!target) {
+          return null;
+        }
+        return {
+          to: target.to,
+          kind: target.chatType === "direct" ? "user" : target.chatType,
+          source: "normalized",
+        };
+      },
     },
   },
 } satisfies Pick<ChannelPlugin, "bindings" | "messaging">;
