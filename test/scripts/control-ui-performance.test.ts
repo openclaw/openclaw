@@ -304,6 +304,22 @@ describe("Control UI performance budgets", () => {
     expect(renamed.startup.js.rawBytes).toBe(base.startup.js.rawBytes);
     expect(renamed.startup.js.servedGzipBytes).not.toBe(base.startup.js.gzipBytes);
     expect(formatReport(renamed)).toContain(`served ${renamed.startup.js.servedGzipBytes} B gzip`);
+    const digest = createHash("sha256").update("changed").digest("hex");
+    for (const prefix of ["", "/assets/", "/openclaw/assets/"]) {
+      const plugin = (revision: string) =>
+        buildFixture(
+          "AbC_d-12",
+          `const plugin={pluginId:"example",revision:"${revision}",entry:"${prefix}plugins/example/${revision}/index.js"};`,
+        ).startup.js;
+      const original = plugin("a".repeat(64));
+      const revised = plugin(digest);
+      expect(revised.gzipBytes).toBe(original.gzipBytes);
+      expect(revised.brotliBytes).toBe(original.brotliBytes);
+      expect(revised.servedGzipBytes).not.toBe(original.servedGzipBytes);
+    }
+    const ordinary = (value: string) =>
+      buildFixture("AbC_d-12", `const digest="${value}";`).startup.js.gzipBytes;
+    expect(ordinary(digest)).toBeGreaterThan(ordinary("a".repeat(64)));
     const identity = buildFixture("87654321", "", false);
     expect(identity.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);
     expect(identity.startup.js.brotliBytes).toBe(base.startup.js.brotliBytes);

@@ -27,7 +27,17 @@ export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
       names.set(name, normalized);
     }
   }
-  return (source: string) => source.replace(/[\w.-]+/gu, (name) => names.get(name) ?? name);
+  return (source: string) => {
+    const revisions = new Set<string>();
+    for (const match of source.matchAll(
+      /["'`](?:\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/[\w.%~-]+\/([a-f0-9]{64})\//gu,
+    )) {
+      revisions.add(match[1]!);
+    }
+    return source.replace(/[\w.-]+/gu, (name) =>
+      revisions.has(name) ? "0".repeat(64) : (names.get(name) ?? name),
+    );
+  };
 }
 
 export function measureControlUiBudgetAsset(
