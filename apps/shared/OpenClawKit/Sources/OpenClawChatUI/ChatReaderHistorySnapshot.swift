@@ -9,19 +9,20 @@ struct ChatReaderHistorySnapshot: Equatable {
         lazy var positions = Dictionary(
             self.messages.indices.lazy.map { (self.messages[$0].id, $0) },
             uniquingKeysWith: { first, _ in first })
-        var adopted: (Int, Int)?
-        for (index, row) in current.enumerated() where !row.isTransientNarration {
+        var continuing: (Int, Int)?
+        for (index, row) in current.enumerated() {
             guard let segment = row.streamSegmentID else {
-                return self.messages.firstIndex { $0.id == row.id }.map { (index, $0) } ?? adopted
+                if row.isTransientNarration { continue }
+                return self.messages.firstIndex { $0.id == row.id }.map { (index, $0) } ?? continuing
             }
             guard let prior = positions[row.id] else { continue }
             let captured = self.messages[prior]
             guard captured.isTransientNarration else { return (index, prior) }
             guard captured.streamSegmentID == segment, let run = captured.transcriptRunID,
                   run == row.transcriptRunID ?? row.streamFallback?.runId else { return nil }
-            if adopted == nil { adopted = (index, prior) }
+            if continuing == nil { continuing = (index, prior) }
         }
-        return adopted
+        return continuing
     }
 
     func presentation(

@@ -77,6 +77,12 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
                 XCTAssertEqual(rows, [edited] + page)
             }
         }
+        for page in [[live], [live, next]] {
+            let shorter = tail.presentation(current: page, deletionRevision: 0, previous: [edited, live])
+            XCTAssertEqual(shorter, [edited] + page)
+            XCTAssertEqual(tail.presentation(current: [note], deletionRevision: 0, previous: shorter), [edited, note])
+        }
+        XCTAssertEqual(tail.presentation(current: [live], deletionRevision: 0, previous: [edited]), [live])
         XCTAssertEqual(tail.presentation(current: [note], deletionRevision: 0, previous: [edited]), [note])
         var otherRun = note
         otherRun.transcriptRunID = "other"
