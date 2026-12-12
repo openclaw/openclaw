@@ -508,6 +508,8 @@ export const describe0BeforeEach0 = () => {
   mocks.routeReply.mockResolvedValue({ ok: true, delivered: true, messageId: "mock" });
   mocks.tryFastApproveFromMessage.mockReset();
   mocks.tryFastApproveFromMessage.mockResolvedValue({ handled: false });
+  mocks.tryRedeemChannelLinkCode.mockReset();
+  mocks.tryRedeemChannelLinkCode.mockResolvedValue({ handled: false });
   acpMocks.listAcpSessionEntries.mockReset().mockResolvedValue([]);
   diagnosticMocks.logMessageQueued.mockClear();
   diagnosticMocks.logMessageProcessed.mockClear();

@@ -2,10 +2,12 @@ import type { Message } from "grammy/types";
 import {
   defineStableChannelIngressIdentity,
   type ChannelIngressEventInput,
+  type ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { DmPolicy, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAllowFrom, type NormalizedAllowFrom } from "./bot-access.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { isTelegramCommandsAllowFromConfigured } from "./bot/helpers.js";
 import { getTelegramRuntime } from "./runtime.js";
 
@@ -41,7 +43,7 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities">;
+  msg: Pick<Message, "text" | "entities" | "chat">;
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
@@ -52,12 +54,27 @@ export function resolveTelegramNativeCommandBody(params: {
   if (!entity || !text) {
     return undefined;
   }
+  const botUsername = params.botUsername?.toLowerCase();
   const [name, target] = text.slice(1, entity.length).toLowerCase().split("@");
-  if (!name || (target && target !== params.botUsername?.toLowerCase())) {
+  if (!name || (target && target !== botUsername)) {
     return undefined;
   }
   const commandName = params.nativeCommandNames?.get(name);
-  return commandName ? `/${commandName}${text.slice(entity.length)}` : undefined;
+  if (!commandName) {
+    return undefined;
+  }
+  const trailingMention =
+    botUsername && (params.msg.chat.type === "group" || params.msg.chat.type === "supergroup")
+      ? params.msg.entities?.find(
+          (entry) =>
+            entry.type === "mention" &&
+            entry.offset >= entity.length &&
+            text.slice(entry.offset, entry.offset + entry.length).toLowerCase() ===
+              `@${botUsername}` &&
+            !text.slice(entry.offset + entry.length).trim(),
+        )
+      : undefined;
+  return `/${commandName}${text.slice(entity.length, trailingMention?.offset)}`;
 }
 
 export function telegramConversation(params: {
@@ -70,6 +87,41 @@ export function telegramConversation(params: {
     id: String(params.chatId),
     ...(params.resolvedThreadId != null ? { threadId: String(params.resolvedThreadId) } : {}),
   };
+}
+
+/**
+ * Binds a sender the Telegram gate already admitted (a button press, poll answer or continued
+ * plugin command) to the turn it starts, so the host attaches their linked profile. Conversation
+ * facts match what the message context builds for the same chat and thread.
+ */
+export function createTelegramAdmittedSenderIngress(params: {
+  accountId: string;
+  cfg: OpenClawConfig;
+  chatId: string | number;
+  isGroup: boolean;
+  senderId: string;
+  threadId?: number;
+  eventKind: Extract<ChannelIngressEventInput["kind"], "reaction" | "button" | "native-command">;
+}): TelegramChannelIngressResolver {
+  const resolver = createTelegramIngressResolver({
+    accountId: params.accountId,
+    cfg: params.cfg,
+    useDefaultPairingStore: false,
+  });
+  let admitted: Promise<ResolvedChannelMessageIngress> | undefined;
+  return (contextBinding) =>
+    (admitted ??= resolver.event({
+      subject: { stableId: params.senderId },
+      conversation: {
+        ...telegramConversation({ ...params, resolvedThreadId: params.threadId }),
+        ...(params.isGroup && params.threadId != null ? { parentId: String(params.chatId) } : {}),
+      },
+      contextBinding,
+      event: { kind: params.eventKind, authMode: "none", mayPair: false },
+      dmPolicy: "open",
+      groupPolicy: "open",
+      command: false,
+    }));
 }
 
 export async function resolveTelegramCommandIngressAuthorization(params: {

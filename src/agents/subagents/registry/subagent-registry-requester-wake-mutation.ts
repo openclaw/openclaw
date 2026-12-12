@@ -2,6 +2,7 @@ import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-li
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
+import { getFollowupForCohort } from "../completion/session-followup-completion.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import type {
   RequesterWakeCommittedWrite,
@@ -11,6 +12,7 @@ import { captureSubagentControllerInputRetirement } from "./subagent-controller-
 import { resolveRequesterDeliveryOutcome } from "./subagent-delivery-state.js";
 import type { SubagentLifecycleWakeContext } from "./subagent-registry-lifecycle-context.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
+import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -137,6 +139,32 @@ export function hasPendingRequesterSettlement(
   );
 }
 
+export async function settleLastRequesterWake(
+  batch: readonly SubagentRunRecord[],
+  wake: RequesterSettleWakeState | undefined,
+  error: string,
+): Promise<string | undefined> {
+  const requester = batch[0];
+  const runId = wake?.requesterRunId;
+  if (
+    !requester ||
+    !wake?.requesterYieldBatch ||
+    !runId ||
+    listSubagentRunsForRequester(requester.requesterSessionKey, {
+      requesterAgentId: requester.requesterAgentId,
+      requesterStorePath: requester.requesterStorePath ?? null,
+    }).some((child) => hasRequesterWakeForRun(child, runId))
+  ) {
+    return undefined;
+  }
+  const completion = getFollowupForCohort(batch);
+  if (completion?.ownsExecution(runId)) {
+    await completion.settle(runId, { status: "error", error });
+    completion.finishExecution(runId);
+  }
+  return runId;
+}
+
 /** Retain the observed outcome until its commit and requester lifecycle effect settle. */
 export function createRequesterWakeSettlement(params: {
   context: SubagentLifecycleWakeContext;
@@ -202,16 +230,14 @@ export function createRequesterWakeSettlement(params: {
       }
       if (settlesMembers) {
         const requester = batch[0];
-        // A yielded request whose wake never ran ends as an ordinary run; the children's
-        // status is already in its history.
-        const runId = admittedWake?.requesterRunId;
-        if (
-          !admittedWake?.pauseNotice &&
-          admittedWake?.requesterYieldBatch &&
-          requester?.completionRequesterSessionId &&
-          runId &&
-          outcome?.delivered !== true
-        ) {
+        const runId = admittedWake?.pauseNotice
+          ? undefined
+          : await settleLastRequesterWake(
+              batch,
+              admittedWake,
+              outcome?.error ?? "Requester continuation failed before execution.",
+            );
+        if (runId && requester?.completionRequesterSessionId && outcome?.delivered !== true) {
           // A newer turn, reset, or Stop cannot inherit this batch's terminal.
           await persistGatewaySessionLifecycleEvent({
             sessionKey: requester.requesterSessionKey,

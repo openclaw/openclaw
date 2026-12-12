@@ -30,6 +30,7 @@ export async function cancelGatewayWorkerSessionWork(
     requester: { isAdmin: true },
     includeProtectedRuns: true,
     stopReason: "rpc",
+    diagnosticReason: "placement-cancel",
     stopSource: "operator-revocation",
     assertCurrent: request.assertCurrent,
     onCancellationStarted: request.onCancellationStarted,

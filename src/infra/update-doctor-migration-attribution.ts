@@ -184,6 +184,40 @@ function* updateSqliteMigrationSteps<T>(
   if (db.isTransaction) {
     throw new Error("Update migration exclusion must precede the source transaction.");
   }
+  const sharedLedger =
+    context.backup &&
+    typeof expected === "string" &&
+    !options?.retainExclusive &&
+    capture.sharedLedger?.path === key
+      ? capture.sharedLedger
+      : undefined;
+  // Standalone Doctor backs destructive migrations up inside their own source write transaction.
+  // It must not borrow an updater preimage or certify a postimage while another handle is open.
+  const runWithDoctorBackup = function* (): Generator<MigrationObservationStep, T, void> {
+    const migrate = () => {
+      const value = captures.run(
+        { ...context, capture: undefined, source: undefined, companions: undefined },
+        operation,
+      );
+      if (isPromiseLike(value) || db.isTransaction) {
+        throw new Error("Update migration must finish its native transaction synchronously.");
+      }
+      assertCurrent();
+      options?.close?.();
+      return value;
+    };
+    const [companion, ...remaining] = options?.companions ?? [];
+    return companion
+      ? yield* updateSqliteMigrationSteps(companion.database, companion.path, migrate, {
+          created: companion.created,
+          retainExclusive: true,
+          companions: remaining,
+        })
+      : migrate();
+  };
+  if (sharedLedger?.readerPinned) {
+    return yield* runWithDoctorBackup();
+  }
   const mode = db.prepare("PRAGMA locking_mode").get()?.locking_mode; // sqlite-allow-raw -- Preserve connection-local policy.
   let outcome: { value: T } | { error: unknown };
   try {
@@ -267,6 +301,22 @@ function* updateSqliteMigrationSteps<T>(
       } catch (error) {
         if (!isSqliteLockError(error)) {
           throw error;
+        }
+        if (
+          sharedLedger &&
+          mode === "normal" &&
+          // sqlite-allow-raw -- Only WAL permits a writer alongside the installed driver's idle reader.
+          db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal"
+        ) {
+          // Distinguish a retained WAL reader from a competing writer. Migration itself uses
+          // Doctor's ordinary offline owner and immediate transactions, not this probe's lock.
+          db.exec("PRAGMA locking_mode=NORMAL; BEGIN IMMEDIATE; ROLLBACK;"); // sqlite-allow-raw -- Restore shared WAL coordination and verify writer admission.
+          assertCurrent();
+          capture.refuse(
+            "Another connection still has the shared database open. Doctor will use its own migration backups; automatic database restoration is unavailable for this update.",
+          );
+          sharedLedger.readerPinned = true;
+          return yield* runWithDoctorBackup();
         }
         throw new Error(
           `Update migration could not take exclusive access to ${pathname}: another connection still has it open.`,

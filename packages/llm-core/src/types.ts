@@ -339,6 +339,8 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
+  /** Measured output generation rate for a local model call, excluding prompt processing. */
+  generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */
   contextUsage?:
     | { state: "available"; promptTokens: number; totalTokens: number }
@@ -350,6 +352,8 @@ export interface Usage {
     cacheRead: number;
     cacheWrite: number;
     total: number;
+    /** A partial total is a measured lower bound, not a price for the entire turn. */
+    status?: "complete" | "partial" | "unavailable";
     /** Provenance for the recorded total cost; provider-billed totals are authoritative. */
     totalOrigin?: "provider-billed";
   };
@@ -569,6 +573,11 @@ export interface AssistantMessage {
   errorCode?: string;
   /** Transport-owned repair outcome; execution owns whether a deferred request can replay. */
   itemConflictRecovery?: "deferred" | "recovered" | "failed";
+  /**
+   * Transport-owned: the provider rejected an item this request carried from earlier history
+   * (before the request's newest input). The provider's own position label, e.g. `messages.3`.
+   */
+  rejectedEarlierItem?: string;
   errorType?: string;
   errorBody?: string;
   /** Provider retry floor before diagnostic clipping; null means too large to represent. */
@@ -631,6 +640,8 @@ export interface PreparedSystemPrompt {
   readonly text: string;
   readonly stripped: string;
   readonly instructions: string;
+  /** A null relocation records that the prompt has no movable Runtime block. */
+  readonly relocation?: Readonly<{ remainingPrompt: string; relocatable: string }> | null;
 }
 
 export interface Context {
@@ -747,6 +758,7 @@ export interface OpenAICompletionsCompat {
 
 /** Compatibility settings for OpenAI Responses APIs. */
 export interface OpenAIResponsesCompat {
+  supportedServiceTiers?: string[];
   /** Whether a compatible provider accepts the `strict` tool field. Default: auto-detected from the endpoint. */
   supportsStrictMode?: boolean;
   /** Whether the provider supports the `developer` role (vs `system`). Default: true. */
@@ -759,6 +771,7 @@ export interface OpenAIResponsesCompat {
   reasoningEffortMap?: Record<string, string>;
   /** Whether the model accepts the `temperature` parameter. Default: true. */
   supportsTemperature?: boolean;
+  supportsTopP?: boolean;
   /** Whether to send the OpenAI `session_id` cache-affinity header from `options.sessionId` when caching is enabled. Default: true. */
   sendSessionIdHeader?: boolean;
   /** Whether to send `prompt_cache_key`. Default: true for Azure; endpoint-detected for OpenAI. */
@@ -872,6 +885,8 @@ export interface Model<TApi extends Api = Api> {
   api: TApi;
   provider: Provider;
   baseUrl: string;
+  /** This provider is configured as a relay for hosted inference. */
+  remote?: true;
   reasoning: boolean;
   /**
    * Maps OpenClaw thinking levels to provider/model-specific values.
@@ -911,6 +926,8 @@ export interface Model<TApi extends Api = Api> {
         : never;
   /** Provider-documented media input limits used by attachment preprocessing. */
   mediaInput?: ModelDataMediaInputConfig;
+  /** Image accounting selected by the provider for the resolved request route. */
+  imageTokenProfile?: "openai-astra-patches";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<

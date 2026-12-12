@@ -18,7 +18,7 @@ export function createWhatsAppReplyQuoting(
       return replyToMode === "off" || payload.replyToId === null
         ? null
         : (normalizeOptionalString(payload.replyToId) ??
-            (kind === "final" ? swipeReplyTarget : undefined) ??
+            (kind === "final" && replyToMode !== "batched" ? swipeReplyTarget : undefined) ??
             null);
     },
     queuedOriginReply:

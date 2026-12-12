@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -87,6 +88,7 @@ export type TransportDropScenario = {
   lastToolError?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["lastToolError"];
   pluginHarnessOwnsTransport?: boolean;
   retryAvailable?: boolean;
+  retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
@@ -96,6 +98,7 @@ export type TransportDropScenario = {
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
+  preparedRuntimeSupersededRetries?: number;
 };
 
 export const disabledCompactionRuntime = {
@@ -107,10 +110,16 @@ export const disabledCompactionRuntime = {
 // Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
 // died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
+  const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
-    content: toolCalls.map((id) => ({ type: "toolCall", id, name: "exec", arguments: {} })),
+    content: toolCalls.map((id) => ({
+      type: "toolCall",
+      id,
+      name: toolName,
+      arguments: toolName === "read" ? { path: "note.txt" } : { command: "touch note.txt" },
+    })),
   });
   const erroredAssistant =
     scenario.assistant ??
@@ -152,7 +161,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       .map((id) => ({
         role: "toolResult",
         toolCallId: id,
-        toolName: "exec",
+        toolName,
         isError: id === scenario.failedToolCallId,
         content: scenario.toolResultText
           ? [{ type: "text", text: scenario.toolResultText }]
@@ -167,8 +176,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
-      toolName: "exec",
-      replaySafe: false,
+      toolName,
+      replaySafe: toolName === "read",
       asyncStarted: scenario.asyncStarted || undefined,
       terminate: scenario.terminate || undefined,
       codeModeSuspended: scenario.codeModeSuspended || undefined,
@@ -186,10 +195,9 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    ...(scenario.replaySafe
-      ? { currentAttemptReplayMetadata: { replaySafe: true, hadPotentialSideEffects: false } }
-      : {}),
+    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
   });
+  rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
@@ -238,6 +246,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           config: scenario.config ?? {},
           agentId: "main",
           trigger: scenario.trigger,
+          retryTransientErrors: scenario.retryTransientErrors,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
@@ -258,12 +267,19 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         provider,
         modelId,
         model: { id: modelId },
+        continueAfterRepetition: resolveModelExtraParamSources({
+          config: scenario.config,
+          provider,
+          modelId,
+          agentId: "main",
+        }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
           thinkLevel: "off",
+          thinking: { kind: "resolved", level: "off" },
           agentHarness: { id: "openclaw" },
           outerContextTokenMeta: {},
           contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
@@ -290,6 +306,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimePlan: { auth: {} },
       sessionPromptState: {
         sessionFile: "/tmp/session.jsonl",
+        activePrompt: { internal: false },
         withSessionWriterContext: (run: () => Promise<unknown>) => run(),
         recordOutputLimitNotice: vi.fn(async () => {}),
         settleOwnedTranscriptProjection: vi.fn(async () => {}),
@@ -309,6 +326,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimeAuthRetry: false,
       codexAppServerRecoveryRetryAvailable: false,
       codexAppServerRecoveryRetries: 0,
+      preparedRuntimeSupersededRetries: scenario.preparedRuntimeSupersededRetries ?? 0,
       lastRetryFailoverReason: null,
       traceAttempts: [],
       sessionAgentId: "main",
@@ -378,9 +396,7 @@ export function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
-    transcriptContinuationFallback:
-      fixture.recovery.action === "proceed"
-        ? fixture.recovery.transcriptContinuationFallback
-        : undefined,
+    settledToolContinuation:
+      fixture.recovery.action === "proceed" ? fixture.recovery.settledToolContinuation : undefined,
   });
 }

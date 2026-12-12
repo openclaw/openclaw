@@ -137,11 +137,10 @@ function scheduleReaderRetirement(reader: RetainedReader): void {
   reader.idleTimer.refresh();
 }
 
-/** The host joins this receipt before allowing replacement or deletion of live state. */
-export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
+function closeMatchingStateReaders(matches: (reader: RetainedReader) => boolean): void {
   const errors: unknown[] = [];
   for (const reader of retainedReaders.values()) {
-    if (identity === undefined || reader.identity.key === identity) {
+    if (matches(reader)) {
       try {
         retireReader(reader);
       } catch (error) {
@@ -150,6 +149,16 @@ export function closeRetainedOpenClawStateReadConnections(identity?: string): vo
     }
   }
   throwSqliteLifecycleErrors(errors, "Retained shared-state reader cleanup failed.");
+}
+
+/** The host joins this receipt before allowing replacement or deletion of live state. */
+export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
+  closeMatchingStateReaders((reader) => identity === undefined || reader.identity.key === identity);
+}
+
+/** A retiring endpoint can release idle handles shared with other endpoints in this isolate. */
+export function closeIdleOpenClawStateReadConnections(): void {
+  closeMatchingStateReaders((reader) => !reader.borrowed);
 }
 
 function borrowStateReadConnection(

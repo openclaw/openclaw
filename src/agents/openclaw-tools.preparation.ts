@@ -16,7 +16,10 @@ import {
 } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "./auth-profiles/store-runtime.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
-import { resolveOptionalMediaToolFactoryPlan } from "./openclaw-tools.media-factory-plan.js";
+import {
+  createBuiltInToolFactoryPolicyMatcher,
+  resolveOptionalMediaToolFactoryPlan,
+} from "./openclaw-tools.media-factory-plan.js";
 import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
@@ -30,6 +33,13 @@ export async function prepareOpenClawTools(
   shared: PreparedToolConstruction,
 ) {
   const captured: ListedFactoryOptions = { ...options, config: shared.config };
+  captured.webSearchEnabled =
+    captured.webSearchEnabled !== false &&
+    createBuiltInToolFactoryPolicyMatcher({
+      config: captured.config,
+      toolAllowlist: captured.pluginToolAllowlist,
+      toolDenylist: captured.pluginToolDenylist,
+    })("web_search");
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: captured.runSessionKey ?? captured.agentSessionKey,
     config: captured.config,
@@ -49,7 +59,7 @@ export async function prepareOpenClawTools(
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const webSearchConfigured =
-    captured.webSearchEnabled === false || captured.config?.tools?.web?.search?.enabled === false
+    !captured.webSearchEnabled || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
       : await prepareWebSearchConfiguration({
           config: captured.config,

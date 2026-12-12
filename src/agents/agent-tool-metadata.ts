@@ -19,6 +19,7 @@ import { copyChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { copyCodeModeControlToolIdentity } from "./code-mode-control-tools.js";
 import { copyCronScheduledToolProjection } from "./exec-tool-target-pinning.js";
 import { resolveCoreToolExecutionLocation } from "./tool-catalog.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { copyToolTerminalPresentation } from "./tool-terminal-presentation.js";
 
@@ -162,20 +163,29 @@ export function copyAgentToolMetadata<T extends AnyAgentTool>(
   if (source === target) {
     return target;
   }
-  // A refusing copy must not inherit the source's preparer: callers prefer it over execute.
-  const refused = !isAgentToolExecutionAvailable(target);
+  // Available provider adapters keep their prepared path; unavailable replacements do not.
+  const retainsExecution =
+    source.execute === target.execute ||
+    wrapExecution !== undefined ||
+    (isAgentToolExecutionAvailable(source) && isAgentToolExecutionAvailable(target));
   copyBeforeToolCallWrapperMetadata(source, target);
   copyBeforeToolCallMetadata(source, target, wrapExecution);
   copyCronScheduledToolProjection(source, target);
-  if (!refused) {
+  if (retainsExecution) {
     copyInternalToolExecutionPreparer(source, target);
+  }
+  if (wrapExecution && source.execute !== target.execute) {
+    const refusal = readToolExecutionRefusal(source.execute);
+    if (refusal) {
+      markToolExecutionRefused(target.execute, refusal);
+    }
   }
   return target;
 }
 
 export function wrapAgentToolExecutionContext<T extends AnyAgentTool>(
   tool: T,
-  execute: T["execute"],
+  execute: AnyAgentTool["execute"],
   run: <R>(operation: () => Promise<R>) => Promise<R>,
   rewrap: ToolExecutionWrapper,
 ): T {

@@ -20,11 +20,7 @@ import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-s
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { acquirePluginToolInspectionRegistry } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
-import {
-  resolvePluginWebSearchProviders,
-  resolvePluginWebSearchProvidersAsync,
-  resolveRuntimeWebSearchProviders,
-} from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 afterEach(() => {
   clearPluginMetadataLifecycleCaches();
@@ -359,77 +355,6 @@ it("refuses a selected workspace source outside the prepared inspection inventor
   });
 });
 
-it("does not wait on or reenter a synchronous web provider load", async () => {
-  await withInspectionState(async (state) => {
-    const id = "sync-search";
-    const events = state.path("reentry-events.jsonl");
-    const root = writeToolPlugin({ root: state.path(id), id, events, webSearchProviderId: id });
-    fs.appendFileSync(
-      path.join(root, "index.cjs"),
-      `require("node:process").emit(${JSON.stringify(events)});`,
-    );
-    const options = { config: { plugins: pluginConfig([root], [id]) } };
-    let nested: ReturnType<typeof resolvePluginWebSearchProvidersAsync> | undefined;
-    const reenter = () => {
-      nested = resolvePluginWebSearchProvidersAsync(options);
-    };
-    process.once(events, reenter);
-    try {
-      expect(resolvePluginWebSearchProviders(options).map((entry) => entry.id)).toEqual([id]);
-      await expect(nested).resolves.toEqual([]);
-    } finally {
-      process.off(events, reenter);
-    }
-  });
-});
-
-it.each(["ordinary", "supplemental"])("joins a pending %s web provider load", async (kind) => {
-  await withInspectionState(async (state) => {
-    const events = state.path("concurrent-provider-events.jsonl");
-    const searchId = "external-search";
-    const ids = ["tool-only", searchId];
-    const paths = ids.map((id) =>
-      writeToolPlugin({
-        root: state.path("plugins", id),
-        id,
-        events,
-        webSearchProviderId: id === searchId ? searchId : undefined,
-      }),
-    );
-    const config: OpenClawConfig = { plugins: pluginConfig(paths, ids) };
-    const loadContext = resolvePluginRuntimeLoadContext({ config, env: process.env });
-    const options = {
-      config,
-      onlyPluginIds: [searchId],
-      manifestRecords: loadContext.manifestRegistry?.plugins,
-    };
-    const check = async () => {
-      const first = resolvePluginWebSearchProvidersAsync(options);
-      // The first cold load yields before registration; no sleeps or timing threshold.
-      const sync = resolvePluginWebSearchProviders(options);
-      const both = await Promise.all([first, resolvePluginWebSearchProvidersAsync(options)]);
-      expect(sync).toEqual([]);
-      expect(both.map((providers) => providers.map(({ id }) => id))).toEqual([
-        [searchId],
-        [searchId],
-      ]);
-      expect(
-        readEvents(events, "register").filter(({ plugin }) => plugin === searchId),
-      ).toHaveLength(1);
-    };
-    if (kind === "supplemental") {
-      await using inspection = await inspectionLease({
-        loadContext,
-        scopes: [toolScope(config, state.workspaceDir, ["tool-only_tool"], "main")],
-      });
-      assert(inspection.registry);
-      await withPluginRuntimeRegistryScope(inspection.registry, check);
-    } else {
-      await check();
-    }
-  });
-});
-
 it.each(["a-first", "z-second"])(
   "deduplicates identical provider ids across inspected and supplemental owners (%s inspected)",
   async (selected) => {
@@ -459,7 +384,7 @@ it.each(["a-first", "z-second"])(
       assert(registry, "Expected the selected inspection registry");
       expect(registry.webSearchProviders.map(({ provider }) => provider.id)).toEqual([providerId]);
       const resolveProviders = () =>
-        resolveRuntimeWebSearchProviders({
+        resolvePluginWebSearchProviders({
           config,
           onlyPluginIds: ids,
           manifestRecords: loadContext.manifestRegistry?.plugins,

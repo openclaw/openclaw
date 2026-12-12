@@ -83,7 +83,10 @@ export function createUsageControls(
     props.data.overview?.unfilteredSessionCount ??
     props.data.aggregates?.sessionCount ??
     props.data.sessions.length;
-  const partialNotice = () => props.data.partialNotice ?? "";
+  // A refresh still behind the stored usage leaves totals short until it catches up.
+  const partialNotice = () =>
+    props.data.partialNotice ??
+    (props.data.cacheRefresh === "complete" ? "" : t("usage.refreshingNotice"));
   const datePresets = [
     { labelKey: "usage.presets.today", days: 1 },
     { labelKey: "usage.presets.last7d", days: 7 },
@@ -191,6 +194,7 @@ export function createUsageControls(
         type="text"
         value={props.filters.queryDraft}
         aria-label={t("usage.query.placeholder")}
+        aria-busy={props.data.querySubmitting ? "true" : undefined}
         placeholder={t("usage.query.placeholder")}
         onBlur={clearCompositionEnd}
         onCompositionEnd={recordCompositionEnd}
@@ -210,8 +214,13 @@ export function createUsageControls(
         <button
           class="btn btn--sm"
           onClick={() => props.callbacks.filters.onApplyQuery()}
-          disabled={ctx.loading() || (!hasDraftQuery() && !hasQuery())}
+          aria-busy={props.data.querySubmitting ? "true" : undefined}
+          disabled={props.data.querySubmitting || (!hasDraftQuery() && !hasQuery())}
         >
+          <span
+            class={["btn__spinner", { "usage-query-spinner--hidden": !props.data.querySubmitting }]}
+            aria-hidden="true"
+          />
           {t("usage.query.apply")}
         </button>
         {hasDraftQuery() || hasQuery() ? (
@@ -385,7 +394,8 @@ export function createUsageControls(
             <RefreshButton
               label={t("common.refresh")}
               onClick={() => void props.callbacks.filters.onRefresh()}
-              busy={ctx.loading()}
+              busy={props.data.manualRefreshPending}
+              disabled={ctx.loading()}
             />
           </div>
         </div>

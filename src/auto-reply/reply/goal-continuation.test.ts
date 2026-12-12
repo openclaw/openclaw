@@ -17,6 +17,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
+import { createTestRpcSource } from "../../gateway/agent-turn/rpc-source.test-support.js";
 import {
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
@@ -29,6 +30,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   sessionControllerMailboxes,
   submitSessionControllerTask,
+  submitSessionControllerInput,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -38,20 +40,22 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { mintReplyMessageActionTurnCapability } from "./agent-runner-utils.js";
 import {
-  bindGoalContinuationExecution,
-  bindCreatedGoalContinuation,
-  promoteGoalContinuationYield,
-  withGoalContinuationSettlement,
-  readGoalContinuationContext,
-  prepareGoalContinuationContext,
-  recordGoalContinuationSettlement,
-  finishGoalContinuationSettlement,
   adoptGoalContinuationReturn,
+  bindGoalContinuationExecution,
+  bindToolGoalContinuation,
+  finishGoalContinuationSettlement,
+  prepareGoalContinuationContext,
+  promoteGoalContinuationYield,
+  readGoalContinuationContext,
+  readGoalStarter,
+  recordGoalContinuationSettlement,
+  recordGoalStarter,
   revokeGoalContinuationReturn,
+  withGoalContinuationSettlement,
 } from "./goal-continuation-return.js";
 import {
-  enqueueGoalContinuation,
-  isGoalContinuationCurrent,
+  enqueueTurnSuccessor,
+  isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
   createGoalContinuationReturn,
 } from "./goal-continuation.js";
@@ -183,11 +187,15 @@ describe("Goal continuation eligibility", () => {
     if (mode === "worker-required") {
       f.params.base.run.config = { cloudWorkers: { requiredProfile: "worker" } };
     }
-    expect(await enqueueGoalContinuation(f.params)).toBe(Boolean(marker));
+    expect(await enqueueTurnSuccessor(f.params)).toBe(Boolean(marker));
     expect(enqueueFollowupRun).toHaveBeenCalledTimes(marker ? 1 : 0);
     if (marker) {
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
       expect(queued.goalContinuation).toEqual({ ...identity, [marker]: true });
+      const input = submitSessionControllerInput(f.params.queueKey, queued, f.params.settings, {
+        storePath: f.params.storePath,
+      });
+      expect(input.sourceAdapter?.initiatingPersonalOperator).toBe(f.params.base.operatorAuthority);
     }
   });
   it.each([
@@ -222,7 +230,7 @@ describe("Goal continuation eligibility", () => {
   );
   it("checks current Goal, stop and runtime facts before continuing", () => {
     const current = entry();
-    expect(isGoalContinuationCurrent(identity, undefined)).toBe(false);
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, undefined)).toBe(false);
     for (const [patch, expected, continuation] of [
       [{}, true],
       [{ goal: undefined }, false],
@@ -241,7 +249,10 @@ describe("Goal continuation eligibility", () => {
       [Partial<SessionEntry>, boolean, ({ localCodexGoal: true } | { nativeReturn: true })?]
     >) {
       expect(
-        isGoalContinuationCurrent({ ...identity, ...continuation }, { ...current, ...patch }),
+        isAutomaticSuccessorCurrent(
+          { goalContinuation: { ...identity, ...continuation } },
+          { ...current, ...patch },
+        ),
         JSON.stringify(patch),
       ).toBe(expected);
     }
@@ -250,7 +261,7 @@ describe("Goal continuation eligibility", () => {
     const f = fixture();
     f.params.base.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
     f.params.result = cliSuccess;
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
   it("observes fresh token exhaustion before scheduling another turn", () => {
     const current = entry();
@@ -258,7 +269,7 @@ describe("Goal continuation eligibility", () => {
     current.totalTokens = 50;
     current.totalTokensFresh = true;
     current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    expect(isGoalContinuationCurrent(identity, current)).toBe(false);
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
   });
   it.each([
@@ -284,7 +295,7 @@ describe("Goal continuation eligibility", () => {
   ])("preserves an existing continuation, failure or approval owner: %j", async (result) => {
     const f = fixture();
     f.params.result = { ...normal, ...result, meta: { ...normal.meta, ...result.meta } };
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 });
@@ -305,16 +316,29 @@ describe("Goal queue custody", () => {
         });
       }
 
-      expect(await enqueueGoalContinuation(f.params)).toBe(false);
+      expect(await enqueueTurnSuccessor(f.params)).toBe(false);
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { calls: undefined, queued: false },
+    { calls: 0, queued: false },
+    { calls: 2, queued: true },
+  ])("continues after an automatic turn only when it called tools ($calls)", async (row) => {
+    const f = fixture();
+    f.params.base.goalContinuation = identity;
+    if (row.calls !== undefined) {
+      f.params.result.meta.toolSummary = { calls: row.calls, tools: [] };
+    }
+    expect(await enqueueTurnSuccessor(f.params)).toBe(row.queued);
+  });
 
   it("queues hidden individual work without cloning the source turn's identity or lifecycle", async () => {
     const f = fixture();
     f.params.base.sourceTurnId = "accepted-source";
     f.params.base.turnAdoptionLifecycle = { onAdopted: () => {} };
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.prompt).toContain("Advance");
     expect(queued.goalContinuation).toEqual(identity);
@@ -343,7 +367,7 @@ describe("Goal queue custody", () => {
     if (event) {
       base.run.internalEventExecution = { ...event, onStarted: vi.fn(), onTerminal: vi.fn() };
     }
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     const runId = "goal-successor";
     const sessionCtx = { Provider: "discord", To: "channel:123", AccountId: "default" };
@@ -375,7 +399,7 @@ describe("Goal queue custody", () => {
   it("leaves announcing children from earlier turns with their continuation owner", async () => {
     const f = fixture();
     children.mockResolvedValue([{ runId: "earlier-child" }]);
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
   it("allocates each successor before settling the previous one-shot delivery", async () => {
@@ -389,14 +413,14 @@ describe("Goal queue custody", () => {
     const first = fixture();
     first.params.base.originatingChannel = "webchat";
     first.params.base.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source.deliver };
-    await enqueueGoalContinuation(first.params);
+    await enqueueTurnSuccessor(first.params);
     let current = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
     first.operation.complete();
     for (let index = 0; index < 3; index++) {
       const f = fixture();
       f.params.base = current;
       f.params.sourceRunId = "continuation-" + index;
-      expect(await enqueueGoalContinuation(f.params)).toBe(true);
+      expect(await enqueueTurnSuccessor(f.params)).toBe(true);
       const next = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
       if (current.queuedFollowupReplyDisposition?.kind !== "deliver") {
         throw new Error("Missing delivery owner");
@@ -419,7 +443,7 @@ describe("Goal queue custody", () => {
       const f = fixture();
       const read = createDeferred<SessionEntry | undefined>();
       vi.mocked(readSessionEntryReadOnlyInWorker).mockReturnValue(read.promise);
-      const pending = enqueueGoalContinuation(f.params);
+      const pending = enqueueTurnSuccessor(f.params);
       const current = entry();
       if (change === "stop") {
         f.controller.abort();
@@ -436,7 +460,7 @@ describe("Goal queue custody", () => {
     },
   );
   // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
-  // the Goal, so deferring to it would stall the Goal until the next message (#204319).
+  // the Goal, so deferring to it would stall the Goal until the next message.
   it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
@@ -450,13 +474,13 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
   it("invalidates an enqueued nudge when source delivery subsequently fails", async () => {
     const f = fixture();
-    await enqueueGoalContinuation(f.params);
+    await enqueueTurnSuccessor(f.params);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     f.operation.fail("run_failed", new Error("delivery failed"));
     f.operation.complete();
@@ -465,6 +489,40 @@ describe("Goal queue custody", () => {
 });
 
 describe("Goal return from committed child custody", () => {
+  it("keeps the original starter when a different operator resumes the goal in chat", () => {
+    const f = fixture();
+    const goal = { sessionKey: f.params.sessionKey, goalId: "resumed-goal" };
+    const starter = createTestOperatorAuthority({
+      profileId: "starter",
+      scopes: ["operator.write"],
+    });
+    const resumer = createTestOperatorAuthority({
+      profileId: "resumer",
+      scopes: ["operator.write"],
+    });
+    f.params.base.controllerInput = createTestRpcSource(
+      {
+        sessionKey: f.params.sessionKey,
+        sessionId: f.params.expectedSession.sessionId,
+        agentId: f.params.base.run.agentId,
+        initiatingPersonalOperator: resumer,
+      },
+      f.params.sourceRunId,
+      f.params.storePath,
+    ).input;
+    recordGoalStarter(goal, starter);
+    createGoalContinuationReturn({ ...f.params, initialGoalId: undefined })(() => {
+      bindGoalContinuationExecution(f.params.sourceRunId, f.params.sessionKey);
+      bindToolGoalContinuation({
+        ...goal,
+        runId: f.params.sourceRunId,
+        agentId: f.params.base.run.agentId,
+        storePath: f.params.storePath,
+      });
+    });
+    expect(readGoalStarter(goal)).toBe(starter);
+  });
+
   it.each([
     "created",
     "no creation",
@@ -518,10 +576,11 @@ describe("Goal return from committed child custody", () => {
         agentId: mode === "other agent" ? "other" : "main",
         storePath: mode === "other store" ? "/other/sessions.json" : f.params.storePath,
         goalId: identity.goalId,
+        created: true as const,
       };
-      bindCreatedGoalContinuation(created);
+      bindToolGoalContinuation(created);
       if (mode === "replacement Goal") {
-        bindCreatedGoalContinuation({ ...created, goalId: "replacement-goal" });
+        bindToolGoalContinuation({ ...created, goalId: "replacement-goal" });
       }
     });
     f.operation.complete();
@@ -688,6 +747,7 @@ describe("Goal return from committed child custody", () => {
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
     expect(queued?.originatingThreadId).toBe("original-thread");
     expect(queued?.operatorAuthority).toBe(source);
+    expect(queued?.controllerInput?.sourceAdapter?.initiatingPersonalOperator).toBe(source);
     expect(queued?.goalContinuation).toEqual(identity);
     if (queued?.queuedFollowupReplyDisposition?.kind !== "deliver") {
       throw new Error("Goal lost its original reply route");

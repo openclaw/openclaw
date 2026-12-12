@@ -238,6 +238,8 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         ok: true,
         completion: { status: "ok", replyDisposition: "visible", deliveryAttempted: false },
       });
+      const prompt = requests.at(-1)?.find((item) => item.text.includes(`SCHEDULED_TICK ${turn}`));
+      expect(prompt?.text).toContain("Your final reply appears in this conversation.");
     }
     await expect(observe(`agent:main:${key}`)).resolves.toEqual({
       modelCopies: 3,

@@ -10,6 +10,40 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Attachment opening focus" });
 
 suite.define(() => {
+  it("keeps the keyboard focus outline inside the attachment menu's scrollport", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "chat");
+      const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
+      const skills = page.getByRole("menuitem", { name: "Skills", exact: true });
+      await trigger.click();
+      await skills.waitFor();
+      await page.keyboard.press("Escape");
+      await skills.waitFor({ state: "hidden" });
+      await trigger.press("Enter");
+      await expect.poll(() => skills.evaluate((row) => row.matches(":focus-visible"))).toBe(true);
+
+      const outline = await skills.evaluate((row) => {
+        const style = getComputedStyle(row);
+        const bounds = row.getBoundingClientRect();
+        const clip = row.closest(".chat-plugin-menu-scroll")!.getBoundingClientRect();
+        const width = Number.parseFloat(style.outlineWidth);
+        return {
+          width,
+          outset: width + Number.parseFloat(style.outlineOffset),
+          gutter: Math.min(
+            bounds.left - clip.left,
+            clip.right - bounds.right,
+            bounds.top - clip.top,
+            clip.bottom - bounds.bottom,
+          ),
+        };
+      });
+      expect(outline.width).toBeGreaterThan(0);
+      expect(outline.outset).toBeLessThanOrEqual(outline.gutter);
+    });
+  });
+
   it.each(["file", "media"] as const)(
     "keeps native %s selection across the real opening animation",
     async (kind) => {

@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -69,6 +71,11 @@ describe("Discord modal presentation failures", () => {
         allowFrom: ["123456789"],
         discordConfig: { replyToMode: "first" },
         token: "token",
+        channelRuntime: {
+          inbound: createPluginRuntimeMock({
+            channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+          }).channel.inbound,
+        },
       });
       const post = vi.fn().mockRejectedValueOnce(new Error("Discord rejected the modal"));
       if (replyRejects) {

@@ -23,9 +23,8 @@ import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
 } from "./chat-send-admission-errors.js";
-import { prepareGoalChatSendRetry } from "./chat-send-goal-retry.js";
 import type { ChatSendPreAdmissionParams } from "./chat-send-pre-admission.types.js";
-import { inspectGoalChatSendRetry, readChatSendDedupeResponse } from "./chat-send-reservation.js";
+import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import {
   chatSendRequestConflictError,
   compareChatSendSubmittedInput,
@@ -39,7 +38,6 @@ type ChatSendRetryParams = Pick<
 > & {
   request: Pick<
     ChatSendPreAdmissionParams["request"],
-    | "goalOperation"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -69,9 +67,6 @@ export function resolveChatSendRequestConflict(
   comparison?: ChatSendRetryComparison,
   ownPendingAttemptId?: string,
 ) {
-  if (request.goalOperation) {
-    return undefined;
-  }
   const entries = [
     context.dedupe.get(`chat:${session.clientRunId}`),
     context.dedupe.get(session.pendingChatSendKey),
@@ -259,6 +254,8 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
+      // Log-only metadata: ties this refusal to its session in the Gateway log.
+      { sessionKey: session.sessionKey },
     );
     return true;
   }
@@ -338,18 +335,15 @@ export async function runChatSendPreAdmission(
       );
       return false;
     }
-    if (!request.goalOperation) {
-      try {
-        const handled = respondChatSendRetry(params);
-        if (handled) {
-          return false;
-        }
-      } catch (error) {
-        if (!isSessionTranscriptProjectionUnavailableError(error)) {
-          throw error;
-        }
-        // Missing comparison facts are prepared below, then consumed with fresh authority.
+    try {
+      if (respondChatSendRetry(params)) {
+        return false;
       }
+    } catch (error) {
+      if (!isSessionTranscriptProjectionUnavailableError(error)) {
+        throw error;
+      }
+      // Missing comparison facts are prepared below, then consumed with fresh authority.
     }
     return true;
   };
@@ -360,23 +354,6 @@ export async function runChatSendPreAdmission(
       : await consumeChatSendCurrent(params, consumeInitialDecision))
   ) {
     return false;
-  }
-
-  if (request.goalOperation) {
-    const prepared = await prepareGoalChatSendRetry(params);
-    const retry = await consumeChatSendCurrent(params, () =>
-      inspectGoalChatSendRetry({ ...params, prepared }),
-    );
-    if (retry.kind === "settled") {
-      return false;
-    }
-    if (retry.kind === "replay") {
-      respond(true, { ...retry.receipt, replayed: true }, undefined, {
-        cached: true,
-        runId: clientRunId,
-      });
-      return false;
-    }
   }
 
   if (stopCommand) {
@@ -432,6 +409,7 @@ export async function runChatSendPreAdmission(
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.
@@ -493,17 +471,19 @@ export async function runChatSendPreAdmission(
       respond(false, undefined, error);
       return false;
     }
-    respond(true, {
-      ok: true,
-      aborted: res.aborted,
-      runIds: res.runIds,
+    const payload = { ok: true, aborted: res.aborted, runIds: res.runIds };
+    setGatewayDedupeEntry({
+      dedupe: context.dedupe,
+      key: `chat:${clientRunId}`,
+      entry: { ts: Date.now(), ok: true, payload, requestIdentity: request.requestIdentity },
     });
+    respond(true, payload);
     return false;
   }
 
   // A completed input can outlive its RAM receipt; compare stored bytes before
   // admitting its ID as fresh work, without adopting the old input's custody.
-  if (!request.goalOperation && (await respondPreparedChatSendRetry(params, true))) {
+  if (await respondPreparedChatSendRetry(params, true)) {
     return false;
   }
 

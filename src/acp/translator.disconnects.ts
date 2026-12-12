@@ -28,9 +28,9 @@ export class AcpTranslatorDisconnects {
       runId: string,
     ) => AcpPendingPrompt | undefined,
     private readonly settleRecoveredPrompt: (
-      sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      disconnectContext: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
@@ -197,6 +197,9 @@ export class AcpTranslatorDisconnects {
       if (!currentPending) {
         continue;
       }
+      if (result?.status === "pending") {
+        void currentPending.confirmAcceptance?.();
+      }
       // Chat can finish before the same run publishes its reply. Give that reply
       // the existing grace window, then recover from committed history.
       const disposition = result?.terminalReply?.disposition;
@@ -207,7 +210,7 @@ export class AcpTranslatorDisconnects {
           (disposition === "visible" ||
             (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
       ) {
-        await this.settleRecoveredPrompt(sessionId, currentPending, result);
+        await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {

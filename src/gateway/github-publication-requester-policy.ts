@@ -23,8 +23,10 @@ import {
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import type { UserProfileAccessFacts } from "../state/user-profiles.types.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
+import {
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+} from "./github-publication-failure.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
@@ -36,6 +38,7 @@ import {
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { readSessionMemberFacts } from "./session-member-profile.js";
 import {
   authorizePreparedSessionMutation,
   authorizeSessionAgentRun,
@@ -120,10 +123,7 @@ function assertPublicationParticipation(
       scopes: snapshot.scopes,
       creator: false,
       admin: false,
-      member: {
-        present: facts.membership.has(ceiling.profileId),
-        access: facts.memberAccess?.[ceiling.profileId],
-      },
+      member: readSessionMemberFacts(ceiling.profileId, facts),
       visibility: resolveSessionVisibility(facts.target.entry),
       incognito: facts.target.entry.incognito,
     });

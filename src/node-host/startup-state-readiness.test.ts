@@ -121,6 +121,24 @@ describe("node-host state readiness", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "restores the enrolled version before loading worker commands",
+    async () => {
+      const directory = path.join(stateDir, "codex-runtime");
+      const version = path.join(directory, "version");
+      fs.mkdirSync(directory);
+      fs.writeFileSync(version, "enrolled");
+      fs.chmodSync(directory, 0o2770);
+      fs.chmodSync(version, 0o460);
+      fixture.prepare.mockImplementationOnce(() => {
+        expect(fs.statSync(directory).mode & 0o7777).toBe(0o700);
+        expect(fs.statSync(version).mode & 0o777).toBe(0o400);
+        throw fixture.admitted;
+      });
+      await expectAdmission(runNodeHostWorker);
+    },
+  );
+
   it.each([
     "identity/device-auth.json",
     "identity/device.json",

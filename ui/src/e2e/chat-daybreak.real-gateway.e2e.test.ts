@@ -7,6 +7,7 @@ import { buffer } from "node:stream/consumers";
 import { zstdDecompressSync } from "node:zlib";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
@@ -22,6 +23,7 @@ import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-d
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -222,7 +224,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
-                params: { transport: "sse", responsesServerCompaction: false },
+                params: { transport: "sse" },
               },
             },
           },
@@ -471,24 +473,28 @@ suite.define(() => {
       const wait = (runId: string) =>
         call<{ status: string; error?: string }>("agent.wait", { runId, timeoutMs: 10_000 });
       const initialRequests = receipts.length;
+      programs = undefined;
+      expect(await catalog(control)).toBeUndefined();
+      programs = ["standard", "daybreak_blue"];
       const positive = await send(control, "Daybreak dispatch positive control.");
       expect((await wait(positive.runId)).status).toBe("ok");
       expect(receipts.slice(initialRequests)).toEqual([
         expect.objectContaining({ credential: "configured", access: { cyber: "daybreak_blue" } }),
       ]);
       const trace = [];
+      const rejection = "Daybreak setting";
       for (const phase of ["before-admission", "during-preparation"] as const) {
         await configureKey("sk-synthetic-configured-fixture");
         const key = "agent:main:dispatch-" + phase;
         await create(key);
         expect(await catalog(key)).toEqual(["standard", "daybreak_blue"]);
-        const before = receipts.length;
+        const before = inferenceRequests;
         let runId: string;
         if (phase === "during-preparation") {
           preparationGate = undefined;
           runId = (await send(key, "DAYBREAK_REPLACEMENT_BARRIER")).runId;
           await expect.poll(() => Boolean(preparationGate)).toBe(true);
-          expect(receipts).toHaveLength(before);
+          expect(inferenceRequests).toBe(before);
         }
         await configureKey(unentitledKey);
         const selectedPrograms = await catalog(key);
@@ -502,15 +508,12 @@ suite.define(() => {
           runId = (await send(key, "Reject the unentitled configured credential.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(["ok", "error"]).toContain(terminal.status);
-        const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
-        expect(JSON.stringify({ terminal, history })).toContain(rejection);
-        expect(receipts).toHaveLength(before);
+        expect(inferenceRequests).toBe(before);
+        // A safe retry after replacement must still check the new credential before dispatch.
+        expect(terminal).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(rejection),
+        });
         trace.push({
           phase,
           selectedPrograms,
@@ -518,7 +521,7 @@ suite.define(() => {
           terminal: terminal.status,
           rejection,
           preparationBarrierObserved: phase === "during-preparation",
-          outboundResponsesRequests: receipts.length - before,
+          outboundResponsesRequests: inferenceRequests - before,
         });
       }
       proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };
@@ -626,6 +629,34 @@ suite.define(() => {
             animations: "disabled",
           });
           await writeFile(path.join(dir, name + "-" + stage + ".png"), frame.png);
+        };
+        const captureAccessNotice = async (stage: "before" | "after", surface: Locator) => {
+          if (!capture) {
+            return;
+          }
+          const frame = await takeControlUiScreenshotFrame(page, surface, [], {
+            elements: [surface],
+            animations: "disabled",
+          });
+          const annotated = await rasterizeProofAnnotations(suite.browser, {
+            viewport: page.viewportSize()!,
+            scale: await page.evaluate(() => window.devicePixelRatio),
+            image: frame.png,
+            annotations: [
+              {
+                kind: "outline",
+                rect: frame.elements[0]!.bounds,
+                text:
+                  stage === "before"
+                    ? "Unsupported Access before sending"
+                    : "System explains the fallback",
+                labelAt: { x: 650, y: 560 },
+                color: stage === "before" ? "#e5b567" : "#6ccf9b",
+              },
+            ],
+          });
+          await writeFile(path.join(dir, `access-notice-${stage}-clean.png`), frame.png);
+          await writeFile(path.join(dir, `access-notice-${stage}-annotated.png`), annotated);
         };
         const row = async () => {
           const result = await call<SessionsListResult>("sessions.list", {
@@ -881,12 +912,29 @@ suite.define(() => {
         }
         await picker.locator("summary").click();
         const before = receipts.length;
-        await page.locator(".agent-chat__composer-combobox textarea").fill("Continue on Standard.");
+        const notice = page.getByText(/Access level.*blue.*not available on this model.*standard/);
+        const previousNotices = await notice.count();
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Continue on Standard.");
+        await captureAccessNotice("before", composer);
         await page.getByRole("button", { name: "Send message", exact: true }).click();
         await expect.poll(() => receipts.length).toBe(before + 1);
         expect(receipts[before]?.access).toEqual({ cyber: "standard" });
-        expect((await row()).cyberAccessProgram).toBeUndefined();
+        expect((await row()).cyberAccessProgram).toBe("standard");
         await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
+        await page.getByText(`Fixture reply ${before}`, { exact: true }).waitFor();
+        await expect.poll(() => notice.count()).toBe(previousNotices + 1);
+        await captureAccessNotice("after", notice.last());
+        await page.reload();
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(() => notice.count()).toBe(previousNotices + 1);
+        await composer.fill("Continue with the repaired Access setting.");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await expect.poll(() => receipts.length).toBe(before + 2);
+        await page.getByText(`Fixture reply ${before + 1}`, { exact: true }).waitFor();
+        await expect.poll(async () => Boolean((await row()).hasActiveRun)).toBe(false);
+        expect(await notice.count()).toBe(previousNotices + 1);
+        proof.accessFallbackNotice = { persisted: true, duplicate: false, completedReplies: 2 };
       },
     );
     proof.complete = true;

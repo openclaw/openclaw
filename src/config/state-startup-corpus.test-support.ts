@@ -18,6 +18,7 @@ import { runStartupSessionMaintenanceForTest } from "../gateway/server-startup-s
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { resolveBundledDirFromPackageRoot } from "../plugins/bundled-dir.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -184,6 +185,11 @@ export function createStateStartupCorpusFixture() {
             phase("config-migration");
             const migrated = applyLegacyCompatibilityStep({
               snapshot,
+              contracts: await readPluginDoctorContracts({
+                config: snapshot.sourceConfig,
+                env: process.env,
+                surface: "configRepair",
+              }),
               state: {
                 cfg: snapshot.sourceConfig,
                 candidate: snapshot.sourceConfig,
@@ -278,7 +284,10 @@ export function createStateStartupCorpusFixture() {
                 try {
                   signal.throwIfAborted();
                   if (configName === "generic-github-token.json") {
-                    expect(lease.snapshot.modelCatalog.entries).toEqual([]);
+                    // The saved OpenAI login restores the legacy primary; the GitHub token adds nothing.
+                    expect(lease.snapshot.modelCatalog.entries).toEqual([
+                      expect.objectContaining({ provider: "openai", id: "gpt-6-astra" }),
+                    ]);
                   } else {
                     expect(lease.snapshot.modelCatalog.entries.length).toBeGreaterThan(0);
                   }

@@ -4,13 +4,14 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
-import { GOOGLE_PLAN_MODEL_IDS, GOOGLE_PLAN_ONLY_MODEL_IDS } from "./plan-models.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 export { resolveGoogleThinkingProfile as resolveThinkingProfile } from "./provider-policy.js";
 export { resolveGoogleFastModeSupport as resolveFastModeSupport } from "./provider-policy.js";
+export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
@@ -18,12 +19,6 @@ export function normalizeConfig(params: { provider: string; providerConfig: Mode
 
 const AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
-/**
- * One `google` model ref, two billing routes: the Google AI Ultra plan (OAuth) and a Gemini API
- * key. A plan turn never moves to the paid key, or back, unless the user ordered both
- * (Google: on a daily limit, never silently switch providers). The plan serves only its
- * published model list; every other model needs a Gemini API key.
- */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
@@ -50,7 +45,7 @@ export function resolveModelRoutes(
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
   // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent, #189395).
+  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",
@@ -60,9 +55,6 @@ export function resolveModelRoutes(
   );
   if (!GOOGLE_PLAN_MODEL_IDS.has(modelId)) {
     return { kind: "routes", routes: [apiKey] };
-  }
-  if (GOOGLE_PLAN_ONLY_MODEL_IDS.has(modelId)) {
-    return { kind: "routes", routes: [plan] };
   }
   const requirement = context.routeIntent?.authRequirement;
   if (requirement && context.routeIntent?.source === "explicit") {

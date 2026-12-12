@@ -93,6 +93,9 @@ export function setCliSessionBinding(
   const nextBinding: CliSessionBinding = {
     sessionId: trimmed,
     ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
+    ...(binding.compactionAnchor && binding.compactionAnchor.checkpointId === resumeCheckpointId
+      ? { compactionAnchor: binding.compactionAnchor }
+      : {}),
     ...(binding.forceReuse === true ? { forceReuse: true } : {}),
     ...(binding.forkNextResume === true ? { forkNextResume: true } : {}),
     ...(authProfileId ? { authProfileId } : {}),

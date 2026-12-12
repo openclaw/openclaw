@@ -236,7 +236,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
             if (input.quiescence?.action === "acquire") {
               // An unacknowledged acquisition can still own a helper. Keep its contract
               // until this exact nonce is released, not merely until this request ends.
-              entry.nativeWorkspaceLeases.add(input.quiescence.nonce);
+              entry.nativeWorkspaceLeases.set(input.quiescence.nonce, input);
             }
             onDispatchReady();
           },
@@ -367,8 +367,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         supportsNativeQuiescence: async () =>
           (await readWorkspaceCapabilities()).workspaceQuiescence ===
           NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
-        supportsPublicationIntegration: async () =>
-          (await readWorkspaceCapabilities()).publicationIntegration === 1,
         supportsGitResults: async () =>
           (await readWorkspaceCapabilities()).workspaceResultVersion ===
           NODE_WORKSPACE_RESULT_VERSION,
@@ -381,13 +379,13 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ownerEpoch: entry.ownerEpoch,
       measureLaunchTurn: (plan, claim) =>
         measureNodeWorkerLaunchBytes(entry.deviceId, buildLaunchInput(plan, claim)),
-      supportsLocalMcp: async () => {
+      readLaunchCapabilities: async () => {
         const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
-        return node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands);
-      },
-      readLaunchToolNames: async () => {
-        const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
-        return resolveNodeWorkerLaunchToolNames(node?.workerHost);
+        return {
+          toolNames: resolveNodeWorkerLaunchToolNames(node?.workerHost),
+          localMcp: node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands),
+          requesterProcessStop: node?.workerHost.requesterProcessStop === 1,
+        };
       },
       launchTurn: async (request) => {
         if (entry.executionMode !== "worker-turn") {
@@ -629,7 +627,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         abortController: new AbortController(),
         launchTasks: new Set(),
         workspaceTasks: new Set(),
-        nativeWorkspaceLeases: new Set(),
+        nativeWorkspaceLeases: new Map(),
         readiness,
       };
       entry.drainLocalWork = async () => {

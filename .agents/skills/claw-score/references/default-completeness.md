@@ -44,11 +44,11 @@ Default Completeness bands:
 
 - `Clawesome` (95-100): complete across expected workflows, variants, and
   recovery branches, with only minor polish gaps.
-- `Stable` (80-95): the expected workflow set is broadly present, with only
+- `Stable` (80 to below 95): the expected workflow set is broadly present, with only
   bounded missing branches.
-- `Beta` (70-80): the main workflow exists, but meaningful branches or recovery
+- `Beta` (70 to below 80): the main workflow exists, but meaningful branches or recovery
   paths are still absent.
-- `Alpha` (50-70): only a partial capability set is present; users can complete
+- `Alpha` (50 to below 70): only a partial capability set is present; users can complete
   some core tasks but not the full expected workflow.
-- `Experimental` (0-50): the category exposes only fragments of the intended
+- `Experimental` (0 to below 50): the category exposes only fragments of the intended
   capability.

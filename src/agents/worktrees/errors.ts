@@ -88,8 +88,13 @@ export class SessionWorktreeLifecycleError extends Error {
 }
 
 export class WorktreePendingContentionError extends Error {
-  constructor(readonly worktreeId: string) {
-    super("Managed worktree creation is pending; waiting for its checkout owner");
+  constructor(
+    readonly worktreeId: string,
+    readonly capacityLimit?: () => number,
+  ) {
+    super(
+      "The previous checkout is still reserved. Wait and try again. If it stays reserved, ask an operator to check whether setup is still running.",
+    );
     this.name = "WorktreePendingContentionError";
   }
 }

@@ -14,6 +14,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { ONE_PIXEL_PNG_B64 } from "./new-session-page.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "OpenClaw ID member welcome" });
 
@@ -44,11 +45,28 @@ suite.define(() => {
             services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
           };
           const scenario = {
-            featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status"],
+            featureMethods: [
+              ...defaultControlUiFeatureMethods,
+              "openclawId.status",
+              "users.setAvatar",
+            ],
             methodResponses: { "openclawId.status": status },
             presenceUsers: [{ id: "profile-member", name: "sam.rivera", self: true }],
           };
           const gateway = await installMockGateway(page, scenario, {
+            // Hold the first reply and model a local send exception after dispatch.
+            afterInitScript: `
+              (() => {
+                const send = WebSocket.prototype.send;
+                WebSocket.prototype.send = function (frame) {
+                  send.call(this, frame);
+                  if (JSON.parse(frame).method === "users.setDisplayName") {
+                    WebSocket.prototype.send = send;
+                    throw new TypeError("Synthetic transport exception after dispatch");
+                  }
+                };
+              })();
+            `,
             requestHandlers: {
               "users.setDisplayName": (input) => ({
                 profile: {
@@ -127,11 +145,29 @@ suite.define(() => {
           await capture("1-ask-name");
           // Listening early turns on chooser interception well before the keypress that needs it.
           page.on("filechooser", () => {});
+          const nameTarget = { profileId: "profile-member", displayName: "Sam Rivera" };
+          await gateway.deferNext("users.setDisplayName", nameTarget);
           await name.fill("Sam Rivera");
           await name.press("Enter");
-          await gateway.waitForRequest("users.setDisplayName", {
-            match: { profileId: "profile-member", displayName: "Sam Rivera" },
+          const firstNameRequest = await gateway.waitForRequest("users.setDisplayName", {
+            match: nameTarget,
           });
+          const nameError = step.getByRole("alert");
+          await nameError.waitFor();
+          expect
+            .soft(await nameError.textContent())
+            .toBe(
+              "OpenClaw couldn’t confirm that it saved your name. Select Continue to try again, or choose Skip for now.",
+            );
+          expect(await name.inputValue()).toBe("Sam Rivera");
+          expect(await skip.isEnabled()).toBe(true);
+          expect(await gateway.getRequests("users.setDisplayName")).toHaveLength(1);
+          await proceed.click();
+          const secondNameRequest = await gateway.waitForRequest("users.setDisplayName", {
+            after: 1,
+            match: nameTarget,
+          });
+          expect(secondNameRequest.id).not.toBe(firstNameRequest.id);
           await step.getByText("Nice to meet you, Sam Rivera. Want to add a photo?").waitFor();
           expect(await composer.count()).toBe(0);
 
@@ -142,11 +178,54 @@ suite.define(() => {
           await upload.focus();
           const chooser = page.waitForEvent("filechooser");
           await page.keyboard.press("Enter");
-          await chooser;
+          const firstPhoto = await chooser;
           await upload.press("Tab");
           const notNow = step.getByRole("button", { name: "Not now", exact: true });
           await expectFocusRingInsidePage(notNow);
           await capture("2-ask-photo");
+
+          const photoError = step.getByRole("alert");
+          await firstPhoto.setFiles({
+            name: "unreadable.png",
+            mimeType: "image/png",
+            buffer: Buffer.from("not an image"),
+          });
+          await photoError.waitFor();
+          expect
+            .soft(await photoError.textContent())
+            .toBe(
+              "OpenClaw couldn’t prepare that photo. Choose a different PNG, JPEG, or WebP image.",
+            );
+          expect(await gateway.getRequests("users.setAvatar")).toHaveLength(0);
+
+          const avatarTarget = { profileId: "profile-member", mime: "image/png" };
+          const beforeAvatar = await gateway.deferNext("users.setAvatar", avatarTarget);
+          const [nextPhoto] = await Promise.all([page.waitForEvent("filechooser"), upload.click()]);
+          await nextPhoto.setFiles({
+            name: "fixture.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(ONE_PIXEL_PNG_B64, "base64"),
+          });
+          await gateway.waitForRequest("users.setAvatar", {
+            after: beforeAvatar,
+            match: avatarTarget,
+          });
+          // The upload was sent, but this reply cannot confirm what happened to the photo.
+          await gateway.resolveDeferred(
+            "users.setAvatar",
+            { avatarRevision: 1 },
+            { match: avatarTarget },
+          );
+          await photoError.waitFor();
+          expect
+            .soft(await photoError.textContent())
+            .toBe(
+              "OpenClaw couldn’t confirm that it saved your photo. Choose Upload photo to try again, or select Not now.",
+            );
+          expect(await gateway.getRequests("users.setAvatar")).toHaveLength(1);
+          expect(await gateway.getRequests("users.setDisplayName")).toHaveLength(2);
+          expect(await upload.isEnabled()).toBe(true);
+
           if (viewport.width === 390) {
             await notNow.tap();
           } else {

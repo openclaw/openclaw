@@ -212,7 +212,7 @@ it.each([
         }
         if (stopReason) {
           abort.abort(
-            stopReason === "user-stop" ? createAgentRunDirectAbortError(true) : undefined,
+            stopReason === "user-stop" ? createAgentRunDirectAbortError("user-stop") : undefined,
           );
         }
         throw failure;

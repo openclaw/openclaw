@@ -195,7 +195,8 @@ suite.define(() => {
       const composer = page.locator(".agent-chat__input").first();
       const trigger = composer.locator("[data-chat-model-select]");
       await trigger.waitFor({ state: "visible" });
-      await expect.poll(() => trigger.textContent()).toBe("Claude Opus 5.5");
+      const triggerLabel = trigger.locator(".chat-controls__inline-select-label");
+      await expect.poll(() => triggerLabel.textContent()).toBe("Opus 5.5");
       await composer.screenshot({ path: `${suite.artifactDir}/clawrouter-model-label.png` });
       await trigger.click();
       const option = page.locator(`[data-chat-model-option="clawrouter/${id}"]`);
@@ -218,6 +219,49 @@ suite.define(() => {
       expect(await composer.locator(".chat-controls__speed-panel").count()).toBe(0);
     });
   });
+
+  it.each([
+    { route: "chat", width: 1280 },
+    { route: "new", width: 390 },
+  ])(
+    "distinguishes same-name models by their provider marks in /$route",
+    async ({ route, width }) => {
+      await suite.withPage({ viewport: { width, height: 844 } }, async ({ page }) => {
+        const name = "Example Large";
+        const direct = "anthropic/example-large";
+        const routed = `clawrouter/${direct}`;
+        await installMockGateway(page, {
+          agentModel: routed,
+          sessionInfo: { model: direct, modelProvider: "clawrouter" },
+          models: [
+            { id: direct, name, provider: "clawrouter" },
+            { id: "example-large", name, provider: "anthropic" },
+          ],
+        });
+        await page.goto(new URL(route, suite.server.baseUrl).href);
+        const composer = page.locator(".agent-chat__input").first();
+        const trigger = composer.locator("[data-chat-model-select]");
+        for (const [provider, icon] of [
+          ["ClawRouter", "clawrouter"],
+          ["Anthropic", "claude"],
+        ]) {
+          if (provider === "Anthropic") {
+            await trigger.click();
+            await selectChatModelOption(page, direct);
+          }
+          await expect.poll(() => trigger.getAttribute("aria-label")).toContain(provider);
+          const mark = trigger.locator(`[data-provider-icon="${icon}"]`);
+          await mark.waitFor({ state: "visible" });
+          expect(await trigger.locator(".chat-controls__inline-select-label").textContent()).toBe(
+            name,
+          );
+          if (provider === "ClawRouter") {
+            await composer.screenshot({ path: `${suite.artifactDir}/${route}-${icon}.png` });
+          }
+        }
+      });
+    },
+  );
 
   it("keeps a large pending model catalog usable in /chat", async () => {
     const contextOptions = { viewport: { width: 1280, height: 900 }, hasTouch: true };
@@ -716,6 +760,42 @@ suite.define(() => {
         expect(await slider.inputValue()).toBe("1");
         expect(await effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await slider.evaluate((node) => node === document.activeElement)).toBe(true);
+        if (route === "chat") {
+          await gateway.waitForRequest("sessions.patch", { match: { thinkingLevel: "high" } });
+          const box = await slider.boundingBox();
+          if (!box) {
+            throw new Error("Compact effort slider must be visible");
+          }
+          const y = box.y + box.height / 2;
+          const low = { thinkingLevel: "low" };
+          const beforeClick = (await gateway.getRequests("sessions.patch", low)).length;
+          await page.mouse.click(box.x + 8, y);
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Low");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeClick,
+                match: low,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "low" });
+
+          const high = { thinkingLevel: "high" };
+          const beforeDrag = (await gateway.getRequests("sessions.patch", high)).length;
+          await page.mouse.move(box.x + 8, y);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width - 8, y, { steps: 12 });
+          await page.mouse.up();
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("High");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeDrag,
+                match: high,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "high" });
+        }
         await page.keyboard.press("Escape");
         await expect.poll(() => slider.isVisible()).toBe(false);
         await expect

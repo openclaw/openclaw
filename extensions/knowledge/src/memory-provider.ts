@@ -45,11 +45,28 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
       // Grants load with the registry, so a cold lease waits for it before
       // pinning; otherwise a granted conversation would pin its own partition.
       const incarnation = stores.incarnation;
-      await stores.ensure();
-      stores.assertLive(incarnation);
-      const pinned = pinPrincipal(
-        memoryPrincipal(context, agentId, stores.policy.operatorRead, purpose, stores.grantFor),
+      const resolvePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
       );
+      const releaseCode =
+        context.authority.kind === "session" &&
+        !context.authority.sandboxed &&
+        context.authority.audience?.kind === "owner-private"
+          ? stores.prepareStorageCode()
+          : undefined;
+      let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
+      try {
+        await stores.ensure();
+        stores.assertLive(incarnation);
+        pinned = pinPrincipal(resolvePrincipal);
+      } catch (error) {
+        await releaseCode?.();
+        throw error;
+      }
       // Host readiness leases may validate storage but never release its content.
       const assertContentAccess = () => {
         if (pinned.principal.healthOnly) {
@@ -283,7 +300,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           candidates: (request) =>
             run(
               false,
-              async ({ client: storage, vaultId }, guarded) => {
+              async (runtime, guarded) => {
                 if (guarded.scope.visibility === "conversation") {
                   return {
                     hits: [],
@@ -303,18 +320,26 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
                 const limit = integer(request.limit, 48, 200);
-                const candidates = await storage.call("memoryCandidates", guarded, {
-                  kind: request.kind,
-                  limit,
-                });
+                const candidates = await stores.recallRead(
+                  runtime.vaultId,
+                  "memoryCandidates",
+                  guarded,
+                  {
+                    kind: request.kind,
+                    limit,
+                  },
+                );
                 const result = {
                   hits: candidates.records.map((record) => ({
-                    reference: reference(record, vaultId),
+                    reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
                     // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
-                      { label: `knowledge:${record.id}`, reference: reference(record, vaultId) },
+                      {
+                        label: `knowledge:${record.id}`,
+                        reference: reference(record, runtime.vaultId),
+                      },
                     ],
                     automaticRecall: {
                       eligible: true,
@@ -405,6 +430,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           },
           async close() {
             closed = true;
+            await releaseCode?.();
           },
         },
       };

@@ -265,6 +265,17 @@ describe("detectImageReferences", () => {
 });
 
 describe("detectAndLoadPromptImages", () => {
+  it("loads a valid image after a path through a missing directory", async () => {
+    const { workspaceDir, imagePath } = await pngFile();
+    const missingPath = [workspaceDir, "missing", "..", path.basename(imagePath)].join(path.sep);
+    const result = await loadImages({
+      prompt: `${missingPath}\n${imagePath}`,
+      workspaceDir,
+      workspaceOnly: true,
+    });
+    expect(result.images).toContainEqual(pngImage());
+  });
+
   it.each([
     ["non-vision input", ["text"], TINY_PNG_BASE64],
     ["invalid inline image", ["text", "image"], "not-valid-base64"],
@@ -480,6 +491,51 @@ describe("detectAndLoadPromptImages", () => {
     expect(result.images).toHaveLength(1);
   });
 
+  it.each([
+    {
+      label: "a path outside the configured roots",
+      fact: (dirs: { inside: string; outside: string }) => ({
+        path: path.join(dirs.outside, "synthetic-private-denied.png"),
+      }),
+      options: (dirs: { inside: string }) => ({ localRoots: () => [dirs.inside] }),
+      expected: "reason=path-not-allowed, ref=path",
+    },
+    {
+      label: "a missing file inside the workspace",
+      fact: (dirs: { inside: string }) => ({
+        path: path.join(dirs.inside, "synthetic-private-missing.png"),
+      }),
+      options: () => ({ workspaceOnly: true }),
+      expected: "reason=not-found, ref=path",
+    },
+    {
+      label: "a managed reference that no longer resolves",
+      fact: () => ({ url: "media://inbound/synthetic-private-gone.png" }),
+      options: () => ({}),
+      expected: "reason=invalid-path, ref=media-uri",
+    },
+  ])("logs why $label failed to load, without its path", async ({ fact, options, expected }) => {
+    const stateDir = tempDirs.make("openclaw-native-image-reason-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+    const inside = path.join(stateDir, "workspace-reason");
+    const outside = tempDirs.make("openclaw-native-image-reason-outside-");
+    await fs.mkdir(inside, { recursive: true });
+    await writePng(path.join(outside, "synthetic-private-denied.png"));
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    const result = await loadImages({
+      prompt: "describe it",
+      media: [{ ...fact({ inside, outside }), contentType: "image/png" }],
+      workspaceDir: inside,
+      ...options({ inside }),
+    });
+
+    expect(result).toMatchObject({ loadedCount: 0, failedMediaCount: 1, images: [] });
+    expect(warn.mock.calls).toEqual([[`Native image: failed to load (${expected})`]]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("synthetic-private");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(stateDir);
+  });
+
   it("keeps the fact hydration size limit", async () => {
     const { workspaceDir, imagePath } = await pngFile("synthetic-private-attachment.png");
 
@@ -495,6 +551,7 @@ describe("detectAndLoadPromptImages", () => {
     expect(result).toMatchObject({
       loadedCount: 1,
       failedMediaCount: 1,
+      failedMediaReasons: ["image size limit exceeded"],
       skippedCount: 0,
       images: [],
     });

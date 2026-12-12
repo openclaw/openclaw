@@ -1,5 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
+import { readLatestUserMarker } from "../../test/helpers/openai-responses-item.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -22,7 +23,13 @@ function holdReplies(fixture: Fixture) {
     open.set(id, response);
     closed.delete(id);
     turns.set(id, (turns.get(id) ?? 0) + 1);
-    goalTurn.set(id, body.includes("Advance the active goal"));
+    goalTurn.set(
+      id,
+      readLatestUserMarker(JSON.parse(body), [
+        ["goal", "Advance the active goal"],
+        ["restart", "The Gateway restarted while you were working"],
+      ]) === "goal",
+    );
     response.on("close", () => open.get(id) === response && open.delete(id) && closed.add(id));
   };
   fixture.providerReplies.reply = (body, response) => {
@@ -160,14 +167,10 @@ const ROWS: ReadonlyArray<{
     name: "her goal after a Gateway restart, which forgets its starter",
     start: async (ctx) => {
       await goal(ctx, "carol", "hold-restart");
-      await ctx.fixture.restart();
-      // The restart does not answer the old turn's model request; release it.
-      ctx.stream.release("hold-restart");
-      // Her next message holds (its history names the goal), then the goal's next turn.
-      await send(ctx.people.carol(), ctx.key, "Carry on");
-      await until(() => ctx.stream.turns("hold-restart") === 3, "her message");
-      ctx.stream.release("hold-restart");
-      await until(() => ctx.stream.turns("hold-restart") === 4, "goal turn");
+      await ctx.fixture.restart(async () => {
+        ctx.stream.release("hold-restart");
+      });
+      await untilGoalTurn(ctx.stream, "hold-restart");
       return "hold-restart";
     },
     refused: ["carol chat.abort"],

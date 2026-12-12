@@ -12,17 +12,15 @@ import {
 // policy allowed authority changes before that synthetic allowlist was added.
 const discoveredCdpAuthorityChangeByPolicy = new WeakMap<SsrFPolicy, boolean>();
 
-export function allowsDiscoveredCdpAuthorityChange(ssrfPolicy?: SsrFPolicy): boolean {
-  const prepared = ssrfPolicy ? discoveredCdpAuthorityChangeByPolicy.get(ssrfPolicy) : undefined;
+export function allowsDiscoveredCdpAuthorityChange(ssrfPolicy: SsrFPolicy): boolean {
+  const prepared = discoveredCdpAuthorityChangeByPolicy.get(ssrfPolicy);
   if (prepared !== undefined) {
     return prepared;
   }
-  const hasExplicitAllowedHostnames = (ssrfPolicy?.allowedHostnames ?? []).some(
+  const hasExplicitAllowedHostnames = (ssrfPolicy.allowedHostnames ?? []).some(
     (hostname) => hostname.trim().length > 0,
   );
-  return (
-    !ssrfPolicy || (!hasExplicitAllowedHostnames && isPrivateNetworkAllowedByPolicy(ssrfPolicy))
-  );
+  return !hasExplicitAllowedHostnames && isPrivateNetworkAllowedByPolicy(ssrfPolicy);
 }
 
 /** Return true when policy already trusts this hostname as a private-network destination. */
@@ -74,7 +72,7 @@ export function withExactHostnamePolicy(
   };
   discoveredCdpAuthorityChangeByPolicy.set(
     scopedPolicy,
-    allowsDiscoveredCdpAuthorityChange(ssrfPolicy),
+    allowsDiscoveredCdpAuthorityChange(ssrfPolicy ?? {}),
   );
   return scopedPolicy;
 }

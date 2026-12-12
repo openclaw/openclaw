@@ -5,6 +5,7 @@ import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-iden
 import type { TranscriptSenderIdentity } from "../../chat/sender-identity.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import type { RuntimePluginToolGrant } from "../../plugins/runtime/tool-grant.js";
+import type { ScheduledRequesterCeiling } from "../scheduled-requester-ceiling.types.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
 
@@ -17,6 +18,7 @@ export type GatewayAgentRunTaskOwner = "plugin_subagent" | "native_subagent";
 export type TrustedAgentToolCaller = Readonly<{
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
   requesterOrigin?: RequesterOrigin;
   /** Parent audit binding captured with this caller; never grants execution authority. */
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
@@ -58,6 +60,7 @@ export type GatewayClient = Pick<
   | "pluginNodeCapabilities"
   | "isDeviceTokenAuth"
   | "sharedGatewaySessionGeneration"
+  | "recoveryScope"
 > & {
   usesSharedGatewayAuth?: boolean;
   connId?: string;
@@ -72,6 +75,8 @@ export type GatewayClient = Pick<
     syntheticClient?: true;
     /** Original source restriction carried only by trusted in-process run admission. */
     operatorRunAuthority?: AdmittedRunOperatorAuthority;
+    /** A source-less scheduled run's requester role; narrows a system caller, never attributes it. */
+    scheduledRequesterCeiling?: ScheduledRequesterCeiling;
     /** Overrides persisted sender attribution without changing the authorizing client identity. */
     senderAttribution?: { id: string; name?: string; identity?: TranscriptSenderIdentity };
     /** Display-only credit for a suggestion this client approved; never sender or authority. */
