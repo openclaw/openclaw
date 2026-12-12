@@ -5,6 +5,7 @@ import {
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import { readToolGrant, type ExactToolGrant, type ToolGrant } from "../../../shared/tool-grant.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
@@ -56,7 +57,7 @@ type AttemptToolRunFacts = Pick<
  * Builds the shared tool-run context for embedded and plugin harness attempts.
  * Pass per-run overrides separately to avoid copying the complete attempt.
  */
-export function buildEmbeddedAttemptToolRunContext(
+function buildToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
@@ -66,7 +67,8 @@ export function buildEmbeddedAttemptToolRunContext(
     jobId?: string;
     memoryFlushWritePath?: string;
     memoryFlushTools?: RunEmbeddedAgentParams["memoryFlushTools"];
-    toolsAllow?: string[];
+    toolsAllow?: ToolGrant;
+    exactToolGrant?: ExactToolGrant;
     forceMessageTool?: boolean;
     swarmCollector?: boolean;
     swarmOutputSchema?: Record<string, unknown>;
@@ -87,7 +89,7 @@ export function buildEmbeddedAttemptToolRunContext(
       ? currentOwner
       : undefined);
   // Collector output is mandatory result transport, even on a narrowed tool surface.
-  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
+  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(readToolGrant(params), {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
       params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : undefined,
@@ -154,4 +156,16 @@ export function buildEmbeddedAttemptToolRunContext(
     // rewrite the facts attached to tool calls already in flight.
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
+}
+
+type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
+type ToolRunContext = ReturnType<typeof buildToolRunContext>;
+
+export function buildEmbeddedAttemptToolRunContext(
+  params: ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined },
+  overrides?: ToolRunContextParams[1],
+): Omit<ToolRunContext, "runtimeToolAllowlist"> & { runtimeToolAllowlist?: string[] };
+export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext;
+export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
+  return buildToolRunContext(...args);
 }

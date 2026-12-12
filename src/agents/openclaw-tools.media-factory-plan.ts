@@ -8,6 +8,7 @@ import {
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { type ToolGrant, isExactToolGrant } from "../shared/tool-grant.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
@@ -41,11 +42,14 @@ function hasExplicitToolModelConfig(model: AgentModelConfig | undefined): boolea
 
 export function isToolExplicitlyAllowedByFactoryPolicy(params: {
   toolName: string;
-  allowlist?: string[];
+  allowlist?: ToolGrant;
   denylist?: string[];
 }): boolean {
   if (!params.allowlist) {
     return false;
+  }
+  if (isExactToolGrant(params.allowlist)) {
+    return createToolPolicyMatcher({ ...params.allowlist, deny: params.denylist })(params.toolName);
   }
   const restrictions = readToolAllowlistIntersection(params.allowlist) ?? [params.allowlist];
   const deny = expandShippedCoreToolPolicyNames(params.denylist);

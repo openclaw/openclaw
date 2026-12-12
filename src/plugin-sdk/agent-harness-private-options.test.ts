@@ -4,6 +4,11 @@ import { expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import * as toolSurfaceCore from "../agents/harness/tool-surface-bridge.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import type { OpenClawToolsOptions as CoreTools } from "../agents/openclaw-tools.types.js";
+import {
+  applyEmbeddedAttemptToolsAllow as filterRunTools,
+  buildEmbeddedAttemptToolRunContext,
+  resolveEmbeddedAttemptToolConstructionPlan,
+} from "./agent-harness-runtime.js";
 import type * as Harness from "./agent-harness-runtime.js";
 import {
   createAgentHarnessToolSurfaceRuntime as createSync,
@@ -30,8 +35,8 @@ type KeysIn<T extends unknown[], K extends PropertyKey> = {
 const execute = async () => ({ content: [], details: {} });
 const factories = { sync: createSync, async: createAsync };
 async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) {
-  const params = { modelToolsEnabled: true, config, executeTool: execute };
-  const runtime = await factories[mode](params);
+  const params: SurfaceParams = { modelToolsEnabled: true, config, executeTool: execute };
+  const runtime: Surface = await factories[mode](params);
   onTestFinished(runtime.cleanup);
   return runtime;
 }
@@ -164,3 +169,19 @@ it.each(["sync", "async"] as const)(
     expect(Object.isFrozen(runtime.toolSearchConfig)).toBe(true);
   },
 );
+
+it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
+  const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];
+  for (const exact of [false, true]) {
+    const context = buildEmbeddedAttemptToolRunContext(
+      exact
+        ? { toolsAllow: [], exactToolGrant: { mode: "exact", allow: ["read"] } }
+        : { toolsAllow: ["=read"] },
+    );
+    const plan = resolveEmbeddedAttemptToolConstructionPlan({
+      toolsEnabled: true,
+      toolsAllow: context.runtimeToolAllowlist,
+    });
+    expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[exact ? 0 : 2]]);
+  }
+});

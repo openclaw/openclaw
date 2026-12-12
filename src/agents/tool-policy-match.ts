@@ -1,3 +1,5 @@
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
+import { isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -28,13 +30,23 @@ export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
     );
 }
 
+function matchExactToolNames(names: readonly string[]): (name: string) => boolean {
+  const allowed = new Set(names.map(normalizeConcreteToolName).filter(Boolean));
+  return (name) => allowed.has(normalizeConcreteToolName(name));
+}
+
 /** Snapshot one synchronous filtering operation; execution checks must prepare current policy. */
 export function createToolPolicyMatcher(
-  policy?: SandboxToolPolicy,
+  policy?: SandboxToolPolicy & { mode?: "exact" },
   writeAllowsApplyPatch = true,
 ): (name: string) => boolean {
   if (!policy) {
     return () => true;
+  }
+  if (policy.mode === "exact") {
+    const allowed = matchExactToolNames(policy.allow ?? []);
+    const notDenied = createToolPolicyMatcher({ deny: policy.deny });
+    return (name) => allowed(name) && notDenied(name);
   }
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);
   if (restrictions) {
@@ -101,9 +113,12 @@ export function isToolAllowedByPolicyName(name: string, policy?: SandboxToolPoli
 
 /** Runtime caps deny empty lists and preserve every independently merged restriction. */
 export function createRuntimeToolMatcher(
-  toolsAllow?: readonly string[],
+  toolsAllow?: ToolGrant<readonly string[]>,
   writeAllowsApplyPatch = true,
 ) {
+  if (isExactToolGrant(toolsAllow)) {
+    return matchExactToolNames(toolsAllow.allow);
+  }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
   ).map((allow) =>
@@ -112,7 +127,10 @@ export function createRuntimeToolMatcher(
   return (name: string) => matchers.every((matches) => matches(name));
 }
 
-export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
+export function isRuntimeToolAllowed(
+  name: string,
+  toolsAllow?: ToolGrant<readonly string[]>,
+): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
 }
 
