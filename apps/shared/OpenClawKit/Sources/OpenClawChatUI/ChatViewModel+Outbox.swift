@@ -869,13 +869,7 @@ extension OpenClawChatViewModel {
 
     private func observeCanonicalOutboxMessageKeys(in messages: [OpenClawChatMessage]) {
         let keys = Set(messages.compactMap(\.idempotencyKey))
-        for key in keys.sorted() {
-            self.canonicalOutboxMessageKeys.removeAll(where: { $0 == key })
-            self.canonicalOutboxMessageKeys.append(key)
-        }
-        if self.canonicalOutboxMessageKeys.count > 512 {
-            self.canonicalOutboxMessageKeys.removeFirst(self.canonicalOutboxMessageKeys.count - 512)
-        }
+        self.canonicalOutboxMessageKeys.observe(keys)
         self.transcriptCache?.observeCanonicalMessageIdempotencyKeys(keys)
     }
 

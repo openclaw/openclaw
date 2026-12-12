@@ -360,7 +360,7 @@ public final class OpenClawChatViewModel {
     /// Recent canonical keys let the MainActor resolve proof that arrives
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored
-    var canonicalOutboxMessageKeys: [String] = []
+    var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
     var outboxFlushTask: Task<Void, Never>?
     @ObservationIgnored
