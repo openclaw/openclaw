@@ -383,6 +383,16 @@ function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
   });
 }
 
+/** Operator recovery: drop every learned provider floor and release queued sends now. */
+export function clearProviderRateLimitGates(): void {
+  const cleared = new Set(gates.values());
+  gates.clear();
+  for (const gate of cleared) {
+    clearTimeout(gate.timer);
+    gate.queue.splice(0).forEach((waiter) => finish(waiter));
+  }
+}
+
 /** An internal HTTP replay can outlive admission and a peer can learn a new floor. */
 export function waitForOrdinaryProviderSend(
   model: Pick<Model, "id" | "provider" | "baseUrl">,

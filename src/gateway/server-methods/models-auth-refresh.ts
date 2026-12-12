@@ -9,6 +9,7 @@ import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/sha
 import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
 import { isSharedMainAuthProfileAgentDir } from "../../agents/auth-profiles/store.js";
 import { clearTransientCooldowns } from "../../agents/auth-profiles/usage-state.js";
+import { clearProviderRateLimitGates } from "../../llm/provider-rate-limit.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import { respondUnavailableOnThrow } from "./response.js";
@@ -70,6 +71,8 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
               return;
             }
           }
+          // Provider Retry-After floors also live in process; the stored reset alone admits nothing.
+          clearProviderRateLimitGates();
         }
         // Explicit refresh must observe persisted changes that supplied no in-process receipt.
         clearRuntimeAuthProfileStoreSnapshots();
