@@ -2,12 +2,10 @@
 import { describe, expect, it } from "vitest";
 import type { SessionsListResult } from "../api/types.ts";
 import { publishSidebarSessionList } from "./session-data-events.ts";
-import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 describe("publishSidebarSessionList", () => {
   const createOwner = () => ({
     context: undefined,
-    sessionListProjection: new SidebarProjectionMemo<SessionsListResult | null>(),
     sessionResultsByAgent: {} as Record<string, SessionsListResult>,
     sessionsResult: null as SessionsListResult | null,
     sessionsAgentId: null as string | null,

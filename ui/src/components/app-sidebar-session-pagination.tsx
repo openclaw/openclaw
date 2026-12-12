@@ -5,8 +5,14 @@ import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
-import type { SessionCapability } from "../lib/sessions/index.ts";
+import type {
+  SessionCapability,
+  SessionListOptions,
+  SessionListSnapshot,
+} from "../lib/sessions/index.ts";
+import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
@@ -15,7 +21,9 @@ import type {
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
+import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
@@ -143,7 +151,104 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   }
 }
 
-export function projectSidebarContinuation(
+export type SidebarContinuation = {
+  scope: SessionListOptions;
+  error: string | null;
+  readonly loading: boolean;
+  project(base: SessionsListResult | null): SessionsListResult | null;
+  loadMore(): Promise<boolean | undefined>;
+  dispose(): void;
+};
+
+export function openSidebarContinuation(owner: SessionDataOwner, restore = false) {
+  const { sessions, gateway } = owner.context;
+  const query = owner.sessionListQuery(owner.expandedAgentId());
+  const scope = {
+    ...prepareSessionRefreshOptions(query, gateway.snapshot),
+    excludeSubagentKeys: true,
+  };
+  let snapshot = sessions.listSnapshot(scope);
+  if (restore && snapshot.readSucceeded === undefined) {
+    return undefined;
+  }
+  const projection = new SidebarProjectionMemo<SessionsListResult | null>();
+  let rows: SessionsListResult | null = null;
+  let lineage: AbortController | undefined;
+  const entry: SidebarContinuation = {
+    scope,
+    error: snapshot.error,
+    get loading() {
+      return snapshot.loading;
+    },
+    project(base) {
+      const page = snapshot.pagination ?? snapshot.result;
+      return projection.read(
+        () => [base, rows, page],
+        () =>
+          base && page
+            ? {
+                ...appendSessionResults(base, { ...base, sessions: rows?.sessions ?? [] }),
+                hasMore: page.hasMore,
+                nextOffset: page.nextOffset,
+              }
+            : base,
+      );
+    },
+    async loadMore() {
+      const connection = sessions.captureConnectionScope();
+      if (!connection) {
+        return undefined;
+      }
+      await sessions.refreshList({ ...scope, append: true });
+      if (
+        owner.sidebarContinuation !== entry ||
+        !sessions.isConnectionScopeCurrent(connection) ||
+        snapshot.readSucceeded === false ||
+        snapshot.error
+      ) {
+        return undefined;
+      }
+      return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
+    },
+    dispose() {
+      lineage?.abort();
+      observation.dispose();
+    },
+  };
+  owner.sidebarContinuation = entry;
+  const observation = sessions.observeList(scope, (next: SessionListSnapshot) => {
+    if (owner.sidebarContinuation !== entry) {
+      return;
+    }
+    const previous = snapshot.result;
+    snapshot = next;
+    entry.error = next.error;
+    if (next.result !== previous || (!lineage && next.result)) {
+      lineage?.abort();
+      rows = next.result;
+      if (rows) {
+        lineage = new AbortController();
+        rows = projectSidebarContinuation(
+          sessions,
+          rows,
+          sessions.listSnapshot(query).result,
+          lineage.signal,
+          (updated) => {
+            rows = updated;
+            owner.publishContinuation();
+          },
+        );
+      }
+    }
+    owner.publishContinuation();
+  });
+  if (restore) {
+    void sessions.refreshList({ ...scope, force: true });
+  }
+  return entry;
+}
+
+function projectSidebarContinuation(
   sessions: SessionCapability,
   result: SessionsListResult,
   base: SessionsListResult | null,

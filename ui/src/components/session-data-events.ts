@@ -11,19 +11,20 @@ import type {
   SessionListOptions,
   SessionListSnapshot,
 } from "../lib/sessions/index.ts";
-import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
+import type { SidebarContinuation } from "./app-sidebar-session-pagination.tsx";
 import type {
   SidebarSessionOwnerFilter,
   SidebarSessionStatusFilter,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
-export const loadSidebarPagination = lazyModule(
-  () => import("./app-sidebar-session-pagination.tsx"),
-);
+export const loadSidebarPagination = lazyModule(async () => {
+  const { loadMoreSidebarSessions, openSidebarContinuation, RosterLoadMore } =
+    await import("./app-sidebar-session-pagination.tsx");
+  return { loadMoreSidebarSessions, openSidebarContinuation, RosterLoadMore };
+});
 
 // Chat panes announce catalog adoptions so rows bind immediately.
 export function subscribeSessionCatalogBrowserEvents(
@@ -42,8 +43,7 @@ type SidebarSessionListOwner = {
   readonly context: ApplicationContext | undefined;
   sessionResultsByAgent: Record<string, NonNullable<SessionListSnapshot["result"]>>;
   sessionsResult: SessionListSnapshot["result"];
-  readonly sidebarContinuation?: { scope: SessionListOptions; snapshot: SessionListSnapshot };
-  readonly sessionListProjection: SidebarProjectionMemo<SessionListSnapshot["result"]>;
+  readonly sidebarContinuation?: SidebarContinuation;
   sessionsAgentId: SessionListSnapshot["agentId"];
   sessionsLoading: boolean;
   sessionsStartupPending?: boolean;
@@ -127,27 +127,10 @@ export function publishSidebarSessionList(
   owner: SidebarSessionListOwner,
   snapshot: SessionListSnapshot,
 ): void {
-  const base = snapshot.result;
   const observed = owner.sidebarContinuation;
   const continuation =
-    observed && (observed.scope.agentId ?? null) === snapshot.agentId
-      ? observed.snapshot
-      : undefined;
-  const page = continuation?.pagination ?? continuation?.result;
-  const result = owner.sessionListProjection.read(
-    () => [base, continuation?.result, page],
-    () =>
-      base && page
-        ? {
-            ...appendSessionResults(base, {
-              ...base,
-              sessions: continuation?.result?.sessions ?? [],
-            }),
-            hasMore: page.hasMore,
-            nextOffset: page.nextOffset,
-          }
-        : base,
-  );
+    observed && (observed.scope.agentId ?? null) === snapshot.agentId ? observed : undefined;
+  const result = continuation?.project(snapshot.result) ?? snapshot.result;
   owner.sessionsResult = result;
   owner.sessionsAgentId = snapshot.agentId;
   owner.sessionsLoading = snapshot.loading || continuation?.loading === true;
