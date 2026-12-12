@@ -212,6 +212,28 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `editing an earlier question cannot consume the next local message`() async throws {
+        func page(_ text: String) -> OpenClawChatHistoryPayload {
+            let question = AnyCodable([
+                "role": "user", "timestamp": 1000, "content": text, "idempotencyKey": "first:user",
+            ])
+            return historyPage([question, historyRow("answer", seq: 2)])
+        }
+        let (_, model) = self.fixture(newest: [page("original"), page("retry")], older: [:])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "retry")], timestamp: 3000, idempotencyKey: "next:user")
+        model.appendMessage(local)
+        let ids = model.messages.map(\.id)
+        try #require(ids.count == 3)
+
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["retry", "answer", "retry"])
+        #expect(model.messages.map(\.id) == ids)
+    }
+
+    @Test @MainActor
     func `reading position is recorded before older rows are published`() async {
         let (_, model) = self.fixture(
             newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],

@@ -621,52 +621,11 @@ extension OpenClawChatViewModel {
         guard !previous.isEmpty else { return incoming }
         guard !incoming.isEmpty else { return previous }
 
-        func countKeys(_ keys: [String]) -> [String: Int] {
-            keys.reduce(into: [:]) { counts, key in
-                counts[key, default: 0] += 1
-            }
-        }
-
         var reconciled = Self.reconcileMessageIDs(previous: previous, incoming: incoming)
         let incomingIdempotencyKeys = Set(reconciled.compactMap { message in
             ChatPayloadDecoding.trimmedNonEmptyString(message.idempotencyKey)
         })
         let incomingIdentityKeys = Set(reconciled.compactMap(Self.messageIdentityKey(for:)))
-        var remainingIncomingUserRefreshCounts = countKeys(
-            reconciled.compactMap(Self.userRefreshIdentityKey(for:)))
-
-        // Exact history rows own their incoming user count before local echo matching.
-        // Otherwise repeated same-text sends can consume the canonical row twice.
-        for message in previous {
-            guard let identityKey = Self.messageIdentityKey(for: message),
-                  incomingIdentityKeys.contains(identityKey),
-                  let userKey = Self.userRefreshIdentityKey(for: message),
-                  let remaining = remainingIncomingUserRefreshCounts[userKey],
-                  remaining > 0
-            else {
-                continue
-            }
-            remainingIncomingUserRefreshCounts[userKey] = remaining - 1
-        }
-
-        // Exact client correlation owns pending-send adoption. A metadata-free
-        // row is ambiguous across clients, so retain both rather than lose a turn.
-        let pendingLocalUsers = previous.filter { message in
-            guard message.role.lowercased() == "user", pendingLocalUserEchoIDs.contains(message.id) else {
-                return false
-            }
-            let matched = ChatPayloadDecoding.trimmedNonEmptyString(message.idempotencyKey)
-                .map(incomingIdempotencyKeys.contains) ?? false
-            guard matched else { return true }
-            if let userKey = Self.userRefreshIdentityKey(for: message),
-               let remaining = remainingIncomingUserRefreshCounts[userKey],
-               remaining > 0
-            {
-                remainingIncomingUserRefreshCounts[userKey] = remaining - 1
-            }
-            return false
-        }
-
         let lastCanonicalPreviousIndex = previous.lastIndex { message in
             guard let identityKey = Self.messageIdentityKey(for: message) else { return false }
             return incomingIdentityKeys.contains(identityKey)
@@ -675,11 +634,25 @@ extension OpenClawChatViewModel {
             previous[previous.index(after: index)...]
         } ?? []
 
+        let pendingLocalUsers = previous.filter { message in
+            guard pendingLocalUserEchoIDs.contains(message.id), message.role.lowercased() == "user" else {
+                return false
+            }
+            guard let key = ChatPayloadDecoding.trimmedNonEmptyString(message.idempotencyKey) else { return true }
+            return !incomingIdempotencyKeys.contains(key)
+        }
+        var remainingIncomingUserRefreshCounts: [String: Int] = [:]
+        if !trailingLocalCandidates.isEmpty {
+            let known = Set(previous.lazy.map(\.id))
+            for message in reconciled where !known.contains(message.id) {
+                if let key = Self.userRefreshIdentityKey(for: message) {
+                    remainingIncomingUserRefreshCounts[key, default: 0] += 1
+                }
+            }
+        }
         let trailingLocalUsers = trailingLocalCandidates.filter { message in
             guard message.role.lowercased() == "user" else { return false }
             guard !pendingLocalUserEchoIDs.contains(message.id) else { return false }
-            guard let identityKey = Self.messageIdentityKey(for: message) else { return true }
-            guard !incomingIdentityKeys.contains(identityKey) else { return false }
             guard let userKey = Self.userRefreshIdentityKey(for: message) else { return true }
             let remaining = remainingIncomingUserRefreshCounts[userKey] ?? 0
             if remaining > 0 {
