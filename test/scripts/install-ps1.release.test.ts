@@ -178,13 +178,11 @@ describe("install.ps1 failure handling", () => {
     }
   }
 
-  const windowsOnlyFixtures = new Set([
-    "pnpm-source-bootstrap-lifecycle",
-    "portable-node-tar-fallback",
-  ]);
+  const gitVerificationFixture = "pnpm-source-bootstrap-lifecycle";
+  const windowsOnlyFixtures = new Set([gitVerificationFixture, "portable-node-tar-fallback"]);
   const legacyFixtureNames = [
     "native-npm-stderr",
-    "pnpm-source-bootstrap-lifecycle",
+    gitVerificationFixture,
     "portable-git-layout",
     "portable-node-tar-fallback",
     "package-manager-node-command-failures",
@@ -1063,7 +1061,7 @@ foreach ($script:portableFailure in @('throw', 'unsupported')) {
       "}",
     ),
   };
-  cases["pnpm-source-bootstrap-lifecycle"] = installerFixture(
+  cases[gitVerificationFixture] = installerFixture(
     `$nodeExe = ${toPowerShellSingleQuotedLiteral(process.execPath)}`,
     String.raw`
 $root = Join-Path $script:InstallerTempDirectory ("openclaw pnpm boundary " + [guid]::NewGuid().ToString("N"))
@@ -1334,6 +1332,7 @@ try {
       "$ErrorActionPreference = 'Stop'",
       "$cases = @(",
       fixtures
+        .filter(({ name }) => name !== gitVerificationFixture)
         .map(
           (fixture) =>
             `  @{ Name = ${toPowerShellSingleQuotedLiteral(fixture.name)}; Path = ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} }`,
@@ -1362,20 +1361,20 @@ try {
     }
     // The hosted installer supports Windows PowerShell 5.1 as well as PowerShell 7.
     for (const engine of bootstrapShells) {
-      if (engine === powershell) {
-        continue;
-      }
       for (const name of legacyFixtureNames) {
+        if (engine === powershell && name !== gitVerificationFixture) {
+          continue;
+        }
         const fixture = fixtures.find((entry) => entry.name === name);
         if (!fixture) {
           throw new Error(`Missing PowerShell fixture ${name}`);
         }
         const invocation = `$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create((Get-Content -LiteralPath ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} -Raw)))`;
         const engineResult = runPowerShell(["-Command", invocation], {}, engine);
-        if (name === "pnpm-source-bootstrap-lifecycle") {
+        if (name === gitVerificationFixture) {
           expect(engineResult.stderr, engineResult.stdout).toContain("CLI warning");
         }
-        batchedPowerShellResults.set(`${name}:${engine}`, {
+        batchedPowerShellResults.set(engine === powershell ? name : `${name}:${engine}`, {
           ok: engineResult.status === 0,
           error:
             engineResult.status === 0
