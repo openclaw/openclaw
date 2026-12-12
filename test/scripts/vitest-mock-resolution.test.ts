@@ -222,12 +222,14 @@ it.each(["unmock", "replacement"])("recovers via a root-relative %s", async (act
   }
 });
 
-it("clears a failed JavaScript request when Vite resolves it to the unmocked TypeScript file", async () => {
+it("reports and clears a failed JavaScript mock through its TypeScript path", async () => {
   const mocker = __vitest_mocker__;
   using resolver = vi.spyOn(mocker, "resolveId");
   resolver.mockRejectedValueOnce(new Error("alias failed"));
   vi.doMock("../helpers/promise.js");
   await expect(mocker.resolveMocks()).rejects.toThrow("alias failed");
+  await expect(import("../helpers/promise.js")).rejects.toThrow("alias failed");
+  await expect(import("../helpers/promise.ts")).rejects.toThrow("alias failed");
   vi.doUnmock("/test/helpers/promise.ts");
   await mocker.resolveMocks();
 });
