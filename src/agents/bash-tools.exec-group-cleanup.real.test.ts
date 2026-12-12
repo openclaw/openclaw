@@ -5,6 +5,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { waitForDead } from "../../test/helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   captureExecRequestOwners,
@@ -947,7 +948,7 @@ it.skipIf(process.platform === "win32")(
 
 it.skipIf(process.platform !== "linux")(
   "ordinary Stop joins late retained adoption and can retry each failed child after the turn ends",
-  async () => {
+  async ({ signal }) => {
     const cwd = tempDirs.make("exec-stop-retry-");
     const identity = { sessionKey: "agent:main:stop-retry" };
     const blockedFile = path.join(cwd, "blocked.json");
@@ -1033,11 +1034,13 @@ await import(${JSON.stringify(ownerUrl)});`,
         blocked.delete(first!);
         await publishBlocked();
         await expect(retry(false)).rejects.toThrow(unconfirmed);
+        await waitForDead(first!, signal);
         expect(isPidAlive(first!)).toBe(false);
         expect(isPidAlive(second!)).toBe(true);
         blocked.clear();
         await publishBlocked();
         await retry(false);
+        await waitForDead(second!, signal);
         expect(isPidAlive(second!)).toBe(false);
         await retry(false);
         expect(isPidAlive(unrelated)).toBe(true);

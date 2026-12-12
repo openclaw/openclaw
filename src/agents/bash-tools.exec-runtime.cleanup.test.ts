@@ -1,5 +1,5 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
 import type {
@@ -388,7 +388,9 @@ it.each([
 
 const descendantCleanupFailure = "service child cleanup did not complete before its hard deadline";
 
-it("settles Stop uncertainty when cancellation races retained survivor registration", async () => {
+it("settles Stop uncertainty when cancellation races retained survivor registration", async ({
+  signal,
+}) => {
   const identity = { runId: "late-retained-stop", sessionId: "late-retained-stop" };
   const entered = createDeferred();
   const survivors = createDeferred<ReleasedProcess[] | undefined>();
@@ -415,13 +417,10 @@ it("settles Stop uncertainty when cancellation races retained survivor registrat
       joined = stop.settle();
       void joined.catch(() => {});
       survivors.resolve([]);
-      await expect(
-        withTestTimeout(
-          run.promise,
-          15_000,
-          "Exec completion incorrectly waits for retained extinction",
-        ),
-      ).resolves.toMatchObject({ status: "failed", failureKind: "runtime-error" });
+      await expect(withinTest(run.promise, signal)).resolves.toMatchObject({
+        status: "failed",
+        failureKind: "runtime-error",
+      });
       await expect(joined).rejects.toThrow("command cleanup could not be confirmed");
       expect(run.session.requestCleanup?.active).toBe(true);
       expect(run.session.finalizationFailed).not.toBe(true);
