@@ -35,6 +35,7 @@ import { createWorkerMutationAuthority } from "../infra/worker-mutation-authorit
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
+import { MEDIA_HARDLINK_MESSAGE } from "./hardlink-error.js";
 import { getMediaDir } from "./store-path.js";
 import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
@@ -740,10 +741,27 @@ async function writeMediaStream(
  * Prefer readMediaBuffer when the caller needs bytes bound to the opened file.
  */
 export async function resolveMediaBufferPath(id: string, subdir = "inbound"): Promise<string> {
+  return await resolveStoredMediaPath(id, subdir, "mask");
+}
+
+export function resolveInboundMediaReferencePath(id: string): Promise<string> {
+  return resolveStoredMediaPath(id, "inbound", "preserve");
+}
+
+async function resolveStoredMediaPath(
+  id: string,
+  subdir: string,
+  onHardlink: "mask" | "preserve",
+): Promise<string> {
   const relativePath = resolveMediaRelativePath(id, subdir, "resolveMediaBufferPath");
   await using opened = await openMediaStore()
     .open(relativePath)
-    .catch(() => null);
+    .catch((error: unknown) => {
+      if (onHardlink === "preserve" && error instanceof FsSafeError && error.code === "hardlink") {
+        throw new FsSafeError("hardlink", MEDIA_HARDLINK_MESSAGE, { cause: error });
+      }
+      return null;
+    });
   if (!opened?.stat.isFile()) {
     throw new Error(
       `resolveMediaBufferPath: media ID does not resolve to a file: ${JSON.stringify(id)}`,

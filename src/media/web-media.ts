@@ -31,6 +31,7 @@ import {
   readGeneratedHtmlProvenance,
   writeGeneratedHtmlProvenance,
 } from "./generated-html-provenance.js";
+import { MEDIA_HARDLINK_MESSAGE } from "./hardlink-error.js";
 import {
   assertHostReadMediaAllowed,
   HOST_READ_DECLARED_TEXT_ERROR,
@@ -691,6 +692,9 @@ async function loadWebMediaInternal(
       });
     } catch (err) {
       if (err instanceof FsSafeError) {
+        if (err.code === "hardlink") {
+          throw new LocalMediaAccessError("invalid-path", MEDIA_HARDLINK_MESSAGE, { cause: err });
+        }
         if (err.code === "too-large") {
           throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
             cause: err,

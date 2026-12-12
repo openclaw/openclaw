@@ -10,7 +10,7 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
+import type { ReplyMediaFailure, ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
@@ -177,6 +177,7 @@ function resolveManagedImageAttachmentLimits(
 
 export function buildManagedMediaFailureBlock(params: {
   code: ReplyMediaFailureCode;
+  reason?: ReplyMediaFailure["reason"];
   kind: ManagedMediaKind | "media";
   label: string;
   mimeType?: string;
@@ -185,6 +186,7 @@ export function buildManagedMediaFailureBlock(params: {
     type: "attachment_error",
     attachment: {
       code: params.code,
+      ...(params.code === "delivery-failed" && params.reason ? { reason: params.reason } : {}),
       kind: params.kind === "media" ? "document" : params.kind,
       label: params.label,
       ...(params.mimeType ? { mimeType: params.mimeType } : {}),

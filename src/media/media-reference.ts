@@ -9,7 +9,7 @@ import {
   parseInboundMediaUri,
 } from "./inbound-media-uri.js";
 import { getMediaDir } from "./store-path.js";
-import { resolveMediaBufferPath } from "./store.js";
+import { resolveInboundMediaReferencePath } from "./store.js";
 
 export {
   MediaReferenceError,
@@ -134,7 +134,7 @@ export async function resolveMediaReferenceLocalPath(source: string): Promise<st
 
 async function resolveInboundMediaPath(id: string, source: string): Promise<string> {
   try {
-    return await resolveMediaBufferPath(id, "inbound");
+    return await resolveInboundMediaReferencePath(id);
   } catch (err) {
     throw new MediaReferenceError(
       "invalid-path",

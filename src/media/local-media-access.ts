@@ -11,6 +11,7 @@ import {
 import { isPathInside } from "../infra/path-guards.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { MEDIA_HARDLINK_MESSAGE } from "./hardlink-error.js";
 import { getDefaultMediaLocalRoots } from "./local-roots.js";
 import { MediaReferenceError, resolveInboundMediaReference } from "./media-reference.js";
 
@@ -286,7 +287,7 @@ export async function openLocalMediaFile(
       throw pathNotAllowedError(mediaPath);
     }
     if (boundary.rejectHardlinks && opened.stat.nlink > 1) {
-      throw new FsSafeError("hardlink", "hardlinked path not allowed");
+      throw new FsSafeError("hardlink", MEDIA_HARDLINK_MESSAGE);
     }
     if (opened.stat.size > options.maxBytes) {
       throw new FsSafeError(

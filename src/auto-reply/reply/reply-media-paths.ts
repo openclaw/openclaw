@@ -74,39 +74,48 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
   );
 }
 
-function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"] {
+const PATH_ALIAS_HARDLINK_ERROR_RE =
+  /^Hardlinked path is not allowed under (?:managed media root|tmp root|sandbox root|sandbox mount root)\b/;
+
+function classifyReplyMediaFailure(error: unknown): Pick<ReplyMediaFailure, "code" | "reason"> {
   let current: unknown = error;
   // Media loaders wrap filesystem/policy errors; bound cause traversal so malformed cycles fail safe.
   for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    if (
+      (current instanceof FsSafeError && current.code === "hardlink") ||
+      PATH_ALIAS_HARDLINK_ERROR_RE.test(current.message)
+    ) {
+      return { code: "delivery-failed", reason: "hardlink" };
+    }
     if (
       ((current instanceof FsSafeError || current instanceof SaveMediaSourceError) &&
         current.code === "too-large") ||
       current instanceof ImageOptimizationLimitError
     ) {
-      return "file-too-large";
+      return { code: "file-too-large" };
     }
     if (
       (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
       current.code === "not-found"
     ) {
-      return "file-not-found";
+      return { code: "file-not-found" };
     }
     if (
       current instanceof HostReadMediaTypeError ||
       (current instanceof LocalMediaAccessError && current.code === "unsupported-media-type")
     ) {
-      return "unsupported-format";
+      return { code: "unsupported-format" };
     }
     current = current.cause;
   }
-  return "delivery-failed";
+  return { code: "delivery-failed" };
 }
 
 function createReplyMediaFailure(media: string, index: number, error: unknown): ReplyMediaFailure {
   const mimeType = mimeTypeFromFilePath(media);
   const kind = mediaKindFromMime(mimeType);
   return {
-    code: resolveReplyMediaFailureCode(error),
+    ...classifyReplyMediaFailure(error),
     kind: kind === "image" || kind === "audio" || kind === "video" ? kind : "document",
     label: resolveReplyMediaFailureLabel(media, index),
     ...(mimeType ? { mimeType } : {}),
@@ -482,7 +491,7 @@ export function createReplyMediaSourcePreparer(
           );
         }
         prepared.push({ source, outcome: { failure } });
-        logVerbose(`dropping blocked reply media: reason=${failure.code}`);
+        logVerbose(`dropping blocked reply media: reason=${failure.reason ?? failure.code}`);
       }
     }
     return prepared;

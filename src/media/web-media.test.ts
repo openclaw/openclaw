@@ -8,7 +8,8 @@ import { createSolidPngBuffer, createTinyJpegBuffer } from "../../test/helpers/i
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { resolveStateDir } from "../config/paths.js";
-import { hasErrnoCode } from "../infra/errors.js";
+import { collectErrorGraphCandidates, hasErrnoCode, readErrorCauses } from "../infra/errors.js";
+import { FsSafeError } from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
@@ -585,6 +586,44 @@ describe("loadWebMedia", () => {
       await expectAccessError(loadWithHostRead(link));
     },
   );
+
+  it("keeps invalid-path for inbound hardlinks across public routes and reads standalone neighbors", async () => {
+    const sdk = await import("openclaw/plugin-sdk/web-media");
+    const root = tempDirs.make("channel-pickup-");
+    const source = await writeFile("source.pdf", "%PDF-original", root);
+    for (const subdir of ["media/inbound", "channel"]) {
+      const allowed = path.join(root, subdir);
+      await writeFile("exported.pdf", "%PDF-export", allowed);
+      await fs.link(source, path.join(allowed, "pickup.pdf"));
+    }
+    const channel = path.join(root, "channel");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+      for (const route of ["channel", "media://inbound", "managed path"] as const) {
+        const load = (name: string) =>
+          route === "channel"
+            ? sdk.loadWebMedia(path.join(channel, name), {
+                localRoots: [],
+                inboundRoots: [channel],
+              })
+            : sdk.loadWebMedia(
+                route === "managed path"
+                  ? path.join(root, "media/inbound", name)
+                  : `media://inbound/${name}`,
+                { localRoots: [] },
+              );
+        const denied = load("pickup.pdf");
+        await expect(denied).rejects.toBeInstanceOf(sdk.LocalMediaAccessError);
+        await expect(denied).rejects.toMatchObject({ code: "invalid-path" });
+        await expect(denied).rejects.toThrow(/export a new standalone file from the source app/i);
+        await expect(denied).rejects.toSatisfy((error: Error) =>
+          collectErrorGraphCandidates(error.cause, readErrorCauses).some(
+            (cause) => cause instanceof FsSafeError && cause.code === "hardlink",
+          ),
+        );
+        expect((await load("exported.pdf")).buffer).toEqual(Buffer.from("%PDF-export"));
+      }
+    });
+  });
 
   it.runIf(process.platform !== "win32").each([
     [2, "invalid-path"],

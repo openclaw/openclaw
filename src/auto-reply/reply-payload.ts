@@ -10,6 +10,7 @@ import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import { MEDIA_HARDLINK_MESSAGE } from "../media/hardlink-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
@@ -56,6 +57,7 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
 /** Producer-owned outcome for one attachment that could not be delivered. */
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
+  reason?: "hardlink";
   kind: "image" | "audio" | "video" | "document";
   label: string;
   mimeType?: string;
@@ -116,7 +118,13 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
 
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
   return failures
-    .map((failure) => `⚠️ ${failure.label}: ${REPLY_MEDIA_FAILURE_MESSAGES[failure.code]}`)
+    .map((failure) => {
+      const message =
+        failure.code === "delivery-failed" && failure.reason === "hardlink"
+          ? MEDIA_HARDLINK_MESSAGE
+          : REPLY_MEDIA_FAILURE_MESSAGES[failure.code];
+      return `⚠️ ${failure.label}: ${message}`;
+    })
     .join("\n");
 }
 
