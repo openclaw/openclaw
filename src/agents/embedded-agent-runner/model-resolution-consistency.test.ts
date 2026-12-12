@@ -99,17 +99,16 @@ vi.mock("../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
 
-vi.mock("../harness/selection.js", () => ({
-  selectAgentHarnessDecision: vi.fn(() => ({
-    candidates: [],
-    harness: {
-      id: "openclaw",
-      label: "OpenClaw",
-      supports: () => ({ supported: true }),
-      runAttempt: vi.fn(),
-    },
-  })),
-}));
+// mock-isolation: Synthetic OpenClaw harness keeps model-resolution checks independent of plugin harnesses.
+vi.mock("../harness/selection.js", () => {
+  const harness = {
+    id: "openclaw",
+    label: "OpenClaw",
+    supports: () => ({ supported: true }),
+    runAttempt: vi.fn(),
+  };
+  return { selectAgentHarnessDecision: vi.fn(() => ({ candidates: [], harness })) };
+});
 
 vi.mock("../prepared-model-runtime.js", () => ({
   prepareModelRuntimeSnapshot: vi.fn(),
