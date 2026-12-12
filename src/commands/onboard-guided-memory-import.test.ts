@@ -8,6 +8,7 @@ import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-s
 
 describe("guided onboarding post-inference steps", () => {
   const {
+    acceptGatewayService,
     candidate,
     detection,
     localOnboarding,
@@ -60,10 +61,7 @@ describe("guided onboarding post-inference steps", () => {
 
   it("connects the selected candidate before any workspace prompt", async () => {
     const text = vi.fn(async () => "unexpected");
-    const prompter = createWizardPrompter({
-      text,
-      confirm: vi.fn(async () => false),
-    });
+    const prompter = createWizardPrompter({ text, confirm: acceptGatewayService() });
     const runAppRecommendations = vi.fn<NonNullable<GuidedOnboardingDeps["runAppRecommendations"]>>(
       async ({ config }) => ({ config, commitResult: vi.fn(async () => undefined) }),
     );
@@ -127,7 +125,7 @@ describe("guided onboarding post-inference steps", () => {
       memory: { search: { provider: "openai", model: "text-embedding-3-small" } },
     }));
     const deps = setupPostInferenceDeps({
-      prompter: createWizardPrompter(),
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
       runMemorySetupFlow,
     });
     await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
@@ -162,7 +160,7 @@ describe("guided onboarding post-inference steps", () => {
       return commit.promise;
     });
     const deps = setupDeps({
-      prompter: createWizardPrompter(),
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
       runAppRecommendations: async ({ config }) => ({ config, commitResult }),
       runBrowserHandoff: vi.fn(async () => true),
     });
@@ -194,7 +192,7 @@ describe("guided onboarding post-inference steps", () => {
   });
 
   it("imports memories only after setup persists the selected agent workspace", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const runSetupMemoryImportStep = vi.fn<
       NonNullable<GuidedOnboardingDeps["runSetupMemoryImportStep"]>
     >(async ({ prompter: stepPrompter }) => {

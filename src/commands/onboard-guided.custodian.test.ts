@@ -9,6 +9,7 @@ vi.mock("../tui/tui-launch.js", () => ({ launchTuiCli }));
 
 describe("runGuidedOnboarding", () => {
   const {
+    acceptGatewayService,
     candidate,
     detection,
     existingModelCandidate,
@@ -35,7 +36,7 @@ describe("runGuidedOnboarding", () => {
   });
 
   it("uses --skip-ui to skip both browser and terminal handoffs", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const deps = setupDeps({ prompter });
 
     await runGuidedOnboarding(
@@ -50,7 +51,7 @@ describe("runGuidedOnboarding", () => {
   });
 
   it("launches the guided terminal hatch through the running Gateway", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const deps: GuidedOnboardingDeps = setupDeps({ prompter });
     delete deps.launchHatchTui;
 
@@ -64,6 +65,43 @@ describe("runGuidedOnboarding", () => {
     const options = launchTuiCli.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(options).toMatchObject({ deliver: false });
     expect(options).not.toHaveProperty("local");
+  });
+
+  it.each([
+    ["skip-ui", "skipUi"],
+    ["tui", "tui"],
+  ] as const)("keeps --%s after declining the background service", async (_flag, option) => {
+    const prompter = createWizardPrompter();
+    const deps: GuidedOnboardingDeps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "explicit" as const },
+      })),
+    });
+    delete deps.launchHatchTui;
+
+    await runGuidedOnboarding(
+      { acceptRisk: true, workspace: "/tmp/work", [option]: true },
+      makeRuntime(),
+      deps,
+    );
+
+    expect(prompter.confirm).toHaveBeenCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+    expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+    if (option === "tui") {
+      expect(launchTuiCli).toHaveBeenCalledWith(expect.objectContaining({ local: true }));
+    } else {
+      expect(launchTuiCli).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps the local terminal hatch for configured reruns", async () => {
@@ -106,9 +144,7 @@ describe("runGuidedOnboarding", () => {
     promptAuthChoiceGrouped
       .mockResolvedValueOnce("candidate:existing-model")
       .mockResolvedValueOnce("candidate:existing-model");
-    const prompter = createWizardPrompter({
-      confirm: vi.fn(async () => false),
-    });
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const activate = vi
       .fn<NonNullable<GuidedOnboardingDeps["activate"]>>()
       .mockResolvedValueOnce({
@@ -297,7 +333,7 @@ describe("runGuidedOnboarding", () => {
       },
     });
     const retry = setupDeps({
-      prompter: createWizardPrompter(),
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
       detect: vi.fn(async () =>
         detection({
           candidates: [existingModelCandidate()],
