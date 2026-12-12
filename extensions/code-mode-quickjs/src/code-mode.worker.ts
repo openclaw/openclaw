@@ -43,6 +43,7 @@ class CodeModeWorkerFailure extends Error {
     readonly code: CodeModeFailure["code"],
     message: string,
     readonly failurePhase: CodeModeFailure["failurePhase"],
+    readonly diagnostic?: { name: string; message: string; stack: string },
   ) {
     super(message);
     this.name = "CodeModeWorkerFailure";
@@ -57,9 +58,11 @@ function notifyWorkerFailure(
   channel?.notify({
     status: "failure",
     error:
-      error instanceof Error
-        ? { name: error.name, message: error.message, stack: error.stack }
-        : String(error),
+      error instanceof CodeModeWorkerFailure && error.diagnostic
+        ? error.diagnostic
+        : error instanceof Error
+          ? { name: error.name, message: error.message, stack: error.stack }
+          : String(error),
     failurePhase,
   });
 }
@@ -481,6 +484,20 @@ async function readCompletedResult(vm: QuickJS, resultHandle: JSValueHandle): Pr
         diagnostic.stack,
         readSourceLocation(vm),
       );
+      if (
+        bridgeCode === null &&
+        isError &&
+        diagnostic.name === "ReferenceError" &&
+        diagnostic.message === "tools is not defined"
+      ) {
+        throw new CodeModeWorkerFailure(
+          "invalid_input",
+          "Code Mode does not define a tools namespace. Call an enabled async tool by its bare guest global, for example await exec({...}); use catalog.search(query) when the bounded quick index omits it. Do not retry the same source with tools.<name>(...).\n" +
+            text,
+          "input",
+          diagnostic,
+        );
+      }
       throw new CodeModeWorkerFailure(
         bridgeCode ?? "internal_error",
         text,

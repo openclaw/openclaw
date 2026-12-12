@@ -28,7 +28,26 @@ export type CodeModeFailureContext = {
   callableName?: string;
   validationReason?: string;
   schemaField?: string;
+  missingGuestBinding?: "tools";
+  guestSourceFrame?: string;
 };
+
+export function codeModeGuestFailureContext(
+  error: unknown,
+): Pick<CodeModeFailureContext, "missingGuestBinding" | "guestSourceFrame"> {
+  if (!error || typeof error !== "object") {
+    return {};
+  }
+  const value = error as { name?: unknown; message?: unknown; stack?: unknown };
+  if (value.name !== "ReferenceError" || value.message !== "tools is not defined") {
+    return {};
+  }
+  const guestSourceFrame =
+    typeof value.stack === "string"
+      ? /openclaw-code-mode:user\.js:\d+:\d+/u.exec(value.stack)?.[0]
+      : undefined;
+  return { missingGuestBinding: "tools", guestSourceFrame };
+}
 
 /** Record failure categories and correlation without message or tool content. */
 export function logCodeModeFailure(
