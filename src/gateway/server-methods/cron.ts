@@ -569,24 +569,17 @@ export const cronHandlers: GatewayRequestHandlers = {
     const operatorSource = keepExecutionSource ? sealed?.source : operatorCapture?.operatorSource;
     const operatorSourceCaptured =
       operatorSource !== undefined && operatorSource !== sealed?.source;
-    const rescheduled =
-      sealed &&
-      operatorSource === sealed.source &&
-      sealed.executionRevision !== operatorSourceExecutionRevision &&
-      sealed.executionRevision === resolveCronOperatorExecutionRevision(currentJob);
     const updateOptions: CronUpdateOptions = {
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
-      ...(operatorSourceCaptured || rescheduled
-        ? { operatorSource, operatorSourceExecutionRevision }
+      ...(operatorSourceCaptured
+        ? { operatorSource, operatorSourceExecutionRevision, operatorSourceCaptured: true }
         : {}),
       ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
         ? { sourceConversation: operatorCapture.sourceConversation }
         : {}),
-      // Only a source captured by this request reauthorizes a transferred job.
-      ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,

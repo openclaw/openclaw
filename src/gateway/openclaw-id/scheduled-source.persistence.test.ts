@@ -580,9 +580,10 @@ it.each(["member", "owner"] as const)(
 
 it("keeps owner-only standing within the retained scope and fences control edits to it", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    setRuntimeConfigSnapshot({
+    const config = {
       gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } },
-    });
+    };
+    setRuntimeConfigSnapshot(config);
     const device: OpenClawIdTunnelPrincipal = {
       kind: "owner",
       peerKey: `iroh:${"ce".repeat(32)}`,
@@ -634,7 +635,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
           restored.release();
         }
       }
-      const job = await cron.add(
+      let job = await cron.add(
         {
           name: "standing ceiling",
           enabled: true,
@@ -643,8 +644,55 @@ it("keeps owner-only standing within the retained scope and fences control edits
           wakeMode: "next-heartbeat",
           payload: { kind: "agentTurn", message: "Must not run" },
         },
-        { operatorSource: source(narrow.snapshot) },
+        {
+          createdActor: { type: "human", source: "profile", id: profile.id },
+          operatorSource: source(narrow.snapshot),
+        },
       );
+      await cron.update(job.id, { enabled: false });
+      await dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: job.id, patch: { enabled: true } },
+        { client: broad.client, context, hasCurrentClientAuthority: () => true },
+      );
+      job = expectDefined(await cron.readJob(job.id), "resumed job");
+      expect(job.enabled).toBe(true);
+      const restored = expectDefined(
+        await restoreCronOperatorSource({
+          job,
+          context,
+          deliveryAttemptFence: null,
+          sourceGuard() {},
+        }),
+        "resumed source",
+      );
+      const occurrence = await admitScheduledOccurrence({
+        cfg: config,
+        job,
+        agentId: "main",
+        trigger: "cron",
+      });
+      try {
+        expect(restored.authority.scopes).not.toContain("operator.admin");
+        const execution = await occurrence.mint({
+          cfg: config,
+          agentId: "main",
+          runId: "resumed-standing-ceiling",
+          runSessionKey: "agent:main:cron:standing-ceiling",
+          operatorAuthority: restored.authority,
+        });
+        try {
+          expect(execution.result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: false, basis: "operator-source" } },
+          });
+        } finally {
+          execution.release();
+        }
+      } finally {
+        occurrence.release();
+        restored.release();
+      }
       const control = retainCronControlSource({
         job,
         patch: { enabled: true },
@@ -663,6 +711,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
         { description: "narrowed elsewhere" },
         {
           operatorSource: source({ ...narrow.snapshot, scopes: ["operator.read"] }),
+          operatorSourceCaptured: true,
           operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
         },
       );

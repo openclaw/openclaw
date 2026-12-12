@@ -17,6 +17,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import { onTimer } from "./service/timer.test-support.js";
@@ -177,7 +178,13 @@ describe("ordinary session agent turns", () => {
       await cron.update(
         job.id,
         { enabled: true },
-        { operatorSource: source, operatorSourceCaptured: true },
+        {
+          operatorSource: source,
+          operatorSourceCaptured: true,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
+            cron.getJob(job.id)!,
+          ),
+        },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

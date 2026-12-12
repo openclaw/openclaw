@@ -188,6 +188,7 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
           ...(capture.operatorSource
             ? {
                 operatorSource: capture.operatorSource,
+                operatorSourceCaptured: true,
                 // The snapshot binds to the definition as it will be stored, link included.
                 operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
                   ...job,

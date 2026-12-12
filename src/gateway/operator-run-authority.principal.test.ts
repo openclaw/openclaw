@@ -1252,6 +1252,7 @@ it.for([
           applyJobPatch(nextJob, patch, { defaultAgentId: "main", scheduleValidationNowMs: now });
           await cron.update(job.id, patch, {
             operatorSource: ownerSource,
+            operatorSourceCaptured: true,
             operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(nextJob),
           });
           await cron.writeScratch(job.id, { content: "" });
@@ -1360,6 +1361,7 @@ it.for([
               { schedule },
               {
                 operatorSource: ownerSource,
+                operatorSourceCaptured: true,
                 operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
                   ...job,
                   schedule,

@@ -182,6 +182,9 @@ export function reconcileCronOperatorSource(params: {
     params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
       ? params.captured
       : undefined;
+  if (params.captured && !captured) {
+    throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+  }
   const previous = previousJob?.operatorSource;
   if (
     job.requiresOperatorSource &&
@@ -216,13 +219,14 @@ export function reconcileCronOperatorSource(params: {
     }
     throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
   }
+  const retained =
+    previous &&
+    previousJob &&
+    previous.executionRevision === previousExecutionRevision &&
+    (previousJob.requiresOperatorSource || job.name === previousJob.name) &&
+    previousExecutionRevision === resolveCronScriptCopyEditRevision(previousJob, job);
   if (source?.kind === "gateway") {
-    if (
-      !captured &&
-      previous?.executionRevision !== executionRevision &&
-      (!previousJob?.requiresOperatorSource ||
-        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
-    ) {
+    if (!captured && !retained) {
       throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
@@ -233,7 +237,7 @@ export function reconcileCronOperatorSource(params: {
   }
   if (
     source &&
-    (captured || previous?.executionRevision === executionRevision) &&
+    (captured || retained) &&
     (job.payload.kind === "agentTurn" ||
       (source.snapshot.openclawIdPrincipal !== undefined &&
         (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&

@@ -37,6 +37,7 @@ import { resolveScheduledRequester } from "../../cron/execution-context.js";
 import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import type { CronService } from "../../cron/service.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
@@ -222,6 +223,19 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     await saveCronStore(storePath, paused);
     expect.soft((await update({ enabled: true }))[0]).toBe(false);
     expect.soft((await update({ schedule }))[0]).toBe(false);
+    await expect(
+      service.update(
+        job.id,
+        { schedule },
+        {
+          operatorSource: source.source,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+            ...job,
+            schedule,
+          }),
+        },
+      ),
+    ).rejects.toThrow(/sign-in.*Automations/i);
     expect((await loadCronStore(storePath)).jobs).toEqual(paused.jobs);
   });
 });

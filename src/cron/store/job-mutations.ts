@@ -335,7 +335,7 @@ export function planCronJobMutation(
       prepareDelivery?.(previousJob, nextJob);
       // Fresh source consent names the requested definition. Cadence anchors are produced below
       // by this owner; the source seal records the final committed definition afterward.
-      if (options.operatorSource) {
+      if (options.operatorSourceCaptured) {
         requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       }
       applyCronStreamOperatorSource({
@@ -440,7 +440,10 @@ export function planCronJobMutation(
       reconcileCronOperatorSource({
         job: nextJob,
         previousJob,
-        captured: options.operatorSource,
+        captured:
+          mutation.kind === "add" || options.operatorSourceCaptured
+            ? options.operatorSource
+            : undefined,
         requestedExecutionRevision,
         capturedExecutionRevision:
           mutation.kind === "add"
