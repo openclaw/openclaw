@@ -104,7 +104,10 @@ checks.
   from a selected file before marking that file complete.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
-  Doctor migration. Workspace files can still be imported when the reader is unavailable.
+  Doctor migration. If you installed the plugin separately, update it when you update
+  OpenClaw. An older plugin can leave saved memories pending while workspace files
+  finish importing. After updating the plugin, restart the Gateway and run
+  **Learn from Memory** again. The import skips unchanged files it already finished.
   Knowledge saves each row byte for byte. Each searchable claim cites its private original.
   A row larger than the [bulk writer’s original-file limit](/plugins/knowledge/local-history)
   is retained in numbered files whose contents, in order, reproduce the whole row.

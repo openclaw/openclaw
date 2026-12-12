@@ -896,6 +896,15 @@ it.each([
     "The Orchard committee met, as planned and announced, on March 2, 2022.",
   ],
   [
+    "The Orchard committee met, as planned or announced, on March 2, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+    "The Orchard committee met, as planned or announced, on March 2, 2022.",
+  ],
+  ["The Orchard committee did not meet on March 2, 2022.", undefined, undefined, undefined, null],
+  ["The Orchard committee did not meet on March 2, 2022.", "2022-03-02", undefined],
+  [
     "The Orchard committee met, as planned and the hotel closed, on March 2, 2022.",
     "2022-03-02",
     undefined,

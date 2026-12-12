@@ -351,8 +351,8 @@ function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): v
   );
 }
 
-const separatesEvents =
-  /[,;\n|]|\b(?:and|or|but|whereas|while|although|unless|if|before|after|not|never)\b|n['’]t\b/iu;
+const blocksDateBinding =
+  /[;\r\n|]|\b(?:whereas|while|although|unless|if|before|after|not|never)\b|n['’]t\b/iu;
 const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function workspaceDateEvidence(
@@ -437,24 +437,19 @@ function workspaceDateEvidence(
       const gap = (dateFirst ? text.slice(0, match.index) : text.slice(end)).trim();
       const outside = dateFirst ? text.slice(end) : text.slice(0, match.index);
       const between = gap.replace(dateFirst ? /^,/u : /,$/u, "");
-      if (
-        !words(between) ||
-        (!separatesEvents.test(between) && !dateMentions(between, calendar).length)
-      ) {
+      if (!words(between)) {
+        return true;
+      }
+      if (blocksDateBinding.test(between) || dateMentions(between, calendar).length) {
+        continue;
+      }
+      if (!/,|\b(?:and|or|but)\b/u.test(between)) {
         return true;
       }
       if (tag && !words(outside) && gap.startsWith(",") && gap.endsWith(",")) {
-        const phrase = gap.slice(1, -1).trim();
-        const modifiers = phrase.split(/\band\b/u);
+        const parsed = tag(gap.slice(1, -1).trim());
         if (
-          modifiers.some((part) => !words(part) || separatesEvents.test(part)) ||
-          dateMentions(phrase, calendar).length
-        ) {
-          continue;
-        }
-        const parsed = tag(phrase);
-        if (
-          parsed.has("^(#Preposition|#Conjunction)") &&
+          (parsed.has("^#Preposition") || (parsed.has("^#Conjunction") && !parsed.has("#Verb"))) &&
           parsed.has("(#Noun|#PastTense|#Adjective)$") &&
           !parsed.has("(#Date|#Time|#Superlative|#Comparative|#PresentTense|#Modal|#Negative)") &&
           !(parsed.has("#Noun") && parsed.has("#Verb"))
@@ -509,7 +504,8 @@ function workspaceDateEvidence(
       }
       if (
         event === assertion &&
-        !stated.every((mention) => local.some((date) => aligned(date, mention, start, end)))
+        ((field === "occurred_at" && tag?.(event).has("#Negative")) ||
+          !stated.every((mention) => local.some((date) => aligned(date, mention, start, end))))
       ) {
         if (clause) {
           return false;
@@ -586,10 +582,7 @@ export function importClaimDates<
     const dates = clause ? (evidence?.quoted.filter((d) => roleOf(d) === field) ?? []) : stated;
     const supplied = submitted.find((proposal) => proposal.field === field);
     const inferred =
-      item[field] === undefined &&
-      dates.length === 1 &&
-      (field !== "occurred_at" ||
-        (item.kind === "event" && !clause && dates[0]!.value.length >= 10))
+      field !== "occurred_at" && item[field] === undefined && dates.length === 1
         ? dates[0]?.value
         : undefined;
     const value =
