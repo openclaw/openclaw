@@ -436,7 +436,50 @@ try {
   cliEntry = path.join(prefix, "lib/node_modules/openclaw/openclaw.mjs");
   const globalManifest = path.join(prefix, "lib/node_modules/openclaw/package.json");
   const globalHash = fileHash(globalManifest);
-  const gateway = await startGateway("gateway");
+  let gateway = await startGateway("gateway");
+  // A release published after the first check is found when the Gateway comes back.
+  selectedVersion = manifest.version;
+  metadataReleased = true;
+  const reconnecting = await startNode("node-reconnect", proxyUrl);
+  await waitFor("node-reconnect first release check", () =>
+    servedMetadata.some((entry) => entry.version === manifest.version),
+  );
+  await delay(2_000);
+  const helloCount = () =>
+    fs.readFileSync(reconnecting.logPath, "utf8").match(/node host gateway connected:/g)?.length ??
+    0;
+  const hellosBefore = helloCount();
+  const requestsBeforeReconnect = metadataRequests;
+  selectedVersion = versions[0];
+  await stop(gateway);
+  gateway = start(
+    "gateway-restarted",
+    process.execPath,
+    [cliEntry, "gateway", "run", "--port", String(gatewayPort)],
+    gatewayEnv,
+  );
+  await waitFor(
+    "restarted gateway health",
+    async () => (await fetch(`http://127.0.0.1:${gatewayPort}/healthz`)).ok,
+  );
+  await waitFor("node-reconnect reconnected", () => helloCount() > hellosBefore);
+  const reconnectedAt = Date.now();
+  const reconnectUpdated = await waitFor(
+    "release published after the first check activates after reconnect",
+    () => nodeRow(reconnecting.name, versions[0]),
+    300_000,
+    () => readNodeUpdateFailure(reconnecting.logPath),
+  );
+  assert.equal(reconnectUpdated.nodeId, reconnecting.row.nodeId);
+  record("reconnect-checked-for-update", {
+    before: manifest.version,
+    after: reconnectUpdated.version,
+    metadataRequestsAfterReconnect: metadataRequests - requestsBeforeReconnect,
+    secondsFromReconnectToActivation: Math.round((Date.now() - reconnectedAt) / 1000),
+  });
+  await stop(reconnecting);
+  selectedVersion = versions[0];
+  metadataReleased = false;
   const positive = await startNode("node-positive", proxyUrl);
   // Runtimes left by earlier automatic updates: activation keeps one for rollback.
   const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
@@ -973,6 +1016,7 @@ try {
   await stop(registry);
   record("proof-passed", {
     checks: [
+      "reconnect-checks-for-update",
       "busy-deferral",
       "legacy-plugin-retained-work-deferral",
       "legacy-plugin-missing-idle-hook-deferral",
