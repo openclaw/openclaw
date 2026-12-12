@@ -260,9 +260,7 @@ describe("direct CLI command continuity", () => {
         if (privateCompletion) {
           expect(context.params.prompt).not.toContain(automaticDelivery);
           expect(context.params.prompt).not.toContain(requiredTarget);
-          expect(context.params.prompt).toContain(
-            "Your final response stays internal and is not delivered. Send any user-facing update with `message(action=send)`.",
-          );
+          expect(context.params.prompt).not.toContain("This turn has no current conversation.");
         } else {
           expect(context.params.prompt).toContain(automaticDelivery);
           expect(context.params.prompt).toContain(requiredTarget);

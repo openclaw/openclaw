@@ -37,23 +37,14 @@ export function buildHarnessVisibleReplyGuidance(params: {
   currentConversation: NonNullable<Parameters<typeof hasMessageToolSourceConversation>[0]>;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
-  /** Private child completions keep their final reply internal; updates go through `message`. */
-  privateCompletion?: boolean;
   uiPresentation?: Parameters<typeof buildUiPresentationPrompt>[0];
 }): string {
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
     return [
-      params.privateCompletion
-        ? params.messageToolAvailable
-          ? "This turn has no current conversation. Your final response stays internal and is not delivered. Send any user-facing update with `message(action=send)`."
-          : "This turn has no current conversation. Your final response stays internal and is not delivered."
-        : messageToolOwnsVisibleReply(params)
-          ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
-          : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
-      // A private completion's `message` defaults to the requester conversation.
-      params.messageToolAvailable && !params.privateCompletion
-        ? buildMessageToolTargetGuidance(true)
-        : undefined,
+      messageToolOwnsVisibleReply(params)
+        ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
+        : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
+      params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
       "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
       params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
     ]
@@ -61,14 +52,13 @@ export function buildHarnessVisibleReplyGuidance(params: {
       .join("\n\n");
   }
   const omittedFinalCompletes = params.messageToolFinalByDefault !== false;
-  const deliveryGuidance =
-    params.privateCompletion || messageToolOwnsVisibleReply(params)
-      ? params.messageToolAvailable
-        ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
-        : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
-      : params.messageToolAvailable
-        ? `Use \`message\` with \`final=false\` for progress. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
-        : "For the current source conversation, reply normally in your final assistant message; OpenClaw will deliver it through the active source conversation.";
+  const deliveryGuidance = messageToolOwnsVisibleReply(params)
+    ? params.messageToolAvailable
+      ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
+      : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
+    : params.messageToolAvailable
+      ? `Use \`message\` with \`final=false\` for progress. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
+      : "For the current source conversation, reply normally in your final assistant message; OpenClaw will deliver it through the active source conversation.";
   const targetGuidance =
     params.messageToolAvailable && params.requireExplicitMessageTarget !== undefined
       ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)

@@ -1581,8 +1581,9 @@ async function prepareCliRunContextWithinReadFence(
       },
     });
     params.assertCurrent?.();
+    // A private completion's own instructions decide whether and where to send an update.
     const effectiveReplyGuidance =
-      skipsTurnPreparation || params.isolatedCompletion
+      skipsTurnPreparation || params.isolatedCompletion || params.privateCompletion
         ? undefined
         : buildCliVisibleReplyGuidance(params, {
             messageToolAvailable,
