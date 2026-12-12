@@ -59,9 +59,10 @@ const ensure = async (entry = read()) => {
   expect(view()?.state).toBe("current");
   return result;
 };
-const expectPrompt = (call: number, notes: string[]) => {
+const expectPrompt = (call: number, notes: string[], previousRecap?: string) => {
   expect(complete).toHaveBeenCalledTimes(call);
   expect(JSON.parse(complete.mock.calls[call - 1]![0].prompt)).toEqual({
+    previousRecap,
     messages: notes,
     omittedContent: false,
   });
@@ -170,7 +171,7 @@ it("keeps committed recap progress across stale requests and summarizes new acti
   // A batched ensure can retain this entry while another request finishes its recap.
   const requestedEntry = read()!;
   await ensure(requestedEntry);
-  expectPrompt(1, ["user: Outcome 0"]);
+  expectPrompt(1, [], "Earlier work.");
 
   changed.mockClear();
   const sourceReads = vi.spyOn(summarySource, "readActivitySummarySource");

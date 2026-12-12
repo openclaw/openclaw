@@ -538,17 +538,18 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   );
 
   it.each([false, true])(
-    "refreshes legacy recaps from recent messages once (new work: %s)",
+    "rewrites saved facts unless new work needs a fresh recap (new work: %s)",
     async (newWork) => {
       const target = await addSession(1);
       await ensureRecap(target);
       await vi.waitFor(() => expect(view(target)?.state).toBe("current"));
-      const oldText = "Ran internal_tool and checked the result. Waiting for review.";
+      const oldText = "The change was verified and is awaiting review.";
       await patchSummary(target, { formatRevision: undefined, text: oldText });
       if (newWork) {
         await appendWork(target);
       }
       expect(view(target)).toMatchObject({ state: "stale", text: oldText });
+      const refreshed = newWork ? result.text : "Verified the change. Waiting for review.";
       const restyled = createDeferred<typeof result>();
       complete.mockImplementationOnce(() => restyled.promise);
       try {
@@ -557,23 +558,26 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
           text: oldText,
         });
         await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
-        expect(complete.mock.calls[1]![0].systemPrompt).toBe(ACTIVITY_RECAP_SYSTEM_PROMPT);
-        expect(JSON.parse(complete.mock.calls[1]![0].prompt)).toMatchObject({
-          messages: newWork
-            ? ["user: Request 1", "assistant: Verified additional work."]
-            : ["user: Request 1"],
+        const request = complete.mock.calls[1]![0];
+        expect(JSON.parse(request.prompt)).toEqual({
+          messages: newWork ? ["user: Request 1", "assistant: Verified additional work."] : [],
+          previousRecap: newWork ? undefined : oldText,
+          omittedContent: false,
         });
-        restyled.resolve({ ...result, text: "Verified the change. Waiting for review." });
+        expect(request.systemPrompt).toBe(
+          newWork ? ACTIVITY_RECAP_SYSTEM_PROMPT : ACTIVITY_RECAP_REWRITE_SYSTEM_PROMPT,
+        );
+        restyled.resolve({ ...result, text: refreshed });
         await vi.waitFor(() => expect(view(target)?.state).toBe("current"));
         expect(loadSessionEntryReadOnly(scope(target))?.activitySummary).toMatchObject({
           version: 1,
           formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
-          text: "Verified the change. Waiting for review.",
+          text: refreshed,
           coveredMessages: newWork ? 2 : 1,
           totalMessages: newWork ? 2 : 1,
         });
       } finally {
-        restyled.resolve({ ...result, text: "Verified the change. Waiting for review." });
+        restyled.resolve({ ...result, text: refreshed });
       }
       await service.dispose();
       service = createService();

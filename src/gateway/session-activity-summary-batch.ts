@@ -4,10 +4,7 @@ import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
-import {
-  ACTIVITY_SUMMARY_FORMAT_REVISION,
-  ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
-} from "../config/sessions/activity-summary.js";
+import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
   extractAssistantPhaseText,
@@ -41,14 +38,6 @@ export function selectActivitySummaryBatch(params: {
   }
   const { totalMessages } = snapshot;
   const notes: string[] = [];
-  const refreshText = (previous?.formatRevision ?? 1) < ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION;
-  const keepOmission = () =>
-    previous?.omittedContent === true &&
-    (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION || params.hasOversizedMessages());
-  if (previous?.coveredMessages === totalMessages && !refreshText) {
-    return { previous, snapshot, watermark, notes, omitted: keepOmission() };
-  }
-
   let omitted = false;
   const collect = (start: number, end: number) => {
     for (const event of params.messages(start, end)) {
@@ -86,8 +75,10 @@ export function selectActivitySummaryBatch(params: {
       }
     }
   };
-  const covered = previous && !refreshText ? previous.coveredMessages : 0;
-  collect(covered, totalMessages);
+  const covered = previous?.coveredMessages ?? 0;
+  if (covered < totalMessages) {
+    collect(covered, totalMessages);
+  }
   if (covered > 0 && notes.length > 0 && notes.length < RECAP_MESSAGE_LIMIT) {
     collect(0, covered);
   }
@@ -96,6 +87,11 @@ export function selectActivitySummaryBatch(params: {
     snapshot,
     watermark,
     notes: notes.toReversed(),
-    omitted: omitted || (notes.length === 0 && !refreshText && keepOmission()),
+    omitted:
+      omitted ||
+      (notes.length === 0 &&
+        previous?.omittedContent === true &&
+        (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
+          params.hasOversizedMessages())),
   };
 }
