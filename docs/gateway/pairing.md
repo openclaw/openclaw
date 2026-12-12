@@ -100,7 +100,14 @@ Personal enrollment is not capability consent:
 - Personal nodes cannot provide shared execution hosts, shared plugin tools,
   or administrator-sensitive host commands, even when those commands appear in
   a capability approval.
-- Other non-admin accounts cannot list, invoke, or queue work on the device.
+- Other accounts without `operator.admin` cannot see the device in `node.list`
+  or `node.describe`, invoke it, or queue work on it.
+- `operator.pairing` keeps its Gateway-wide pairing reach. A pairing manager
+  sees another person's personal device in `node.pair.list` and
+  `device.pair.list`, and can approve or reject its pending capability
+  requests, rename it, remove its node role, and remove the device. Rotating or
+  revoking its node token still requires `operator.admin`. Grant
+  `operator.pairing` only to people you trust to manage every device.
 - Personal node chat and voice requests require an explicit session and the same
   device's active signed-in operator connection. They use that account's normal
   session access. Subscriptions are delivered through the operator connection,
