@@ -27,6 +27,7 @@ import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
+import * as memoryWorkspaceFiles from "./memory-workspace-files.js";
 import {
   rankShortTermPromotionCandidates,
   recordShortTermRecalls,
@@ -384,6 +385,9 @@ describe("dreaming sweep diary publication", () => {
     const olderText = "Keep the museum parking receipt with the reservation.";
     const directoryPath = "memory/2026-03-02.md";
     const directoryText = "Keep the retired directory-source reminder.";
+    const aliasPath = "2026-03-03.md";
+    const aliasFile = path.join(sweep.workspaceDir, "memory", aliasPath);
+    const aliasText = "Keep the legacy receipt alias.";
     const repaired = "Keep the museum reservation under the project account.";
     for (let day = 4; day >= 0; day -= 1) {
       await recordShortTermRecalls({
@@ -423,6 +427,14 @@ describe("dreaming sweep diary publication", () => {
           snippet: directoryText,
           source: "memory",
         },
+        {
+          path: aliasPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: aliasText,
+          source: "memory",
+        },
       ],
     });
     const malformed = Buffer.from([0x93, 0x0a]);
@@ -430,6 +442,8 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(recalledFile, malformed);
     await fs.writeFile(olderFile, malformed);
     await fs.mkdir(path.join(sweep.workspaceDir, directoryPath));
+    await fs.mkdir(path.join(sweep.workspaceDir, aliasPath));
+    await fs.writeFile(aliasFile, malformed);
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
     const outcome = await sweep.run("cron");
     const ranked = await rankShortTermPromotionCandidates({
@@ -449,7 +463,7 @@ describe("dreaming sweep diary publication", () => {
       reason: "memory-core: short-term dreaming degraded",
       reply: { isError: true, text: expect.stringContaining("workspace's DREAMS.md") },
     });
-    for (const file of [today, recalledFile, olderFile]) {
+    for (const file of [today, recalledFile, olderFile, aliasFile]) {
       expect(await fs.readFile(file)).toEqual(malformed);
     }
     const memoryPath = path.join(sweep.workspaceDir, "MEMORY.md");
@@ -466,7 +480,7 @@ describe("dreaming sweep diary publication", () => {
     for (const phase of ["light", "rem"]) {
       const report = await sweep.readReport(phase);
       expect(report).toContain("Skipped memory files");
-      expect(report).toContain(FRAGMENT);
+      expect(report).toContain("memory/2026-04-03.md:1-1");
       expect(report).not.toContain(repaired);
       expect(report).not.toContain(olderText);
     }
@@ -475,6 +489,7 @@ describe("dreaming sweep diary publication", () => {
     expect(modelInputs).not.toContain(repaired);
     expect(modelInputs).not.toContain(olderText);
     expect(modelInputs).not.toContain(directoryText);
+    expect(modelInputs).not.toContain(aliasText);
     expect(await sweep.readDreams()).toContain(recalledPath);
     expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0");
     const ingestion = await dreamingTestState.readDailyIngestionState(sweep.workspaceDir);
@@ -483,6 +498,8 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(today, "# Repaired daily note\n");
     await fs.writeFile(recalledFile, `${repaired}\n`);
     await fs.writeFile(olderFile, `${olderText}\n`);
+    await fs.rm(path.join(sweep.workspaceDir, aliasPath), { recursive: true });
+    await fs.writeFile(aliasFile, `${aliasText}\n`);
     expectHandled(await sweep.run("cron"));
     expect(await fs.readFile(memoryPath, "utf8")).toContain(repaired);
     expect(
@@ -499,14 +516,16 @@ describe("dreaming sweep diary publication", () => {
       bootstrapMaxChars: 1_000,
       maxPromotedSnippetTokens: 2_000,
     });
+    const quarantinedPath = "memory/2026-03-01.md";
+    const quarantinedSnippet = "Keep the museum reservation.";
     const snippets = [
-      "Keep the museum reservation.",
+      quarantinedSnippet,
       FRAGMENT,
       "Retain the detailed operational record. ".repeat(80).trim(),
     ];
-    const paths = snippets.map((_, index) => `memory/2026-03-0${index + 1}.md`);
     for (const [index, snippet] of snippets.entries()) {
-      await fs.writeFile(path.join(sweep.workspaceDir, paths[index]), `${snippet}\n`);
+      const sourcePath = `memory/2026-03-0${index + 1}.md`;
+      await fs.writeFile(path.join(sweep.workspaceDir, sourcePath), `${snippet}\n`);
       for (let recall = 0; recall < 3 - index; recall += 1) {
         await recordShortTermRecalls({
           workspaceDir: sweep.workspaceDir,
@@ -514,7 +533,7 @@ describe("dreaming sweep diary publication", () => {
           nowMs: NOW_MS,
           results: [
             {
-              path: paths[index],
+              path: sourcePath,
               startLine: 1,
               endLine: 1,
               score: 0.9,
@@ -527,14 +546,21 @@ describe("dreaming sweep diary publication", () => {
     }
     vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
       {
-        relativePath: paths[0],
+        relativePath: quarantinedPath,
         provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
       },
     ]);
+    const readWorkspaceText = memoryWorkspaceFiles.readWorkspaceText;
+    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceText").mockImplementation((workspaceDir, file) => {
+      if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
+        return Promise.reject(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
+      }
+      return readWorkspaceText(workspaceDir, file);
+    });
     expectHandled(await sweep.run("cron"));
     const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
     expect(memory).toContain(FRAGMENT);
-    expect(memory).not.toContain(snippets[0]);
+    expect(memory).not.toContain(quarantinedSnippet);
     expect(memory).not.toContain("detailed operational record");
     expect(memory.length).toBeLessThanOrEqual(1_000);
     expect(await sweep.readReport("deep")).toContain("origin");

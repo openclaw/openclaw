@@ -77,8 +77,22 @@ export function createDreamingSourceFiles(
         if (errors.has(key)) {
           return true;
         }
-        if (checked.has(key) || (await readText(sourcePath)) !== undefined) {
+        if (checked.has(key)) {
           return false;
+        }
+        try {
+          if ((await readText(sourcePath)) !== undefined) {
+            return false;
+          }
+        } catch (error) {
+          const code = extractErrorCode(error);
+          if (code === "EISDIR" || code === "ENOTDIR") {
+            continue;
+          }
+          if (code === "EACCES" || code === "EPERM") {
+            return false;
+          }
+          throw error;
         }
         if (errors.has(key)) {
           return true;
