@@ -316,7 +316,7 @@ export function stageSessionPendingInput(
 }
 
 export async function recordFailedSessionInput(
-  input: TranscriptEntryAnchor,
+  input: TranscriptEntryAnchor | SessionPendingInputReceipt,
   runId: string,
   lifecycleGeneration: string,
   assertCurrent: () => void,
@@ -325,24 +325,53 @@ export async function recordFailedSessionInput(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
     assertCurrent();
   };
-  const store = await preparePendingInputStore(input, guard);
-  try {
-    const identity = {
-      sessionKey: store.sessionKey,
-      sessionId: input.sessionId,
-      idempotencyKey: `${runId}:user`,
+  const idempotencyKey = `${runId}:user`;
+  let target: TranscriptEntryAnchor | (PendingInputScope & { inputId: string });
+  if ("entryId" in input) {
+    target = input;
+  } else {
+    const owner = receiptOwners.get(input);
+    if (
+      !owner?.consumed ||
+      !owner.agentId ||
+      owner.idempotencyKey !== idempotencyKey ||
+      owner.lifecycleGeneration !== lifecycleGeneration
+    ) {
+      return;
+    }
+    target = {
+      inputId: owner.inputId,
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      sessionId: owner.sessionId,
+      storePath: owner.databasePath,
+      sessionActor: owner.sessionActor,
     };
+  }
+  const store = await preparePendingInputStore(target, guard);
+  try {
+    const identity = { sessionKey: store.sessionKey, sessionId: target.sessionId, idempotencyKey };
     const saved = await store.read({ ...identity, kind: "stage", trackCompletion: true });
     if (saved.kind !== "stage" || !saved.current || saved.previous) {
       return;
     }
     const { existing, committed } = saved;
-    const requestHash = existing
-      ? existing.consumed_event_id === input.entryId && existing.request_hash
-      : committed?.messageId === input.entryId &&
-        preparePendingInputRequest({ runId, message: committed.message }).requestHash;
-    if (!requestHash) {
-      return;
+    let requestHash: string;
+    if (existing) {
+      if (
+        !existing.consumed_event_id ||
+        ("entryId" in target
+          ? existing.consumed_event_id !== target.entryId
+          : existing.input_id !== target.inputId)
+      ) {
+        return;
+      }
+      requestHash = existing.request_hash;
+    } else {
+      if (!("entryId" in target) || committed?.messageId !== target.entryId) {
+        return;
+      }
+      requestHash = preparePendingInputRequest({ runId, message: committed.message }).requestHash;
     }
     await store.mutate(
       {

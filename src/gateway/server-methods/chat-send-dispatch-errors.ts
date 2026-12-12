@@ -18,7 +18,10 @@ import {
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
-import { recordFailedSessionInput } from "../../config/sessions/session-accessor.js";
+import {
+  recordFailedSessionInput,
+  type SessionPendingInputReceipt,
+} from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
@@ -216,8 +219,9 @@ function captureChatFailureGuard(
   };
   const recordInputFailure = async (
     recorder: Partial<Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">>,
+    pendingInput?: SessionPendingInputReceipt,
   ) => {
-    const input = recorder.getAdmissionReceipt?.();
+    const input = recorder.getAdmissionReceipt?.() ?? pendingInput;
     if (!input) {
       return;
     }
@@ -359,6 +363,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
   isReplyDispatchRun?: () => boolean;
   injectionDisposition?: ReturnType<typeof createChatSendInjectionDisposition>;
   persistUserTurnTranscript: () => Promise<unknown>;
+  pendingInput?: SessionPendingInputReceipt;
   session: Pick<
     PreparedChatSendSession,
     "agentId" | "cfg" | "clientRunId" | "now" | "rawSessionKey" | "sessionKey" | "storePath"
@@ -450,7 +455,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const recordCommittedFailure = async () => {
     if (!suppressLifecycle) {
-      await recordInputFailure(userTurnRecorder);
+      await recordInputFailure(userTurnRecorder, params.pendingInput);
     }
   };
 
@@ -605,7 +610,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
     if (!dispatchError.terminationFields.aborted) {
-      await recordInputFailure(userTurnRecorder);
+      await recordCommittedFailure();
     }
     try {
       let failureNoticeRecorded = false;
