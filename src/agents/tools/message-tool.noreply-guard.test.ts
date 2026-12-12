@@ -1,38 +1,52 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as decisionAudit from "../../audit/message-action-decision.js";
+import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
+import type { ChannelOutboundContext } from "../../channels/plugins/types.adapters.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import {
+  directOutbound,
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
-import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
   registerMessageChannel,
   stubMessageSecrets,
 } from "./message-tool-execution.test-support.js";
 
-const received: Array<Record<string, unknown>> = [];
+const ttsMocks = vi.hoisted(() => ({
+  maybeApplyTtsToPayload: vi.fn(async (params: { payload: unknown }) => params.payload),
+}));
 
-function createWorkspaceMessageTool() {
+// mock-isolation: Speech synthesis is the provider boundary; the test supplies its audio result.
+vi.mock("../../tts/tts.runtime.js", () => ({
+  maybeApplyTtsToPayload: ttsMocks.maybeApplyTtsToPayload,
+}));
+
+const posted: Array<{ text: string; mediaUrl?: string }> = [];
+const post = (ctx: ChannelOutboundContext) => {
+  posted.push({ text: ctx.text, ...(ctx.mediaUrl ? { mediaUrl: ctx.mediaUrl } : {}) });
+  return Promise.resolve({ channel: "workspace", messageId: `posted-${posted.length}` });
+};
+
+// Core delivery: the channel's prepared payload reaches outbound preparation, then the transport.
+function createWorkspaceMessageTool(config: OpenClawConfig = workspaceConfig) {
   stubMessageSecrets();
   registerMessageChannel({
     ...workspaceTestPlugin,
-    actions: {
-      describeMessageTool: () => ({ actions: ["send"] }),
-      handleAction: async ({ params }) => {
-        received.push(params);
-        return jsonResult({ ok: true, messageId: "sent-1" });
-      },
-    },
+    actions: { describeMessageTool: () => ({ actions: ["send"] }) },
+    outbound: { ...directOutbound, sendText: post, sendMedia: post },
   } satisfies ChannelPlugin);
-  setRuntimeConfigSnapshot(workspaceConfig);
+  setRuntimeConfigSnapshot(config);
   return createMessageTool({
-    config: workspaceConfig,
+    config,
     agentSessionKey: "agent:main:workspace:direct:C12345678",
     currentChannelProvider: "workspace",
     currentChannelId: "C12345678",
@@ -40,15 +54,21 @@ function createWorkspaceMessageTool() {
   });
 }
 
-describe("message tool NO_REPLY send guard", () => {
+const REFUSAL = { status: "suppressed", reason: "no_reply_control_token" };
+
+describe("message tool NO_REPLY refusal at the prepared payload", () => {
   afterEach(() => {
-    received.length = 0;
+    posted.length = 0;
+    ttsMocks.maybeApplyTtsToPayload
+      .mockReset()
+      .mockImplementation(async (params: { payload: unknown }) => params.payload);
     vi.restoreAllMocks();
     clearRuntimeConfigSnapshot();
     resetPluginRuntimeStateForTest();
   });
 
-  it("refuses an exact NO_REPLY send before the channel plugin and delivers an ordinary send", async () => {
+  it("refuses the bare token with a decision receipt and posts ordinary text", async () => {
+    const receipts = vi.spyOn(decisionAudit, "recordMessageActionDecision");
     const tool = createWorkspaceMessageTool();
 
     const refused = await tool.execute("control-token-send", {
@@ -57,69 +77,108 @@ describe("message tool NO_REPLY send guard", () => {
     });
     await tool.execute("ordinary-send", { action: "send", message: "Deploy finished." });
 
-    expect(refused.details).toMatchObject({
-      status: "suppressed",
-      reason: "no_reply_control_token",
-      message: expect.stringMatching(/final answer/i),
-    });
-    expect(received).toEqual([expect.objectContaining({ message: "Deploy finished." })]);
+    expect(refused.details).toMatchObject({ ...REFUSAL, message: expect.stringMatching(/final/) });
+    expect(receipts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "control-token-send",
+        reasonCode: "message_suppressed_no_reply_control_token",
+      }),
+    );
+    expect(posted).toEqual([{ text: "Deploy finished." }]);
   });
 
   it.each([
-    ["the padded message", { message: " \nno_reply\t " }],
+    ["the padded token", { message: " \nno_reply\t " }],
     ["a text alias", { text: "NO_REPLY" }],
     ["the caption fallback", { message: "", caption: "NO_REPLY" }],
+    ["the token beside an ignored caption", { message: "NO_REPLY", caption: "Photos below." }],
+    ["the token beside a blank location", { message: "NO_REPLY", location: "" }],
+    ["the token beside a whitespace location", { message: "NO_REPLY", location: "   " }],
     [
-      "the message beside an ignored caption",
-      { message: "NO_REPLY", caption: "Photos attached separately." },
-    ],
-    ["the message beside a blank location", { message: "NO_REPLY", location: "" }],
-    ["the message beside a whitespace location", { message: "NO_REPLY", location: "   " }],
-    [
-      "the message beside a location the sender omits",
+      "the token beside a location the sender omits",
       { message: "NO_REPLY", location: { latitude: 48.858844, longitude: 2.294351 } },
     ],
-  ])("suppresses NO_REPLY sent as %s", async (_name, args) => {
+  ])("refuses %s", async (_name, args) => {
     const tool = createWorkspaceMessageTool();
 
-    const result = await tool.execute("guarded-send", { action: "send", ...args });
+    const result = await tool.execute("token-send", { action: "send", ...args });
 
-    expect(result.details).toMatchObject({
-      status: "suppressed",
-      reason: "no_reply_control_token",
+    expect(result.details).toEqual({ ...REFUSAL, message: expect.any(String) });
+    expect(posted).toEqual([]);
+  });
+
+  it("refuses the token when a response prefix or group-thread label would decorate it", async () => {
+    const tool = createWorkspaceMessageTool({
+      ...workspaceConfig,
+      messages: { responsePrefix: "[ops]" },
     });
-    expect(received).toEqual([]);
+    const participant = { agentId: "main", name: "Reviewer" };
+
+    const prefixed = await tool.execute("prefixed", { action: "send", message: "NO_REPLY" });
+    const labeled = await withGroupThreadTurn(
+      {
+        turn: { ...participant, round: 1, messageId: "inbound-1" },
+        participant,
+        formatReply: (text, agent) => `**${agent.name}**\n${text}`,
+        recordReply: vi.fn(),
+      },
+      () => tool.execute("labeled", { action: "send", message: "NO_REPLY" }),
+    );
+    await tool.execute("ordinary", { action: "send", message: "Deploy finished." });
+
+    expect([prefixed.details, labeled.details]).toEqual([
+      expect.objectContaining(REFUSAL),
+      expect.objectContaining(REFUSAL),
+    ]);
+    expect(posted).toEqual([{ text: "[ops] Deploy finished." }]);
   });
 
   it.each([
-    ["ordinary text", { message: "Deploy finished." }],
-    [
-      "text that mentions NO_REPLY",
-      { message: "NO_REPLY is the silent token; the deploy is green." },
-    ],
+    ["text that mentions the token", { message: "NO_REPLY is the silent token; deploy is green." }],
     ["media", { media: "https://example.com/a.png" }],
-    ["NO_REPLY with media", { message: "NO_REPLY", media: "https://example.com/a.png" }],
-    ["NO_REPLY with the image alias", { message: "NO_REPLY", image: "https://example.com/a.png" }],
-    ["NO_REPLY with an inline buffer", { message: "NO_REPLY", buffer: "aGVsbG8=" }],
+    ["the token with media", { message: "NO_REPLY", media: "https://example.com/a.png" }],
+    ["the token with the image alias", { message: "NO_REPLY", image: "https://example.com/a.png" }],
     [
-      "NO_REPLY with explicit speech",
-      { message: "NO_REPLY", voiceText: "hello there", asVoice: true },
-    ],
-    [
-      "NO_REPLY with presentation",
+      "the token with presentation",
       { message: "NO_REPLY", presentation: { blocks: [{ type: "text", text: "visible" }] } },
     ],
-    [
-      "NO_REPLY with Discord components",
-      { message: "NO_REPLY", components: { blocks: [{ type: "text", text: "visible" }] } },
-    ],
-    ["NO_REPLY with Discord embeds", { message: "NO_REPLY", embeds: [{ title: "Build 42" }] }],
-  ])("delivers %s", async (_name, args) => {
+  ])("posts %s", async (_name, args) => {
     const tool = createWorkspaceMessageTool();
 
-    const result = await tool.execute("delivered-send", { action: "send", dryRun: true, ...args });
+    const result = await tool.execute("delivered-send", { action: "send", ...args });
 
     expect(result.details).not.toMatchObject({ status: "suppressed" });
-    expect(result.details).toMatchObject({ dryRun: true });
+    expect(posted).toHaveLength(1);
+  });
+
+  it("leaves a send that the message tool did not author to its caller", async () => {
+    createWorkspaceMessageTool();
+
+    await runMessageAction({
+      cfg: workspaceConfig,
+      action: "send",
+      params: { channel: "workspace", target: "C12345678", message: "NO_REPLY" },
+    });
+
+    expect(posted).toEqual([{ text: "NO_REPLY" }]);
+  });
+
+  it("posts synthesized speech sent beside the token", async () => {
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl: "https://example.com/voice.ogg",
+      audioAsVoice: true,
+      spokenText: "hello there",
+    });
+    const tool = createWorkspaceMessageTool();
+
+    const result = await tool.execute("voice-send", {
+      action: "send",
+      message: "NO_REPLY",
+      voiceText: "hello there",
+      asVoice: true,
+    });
+
+    expect(result.details).not.toMatchObject({ status: "suppressed" });
+    expect(posted).toEqual([{ text: "", mediaUrl: "https://example.com/voice.ogg" }]);
   });
 });

@@ -236,6 +236,8 @@ An explicit reply expectation selected by trusted input handling takes precedenc
 
 The terminal producer prepares the reply once and records whether it is visible or silent. Delivery and clients consume that fact and the full prepared payload without interpreting the text again; an explicit visible fact stays visible even when its text is `NO_REPLY`. `NO_REPLY.`, `"NO_REPLY"`, `{"action":"NO_REPLY"}`, and tokens attached to or trailing ordinary prose on the same line are visible text, not silent endings. When a model wraps its answer in `<final>...</final>`, `NO_REPLY` applies to the answer, not to any preceding `<think>...</think>` reasoning. Stored assistant history uses the same whole-answer check unless explicit display or delivery facts determine visibility. User text is never treated as a silence instruction.
 
+Outbound delivery refuses a model's `message(action=send)` when the payload the selected channel prepared, after that channel's own field choices, contains only `NO_REPLY`. The tool returns `status: "suppressed"` with reason `no_reply_control_token`. Media, synthesized speech, presentations, and channel data such as Discord components still deliver beside the token. Sends from other callers, and channel actions that post without core delivery, are not checked.
+
 Conversation policy still controls admission and default reply expectations:
 
 - Direct and accepted group/channel requests normally receive answers. An explicit token-only `NO_REPLY` can end either silently. The legacy `HEARTBEAT_OK` marker does not request silence: presentation removes it, so it cannot satisfy a required reply.

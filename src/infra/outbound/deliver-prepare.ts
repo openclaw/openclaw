@@ -33,6 +33,7 @@ import {
 } from "./prepared-batch.js";
 import type { OutboundPayloadPlan } from "./reply-payload-parts.js";
 import { createReplyToDeliveryPolicy, normalizeOutboundReplyFacts } from "./reply-policy.js";
+import { refuseSilentReplyOnlyPayload } from "./silent-reply-send-refusal.js";
 
 class OutboundPayloadPreparationError extends Error {
   constructor(error: unknown) {
@@ -164,7 +165,12 @@ export async function prepareStructuredOutboundPayloadBatch(
   }
   const preservePayloadMetadata = structuredPlan ? preserveTransformedPayloadMetadata : undefined;
   const copyMetadata = preservePayloadMetadata ?? ((_source, payload) => payload);
-  const normalized = normalizePayloadsForChannelDelivery(plan, handler, preservePayloadMetadata);
+  // A message-tool send prepared down to only the silent-reply token has nothing visible to send.
+  const normalized = normalizePayloadsForChannelDelivery(
+    plan,
+    handler,
+    preservePayloadMetadata,
+  ).filter((entry) => !refuseSilentReplyOnlyPayload(entry.payload));
   const normalizedIndexes = new Set(normalized.map((entry) => entry.index));
   const entries: PreparedOutboundBatchEntry[] = [];
   for (const [sourceIndex] of params.payloads.entries()) {

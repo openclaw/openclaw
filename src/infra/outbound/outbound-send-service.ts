@@ -4,6 +4,7 @@ import {
   type EmbeddedMessageDeliveryFact,
 } from "../../agents/embedded-agent-message-delivery.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
+import { jsonResult } from "../../agents/tools/common.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
@@ -39,6 +40,10 @@ import type { MessagePollResult, MessageSendResult } from "./message.js";
 import { sendMessage, sendPoll } from "./message.js";
 import type { OutboundSessionRoute } from "./outbound-session.js";
 import { buildOutboundSessionContext } from "./session-context.js";
+import {
+  SILENT_REPLY_SEND_REFUSAL,
+  runSilentReplyRefusingSend,
+} from "./silent-reply-send-refusal.js";
 
 const log = createSubsystemLogger("outbound/send-service");
 
@@ -152,7 +157,7 @@ async function tryHandleWithPluginAction(params: {
   };
 }
 
-export async function executeSendAction(params: SendActionParams): Promise<{
+type SendActionResult = {
   handledBy: "plugin" | "core";
   payload: unknown;
   /** Exact text handed to the direct transport after core normalization and hooks. */
@@ -161,7 +166,27 @@ export async function executeSendAction(params: SendActionParams): Promise<{
   deliveredPayloads?: ReplyPayload[];
   toolResult?: AgentToolResult<unknown>;
   sendResult?: MessageSendResult;
-}> {
+};
+
+export async function executeSendAction(params: SendActionParams): Promise<SendActionResult> {
+  if (params.ctx.input.actionOrigin !== "message-tool") {
+    return await deliverSendAction(params);
+  }
+  // The selected channel's prepared payload decides; core delivery refuses a bare token.
+  const { value: send, refused } = await runSilentReplyRefusingSend(() =>
+    deliverSendAction(params),
+  );
+  if (!refused || projectPluginMessageDeliveryFact(send.payload)?.status !== "suppressed") {
+    return send;
+  }
+  return {
+    handledBy: "core",
+    payload: SILENT_REPLY_SEND_REFUSAL,
+    toolResult: jsonResult(SILENT_REPLY_SEND_REFUSAL),
+  };
+}
+
+async function deliverSendAction(params: SendActionParams): Promise<SendActionResult> {
   throwIfAborted(params.ctx.abortSignal);
   const defaultPayload: ReplyPayload = params.payload ?? {
     text: params.message,

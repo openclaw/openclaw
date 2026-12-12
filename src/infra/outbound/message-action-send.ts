@@ -13,6 +13,7 @@ import {
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
@@ -263,7 +264,9 @@ export async function buildMessagePayload(params: {
   }
   applySendLocationToActionParams(actionParams, location);
 
-  if (params.channel && params.target) {
+  // Host decorations must leave a bare silent-reply token bare so delivery can refuse it.
+  const bareSilentReply = input.actionOrigin === "message-tool" && isSilentReplyText(message);
+  if (params.channel && params.target && !bareSilentReply) {
     const { channel, target } = params;
     message = await withChannelReadAuthority(
       input.messageActionAuthorization?.scheduled ? input.assertDirectAdapterHandoff : undefined,
@@ -422,7 +425,8 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     responsePrefix &&
     !prefixHasUnresolvedVar &&
     sendPayload.message &&
-    !sendPayload.message.startsWith(responsePrefix)
+    !sendPayload.message.startsWith(responsePrefix) &&
+    !(input.actionOrigin === "message-tool" && isSilentReplyText(sendPayload.message))
   ) {
     const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
     sendPayload = {

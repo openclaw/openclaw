@@ -70,6 +70,10 @@ import {
   resolveEffectiveMessageToolsConfig,
 } from "./outbound-policy.js";
 import { getRuntimeVisibleChannelPlugin } from "./runtime-visible-channels.js";
+import {
+  SILENT_REPLY_SEND_REFUSAL,
+  isSilentReplyOnlyPayload,
+} from "./silent-reply-send-refusal.js";
 
 const loadInternalSourceReplyPersistence = createLazyRuntimeModule(
   () => import("../../gateway/internal-source-reply-persistence.js"),
@@ -423,6 +427,19 @@ async function handleInternalSourceReplySendAction(
           : "Current-source media could not be staged. Use an accessible URL, a file inside the agent workspace, or the buffer field.",
       );
     }
+  }
+  // The current-source sink is core's own transport: this payload is what the chat would show.
+  if (input.actionOrigin === "message-tool" && isSilentReplyOnlyPayload(sourceReplyPayload)) {
+    return {
+      kind: "send",
+      channel: INTERNAL_MESSAGE_CHANNEL,
+      action: "send",
+      to: "current-run",
+      handledBy: "internal-source",
+      payload: SILENT_REPLY_SEND_REFUSAL,
+      toolResult: jsonResult(SILENT_REPLY_SEND_REFUSAL),
+      dryRun,
+    };
   }
   const sourceReplyMediaUrls = resolveSendableOutboundReplyParts(sourceReplyPayload).mediaUrls;
   const sourceReplyMessage = sourceReplyPayload.text ?? sourceReply.message;

@@ -8,6 +8,7 @@ import {
   getGroupThreadTurn,
   recordGroupThreadReply,
 } from "../../auto-reply/group-thread-context.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
 import type {
   ChannelMessageActionName,
@@ -102,7 +103,13 @@ export function prepareMessageToolGroupThread(
       args.message = formatGroupThreadReply("");
     }
     for (const field of ["message", "text", "content", "caption"]) {
-      if (text && typeof args[field] === "string" && args[field].trim()) {
+      // A label would turn the silent-reply token into visible text that delivery cannot refuse.
+      if (
+        text &&
+        typeof args[field] === "string" &&
+        args[field].trim() &&
+        !isSilentReplyText(args[field])
+      ) {
         args[field] = formatGroupThreadReply(args[field]);
       }
     }
