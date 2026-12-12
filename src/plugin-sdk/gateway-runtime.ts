@@ -7,7 +7,7 @@ export { isGatewayClientRequestError, isGatewayTransportError } from "../gateway
 // Plugin CLIs echo gateway URLs/close reasons into operator-visible errors;
 // they must use the canonical redactor so URL userinfo/tokens never print.
 export { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
-export { isLoopbackHost } from "../gateway/net.js";
+export { isLocalDirectRequest, isLoopbackHost } from "../gateway/net.js";
 export { resolveHostedPluginSurfaceUrl } from "../gateway/hosted-plugin-surface-url.js";
 export type { HostedPluginSurfaceUrlParams } from "../gateway/hosted-plugin-surface-url.js";
 export {
