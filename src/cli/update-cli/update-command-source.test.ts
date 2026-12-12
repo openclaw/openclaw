@@ -109,6 +109,9 @@ it.each([
     if ("bare" in scenario) {
       const bare = path.join(home, "repository.git");
       execFileSync("git", ["clone", "--bare", root, bare]);
+      execFileSync("git", ["-C", bare, "config", "extensions.worktreeConfig", "true"]);
+      execFileSync("git", ["-C", bare, "config", "--worktree", "core.bare", "true"]);
+      execFileSync("git", ["-C", bare, "config", "--unset", "core.bare"]);
       root = path.join(home, "admitted");
       execFileSync("git", ["-C", bare, "worktree", "add", "--detach", root, "HEAD"]);
       runGit("config", "user.name", "OpenClaw Test");

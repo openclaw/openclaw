@@ -874,6 +874,7 @@ export async function readPreferredGitChannelTarget(params: {
       ...options,
       killProcessTree: true,
       terminateOnOutputLimit: true,
+      env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
     });
     assertCompleteGitMetadata(result);
     return result;

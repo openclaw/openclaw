@@ -344,6 +344,7 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
   const result = await executeGitCommand(root, args, {
     ...commandOptions,
     operation: "update.inspect",
+    env: { GIT_OPTIONAL_LOCKS: "0" },
     killProcessTree: true,
   }).catch(() => null);
   if (result?.termination === "timeout" && args[0] !== "fetch") {
@@ -466,7 +467,18 @@ async function checkGitUpdateStatus(params: {
     const dirty = dirtyRes && dirtyRes.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
     // These are serving-worktree facts even when selecting the source checkout fails.
     Object.assign(base, { sha, commitAtMs, dirty });
-    const preparationSource = params.sourceChannel && (await params.sourceChannel) === "dev";
+    const selectedChannel = params.sourceChannel ? await params.sourceChannel : undefined;
+    const preparationSource = selectedChannel === "dev";
+    // Release-channel availability belongs to release selection, not an unrelated
+    // branch followed by the serving worktree. Preserve its local facts only.
+    if (params.sourceChannel && !preparationSource) {
+      return {
+        ...base,
+        ...identity,
+        builtSha: await readBuiltRuntimeCommit(root),
+        artifacts: await readGitRuntimeArtifactStatus({ root, sha }),
+      };
+    }
     const inspectSource = async (
       sourceRoot: string,
       sourceCommand?: GitCommandRunner,
@@ -618,10 +630,15 @@ async function checkGitUpdateStatus(params: {
           "git-target-lookup-failed",
           "Git source inspection timed out. Retry update status.",
         );
-      return runCommandWithTimeout(argv, {
+      const cwd = argv[2];
+      if (argv[0] !== "git" || argv[1] !== "-C" || !cwd)
+        throw new Error("Expected a Git source inspection command");
+      return executeGitCommand(cwd, argv.slice(3), {
         ...options,
         timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, remaining),
         signal: params.signal,
+        killProcessTree: true,
+        env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
       });
     };
     const sourceRoot = await resolveGitReleaseCheckout(

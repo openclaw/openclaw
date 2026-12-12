@@ -6,6 +6,7 @@ import * as updateCheck from "../../infra/update-check.js";
 import { readPreferredGitChannelTarget } from "../../infra/update-runner-git-target.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import * as processExec from "../../process/exec.js";
+import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand } from "./status.js";
@@ -49,6 +50,8 @@ it.each(["checkout", "linked", "bare"] as const)(
     await git(base, "init", "--initial-branch=main", source);
     await git(source, "config", "user.name", "OpenClaw Test");
     await git(source, "config", "user.email", "test@openclaw.invalid");
+    await fs.writeFile(path.join(source, "tracked.txt"), "unchanged\n");
+    await git(source, "add", "tracked.txt");
     await git(source, "commit", "--allow-empty", "-m", "original release");
     await git(source, "tag", "v2026.9.1");
     await git(source, "commit", "--allow-empty", "-m", "corrected release");
@@ -59,6 +62,9 @@ it.each(["checkout", "linked", "bare"] as const)(
       const bare = path.join(base, "bare", ".git");
       await fs.mkdir(path.dirname(bare));
       await git(base, "clone", "--bare", "--origin", "upstream", source, bare);
+      await git(bare, "config", "extensions.worktreeConfig", "true");
+      await git(bare, "config", "--worktree", "core.bare", "true");
+      await git(bare, "config", "--unset", "core.bare");
       await git(bare, "worktree", "add", "--detach", checkout, sha);
       await git(
         checkout,
@@ -89,6 +95,15 @@ it.each(["checkout", "linked", "bare"] as const)(
           version: "2026.9.1",
         });
     }
+    await git(serving, "checkout", "-b", "serving-attached", sha);
+    await git(
+      serving,
+      "config",
+      "--worktree",
+      "branch.serving-attached.remote",
+      kind === "checkout" ? "upstream" : "alternate",
+    );
+    await git(serving, "config", "--worktree", "branch.serving-attached.merge", "refs/heads/main");
     // Refresh a moved annotated tag privately; the installed tag stays unchanged.
     await git(source, "tag", "-f", "-a", "v2026.9.1", sha, "-m", "corrected release");
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
@@ -100,6 +115,8 @@ it.each(["checkout", "linked", "bare"] as const)(
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     const read = async (config: object) => {
       await fs.writeFile(configPath, JSON.stringify(config));
+      const oldTime = new Date(1_234_567_890_000);
+      await fs.utimes(path.join(serving, "tracked.txt"), oldTime, oldTime);
       const bookkeeping = await Promise.all(
         [...new Set([root, serving, checkout])].map(async (cwd) => {
           const fetchHead = await git(
@@ -111,8 +128,17 @@ it.each(["checkout", "linked", "bare"] as const)(
           );
           const bytes = `retained FETCH_HEAD for ${path.basename(cwd)}\n`;
           await fs.writeFile(fetchHead, bytes);
+          const indexPath = await git(
+            cwd,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index",
+          );
           return {
             cwd,
+            indexPath,
+            index: await fs.readFile(indexPath),
             fetchHead,
             bytes,
             refs: await git(cwd, "show-ref"),
@@ -125,6 +151,7 @@ it.each(["checkout", "linked", "bare"] as const)(
         expect(await git(snapshot.cwd, "show-ref")).toBe(snapshot.refs);
         expect(await git(snapshot.cwd, "config", "--show-origin", "--list")).toBe(snapshot.config);
         expect(await fs.readFile(snapshot.fetchHead, "utf8")).toBe(snapshot.bytes);
+        expect(await fs.readFile(snapshot.indexPath)).toEqual(snapshot.index);
       }
       expect(await git(root, "rev-parse", "HEAD")).toBe(sha);
       return runtime.writeJson.mock.lastCall?.[0];
@@ -140,7 +167,14 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       expect(await read({ update: { channel } })).toMatchObject({
         channel: { config: channel, value: channel },
-        update: { git: { preferredTarget: { channel, tag: "v2026.9.1", sha } } },
+        update: {
+          git: {
+            branch: "serving-attached",
+            behind: null,
+            preferredTarget: { channel, tag: "v2026.9.1", sha },
+          },
+        },
+        availability: { hasGitUpdate: false },
       });
     }
     await git(root, "checkout", "--detach", nextSha);
@@ -160,9 +194,14 @@ it.each(["checkout", "linked", "bare"] as const)(
     await git(source, "tag", "v2099.1.1", `${nextSha}^{tree}`);
     await expectNoTarget();
     await git(source, "tag", "-d", "v2099.1.1");
-    await fs.writeFile(path.join(root, "dirty"), "uncommitted");
+    await fs.writeFile(path.join(serving, "dirty"), "uncommitted");
     await expectNoTarget();
-    await fs.rm(path.join(root, "dirty"));
+    await fs.rm(path.join(serving, "dirty"));
+    if (root !== serving) {
+      await fs.writeFile(path.join(root, "dirty"), "invoking-only");
+      await expectTarget("stable", "v2026.9.2", nextSha);
+      await fs.rm(path.join(root, "dirty"));
+    }
     for (const config of [
       {},
       { update: { channel: "dev" } },
@@ -178,6 +217,26 @@ it.each(["checkout", "linked", "bare"] as const)(
         if (kind === "linked")
           expect(await git(root, "show-ref")).not.toContain("refs/remotes/alternate/main");
       }
+    }
+    let attempts = 0;
+    const actual = processExec.runCommandWithTimeout;
+    const retry = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (argv.includes("fetch") && argv.some((arg) => arg.startsWith("--git-dir="))) {
+          attempts += 1;
+          expect(options.killProcessTree).toBe(true);
+          if (attempts === 1)
+            return createCommandResult({ code: 128, stderr: "connection reset by peer" });
+        }
+        return actual(argv, options);
+      });
+    try {
+      const recovered = await read({ update: { channel: "dev" } });
+      expect(attempts).toBe(2);
+      expect(recovered).toMatchObject({ update: { git: { fetchOk: true, upstreamSha: nextSha } } });
+    } finally {
+      retry.mockRestore();
     }
     await git(root, "remote", "set-url", "upstream", path.join(base, "missing-remote"));
     await expectNoTarget();
@@ -220,7 +279,7 @@ it.each(["checkout", "linked", "bare"] as const)(
       }
     }
     await git(root, "remote", "remove", "upstream");
-    if (kind === "linked") {
+    if (kind !== "checkout") {
       await git(root, "remote", "remove", "alternate");
     }
     await expectNoTarget();
