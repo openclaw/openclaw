@@ -247,9 +247,14 @@ test.each(["finish", "request stop", "call stop"] as const)(
           }
         }
         await waitForExecScope(owner.sessionKey);
-        expect(getFinishedSession(sessionId)?.exitReason).toBe(
-          outcome === "finish" ? "exit" : "manual-cancel",
-        );
+        if (outcome === "call stop") {
+          expect(supervisorMockState.cancelled).toEqual([sessionId]);
+          expect(getSession(sessionId)).toBeUndefined();
+        } else {
+          expect(getFinishedSession(sessionId)?.exitReason).toBe(
+            outcome === "finish" ? "exit" : "manual-cancel",
+          );
+        }
       } finally {
         for (const finish of supervisorMockState.finish.values()) {
           finish();
