@@ -7,7 +7,11 @@ import type { ChatGoalActionHandler, ChatGoalDraftMode } from "../../lib/chat/ch
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
-import { renderChatInto as renderNativeChatInto } from "./chat-view.test-helpers.ts";
+import {
+  createPasteEvent,
+  getComposerTextarea,
+  renderChatInto as renderNativeChatInto,
+} from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -151,7 +155,7 @@ it("restores goal actions and expansion after a transient missing session goal",
   expect(onGoalAction).toHaveBeenCalledExactlyOnceWith("goal-1", "resume");
 });
 
-it("edits the plain objective and restores the conversation draft on cancellation", async () => {
+it("pastes long text into the goal and restores the chat draft on cancel", async () => {
   let draft = "Keep my conversation draft";
   let goalDraftMode: ChatGoalDraftMode | null = null;
   const onDraftChange = vi.fn((next: string) => {
@@ -179,6 +183,12 @@ it("edits the plain objective and restores the conversation draft on cancellatio
 
   expect(onDraftChange).toHaveBeenCalledWith(objective, undefined);
   await waitForSolid(() => expect(text("mode")).toContain("Edit goal"));
+  const field = getComposerTextarea(container);
+  const pasted = "x".repeat(1001);
+  field.focus();
+  field.setSelectionRange(objective.length, objective.length);
+  field.dispatchEvent(createPasteEvent(pasted));
+  await waitForSolid(() => expect(draft).toBe(objective + pasted));
   button("Cancel goal entry")?.click();
   expect(draft).toBe("Keep my conversation draft");
   expect(goalPart("mode")).toBeNull();

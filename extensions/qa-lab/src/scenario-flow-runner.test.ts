@@ -642,7 +642,7 @@ describe("scenario-flow-runner", () => {
     await expect(
       runLoadedScenarioFlow("image-understanding-attachment", {
         api: {
-          imageUnderstandingValidPngBase64: "unused",
+          imageUnderstandingLargePngBase64: "unused",
           normalizeLowercaseStringOrEmpty,
           readSessionTranscriptSummary: () => ({ finalText }),
         },
