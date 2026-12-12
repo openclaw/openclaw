@@ -380,6 +380,116 @@ describe("Codex app-server attempt context", () => {
     }
   });
 
+  it("carries workspace AGENTS.md as developer instructions when host execution is required", async () => {
+    const workspaceDir = tempDirs.make("codex-host-exec-agents-");
+    const instructions = "Host-execution workspace operating rules.";
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), instructions);
+
+    for (const hostExecutionRequired of [true, false]) {
+      const context = await workspaceContext(
+        workspaceDir,
+        {},
+        {
+          hostCapabilities: {
+            preparedEnvironment: () => ({
+              hostExecutionRequired,
+              managedLocalIdentity: hostExecutionRequired,
+              credentialScrubEnv: {},
+              localIdentityEnv: {},
+            }),
+          } as EmbeddedRunAttemptParams["hostCapabilities"],
+        },
+      );
+
+      expect(context.promptContext ?? "").not.toContain(instructions);
+      if (hostExecutionRequired) {
+        expect(context.threadDeveloperInstructions).toContain(instructions);
+        expect(context.threadDeveloperInstructions).toContain(
+          "OpenClaw Agent Workspace Instructions",
+        );
+        expect(context.threadDeveloperInstructionFiles).toEqual([
+          { path: path.join(workspaceDir, "AGENTS.md"), content: instructions },
+        ]);
+        const report = buildCodexSystemPromptReport({
+          attempt: {
+            sessionId: "session-1",
+            provider: "codex",
+            modelId: "gpt-5.4-codex",
+          } as EmbeddedRunAttemptParams,
+          sessionKey: "agent:main:session-1",
+          workspaceDir,
+          developerInstructions: context.threadDeveloperInstructions ?? "",
+          workspaceBootstrapContext: context,
+          skillsPrompt: "",
+          tools: [],
+        });
+        expect(report.injectedWorkspaceFiles).toContainEqual(
+          expect.objectContaining({
+            name: "AGENTS.md",
+            missing: false,
+            rawChars: instructions.length,
+            injectedChars: instructions.length,
+            truncated: false,
+          }),
+        );
+      } else {
+        expect(context.threadDeveloperInstructions).toBeUndefined();
+        expect(context.threadDeveloperInstructionFiles).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    {
+      name: "ring-zero",
+      ringZeroActive: true,
+      overrides: { toolsAllow: ["openclaw"] },
+    },
+    {
+      name: "tool-disabled",
+      ringZeroActive: false,
+      overrides: { disableTools: true },
+    },
+    {
+      name: "lightweight bootstrap",
+      ringZeroActive: false,
+      overrides: { bootstrapContextMode: "lightweight" as const },
+    },
+    {
+      name: "message-only source reply",
+      ringZeroActive: false,
+      overrides: {
+        toolsAllow: ["message"],
+        sourceReplyDeliveryMode: "message_tool_only" as const,
+      },
+    },
+  ])(
+    "suppresses host-execution AGENTS.md carrier during $name turns",
+    async ({ ringZeroActive, overrides }) => {
+      const workspaceDir = tempDirs.make("codex-host-exec-suppressed-");
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Suppressed workspace rules.");
+
+      const context = await workspaceContext(
+        workspaceDir,
+        { ringZeroActive, tools: [] },
+        {
+          ...overrides,
+          hostCapabilities: {
+            preparedEnvironment: () => ({
+              hostExecutionRequired: true,
+              managedLocalIdentity: true,
+              credentialScrubEnv: {},
+              localIdentityEnv: {},
+            }),
+          } as EmbeddedRunAttemptParams["hostCapabilities"],
+        },
+      );
+
+      expect(context.threadDeveloperInstructions).toBeUndefined();
+      expect(context.threadDeveloperInstructionFiles).toEqual([]);
+    },
+  );
+
   it("keeps ambient workspace instructions out of overlapping ring-zero restrictions", async () => {
     const workspaceDir = tempDirs.make("codex-ring-zero-workspace-");
     const executionDir = tempDirs.make("codex-ring-zero-execution-");
