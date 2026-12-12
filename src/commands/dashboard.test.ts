@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
 import type { GatewayBindMode } from "../config/types.gateway.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ExitError } from "../runtime.js";
+import { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { dashboardCommand } from "./dashboard.js";
 import { baseConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
@@ -21,6 +23,8 @@ const copyToClipboard = vi.hoisted(() => vi.fn());
 const issueDeviceBootstrapToken = vi.hoisted(() => vi.fn());
 const resolveSecretRefValues = vi.hoisted(() => vi.fn());
 const gatherStatus = vi.hoisted(() => vi.fn());
+const confirm = vi.hoisted(() => vi.fn());
+const installGateway = vi.hoisted(() => vi.fn());
 const startGateway = vi.hoisted(() => vi.fn());
 const waitForControlUiDocument = vi.hoisted(() => vi.fn());
 const inspectPortUsage = vi.hoisted(() => vi.fn());
@@ -55,6 +59,14 @@ vi.mock("../infra/device-bootstrap.js", () => ({ issueDeviceBootstrapToken }));
 vi.mock("../cli/daemon-cli/status.gather.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/daemon-cli/status.gather.js")>()),
   gatherDaemonStatus: gatherStatus,
+}));
+vi.mock("../cli/prompt.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/prompt.js")>()),
+  promptYesNo: confirm,
+}));
+vi.mock("../cli/daemon-cli/install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/daemon-cli/install.js")>()),
+  runDaemonInstall: installGateway,
 }));
 vi.mock("../cli/daemon-cli/lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/daemon-cli/lifecycle.js")>()),
@@ -115,8 +127,6 @@ function createSnapshot(token: unknown = "abc", options?: GatewayOptions) {
 
 function mockSnapshot(token: unknown = "abc", options?: GatewayOptions) {
   readConfigFileSnapshot.mockResolvedValue(createSnapshot(token, options));
-  resolveSecretRefValues.mockReset();
-  resolveGatewayPort.mockReturnValue(18789);
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -135,6 +145,8 @@ beforeEach(() => {
   waitForControlUiDocument.mockReset().mockResolvedValue({ ready: true });
   copyToClipboard.mockResolvedValue(true);
   detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+  resolveSecretRefValues.mockReset();
+  resolveGatewayPort.mockReturnValue(18789);
   mockSnapshot();
   delete process.env.OPENCLAW_GATEWAY_TOKEN;
   delete process.env.CUSTOM_GATEWAY_TOKEN;
@@ -306,13 +318,13 @@ function mockBoundSnapshot(
   mockSnapshot("abc123", params);
 }
 
-function mockAliasOwnership(host: string, loopbackPid = 4242) {
+function mockAliasOwnership(loopbackPid = 4242, commandLine = "openclaw-gateway") {
   inspectPortUsage.mockResolvedValue({
     port: 18789,
     status: "busy",
     listeners: [
-      { pid: 4242, commandLine: "openclaw-gateway", address: `${host}:18789` },
-      { pid: loopbackPid, commandLine: "openclaw-gateway", address: "127.0.0.1:18789" },
+      { pid: 4242, commandLine: "openclaw-gateway", address: "10.0.0.5:18789" },
+      { pid: loopbackPid, commandLine, address: "127.0.0.1:18789" },
     ],
     hints: [],
   });
@@ -333,7 +345,7 @@ describe("verified custom-bind handoff", () => {
   });
 
   it("maps plain-http custom bind to a verified loopback URL", async () => {
-    mockAliasOwnership("10.0.0.5");
+    mockAliasOwnership();
 
     await dashboardCommand(runtime, { noOpen: true });
 
@@ -347,7 +359,7 @@ describe("verified custom-bind handoff", () => {
     "refuses URL delivery on %s",
     async (cause) => {
       if (cause === "different process") {
-        mockAliasOwnership("10.0.0.5", 4343);
+        mockAliasOwnership(4343);
       } else {
         inspectPortUsage.mockRejectedValue(new Error("inspection unavailable"));
       }
@@ -432,4 +444,173 @@ it("delivers a newly issued pairing to the selected browser on every recovery ru
   );
   expect(output()).not.toContain("fixture-first");
   expect(output()).not.toContain("fixture-fresh");
+});
+
+describe("dashboardCommand --json", () => {
+  // Assembled so secret scanners do not read the fixture as a real credential.
+  const fakeToken = ["te", "st"].join("");
+  const fakePassword = ["te", "st-password"].join("");
+  const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
+  const stopped = { ...notReady, service: { ...notReady.service, command: undefined } };
+  const jsonRuntime = { ...runtime, writeJson: vi.fn(), writeStdout: vi.fn() };
+
+  const success = {
+    ok: true,
+    httpUrl: "http://127.0.0.1:18789/",
+    wsUrl: "ws://127.0.0.1:18789",
+    port: 18789,
+    browserUrl,
+    browserBootstrapExpiresAtMs: 123_456,
+  };
+
+  function mockGateway(gateway: OpenClawConfig["gateway"]) {
+    readConfigFileSnapshot.mockResolvedValue({ valid: true, sourceConfig: { gateway } });
+  }
+
+  function expectJson(value: unknown) {
+    expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(value, 0);
+  }
+
+  function expectJsonFields(value: Record<string, unknown>) {
+    expectJson(expect.objectContaining(value));
+  }
+
+  function expectFailure(reason: string) {
+    expectJson({ ok: false, error: { type: "cli_error", message: reason }, reason });
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expectNoCalls(runtime.log, copyToClipboard, openUrlPrivately);
+    expect(runtime.error).toHaveBeenCalledWith(
+      `${reason}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json --browser-only\`.`,
+    );
+  }
+
+  beforeEach(() => {
+    mockGateway({ bind: "custom", customBindHost: "10.0.0.5", auth: { token: fakeToken } });
+    mockAliasOwnership();
+  });
+
+  it("prints one compact success object without interactive side effects", async () => {
+    await dashboardCommand(jsonRuntime, { json: true, noOpen: true });
+    expectJson({
+      ...success,
+      url: ["http://127.0.0.1:18789/", "#", "token", "=test"].join(""),
+      tokenIncluded: true,
+    });
+    expectNoCalls(runtime.log, runtime.error, copyToClipboard, openUrlPrivately);
+    expect(issueDeviceBootstrapToken).toHaveBeenCalledWith({
+      profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+    });
+  });
+
+  it.each([false, true])(
+    "keeps the TLS certificate fingerprint (browserOnly=%s)",
+    async (browserOnly) => {
+      mockGateway({ bind: "loopback", tls: { enabled: true } });
+      waitForControlUiDocument.mockResolvedValue({
+        ready: true,
+        tlsFingerprint: "ab".repeat(32),
+      });
+
+      await dashboardCommand(jsonRuntime, { json: true, browserOnly });
+
+      expect(waitForControlUiDocument.mock.calls[0]?.[0]).toMatchObject({
+        url: "https://127.0.0.1:18789/",
+        tlsConfig: { enabled: true },
+        waitForPending: false,
+      });
+      expectJsonFields({
+        ok: true,
+        wsUrl: "wss://127.0.0.1:18789",
+        tlsFingerprint: "ab".repeat(32),
+      });
+    },
+  );
+
+  it("adds a plaintext password only for password-authenticated Gateways", async () => {
+    mockGateway({ bind: "loopback", auth: { mode: "password", password: fakePassword } });
+
+    await dashboardCommand(jsonRuntime, { json: true });
+
+    expectJsonFields({ [gatewayPasswordJsonKey]: fakePassword });
+  });
+
+  it.each(["token", "password"] as const)(
+    "omits shared credentials from browser-only JSON in %s mode",
+    async (mode) => {
+      // Password mode must not leak a dormant configured token either.
+      mockGateway({
+        bind: "loopback",
+        auth: { mode, token: fakeToken, password: fakePassword },
+      });
+      const options = { json: true, browserOnly: true };
+
+      await dashboardCommand(jsonRuntime, options);
+
+      expectJson({
+        ...success,
+        url: "http://127.0.0.1:18789/",
+        tokenIncluded: false,
+      });
+      expectNoCalls(
+        runtime.log,
+        runtime.error,
+        copyToClipboard,
+        openUrlPrivately,
+        confirm,
+        installGateway,
+        startGateway,
+      );
+    },
+  );
+
+  it("rejects browser-only output without JSON before resolving credentials or delivering a handoff", async () => {
+    await dashboardCommand(jsonRuntime, { browserOnly: true });
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith("--browser-only requires --json.");
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expectNoCalls(
+      jsonRuntime.writeJson,
+      readConfigFileSnapshot,
+      issueDeviceBootstrapToken,
+      copyToClipboard,
+      openUrlPrivately,
+    );
+  });
+
+  it.each([false, true])(
+    "prints a JSON readiness failure (browserOnly=%s)",
+    async (browserOnly) => {
+      gatherStatus.mockResolvedValue(stopped);
+
+      await dashboardCommand(jsonRuntime, { json: true, browserOnly });
+
+      expectNoCalls(confirm, installGateway, startGateway);
+      expectFailure("Gateway is not running.");
+      expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+    },
+  );
+
+  it("fails immediately without issuing a token while assets are preparing", async () => {
+    const reason = "Control UI assets are still preparing.";
+    waitForControlUiDocument.mockResolvedValue({ ready: false, reason, status: 503 });
+    await dashboardCommand(jsonRuntime, { json: true });
+    expectFailure(reason);
+    expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the browser bootstrap cannot be issued", async () => {
+    issueDeviceBootstrapToken.mockRejectedValue(new Error("state store unavailable"));
+
+    await dashboardCommand(jsonRuntime, { json: true });
+
+    expectFailure("state store unavailable");
+  });
+
+  it("keeps the shared error envelope when loopback ownership cannot be verified", async () => {
+    mockAliasOwnership(4343, "other-process");
+
+    await dashboardCommand(jsonRuntime, { json: true });
+
+    expectFailure("Dashboard loopback listener could not be verified as the configured Gateway.");
+    expectNoCalls(waitForControlUiDocument, issueDeviceBootstrapToken);
+  });
 });
