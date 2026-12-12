@@ -284,6 +284,7 @@ export function mutateSessionColdTranscriptInWorker(
   onCommit: (database: OpenClawAgentDatabase, validation?: SessionSourceValidation) => void,
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   preparedDetach?: PreparedColdDetachment,
+  assertCurrent?: () => void,
 ): SessionColdMutationResult {
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
@@ -324,7 +325,11 @@ export function mutateSessionColdTranscriptInWorker(
           ...plan.prepared.map((item) => item.plan.sessionId),
           ...plan.externalizations.map((item) => item.archive.session_id),
         ];
-        const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
+        const protectionKeys = readSessionAdmissionProtectionKeys(
+          database,
+          sessionIds,
+          assertCurrent,
+        );
         if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
           throw new Error("Transcript ownership changed; cold archival was canceled");
         }
@@ -335,6 +340,7 @@ export function mutateSessionColdTranscriptInWorker(
             plan.beforeMs,
             new Set(plan.liveSessionKeys),
             sessionIds,
+            assertCurrent,
           );
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);

@@ -227,6 +227,7 @@ async function runColdMutationWorker(
             onCommit,
             sourceGuard,
             preparedDetach,
+            () => assertSqliteReclamationAuthority(commitGate, () => undefined),
           ),
         );
       }

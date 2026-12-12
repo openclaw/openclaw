@@ -90,6 +90,7 @@ export function startSessionColdStorageMaintenance(params: {
           const result = await runSessionColdStorageMaintenance({
             config,
             assertCurrent,
+            signal: scheduler.signal,
             onProgress: (progress) => {
               status.archivedTranscripts = progress.archivedTranscripts;
               status.externalizedTranscripts = progress.externalizedTranscripts;

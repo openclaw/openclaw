@@ -407,6 +407,8 @@ async function runArchiveSessionRequest(
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
     const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
+    const { assertSqliteReclamationAuthority } =
+      await import("./session-accessor.sqlite-reclamation-commit.js");
     const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
     const scope = new OpenClawAgentDatabaseReadOnlyScope();
     try {
@@ -422,7 +424,10 @@ async function runArchiveSessionRequest(
                   request.input.source,
                 ),
             },
-            () => prepareSessionColdBatchInWorker(request.input),
+            () =>
+              prepareSessionColdBatchInWorker(request.input, () =>
+                assertSqliteReclamationAuthority(request.commitGate, () => undefined),
+              ),
           ),
         ],
       };
