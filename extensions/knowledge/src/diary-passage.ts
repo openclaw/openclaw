@@ -1,3 +1,4 @@
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 export type DiaryEntry = { heading: string; text: string; firstLine: number };
@@ -78,6 +79,27 @@ export function diaryEntries(source: string): DiaryEntry[] {
   return entries;
 }
 
+export function retainedDiaryPassage(text: string, at: number, locator: string) {
+  const start = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
+  const nextLine = text.indexOf("\n", at + locator.length);
+  const end = nextLine < 0 ? text.length : nextLine;
+  const line = text.slice(start, end).trim();
+  if (
+    line.length <= REMEMBER_EXCERPT_MAX_BYTES &&
+    Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES
+  ) {
+    return line;
+  }
+  const remainingBytes = Math.max(0, REMEMBER_EXCERPT_MAX_BYTES - Buffer.byteLength(locator));
+  const bytesPerSide = Math.floor(remainingBytes / 2);
+  const contextUnits = Math.floor(bytesPerSide / 4);
+  return sliceUtf16Safe(
+    text,
+    Math.max(start, at - contextUnits),
+    Math.min(end, at + locator.length + contextUnits),
+  ).trim();
+}
+
 export function verifyDiaryBatch(
   source: string,
   sha256: string,
@@ -122,17 +144,7 @@ export function verifyDiaryBatch(
         );
       }
       const offset = at + inside;
-      const nextLine = entry.text.indexOf("\n", at + locator.length);
-      const line = entry.text
-        .slice(
-          entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1,
-          nextLine < 0 ? undefined : nextLine,
-        )
-        .trim();
-      const excerpt = Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES ? line : locator;
-      if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
-        throw new Error(`Shorten the excerpt for entry ${review.entry}.`);
-      }
+      const excerpt = retainedDiaryPassage(entry.text, at, locator);
       observations.push({
         entry: review.entry,
         quote,

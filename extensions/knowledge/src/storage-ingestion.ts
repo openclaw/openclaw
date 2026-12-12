@@ -15,8 +15,8 @@ import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import type { DiaryBatch } from "./diary-passage.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { MemoryImportPath } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
-import { Evidence } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -56,6 +56,7 @@ import {
   canonical,
   scopeKey,
   type DuplicateRememberPlan,
+  type JournalPlan,
   type Plan,
   type Prepared,
 } from "./storage-types.js";
@@ -503,19 +504,57 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
   }
-  resumeAcceptedPublication(access: VaultAccess) {
+  resumeAcceptedMemoryImport(access: VaultAccess) {
     const pending = this.store.withDatabase((db) =>
       executeSqliteQueryTakeFirstSync(
         db,
         getNodeSqliteKysely<StorageTables>(db)
           .selectFrom("mutations")
-          .select("request")
+          .select(["request", "state", "plan", "receipt"])
           .where("scope", "=", scopeKey(access.scope))
           .where("state", "!=", "published"),
       ),
     );
     if (!pending) {
       return;
+    }
+    const plan: JournalPlan = JSON.parse(pending.plan);
+    const prior: Receipt = JSON.parse(pending.receipt);
+    if (
+      pending.state !== "accepted" ||
+      !("record" in plan) ||
+      plan.agentId !== access.agentId ||
+      plan.members ||
+      prior.operation ||
+      (prior.items && !plan.rememberPlan) ||
+      !(plan.records ?? [plan.record]).every((record) => {
+        if (record.kind !== "claim" || record.revision !== 1) {
+          return false;
+        }
+        const diary =
+          Boolean(plan.rememberPlan) &&
+          record.metadata.attribution === `DREAMS.md (imported by ${access.agentId})` &&
+          record.metadata.assertion_origin === "agent_inference";
+        const source = diary ? "DREAMS.md" : record.metadata.attribution;
+        const evidence = record.metadata.evidence;
+        return (
+          Check(MemoryImportPath, source) &&
+          evidence !== undefined &&
+          evidence.length > 0 &&
+          evidence.every(
+            (citation) =>
+              (citation.filename === path.posix.basename(source) &&
+                citation.attribution === source) ||
+              (plan.rememberPlan &&
+                citation.filename === "excerpt.txt" &&
+                (diary || citation.attribution === source)),
+          )
+        );
+      })
+    ) {
+      throw new Error(
+        `A separate publication needs attention. Report request ${pending.request} for inspection with knowledge_mutation. The diary remains pending.`,
+      );
     }
     try {
       const receipt = this.resume(access, pending.request);
@@ -572,9 +611,6 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    if (diary) {
-      this.resumeAcceptedPublication(access);
-    }
     const intent = digest(
       canonical({
         operation: "remember",
@@ -675,6 +711,9 @@ export class StorageIngestion extends StorageLifecycle {
           `${NOTHING_SAVED} Claim ${index + 1} reverses the cited passage. Resubmit the supported claims.`,
         );
       }
+    }
+    if (diary) {
+      this.resumeAcceptedMemoryImport(access);
     }
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
@@ -804,10 +843,7 @@ export class StorageIngestion extends StorageLifecycle {
               ...(diary &&
                 occurrence && {
                   attribution: diary.entries[occurrence.entry - 1]!.heading || "DREAMS.md",
-                  quote:
-                    occurrence.locator && Check(Evidence.properties.quote, occurrence.locator)
-                      ? occurrence.locator
-                      : occurrence.quote,
+                  quote: occurrence.locator ?? occurrence.quote,
                 }),
               start_line: 1,
               end_line: excerpt.split(/\r?\n/).length,

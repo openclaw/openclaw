@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { Evidence } from "./model.js";
 import { RememberInput } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({
@@ -28,7 +29,8 @@ const diaryReview = Type.Object(
                 }),
                 excerpt: Type.Optional(
                   Type.String({
-                    ...RememberInput.properties.excerpt,
+                    minLength: 1,
+                    maxLength: Evidence.properties.quote.maxLength,
                     description:
                       "Additional verbatim context that locates the quote in this entry.",
                   }),

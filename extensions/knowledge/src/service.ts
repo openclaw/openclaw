@@ -506,7 +506,7 @@ export function createKnowledgeService(
                   return { completed: [], ...counts };
                 }
                 if (emptyDiary) {
-                  await runtime.client.call("resumeAcceptedPublication", access);
+                  await runtime.client.call("resumeAcceptedMemoryImport", access);
                 }
                 await progress.register(sourceKey, finishing.file.sha256);
                 return {

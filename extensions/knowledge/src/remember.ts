@@ -9,6 +9,7 @@ import {
 import {
   diaryEntries,
   diaryHeading,
+  retainedDiaryPassage,
   sameDiaryHeading,
   type DiaryBatch,
   type DiaryEntry,
@@ -64,7 +65,7 @@ function passageHits(
   text: string,
   heading?: string,
   citation?: Evidence,
-  wholeLines = false,
+  requiredSupport?: string,
 ) {
   const hits: { entry: number; offset: number; support: string }[] = [];
   for (const [index, entry] of entries.entries()) {
@@ -78,11 +79,8 @@ function passageHits(
           continue;
         }
       }
-      const end = entry.text.indexOf("\n", at + text.length);
-      const support = entry.text
-        .slice(entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, end < 0 ? undefined : end)
-        .trim();
-      if (wholeLines && support !== text) {
+      const support = retainedDiaryPassage(entry.text, at, text);
+      if (requiredSupport !== undefined && support !== requiredSupport) {
         continue;
       }
       hits.push({ entry: index + 1, offset: at, support });
@@ -240,21 +238,14 @@ export function planDiaryBatch(
           }
           support = hit.support;
         }
-        const hits = passageHits(diary.entries, support, savedHeading, undefined, true);
-        const anchorAt = support.indexOf(locator);
+        const hits = passageHits(diary.entries, locator, savedHeading, undefined, support);
         const assertionAt = locator.indexOf(assertion);
-        if (
-          hits.length !== 1 ||
-          anchorAt < 0 ||
-          support.includes(locator, anchorAt + 1) ||
-          assertionAt < 0 ||
-          locator.includes(assertion, assertionAt + 1)
-        ) {
+        if (hits.length !== 1 || assertionAt < 0 || locator.includes(assertion, assertionAt + 1)) {
           ambiguous = true;
           continue;
         }
         const hit = hits[0]!,
-          start = hit.offset + anchorAt + assertionAt,
+          start = hit.offset + assertionAt,
           end = start + assertion.length;
         if (hit.entry !== entry || end <= offset || offset + quote.length <= start) {
           continue;

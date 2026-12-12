@@ -135,7 +135,12 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
     expect(mode("knowledge_status")).toBe("direct-only");
     expect(mode(checkpoint)).toBe("direct-only");
     if (typeof scribe === "object") {
-      const writers = ["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"];
+      const writers = [
+        "knowledge_remember",
+        "knowledge_create_claim",
+        "knowledge_publish_batch",
+        "knowledge_scribe_checkpoint",
+      ];
       expect(fileOnly).toEqual(expect.arrayContaining(writers));
       expect(t.registeredTools().map((tool) => tool.name)).toEqual(
         fileOnly.filter((name) => !writers.includes(name)),
@@ -389,15 +394,34 @@ it("recognizes separate same-line diary observations after an append", async () 
   const { diaryPath, progress } = selectDiary(await registered());
   const quote = "It seemed delayed.";
   const excerpts = [`Birch: ${quote}`, `Cedar: ${quote}`];
-  const first = `*December 1, 2026*\n${excerpts.join(" ")}`;
+  const tooWide = "x".repeat(4001 - excerpts[0]!.length) + excerpts[0]!;
+  const first = `*December 1, 2026*\n${tooWide} ${excerpts[1]}`;
   const entry = { entry: 1, observations: excerpts.map((excerpt) => ({ quote, excerpt })) };
   writeFileSync(diaryPath, first);
+  await expect(
+    progress(diaryReview(undefined, { entry: 1, observations: [{ quote, excerpt: tooWide }] })),
+  ).rejects.toThrow();
   expect(await progress(diaryReview(sha(first), entry))).toMatchObject({ saved: 2 });
   const appended = first + "\n---\n*December 2, 2026*\nNothing new.";
   writeFileSync(diaryPath, appended);
   expect(await progress(diaryReview(sha(appended), entry, review(2)))).toMatchObject({
     saved: 0,
     alreadyKnown: 2,
+    completed: ["DREAMS.md"],
+  });
+});
+
+it("keeps a bounded diary anchor across an append to a file with a long Unicode line", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "The amber wheel turned.";
+  const original = `*December 1, 2026*\n${"🍃".repeat(5000)} ${quote} ${"枝".repeat(3000)}`;
+  writeFileSync(diaryPath, original);
+  expect(await progress(diaryReview(sha(original), review(1, quote)))).toMatchObject({ saved: 1 });
+  const appended = original + "\n---\n*December 2, 2026*\nNo observations.";
+  writeFileSync(diaryPath, appended);
+  expect(await progress(diaryReview(sha(appended), review(1, quote), review(2)))).toMatchObject({
+    alreadyKnown: 1,
+    saved: 0,
     completed: ["DREAMS.md"],
   });
 });
@@ -473,9 +497,13 @@ it("saves a second assertion from a broader legacy diary citation", async () => 
   expect(claims).toContain(gate);
 });
 
-it.each([false, true])(
-  "recovers an accepted note at the diary write boundary (empty: %s)",
-  async (empty) => {
+it.each([
+  { attribution: "MEMORY.md", empty: false },
+  { attribution: "MEMORY.md", empty: true },
+  { attribution: "Planning memo", empty: true },
+])(
+  "recovers an accepted note at the diary write boundary only for a Memory source ($attribution, empty: $empty)",
+  async ({ attribution, empty }) => {
     const { f, progress, diaryPath, tool } = selectDiary(await registered());
     const quote = empty ? "Nothing new." : "The west gate jammed.";
     writeFileSync(diaryPath, quote);
@@ -490,7 +518,7 @@ it.each([false, true])(
       interrupted.remember(
         {
           requestId,
-          attribution: "MEMORY.md",
+          attribution,
           excerpt: "A note.",
           items: [{ kind: "fact", text: "A note." }],
         },
@@ -511,6 +539,12 @@ it.each([false, true])(
           result: { noGroundedObservations: "No observations." },
         }
       : diaryReview(sha(quote), review(1, quote));
+    if (attribution !== "MEMORY.md") {
+      await expect(progress(outcome)).rejects.toThrow(requestId);
+      expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
+      expect((await progress({ operation: "check" })).completed).toEqual([]);
+      return;
+    }
     expect(await progress(outcome)).toMatchObject({ completed: ["DREAMS.md"] });
     expect(interrupted.mutation(access, requestId).receipt?.state).toBe("published");
   },

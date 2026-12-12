@@ -46,6 +46,7 @@ const feature = defineFeaturePlugin({
         return isMemoryScribe(toolBindings?.knowledge_scribe);
       case "create_claim":
       case "publish_batch":
+      case "scribe_checkpoint":
         return (
           !hasMemorySourceSelection(toolBindings?.knowledge_scribe) ||
           !toolBindings.knowledge_scribe.sources.includes("dreams")
