@@ -25,6 +25,7 @@ it.each([
   { name: "honors inherited NVM_DIR without forwarding workspace roots", source: "inherited" },
   { name: "rejects workspace PATH before runtime discovery", source: "path" },
   { name: "checks launcher admission before loading workspace dotenv", source: "launcher" },
+  { name: "offers a private Node before refusing interactive doctor --fix", source: "interactive" },
   // Only Windows always respawns at startup (stack size); POSIX respawns only to load CA certificates.
   ...(process.platform === "win32"
     ? [
@@ -42,6 +43,8 @@ it.each([
   "$name",
   async ({ source }) => {
     const legacy = source === "legacy";
+    const interactive = source === "interactive";
+    const doctorArgs = interactive ? ["doctor", "--fix"] : ["doctor", "--non-interactive", "--fix"];
     const instance = await createOpenClawTestInstance({ name: `runtime-env-${source}` });
     instances.push(instance);
     const workspace = path.join(instance.homeDir, "checkout");
@@ -69,7 +72,11 @@ it.each([
      import path from "node:path";
      import { syncBuiltinESMExports } from "node:module";
      const result = { probes: [] };
-     Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(legacy || startupRespawn ? "22.23.2" : "20.0.0")} });
+     Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(interactive ? "24.1.0" : legacy || startupRespawn ? "22.23.2" : "20.0.0")} });
+     if (${interactive}) {
+       Object.defineProperty(process.stdin, "isTTY", { value: true });
+       Object.defineProperty(process.stderr, "isTTY", { value: true });
+     }
      ${legacy ? `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(instance.homeDir, "legacy", "node"))} }); process.env.PATH = ${JSON.stringify(bin)};` : ""}
      if (process.versions.node.startsWith("20.")) {
        const getBuiltinModule = process.getBuiltinModule;
@@ -102,7 +109,7 @@ it.each([
     delete instance.env.OPENCLAW_NODE_UPDATE_RESPAWNED;
     const result = legacy
       ? await instance
-          .cli(["doctor", "--non-interactive", "--fix"], { execPath: nodeExecPath })
+          .cli(doctorArgs, { execPath: nodeExecPath })
           .then(({ code, stdout, stderr }) => ({ status: code, stdout, stderr }))
       : spawnSync(
           nodeExecPath,
@@ -110,12 +117,14 @@ it.each([
             "--import",
             pathToFileURL(preload).href,
             path.resolve(source === "launcher" ? "openclaw.mjs" : "dist/entry.js"),
-            ...(startupRespawn ? ["update", "status"] : ["doctor", "--non-interactive", "--fix"]),
+            ...(startupRespawn ? ["update", "status"] : doctorArgs),
           ],
           {
             cwd: workspace,
+            input: interactive ? "n\n" : undefined,
             env: {
               ...instance.env,
+              CI: interactive ? undefined : instance.env.CI,
               HOME: instance.homeDir,
               PATH: "",
               NVM_DIR: source === "inherited" ? manager : undefined,
@@ -174,6 +183,10 @@ it.each([
       } else {
         expect(result.status, result.stdout + result.stderr).toBe(1);
         expect(observed.child).toBeUndefined();
+        if (interactive) {
+          expect(result.stderr).toContain("Update NodeJS: Y/N");
+          expect(result.stderr).toContain("Upgrade Node and re-run");
+        }
       }
     }
     expect(observed.loadedPath).toBe("");
