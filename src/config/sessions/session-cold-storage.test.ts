@@ -1068,4 +1068,29 @@ describe("cold transcript storage workers", () => {
     await expectCounts(maintain(fixture), 0);
     expect(fixture.snapshot()).toEqual(resumed);
   });
+
+  it("keeps acknowledged counts in progress when a later maintenance step fails", async () => {
+    const fixture = await createFixture();
+    const database = fixture.database();
+    const failure = new Error("later maintenance step failed");
+    const progress: Array<{ archivedTranscripts: number; externalizedTranscripts: number }> = [];
+    const findArchive = database.prepare(
+      "SELECT 1 AS present FROM session_transcript_cold_archives WHERE session_id = ? LIMIT 1",
+    );
+
+    await expect(
+      runSessionColdStorageMaintenance({
+        config: maintenanceConfig(fixture.scope.storePath),
+        assertCurrent: () => {
+          if (findArchive.get(historicalId)) {
+            throw failure;
+          }
+        },
+        onProgress: (value) => progress.push({ ...value }),
+      }),
+    ).rejects.toThrow(failure);
+
+    expect(findArchive.get(historicalId)).toMatchObject({ present: 1 });
+    expect(progress).toContainEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
+  });
 });
