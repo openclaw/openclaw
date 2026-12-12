@@ -99,6 +99,21 @@ struct ChatRowPassInputs {
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
 
+    @MainActor
+    func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {
+        guard let run = message.workRunID, let calls = self.liveToolCalls[run] else { return [] }
+        #if os(iOS)
+        if message.content.contains(where: \.isToolCall) {
+            return message.content.compactMap { block in
+                guard block.isToolCall, let id = block.id,
+                      let call = model.turnToolCallsById[id], call.runID == run else { return nil }
+                return call
+            }
+        }
+        #endif
+        return calls
+    }
+
     static func liveToolCallsByRun(_ calls: [OpenClawChatPendingToolCall]) -> [String: [OpenClawChatPendingToolCall]] {
         var byRun: [String: [OpenClawChatPendingToolCall]] = [:]
         for call in calls {

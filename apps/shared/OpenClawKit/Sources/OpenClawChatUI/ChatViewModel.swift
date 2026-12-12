@@ -243,6 +243,9 @@ public final class OpenClawChatViewModel {
     private(set) var liveTextShape = 0
 
     public private(set) var toolActivities: [OpenClawChatPendingToolCall] = []
+    #if os(iOS)
+    private(set) var transcriptTools: [OpenClawChatPendingToolCall] = []
+    #endif
     private(set) var timelineRevision: UInt64 = 0
 
     func markTimelineChanged() {
@@ -648,6 +651,13 @@ public final class OpenClawChatViewModel {
         didSet {
             guard self.turnToolCallsById != oldValue else { return }
             self.toolActivities = prepareToolActivities(from: oldValue)
+            #if os(iOS)
+            var tools = self.toolActivities
+            for index in tools.indices where tools[index].diffStat != nil {
+                tools[index].diffStat = nil
+            }
+            if self.transcriptTools != tools { self.transcriptTools = tools }
+            #endif
             self.markTimelineChanged()
         }
     }
