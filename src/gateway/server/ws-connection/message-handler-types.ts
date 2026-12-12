@@ -122,6 +122,7 @@ export type GatewayConnectAttachTiming =
   | "helloDescriptorsMs";
 
 export type GatewayConnectPhaseContext = {
+  helloFeatureCatalogRevision?: string;
   handler: GatewayWsMessageHandlerParams;
   frame: RequestFrame;
   connectParams: ConnectParams;
