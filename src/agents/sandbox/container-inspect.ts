@@ -1,5 +1,5 @@
 /** Read-only inspection of engine-owned container identities, state, labels and ports. */
-import { get, type IncomingMessage } from "node:http";
+import { Agent, get, type IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -8,6 +8,9 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
+
+// agent:false would reconstruct the managed global agent without its required options.
+const dockerInspectAgent = new Agent({ keepAlive: false });
 
 function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
@@ -33,7 +36,7 @@ export async function dockerSandboxIsStopped(
         socketPath: endpoint.slice("unix://".length),
         path: `/containers/${id}/json`,
         signal,
-        agent: false,
+        agent: dockerInspectAgent,
       },
       resolve,
     ).once("error", reject);
