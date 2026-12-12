@@ -184,6 +184,17 @@ describe("pixverse video generation provider", () => {
     }
   });
 
+  it("sends configured provider headers on submit and poll", async () => {
+    mockTask();
+    await generateVideo({
+      cfg: { models: { providers: { pixverse: { headers: { "X-Tenant": "studio" } } } } } as never,
+    });
+    for (const headers of [request().headers, pollHeaders(0)]) {
+      expect(headers?.get("X-Tenant")).toBe("studio");
+      expect(headers?.get("API-KEY")).toBe("provider-key");
+    }
+  });
+
   it.each([
     [6, "PixVerse video generation was deleted before completion"],
     [7, "PixVerse video generation failed content moderation"],

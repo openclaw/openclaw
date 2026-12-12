@@ -217,6 +217,8 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
           defaultHeaders: {
             "API-KEY": auth.apiKey,
+            ...sanitizeConfiguredModelProviderRequest({ headers: providerConfig?.headers })
+              ?.headers,
           },
           provider: PIXVERSE_PROVIDER_ID,
           capability: "video",
