@@ -3561,12 +3561,19 @@ CLI
       test ! -e wrong-state
       rm "$release/src/update/git-reinstall.ts"
       mkdir -p "$release/dist"
-      echo 'const sha = process.argv[4]; console.log(JSON.stringify({status:"skipped",reason:"already-current",before:{sha},target:{sha}}))' > "$release/dist/entry.js"
+      printf '{"commit":"%s"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
+      cat > "$release/dist/entry.js" <<'CLI'
+import fs from "node:fs";
+fs.writeFileSync("maintenance", "");
+const sha = process.argv[4];
+console.log(JSON.stringify({status:"skipped",reason:"already-current",before:{sha},target:{sha}}));
+CLI
       gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
       echo '{"phase":"pending","target":"releases/other/openclaw","buildId":"other"}' > "$prefix/releases/.trial"
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked"
+      test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
