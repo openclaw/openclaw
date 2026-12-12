@@ -52,10 +52,15 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  findSystemdGatewayScope,
+  readSystemdGatewayCommand,
+} from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
+  resolveInstalledSystemdServiceNameCandidates,
   resolveLegacyNodeSystemdEnvironmentFilePath,
   resolveSystemdEnvironmentFilePath,
   resolveSystemdServiceName,
@@ -229,32 +234,29 @@ async function writeSystemdUnit(
     async () => false,
   );
 
-  if (!env.OPENCLAW_SYSTEMD_UNIT?.trim()) {
-    const installed = await findSystemdGatewayScope(env, "user");
-    if (installed && installed.unitName !== `${resolveSystemdServiceName(env)}.service`) {
-      if (installed.unitName.startsWith("openclaw-node-")) {
-        const command = await readSystemdServiceExecStart(env, {
-          systemdReadTarget: installed,
-          requireEffective: true,
-        });
-        const entrypoint = command
-          ? resolveServiceEntrypointIndex(command.programArguments)
-          : undefined;
-        const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
-        if (
-          (entrypoint !== undefined && command?.programArguments[entrypoint + 1] === "node") ||
-          (kind && kind !== GATEWAY_SERVICE_KIND) ||
-          (kind !== GATEWAY_SERVICE_KIND &&
-            (entrypoint === undefined || command?.programArguments[entrypoint + 1] !== "gateway"))
-        ) {
-          throw new Error(
-            `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
-          );
-        }
+  const installed = await findSystemdGatewayScope(env, "user");
+  const legacyNames = resolveInstalledSystemdServiceNameCandidates({
+    ...env,
+    OPENCLAW_SYSTEMD_UNIT: undefined,
+  }).slice(1);
+  if (installed && legacyNames.some((name) => installed.unitName === `${name}.service`)) {
+    if (env.OPENCLAW_SERVICE_KIND !== "node" && installed.unitName.startsWith("openclaw-node-")) {
+      const command = await readSystemdGatewayCommand(env, installed);
+      const entrypoint = command
+        ? resolveServiceEntrypointIndex(command.programArguments)
+        : undefined;
+      const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
+      if (
+        kind !== GATEWAY_SERVICE_KIND &&
+        (entrypoint === undefined || command?.programArguments[entrypoint + 1] !== "gateway")
+      ) {
+        throw new Error(
+          `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
+        );
       }
-      env = { ...env, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
-      environment = { ...environment, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
     }
+    env = { ...env, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
+    environment = { ...environment, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
   }
   const unitPath = resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(

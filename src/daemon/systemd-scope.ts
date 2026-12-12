@@ -221,9 +221,23 @@ export async function assertNoSystemGatewayOwnership(
     ...env,
     OPENCLAW_SYSTEMD_UNIT: undefined,
   });
-  await assertNoSystemSystemdOwnership(`${selected}.service`, timeoutMs);
-  if (selected !== candidates[0] && candidates.includes(selected)) {
-    await assertNoSystemSystemdOwnership(`${candidates[0]}.service`, timeoutMs);
+  const names =
+    selected !== candidates[0] && candidates.includes(selected)
+      ? [selected, candidates[0]]
+      : [selected];
+  let unverified: unknown;
+  for (const name of names) {
+    try {
+      await assertNoSystemSystemdOwnership(`${name}.service`, timeoutMs);
+    } catch (error) {
+      if (!isSystemSystemdOwnershipError(error) || error.ownership.status !== "unverifiable") {
+        throw error;
+      }
+      unverified ??= error;
+    }
+  }
+  if (unverified) {
+    throw unverified;
   }
 }
 
@@ -268,7 +282,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   }
 }
 
-async function readSystemdGatewayCommand(
+export async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
   options?: SystemdDiscoveryOptions,
