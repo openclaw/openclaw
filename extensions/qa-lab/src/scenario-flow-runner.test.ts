@@ -320,7 +320,10 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
               return { items: order.nativeApproval === "denied" ? [denied] : [] };
             }
             sessionListCalls.push(method);
-            const completedAt = hasContinued() ? order.sessionCompletedAt : undefined;
+            const completedAt =
+              hasContinued() && order.goalStatus !== "active"
+                ? (order.sessionCompletedAt ?? order.receipt?.completedAt ?? order.receipt?.at)
+                : undefined;
             return {
               sessions: [
                 {
@@ -526,6 +529,17 @@ describe("scenario-flow-runner", () => {
   it("rejects DONE and a correct artifact when the staged goal is still active", async () => {
     await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");
   });
+
+  it.each([
+    { name: "active", goalStatus: "active" },
+    { name: "completed again", sessionCompletedAt: 1060 },
+  ] satisfies (GoalFlowOrder & { name: string })[])(
+    "rejects a stale receipt when the resumed goal is $name",
+    async (order) => {
+      const { result } = runGoalFlow({ ...automaticGoalOrder, ...order });
+      await expect(result).rejects.toThrow(/goal lacks recorded completion|receipt predates/);
+    },
+  );
 
   it("rejects an earlier turn's DONE when the session records completion later", async () => {
     await expect(
