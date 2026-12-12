@@ -35,6 +35,7 @@ import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js
 it.each([
   "unchanged",
   "revision",
+  "parent replaced",
   "policy",
   "revoked",
   "child writer handoff",
@@ -132,6 +133,14 @@ it.each([
         );
         expect(current?.sessionId).toBe(requester.sessionId);
         expect(current?.lifecycleRevision).not.toBe(requester.lifecycleRevision);
+      } else if (change === "parent replaced") {
+        const replacement = await replaceSessionEntry(
+          { agentId: "main", sessionKey: requesterSessionKey },
+          { sessionId: "replacement", lifecycleRevision: "new", updatedAt: 2 },
+        );
+        expect(replacement?.sessionId).toBe("replacement");
+        expect(() => request!.custody.assertCurrent()).toThrow();
+        return;
       } else if (change === "child writer handoff") {
         const sharing = await prepareSessionMutationFacts({
           cfg,

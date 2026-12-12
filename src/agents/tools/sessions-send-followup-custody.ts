@@ -165,7 +165,6 @@ export async function prepareSessionsSendFollowup(params: {
       facts.push(await prepareSessionMutationFacts({ cfg, ...target, sessionAccessOnly: true }));
       captured.assertCurrent();
     }
-    let admittedParentSessionId: string | undefined;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (released) {
@@ -173,21 +172,15 @@ export async function prepareSessionsSendFollowup(params: {
       }
       captured.assertCurrent();
       // The prepared reader owns canonical routing, physical store and incarnation fencing.
-      for (const [index, read] of facts.entries()) {
+      for (const read of facts) {
         const current = read.readCurrent(getRuntimeConfig()).target;
         if (!current?.entry || current.entry.archivedAt !== undefined) {
-          throw new FollowupAccessChangedError("Followup conversation changed.");
-        }
-        if (
-          index === 0 &&
-          admittedParentSessionId !== undefined &&
-          current.entry.sessionId !== admittedParentSessionId
-        ) {
           throw new FollowupAccessChangedError("Followup conversation changed.");
         }
       }
     };
     const admitTargets = () => {
+      let parentMatched = false;
       const currentConfig = getRuntimeConfig();
       for (const [index, read] of facts.entries()) {
         const currentFacts = read.readCurrent(currentConfig);
@@ -205,7 +198,7 @@ export async function prepareSessionsSendFollowup(params: {
         const childReply =
           actor.kind === "operator" &&
           index === 1 &&
-          admittedParentSessionId !== undefined &&
+          parentMatched &&
           params.admittedChild?.sessionId === entry.sessionId &&
           params.admittedChild.lifecycleRevision === entry.lifecycleRevision &&
           entry.spawnedBy === params.requesterSessionKey &&
@@ -232,7 +225,7 @@ export async function prepareSessionsSendFollowup(params: {
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
         if (matchesRequester) {
-          admittedParentSessionId = entry.sessionId;
+          parentMatched = true;
         }
       }
     };
