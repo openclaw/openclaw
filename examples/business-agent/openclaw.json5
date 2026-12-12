@@ -1,0 +1,49 @@
+{
+  // Merge with an existing identity-backed Gateway; do not share its owner token.
+  gateway: {
+    mode: "local",
+    bind: "loopback",
+    roles: {
+      default: "caseworker",
+      definitions: {
+        caseworker: {
+          agents: ["cases"],
+          sessions: { others: "none" },
+          scopes: ["operator.sessions.read", "operator.sessions.write"],
+        },
+        it: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+      },
+    },
+  },
+  agents: {
+    defaults: { subagents: { maxSpawnDepth: 1 } },
+    entries: {
+      cases: {
+        workspace: "~/business-agent/instructions",
+        skills: [],
+        sandbox: {
+          mode: "all",
+          scope: "session",
+          workspaceAccess: "none",
+          workspaceRoot: "~/business-agent/case-output",
+          docker: { network: "none" },
+        },
+        tools: {
+          allow: ["read", "write", "sessions_spawn", "sessions_yield"],
+          // The write grant also includes apply_patch unless explicitly denied.
+          deny: ["apply_patch"],
+          fs: { workspaceOnly: true },
+          elevated: { enabled: false },
+        },
+        subagents: { allowAgents: ["cases"] },
+      },
+    },
+  },
+  acp: { enabled: false },
+  tools: {
+    codeMode: { enabled: false },
+    toolSearch: false,
+    sessions: { visibility: "tree" },
+    agentToAgent: { enabled: false },
+  },
+}
