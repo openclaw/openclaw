@@ -113,7 +113,6 @@ const suite = createControlUiE2eSuite({
         },
       });
       realGateway = await gatewayStartup;
-      // Post-ready cron hydration invalidates catalogs separately from sidecar startup.
       await withinTest(cronBindingsLoaded.promise, signal);
       signal.throwIfAborted();
     },
