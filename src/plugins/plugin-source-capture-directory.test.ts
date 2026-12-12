@@ -105,6 +105,27 @@ function captureFixture() {
   return { instance, capture, root, payload };
 }
 
+it("keeps a capture claimed while its last owner retires", async () => {
+  let onRollback = () => {};
+  const open = nodeSqlite.openNodeSqliteDatabase;
+  vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementationOnce((...args) => {
+    const db = open(...args);
+    const exec = db.exec.bind(db);
+    vi.spyOn(db, "exec").mockImplementation((sql) => {
+      exec(sql);
+      if (sql === "ROLLBACK") {
+        onRollback();
+      }
+    });
+    return db;
+  });
+  const { instance, root } = captureFixture();
+  // Let a real reclaimer take any gap between the creator's transactions.
+  onRollback = () => cleanups.push(acquireSqliteStagingToken(root, "reclaim"));
+  await instance.releaseAsync();
+  exists(root);
+});
+
 it("keeps update source copies in TMPDIR without relocating retained native captures", () => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
