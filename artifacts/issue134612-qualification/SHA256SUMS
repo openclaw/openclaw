@@ -1,5 +1,0 @@
-028d0c8ffbd3aa524ade843ea29819d41332779a0736e31d0063c766689b6f2d  artifacts/issue134612-qualification/metadata.json
-345fd0f7240b367c3c39d46aab1000ff1bb40acf3ac180a3ce503579916a8cb6  artifacts/issue134612-qualification/report.md
-ac73828429376202aec52fe644606a0835a2149e9e44bda9fc68fd291ad71f09  src/infra/exec-control-command-guard.ts
-68f3756002c7480d4501d61ffd00fe108a009c405ec29bfd130de3d190de855e  src/agents/bash-tools.exec-run.ts
-94a6f83228bbb11d2581fcba658365cc793e6c5232fd9a74c72ff21978a77d4c  src/agents/bash-tools.exec.script-preflight.test.ts
