@@ -339,41 +339,17 @@ describe("Goal control requests", () => {
     },
   );
 
-  it.each(["sending", "queued", "running"] as const)(
-    "keeps a fresh Resume unsent while the session is %s, then admits it after settlement",
-    async (busy) => {
-      const host = goalHost({
-        "sessions.goal.update": { status: "started", goalId: goal.id, runId: "goal-run", goal },
-      });
-      host.chatSending = busy === "sending";
-      host.chatRunId = busy === "running" ? "current-run" : null;
-      if (busy === "queued") {
-        host.sessionsResult!.sessions[0] = {
-          ...host.sessionsResult!.sessions[0]!,
-          status: "queued",
-          hasActiveRun: true,
-          activeRunIds: ["waiting-human-input"],
-        };
-      }
-      expect(await mutateChatGoal(host, { action: "resume", goalId: goal.id })).toBe(false);
-      expect(host.request).not.toHaveBeenCalled();
-      expect(chatGoalPending(host)).toBeUndefined();
-      host.chatSending = false;
-      host.chatRunId = null;
-      host.sessionsResult!.sessions[0] = {
-        ...host.sessionsResult!.sessions[0]!,
-        status: "done",
-        hasActiveRun: false,
-        activeRunIds: [],
-      };
-      expect(await mutateChatGoal(host, { action: "resume", goalId: goal.id })).toBe(true);
-      expect(
-        host.request.mock.calls.filter(([method]) => method === "sessions.goal.update"),
-      ).toHaveLength(1);
-    },
-  );
+  it("resumes a paused goal without taking over the current run", async () => {
+    const host = goalHost({
+      "sessions.goal.update": { status: "started", goalId: goal.id, runId: "goal-run", goal },
+    });
+    host.chatRunId = "current-run";
+    expect(await mutateChatGoal(host, { action: "resume", goalId: goal.id })).toBe(true);
+    expect(host.request).toHaveBeenCalledOnce();
+    expect(host.chatRunId).toBe("current-run");
+  });
 
-  it("admits an active goal Resume only for the same idle goal with no queued input", async () => {
+  it("queues active goal Resume only for the same displayed goal", async () => {
     const activeGoal: SessionGoal = { ...goal, status: "active" };
     const host = goalHost({
       "sessions.goal.update": {
@@ -383,36 +359,26 @@ describe("Goal control requests", () => {
         goal: activeGoal,
       },
     });
-    const idle = {
+    const running = {
       ...host.sessionsResult!.sessions[0]!,
       goal: activeGoal,
       status: "running" as const,
-      hasActiveRun: false,
-      activeRunIds: [],
+      hasActiveRun: true,
+      activeRunIds: ["current-run"],
     };
     const resume = () =>
       mutateChatGoal(host, { action: "resume", goalId: goal.id, expectedResumeStatus: "active" });
 
     for (const row of [
-      { ...idle, activeRunIds: undefined },
-      { ...idle, hasActiveSubagentRun: true },
-      { ...idle, sessionId: "replacement-session" },
-      { ...idle, goal },
-      { ...idle, goal: { ...activeGoal, id: "replacement-goal" } },
+      { ...running, sessionId: "replacement-session" },
+      { ...running, goal },
+      { ...running, goal: { ...activeGoal, id: "replacement-goal" } },
     ]) {
       host.sessionsResult!.sessions[0] = row;
       expect(await resume()).toBe(false);
     }
-    host.sessionsResult!.sessions[0] = idle;
-    host.chatQueue = [{ id: "follow-up", text: "Wait for this", createdAt: 1 }];
-    expect(await resume()).toBe(false);
-    host.chatQueue = [];
-
+    host.sessionsResult!.sessions[0] = running;
     applyChatPendingInputs(host, { items: [], total: 1, queuedCount: 1 });
-    expect(await resume()).toBe(false);
-    expect(host.request).not.toHaveBeenCalled();
-
-    applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
     expect(await resume()).toBe(true);
     expect(host.request).toHaveBeenCalledExactlyOnceWith(
       "sessions.goal.update",

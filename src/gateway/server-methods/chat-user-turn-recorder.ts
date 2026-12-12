@@ -494,7 +494,10 @@ export function createGatewayChatUserTurnController(params: {
               : {}),
           }
         : session.entry?.sessionId
-          ? { expectedExistingSessionId: session.entry.sessionId }
+          ? {
+              expectedExistingSessionId: session.entry.sessionId,
+              pinExpectedExistingSession: Boolean(request.goalStart || request.goalContinuation),
+            }
           : {}),
     }),
     setInputPromise: (input) => {

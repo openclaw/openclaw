@@ -63,32 +63,8 @@ suite.define(() => {
           }
         };
         await capture("waiting-input-goal.png");
-        expect(await resume.isDisabled()).toBe(true);
-        expect(await resume.evaluate((button) => getComputedStyle(button).opacity)).toBe("0.5");
+        expect(await resume.isEnabled()).toBe(true);
         expect(await exactButton(card, "Clear goal").isEnabled()).toBe(true);
-        const idle = {
-          ...row,
-          status: "done",
-          hasActiveRun: false,
-          activeRunIds: [],
-          lastRunId: "waiting-human-input",
-          updatedAt: now + 1,
-        };
-        await gateway.setSessionsListResponse({ sessions: [idle] });
-        await gateway.setMethodResponse("chat.history", {
-          sessionId: row.sessionId,
-          sessionInfo: idle,
-          messages: [textMessage("assistant", "The deployment checklist is verified.")],
-        });
-        await gateway.emitGatewayEvent("chat", {
-          sessionKey: row.key,
-          runId: "waiting-human-input",
-          state: "final",
-          message: textMessage("assistant", "The queued check has settled."),
-        });
-        await gateway.emitGatewayEvent("sessions.changed", { ...idle, reason: "lifecycle" });
-        await expect.poll(() => resume.isEnabled()).toBe(true);
-        await capture("achieved-goal.png");
         await resume.click();
         const params = requireRecord((await gateway.waitForRequest(method)).params);
         expect(params).toMatchObject({

@@ -272,6 +272,7 @@ async function handleSessionGoalMutation(
     await handleSessionGoalContinuationChat({
       ...options,
       sessionMutationAuthorization: resumeAuthorization,
+      goalContinuation: { id: request.goalId, updatedAt: committed.result.goal?.updatedAt },
       params: {
         sessionKey: target.canonicalKey,
         agentId: target.agentId,
@@ -293,8 +294,6 @@ async function handleSessionGoalMutation(
             undefined,
             meta,
           );
-        } else if (isRecord(error?.details) && error.details.reason === "goal-session-busy") {
-          respond(true, committed.result, undefined, meta);
         } else {
           respond(false, payload, error, meta);
         }

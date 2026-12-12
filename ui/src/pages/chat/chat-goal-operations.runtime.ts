@@ -19,7 +19,7 @@ import {
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatSendHoldReason } from "./chat-send-support.ts";
-import { adoptStartedChatRun } from "./run-lifecycle.ts";
+import { adoptStartedChatRun, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -96,7 +96,12 @@ export async function executeChatGoalOperation(
         { agentId: rowAgentId, sessionId },
       );
     }
-    if (result.status === "started" && result.runId) {
+    if (
+      result.status === "started" &&
+      result.runId &&
+      !isChatBusy(host) &&
+      !hasDirectSessionRun(host)
+    ) {
       adoptStartedChatRun(host, result.runId, Date.now());
       operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
@@ -151,6 +156,8 @@ export async function confirmChatGoalReplacement(
   if (initialError) {
     return rejectGoalOperation(host, initialError);
   }
+  const currentRunId = () => host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
+  const presentedRunId = currentRunId();
   const confirmed = await showConfirmDialog({
     title: t("chat.goals.replaceTitle"),
     message: t(
@@ -166,10 +173,13 @@ export async function confirmChatGoalReplacement(
   if (error) {
     return rejectGoalOperation(host, error);
   }
+  const runId = currentRunId();
+  if (runId && runId !== presentedRunId) {
+    return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
+  }
   if (status === "complete") {
     return { id: goalId, updatedAt };
   }
-  const runId = host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
   return await mutateChatGoal(
     host,
     runId

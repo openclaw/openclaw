@@ -27,13 +27,9 @@ handled without a Gateway restart. After a restart, stored completions still wak
 but because their records do not distinguish scheduled runs from chat, they can start a separate
 Goal turn.
 
-Local Codex sessions also support explicit Resume of an existing goal. Resume
-retains the goal identity, objective, and conversation history. If current work is
-still active, wait for it to settle before retrying Resume.
-
-An interrupted chat does not prevent you from starting a new goal. Once the
-stopped turn has settled, submit the objective in the same session; its history
-stays intact.
+Start or resume a goal in the same chat, even if the last turn was interrupted
+or the chat has been idle. If a turn is running, the goal waits for its turn.
+Resume keeps the goal, conversation history, and any note you send with it.
 
 Goals are session state: they move with the session key, survive process
 restarts, and appear in `/goal`, the model-facing goal tools, and the TUI
@@ -324,17 +320,13 @@ creation and existing-Goal editing stay in their own modes when emptied.
 Escape or Cancel leaves the current objective as a normal chat draft; canceling
 an existing-Goal edit restores its borrowed conversation draft.
 
-Starting a Goal creates the Goal, then sends its objective as a normal chat
-turn. For a new session, the Goal is saved with the session row. A failed
-admission leaves the draft intact. A failed older chat send stays separate from
-a newly opened Goal draft instead of filling its empty objective. Goal start
-requires a direct chat session, including visible spawned work sessions. If the
-Goal is saved but its turn is not, the Goal stays active and idle; use Resume or
-send again.
+Starting a Goal sends the objective as a chat turn. A queued objective becomes
+the goal when its turn starts. If a plugin reviews messages, only the approved
+text becomes the goal. A failed admission leaves the draft intact. A failed older chat send stays separate from
+a newly opened Goal draft instead of filling its empty objective. If the Goal
+is saved but its turn is not, use Resume or send again.
 
-Visible spawned work sessions support Goal start, Resume, and replacement. Parent
-links and spawn depths stay intact. Hidden subagents remain unsupported by these
-direct chat controls.
+Starting a Goal in a child conversation keeps its parent link and spawn depth.
 
 Codex worker Goals use the same OpenClaw Goal ID, history, budgets, accounting,
 and continuation queue. Codex's separate autonomous Goal engine stays disabled;
@@ -376,8 +368,8 @@ The pill carries inline controls:
   note, token usage, and elapsed time.
 
 Resume stays visible in the collapsed pill, including on narrow mobile screens.
-It is disabled while the session is sending, queued, or running another turn;
-Pause, Edit, and Clear remain available.
+You can resume a goal while another turn runs. If you pause, clear, or
+replace the goal before the queued turn starts, that turn is skipped.
 Expand the pill to reveal the other compact labeled controls above the full
 objective. Token usage and elapsed time remain below the objective and status note.
 
@@ -421,9 +413,8 @@ Each operation is a compare-and-set against the current Goal: it applies only
 when `goalId` still names the session's Goal, and an operation whose target
 state already holds succeeds without another change. Retrying the same request
 is therefore safe. Repeating Clear succeeds; other actions on a cleared or
-replaced Goal are rejected. Resume starts a continuation
-only when the session is idle; a busy session returns the updated Goal without
-`runId`.
+replaced Goal are rejected. Resume sends a continuation through the chat queue.
+The returned `runId` identifies that turn even when it has to wait.
 
 Results include `operationId`, `action`, `sessionId`, `goalId`, and `status`
 (`started`, `updated`, or `cleared`), plus the current `goal` when present and
