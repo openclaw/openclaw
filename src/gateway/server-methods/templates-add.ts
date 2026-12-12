@@ -556,17 +556,9 @@ export async function applyTemplateAddForRequest(
         },
       }),
   );
-  if (greetingPending && result.status === "complete") {
-    return {
-      ...result,
-      status: "partial",
-      error: {
-        code: "template_greeting_pending",
-        message: "Your agent was added, but it hasn’t replied yet. Open its chat to continue.",
-      },
-    };
-  }
-  return result;
+  return greetingPending && result.status === "complete"
+    ? { ...result, greetingPending: true }
+    : result;
 }
 
 export const templatesAddHandlers: GatewayRequestHandlers = {

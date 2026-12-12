@@ -90,8 +90,9 @@ through the existing live Add owner; no publication or restart is needed. The
 origin and ClawHub scan status of a local file are unverified. Current operator-admin authority is required. Canceling,
 leaving the page, or changing the connection drops the browser's pending archive.
 After a successful import, the Control UI opens the new agent's chat.
-If the first reply takes too long, OpenClaw still installs the items you approved.
-Choose **Retry opening chat** to open the same conversation without reinstalling.
+If the first reply takes longer than expected, OpenClaw finishes installing
+the items you approved. Choose **Open chat** to see the reply when it arrives.
+If the chat fails to open, choose **Retry opening chat** without reinstalling.
 After an uncertain installation result, inspect the agent before uploading again.
 
 For API clients, the same `templates.add.plan` and `templates.add.apply` methods

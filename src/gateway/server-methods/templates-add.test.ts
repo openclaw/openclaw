@@ -187,13 +187,15 @@ it("reports a late greeting only after the reviewed installer finishes", async (
     .mockResolvedValueOnce("greeting-pending");
   try {
     const reply = await applyThrough(async (input) => {
-      if (input.mode === "chat") throw new Error("Expected a reviewed import");
+      if (input.mode === "chat") {
+        throw new Error("Expected a reviewed import");
+      }
       await input.onAgentReady!({ agentId, sessionKey: "agent:workflow-operator:main" });
     });
-    expect(reply[0]?.[1]).toMatchObject({
+    expect(reply[0]?.[1]).toEqual({
       agentId,
-      status: "partial",
-      error: { code: "template_greeting_pending" },
+      status: "complete",
+      greetingPending: true,
     });
   } finally {
     opening.mockRestore();
