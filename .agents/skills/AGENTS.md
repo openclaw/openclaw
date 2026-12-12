@@ -15,6 +15,9 @@ For maintainer operations, install and read the required skills. From a reviewed
 python3 scripts/install-skills crabbox
 ```
 
+For [extended-stable backports](release-openclaw-maintainer/references/extended-stable-backports.md) only,
+also run `python3 scripts/install-skills autoreview` from that checkout.
+
 Install the required private workflow from `openclaw/maintainers` using its
 [installation guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use):
 `update-team-server` for Team updates, `openclaw-secret-scanning-maintainer` for
