@@ -153,6 +153,32 @@ async function waitPending(queue: Queue, rows: Array<Record<string, unknown>>) {
 }
 
 describe("createTelegramIngressMonitor", () => {
+  it("keeps a retryable transport failure retryable even when its text mentions the size limit", async () => {
+    const error = Object.assign(
+      new Error("Bad Gateway: MESSAGE_TOO_LONG while proxying sendMessage"),
+      {
+        error_code: 503,
+        method: "sendMessage",
+      },
+    );
+    await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
+      const { eventId } = await enqueue(3, true);
+      const dispatch = vi
+        .fn<MonitorOptions["dispatch"]>()
+        .mockResolvedValue({ kind: "failed-retryable", error });
+      const monitor = makeMonitor({ dispatch });
+
+      monitor.start();
+      await monitor.waitForIdle();
+
+      expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+      expect(await queue.listPending({ limit: "all" })).toEqual([
+        expect.objectContaining({ id: eventId }),
+      ]);
+      await monitor.stop();
+    });
+  });
+
   it.each([
     {
       name: "expired callback query",
@@ -170,6 +196,13 @@ describe("createTelegramIngressMonitor", () => {
       ),
       reason: "callback-query-expired",
       message: "query is too old",
+    },
+    {
+      name: "oversized callback reply",
+      callback: true,
+      error: telegramSendError(400, "Bad Request: message is too long"),
+      reason: "message-too-long",
+      message: "message is too long",
     },
     {
       name: "blocked Telegram recipient",

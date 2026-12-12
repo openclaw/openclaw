@@ -294,6 +294,30 @@ export function isTelegramEditTargetMissingError(err: unknown): boolean {
   return EDIT_TARGET_MISSING_RE.test(formatErrorMessage(err));
 }
 
+// A size rejection is permanent only when Telegram itself rejected a send/edit: the bare
+// token can also appear in a retryable transport diagnostic, which must stay retryable.
+const MESSAGE_TOO_LONG_DESCRIPTION_RE = /^bad request: message is too long$|^MESSAGE_TOO_LONG$/iu;
+const TELEGRAM_TEXT_SEND_METHOD_RE = /^(?:send|edit)/iu;
+
+/** True only for a structured Telegram 400 size rejection from a send or edit call. */
+export function isTelegramMessageTooLongError(err: unknown): boolean {
+  return collectTelegramErrorCandidates(err).some((candidate) => {
+    if (!isRecord(candidate) || candidate.error_code !== 400) {
+      return false;
+    }
+    if (
+      typeof candidate.method === "string" &&
+      !TELEGRAM_TEXT_SEND_METHOD_RE.test(candidate.method)
+    ) {
+      return false;
+    }
+    return (
+      typeof candidate.description === "string" &&
+      MESSAGE_TOO_LONG_DESCRIPTION_RE.test(candidate.description.trim())
+    );
+  });
+}
+
 /** Returns true for HTTP 4xx client errors (Telegram explicitly rejected, not applied). */
 export function isTelegramClientRejection(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code >= 400 && code < 500);

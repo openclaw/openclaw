@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
+import { isTelegramMessageTooLongError } from "./network-errors.js";
 import { TelegramIngressPayloadError } from "./telegram-ingress-spool.payload.js";
 
 const MISSING_AGENT_HARNESS_ERROR_NAME = "MissingAgentHarnessError";
@@ -39,6 +40,9 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
         /query is too old|query ID is invalid/iu.test(candidate.description)
       ) {
         return { reason: "callback-query-expired" as const, message };
+      }
+      if (isTelegramMessageTooLongError(candidate)) {
+        return { reason: "message-too-long" as const, message };
       }
     }
     if (candidate instanceof TelegramIngressPayloadError) {
