@@ -210,9 +210,9 @@ reusable workflow from the current conversation. With a request, it gathers the
 named paths, URLs, notes, or conversation references with its normal tools and
 honors any focus, scope, or naming you give. It views related skills first,
 patches the one that covers the task, and creates a new skill only when none
-does. Related skills that cover the same class of task get merged into one
-umbrella skill: it patches the survivor and archives the rest with
-`absorbed_into`. Then it tells you which skill changed. If there is nothing
+does. A decision rule can be the whole lesson. The agent should leave overlapping
+skills separate unless it can preserve their guidance and dependencies. It tells
+you which skill changed. If there is nothing
 durable to learn, it changes nothing. `/learn drafts [skill] [focus]` reviews
 the waiting [drafts](#drafts) and asks before saving.
 
