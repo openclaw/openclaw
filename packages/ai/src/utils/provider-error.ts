@@ -1,7 +1,10 @@
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
+import {
+  hasAuthoritativeRetryHeader,
+  resolveProviderErrorRetrySeconds,
+} from "../internal/retry-after.js";
 import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redaction.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
@@ -24,6 +27,7 @@ export type ProviderErrorProjection = {
   errorType?: string;
   errorBody?: string;
   retryAfterMs?: number | null;
+  retryAfterPolicy?: "header-only";
 };
 
 export type ProviderErrorRedactor = (value: unknown) => unknown;
@@ -130,6 +134,11 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   };
 }
 
+/** Stable display form shared by raw ChatGPT errors and bounded provider projections. */
+export function providerRetryAfterSuffix(seconds: number): string {
+  return `; Retry-After: ${seconds} seconds`;
+}
+
 /** Projects one hostile provider throw into final, bounded assistant terminal fields. */
 export function projectProviderError(
   error: unknown,
@@ -175,8 +184,17 @@ export function projectProviderError(
         // JSON cannot carry Infinity; null preserves the non-retryable timing floor.
         projection.retryAfterMs = null;
       }
-      const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
-      projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+      const suffix = providerRetryAfterSuffix(retryAfterSeconds);
+      let message = projection.errorMessage;
+      if (hasAuthoritativeRetryHeader(error)) {
+        projection.retryAfterPolicy = "header-only";
+        // The producer appended its header at receipt. An HTTP-date may have aged since.
+        message = message.replace(
+          /; Retry-After: (?:Infinity|\d+(?:\.\d+)?(?:e[+-]?\d+)?) seconds$/u,
+          "",
+        );
+      }
+      projection.errorMessage = truncateUtf16Safe(message, 4096 - suffix.length) + suffix;
     }
     return projection;
   } catch {

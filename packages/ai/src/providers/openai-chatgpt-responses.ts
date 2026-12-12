@@ -36,10 +36,7 @@ import {
   transportAbortError,
   withProviderResponseHook,
 } from "../transports/transport-stream-shared.js";
-import {
-  MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
-  parseRetryAfterSeconds,
-} from "../transports/transport-utils.js";
+import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
 import type {
   AssistantMessage,
   Model,
@@ -1253,15 +1250,10 @@ function parseErrorResponse(raw: string, response: Response): CodexApiError {
     }
   } catch {}
 
-  const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
-  // The canonical projection retains HTTP status; retry owners read its bounded
-  // terminal text for pacing, matching Anthropic HTTP error projection.
-  const retryAfterSuffix = Number.isFinite(retryAfterSeconds)
-    ? `; Retry-After: ${Math.ceil(retryAfterSeconds ?? 0)} seconds`
-    : "";
-  return new CodexApiError(`${friendlyMessage || message}${retryAfterSuffix}`, {
+  return new CodexApiError(friendlyMessage || message, {
     code,
     status,
+    headers: response.headers,
     payload,
   });
 }
