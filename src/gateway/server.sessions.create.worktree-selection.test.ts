@@ -5,6 +5,7 @@ import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createClaudeMcpCliBackend } from "../agents/cli-backends.test-support.js";
 import { findLiveRegistryWorktreeByOwner } from "../agents/worktrees/registry.test-support.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -34,7 +35,6 @@ import {
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
-import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
 import { sessionStoreEntry, directSessionReq } from "./test/server-sessions.test-helpers.js";
 
 let gitWorkspaceTemplate: string;
@@ -160,7 +160,11 @@ test.for([
             read: vi.fn(async ({ hostId, threadId }) => ({ hostId, threadId, items: [] })),
           },
         });
-        registry.cliBackends.push(createClaudeCliRegistrationFixture());
+        registry.cliBackends.push({
+          pluginId: "anthropic",
+          source: "test",
+          backend: { ...createClaudeMcpCliBackend(), modelProvider: "anthropic" },
+        });
         setActivePluginRegistry(registry);
       }
       const { storePath } = await createSessionStoreDir();
@@ -219,11 +223,11 @@ test.for([
         );
 
         expect(created.ok, JSON.stringify(created.error)).toBe(true);
+        sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
         expect(created.payload?.entry).toMatchObject(expectedEntry);
         expect(created.payload, JSON.stringify(created.payload)).toMatchObject({
           runStarted: true,
         });
-        sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
         await withinTest(preparingWorkspace.promise, signal);
         checkTitle();
         await withinTest(titlePersisted.promise, signal);
@@ -252,9 +256,11 @@ test.for([
       } finally {
         stopTitleObserver();
         releaseWorkspace.resolve();
-        await settleWorkspaceRuns(context, storePath, sessionKey, true);
         worktreeSpy.mockRestore();
-        await removeSessionWorktree(sessionKey);
+        if (sessionKey) {
+          await settleWorkspaceRuns(context, storePath, sessionKey, true);
+          await removeSessionWorktree(sessionKey);
+        }
         setActivePluginRegistry(createEmptyPluginRegistry());
         testState.agentConfig = undefined;
       }
