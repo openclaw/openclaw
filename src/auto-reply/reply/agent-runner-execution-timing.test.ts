@@ -10,6 +10,7 @@ import {
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { observeAgentRunStart } from "../agent-run-start.js";
 import {
   createMinimalRunAgentTurnParams,
   getRawExecuteAgentTurnForTest,
@@ -69,6 +70,26 @@ it("settles the turn's attribution before model-routing hooks run", async () => 
     await pending.catch(() => undefined);
     resetGlobalHookRunner();
   }
+});
+
+it("notifies passive start observers without requesting a transcript watermark", async () => {
+  using read = vi
+    .spyOn(transcriptWatermarks, "readSessionTranscriptStartAsync")
+    .mockRejectedValue(new Error("unavailable watermark"));
+  const observe = vi.fn();
+  const turn = createMinimalRunAgentTurnParams({
+    opts: { runId: "observed-run", ...observeAgentRunStart(undefined, observe) },
+  });
+  state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+    await params.onExecutionStarted?.({ backend: "cloud-worker" });
+    params.onExecutionPhase?.({ phase: "process_spawned", backend: "cloud-worker" });
+    return { payloads: [{ text: "answer" }], meta: {} };
+  });
+  expect((await executeAgentTurn(turn)).outcome.kind).toBe("settled");
+  expect(observe).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ runId: "observed-run" }),
+  );
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("announces a remote native run before its worker starts writing replies", async () => {

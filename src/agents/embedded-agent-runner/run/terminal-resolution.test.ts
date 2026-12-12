@@ -660,29 +660,41 @@ describe("terminal resolution", () => {
     },
   );
 
-  it("completes NO_REPLY from an internal notification without retrying", async () => {
-    const assistant = textAssistant(SILENT_REPLY_TOKEN);
-    const input = makeTerminalInput({
-      assistant,
-      attemptOverrides: {
-        assistantTexts: [SILENT_REPLY_TOKEN],
-        currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      },
-      runParams: {
-        allowEmptyAssistantReplyAsSilent: false,
-        trigger: "user",
-        inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
-      },
-    });
+  it.each(["missing", "pending", "delivered"] as const)(
+    "counts an intentional NO_REPLY only with confirmed source delivery: %s",
+    async (sourceReplyDeliveryState) => {
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      const assistant = textAssistant(SILENT_REPLY_TOKEN);
+      const input = makeTerminalInput({
+        sourceReplyDeliveryState,
+        assistant,
+        attemptOverrides: {
+          assistantTexts: [SILENT_REPLY_TOKEN],
+          currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+        },
+        runParams: {
+          runId: "silent-run",
+          allowEmptyAssistantReplyAsSilent: false,
+          trigger: "user",
+          inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+        },
+      });
 
-    const resolved = await resolveEmbeddedRunTerminal(input);
+      const resolved = await resolveEmbeddedRunTerminal(input);
 
-    expectComplete(resolved);
-    expect(resolved.result.payloads).toBeUndefined();
-    expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
-    expect(resolved.result.meta.livenessState).toBe("working");
-    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-  });
+      expect(readSessionTurnHealth().turnErrors).toBe(0);
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(
+        sourceReplyDeliveryState === "delivered" ? 1 : 0,
+      );
+      expectComplete(resolved);
+      expect(resolved.result.payloads).toBeUndefined();
+      expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+      expect(resolved.result.meta.livenessState).toBe("working");
+      expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["child handoff", "yield"] as const)(
     "keeps an empty visible parent pending without sampling latency on %s",

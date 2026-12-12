@@ -566,11 +566,6 @@ async function completeEmbeddedRun(
     (Boolean(error) ||
       terminalTimedOut ||
       (!terminalAborted && !stopReason && !input.intentionalTerminalCompletion));
-  recordResolvedSessionTurn(
-    input.runParams.runId,
-    failed,
-    failed || pending || terminalAborted ? undefined : Date.now() - input.startedAtMs,
-  );
   // Label only partial assistant prose: terminal tool output already completes
   // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =
@@ -679,6 +674,14 @@ async function completeEmbeddedRun(
       input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
     }
   }
+  const durationMs = Date.now() - input.startedAtMs;
+  const replied =
+    terminalReply.disposition === "visible" || sourceReplyDeliveryState === "delivered";
+  recordResolvedSessionTurn(
+    input.runParams.runId,
+    failed,
+    !failed && !pending && !terminalAborted && replied ? durationMs : undefined,
+  );
   return {
     action: "complete",
     result: attachEmbeddedFinalPresentation(input, {
@@ -688,7 +691,7 @@ async function completeEmbeddedRun(
         : {}),
       meta: {
         agentTerminal,
-        durationMs: Date.now() - input.startedAtMs,
+        durationMs,
         agentMeta:
           input.runParams.modelRun && !error && input.authProfileId
             ? {

@@ -14,6 +14,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { resolveTurnPersonalProfiles } from "../../sessions/session-participant-input.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { pickAgentRunStart } from "../agent-run-start.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { isFastModeAutoProgressPayload } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -252,8 +253,7 @@ export async function executeFollowupTurn(params: {
     toolsAllow: turn.queued.toolsAllow,
     disableTools: turn.queued.disableTools,
     awaitSessionDiffBaseline: turn.queued.runObservers?.awaitSessionDiffBaseline,
-    onAgentRunStart: turn.queued.runObservers?.onAgentRunStart,
-    onPreparedAgentRunStart: turn.queued.runObservers?.onPreparedAgentRunStart,
+    ...pickAgentRunStart(turn.queued.runObservers),
     onAgentRunTerminalOutcome: turn.queued.runObservers?.onAgentRunTerminalOutcome,
     onModelSelected: turn.queued.runObservers?.onModelSelected,
     prepareAssistantTranscriptMessage: turn.queued.runObservers?.prepareAssistantTranscriptMessage,

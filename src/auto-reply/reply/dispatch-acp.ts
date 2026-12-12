@@ -48,6 +48,7 @@ import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-c
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { pickAgentRunStart } from "../agent-run-start.js";
 import type {
   ReplyDispatchRun,
   ReplyDispatchAssistantTranscript,
@@ -340,8 +341,7 @@ export async function tryDispatchAcpReplyCore(
     scope: participantTarget,
     sessionId: transcriptSessionId,
     runId: auditRunId,
-    onAgentRunStart: params.onAgentRunStart,
-    onPreparedAgentRunStart: params.onPreparedAgentRunStart,
+    ...pickAgentRunStart(params),
     getResult: () => ({ assistantTranscript, terminalOutcome }),
   });
   await input.withCurrent(() => {});

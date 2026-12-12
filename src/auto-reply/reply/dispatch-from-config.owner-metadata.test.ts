@@ -23,6 +23,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
 import { prepareDispatchDelivery } from "./dispatch-from-config.prepare-delivery.js";
@@ -102,13 +103,20 @@ it("preserves failed resolutions and replaces run duration with successful end-t
       cfg,
       dispatcher,
       resources,
-      failed ? { runId } : { onPreparedAgentRunStart },
+      failed ? { runId, onPreparedAgentRunStart } : undefined,
     );
-    if (!failed) {
-      expect(dispatch.params.replyOptions?.runId).toBeUndefined();
-      const start = { runId, transcriptStart: null };
-      expect(dispatch.getReplyOptions()?.onPreparedAgentRunStart?.(start)).toBe("reply-dispatch");
+    const opts = dispatch.getReplyOptions();
+    const start = { runId, transcriptStart: null };
+    if (failed) {
+      expect(notifyPreparedAgentRunStart(opts, start)).toBe("reply-dispatch");
       expect(onPreparedAgentRunStart).toHaveBeenCalledExactlyOnceWith(start);
+    } else {
+      expect([opts?.runId, opts?.onAgentRunStart, opts?.onPreparedAgentRunStart]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(notifyPreparedAgentRunStart(opts, start)).toBeUndefined();
     }
     recordResolvedSessionTurn(runId, failed, failed ? undefined : 25);
     expect(readSessionTurnHealth().turnErrors).toBe(1);

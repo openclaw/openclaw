@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
@@ -24,6 +24,7 @@ import {
   stopSessionTurnHealth,
 } from "../../logging/session-turn-health.js";
 import { runClaudeCliAgentTurnWithDiagnostics } from "./run-diagnostics.js";
+import { runWithCliTurn } from "./turn-admission.js";
 
 const parentTrace: DiagnosticTraceContext = {
   traceId: "11111111111111111111111111111111",
@@ -137,46 +138,69 @@ describe("Claude CLI run diagnostics", () => {
     }
   });
 
-  it("does not sample a CLI yield or its processed receipt but samples the resumed reply", async () => {
-    using cleanup = new DisposableStack();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    cleanup.defer(() => clock.mockRestore());
-    startSessionTurnHealth();
-    cleanup.defer(stopSessionTurnHealth);
-    const runId = "cli-child-handoff";
-    const lifecycle = captureLifecycle(runId);
-    await lifecycle.run(async () => {
-      clock.mockReturnValue(121_000);
-      return {
+  it.each(["gemini-cli", "claude-cli"])(
+    "counts settled replies and timeouts, not yields or cancellation: %s",
+    async (provider) => {
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      const runId = "cli-health-" + provider;
+      const lifecycle = captureLifecycle(runId);
+      const settle = async (result: Awaited<ReturnType<Parameters<typeof runWithCliTurn>[1]>>) => {
+        await runWithCliTurn(
+          {
+            sessionId: "",
+            sessionFile: "/synthetic/cli-health.jsonl",
+            workspaceDir: "/synthetic",
+            prompt: "test",
+            timeoutMs: 1_000,
+            runId,
+            provider,
+          },
+          async () => result,
+        );
+        await waitForDiagnosticEventsDrained();
+      };
+      const processed = (durationMs: number) =>
+        emitInternalDiagnosticEvent({
+          type: "message.processed",
+          channel: "webchat",
+          runId,
+          outcome: "completed",
+          durationMs,
+        });
+      await settle({
         meta: {
           durationMs: 120_000,
           yielded: true,
           livenessState: "paused",
           stopReason: "end_turn",
         },
-      };
-    });
-    expect(lifecycle.eventOf("run.completed").outcome).toBe("completed");
-    emitInternalDiagnosticEvent({
-      type: "message.processed",
-      channel: "webchat",
-      runId,
-      outcome: "completed",
-      durationMs: 120_000,
-    });
-    expect(readSessionTurnHealth()).toEqual({
-      turnErrors: 0,
-      replyLatency: { sampleCount: 0, p95Ms: null },
-    });
-    await lifecycle.run(async () => {
-      clock.mockReturnValue(121_042);
-      return success("done", 42);
-    });
-    expect(readSessionTurnHealth()).toEqual({
-      turnErrors: 0,
-      replyLatency: { sampleCount: 1, p95Ms: 42 },
-    });
-  });
+      });
+      if (provider === "claude-cli") {
+        expect(lifecycle.eventOf("run.completed").outcome).toBe("completed");
+      }
+      processed(120_000);
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(0);
+      await settle(success("done", 42));
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
+      processed(75);
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 75, sampleCount: 1 });
+      await settle({ meta: { durationMs: 10, aborted: true, stopReason: "aborted" } });
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 0,
+        replyLatency: { sampleCount: 0, p95Ms: null },
+      });
+      await settle({
+        meta: { durationMs: 20, aborted: true, stopReason: "timeout", timeoutPhase: "provider" },
+      });
+      processed(90);
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 1,
+        replyLatency: { sampleCount: 0, p95Ms: null },
+      });
+    },
+  );
 
   it("nests model calls beneath synthetic run and harness spans", async () => {
     const runId = "run-claude-hierarchy";

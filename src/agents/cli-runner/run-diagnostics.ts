@@ -19,7 +19,6 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
-import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
 import { resolveDiagnosticModelResponse } from "../diagnostic-model-response.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { isSignalTimeoutReason, isTimeoutError } from "../failover-error.js";
@@ -77,6 +76,19 @@ function diagnosticBase(params: ClaudeCliRunDiagnosticParams, trace: DiagnosticT
     ...(channel ? { channel } : {}),
     trace,
   };
+}
+
+export function classifyCliRunFailure(error: unknown, signal?: AbortSignal) {
+  const failureKind = diagnosticErrorFailureKind(error);
+  return failureKind === "timeout"
+    ? "timed_out"
+    : failureKind === "aborted" || signal?.aborted
+      ? signal?.aborted && isSignalTimeoutReason(signal.reason)
+        ? "timed_out"
+        : "aborted"
+      : isTimeoutError(error)
+        ? "timed_out"
+        : "error";
 }
 
 /**
@@ -190,12 +202,6 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
       },
       completionPrivateData("messageContent", runErrorMessage),
     );
-    if (
-      runOutcome === "completed" &&
-      (result.meta.yielded || result.meta.livenessState === "paused")
-    ) {
-      recordResolvedSessionTurn(params.runId, false);
-    }
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "harness.run.completed",
@@ -217,17 +223,7 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
     return result.diagnosticTrace ? result : { ...result, diagnosticTrace: harnessTrace };
   } catch (error) {
     const errorMessage = diagnosticErrorMessage(error);
-    const failureKind = diagnosticErrorFailureKind(error);
-    const harnessOutcome =
-      failureKind === "timeout"
-        ? "timed_out"
-        : failureKind === "aborted" || params.abortSignal?.aborted
-          ? params.abortSignal?.aborted && isSignalTimeoutReason(params.abortSignal.reason)
-            ? "timed_out"
-            : "aborted"
-          : isTimeoutError(error)
-            ? "timed_out"
-            : "error";
+    const harnessOutcome = classifyCliRunFailure(error, params.abortSignal);
     // Failed, timed-out, and aborted turns keep their already-captured prompt:
     // it is precisely what operators need for diagnosis, and startup events
     // cannot carry it because CLI prompt publication happens after preparation.

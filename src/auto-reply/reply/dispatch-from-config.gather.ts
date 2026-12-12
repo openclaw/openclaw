@@ -42,7 +42,7 @@ import { waitForAgentInputAdmission } from "../../state/agent-database-preparati
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
-import { observeAgentRunStart } from "../agent-run-start.js";
+import { observeAgentRunId } from "../agent-run-start.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
@@ -102,8 +102,8 @@ export async function gatherDispatchRequest(
     replyOptions: {
       ...params.replyOptions,
       ...(diagnosticsEnabled
-        ? observeAgentRunStart(params.replyOptions, (start) => {
-            diagnosticRunId = start.runId;
+        ? observeAgentRunId(params.replyOptions, ({ runId }) => {
+            diagnosticRunId = runId;
           })
         : {}),
       ...(turnAdoptionLifecycle

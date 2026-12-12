@@ -7,6 +7,7 @@ import type { OpenClawConfig as Config } from "../config/types.openclaw.js";
 import * as payloads from "../infra/outbound/payloads.js";
 import * as bindings from "../infra/outbound/session-binding-service.js";
 import type { PluginHookReplyPayloadSendingEvent } from "../plugins/hook-types.js";
+import { notifyPreparedAgentRunStart } from "./agent-run-start.js";
 import { dispatchInboundMessage } from "./dispatch.js";
 import { resolveGroupThreadConfig } from "./group-thread-config.js";
 import { buildThreadingToolContext } from "./reply/agent-runner-utils.js";
@@ -467,7 +468,10 @@ describe("agent group thread dispatch", () => {
     await held({
       enableHooks: true,
       reply: ({ ctx, replyOptions }) => {
-        replyOptions?.onAgentRunStart?.(`run-${ctx.AgentId}`);
+        notifyPreparedAgentRunStart(replyOptions, {
+          runId: `run-${ctx.AgentId}`,
+          transcriptStart: null,
+        });
         return [`Answer from ${ctx.AgentId}.`];
       },
     });

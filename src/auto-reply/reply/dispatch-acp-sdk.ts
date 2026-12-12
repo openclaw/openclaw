@@ -5,6 +5,7 @@ import type {
   PluginHookReplyDispatchResult,
 } from "../../plugins/types.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { pickAgentRunStart } from "../agent-run-start.js";
 import { hasExplicitCommandContextText } from "./context-text.js";
 import { finalizeInboundContextForSdk, isFinalizedInboundContext } from "./inbound-context.js";
 
@@ -88,8 +89,7 @@ export async function tryDispatchAcpReplyHookCore(
         : legacyFullToolDetails === true,
     bypassForCommand,
     onReplyStart: ctx.onReplyStart,
-    onAgentRunStart: ctx.onAgentRunStart,
-    onPreparedAgentRunStart: ctx.onPreparedAgentRunStart,
+    ...pickAgentRunStart(ctx),
     turnAdoption: ctx.turnAdoption,
     userTurnTranscriptRecorder: ctx.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: ctx.prepareAssistantTranscriptMessage,
