@@ -8,11 +8,13 @@ import { guardSessionManager } from "../../agents/session-tool-result-guard-wrap
 import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
 import { SessionManager } from "../../agents/sessions/index.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { resolveTransientCronRetryDecision } from "../service/timer-trigger.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import * as harness from "./run.test-harness.js";
 
@@ -106,7 +108,7 @@ describe("cron terminal error persistence", () => {
       })),
     );
   });
-  it("persists the terminal provider error after its root is renamed", async () => {
+  it("classifies and persists a terminal provider overload after its root is renamed", async () => {
     await withOpenClawTestState({ label: "cron-terminal-entrypoint" }, async (state) => {
       const accessor = await vi.importActual<
         typeof import("../../config/sessions/session-accessor.js")
@@ -116,7 +118,8 @@ describe("cron terminal error persistence", () => {
       const runKey = sessionKey + ":run:" + sessionId;
       const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
       const target = { agentId: "main", sessionId, sessionKey: runKey, storePath };
-      const failure = "Synthetic provider failure";
+      const failure =
+        "The AI service is temporarily overloaded. Please try again in a moment. (diagnostic: Codex error: Our servers are currently overloaded)";
       const entry = { sessionId, lifecycleRevision: "synthetic-revision", updatedAt: Date.now() };
       await accessor.replaceSessionEntry({ sessionKey, storePath }, entry);
       harness.patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
@@ -174,12 +177,20 @@ describe("cron terminal error persistence", () => {
           expect((await accessor.resolveSessionTranscriptRuntimeTarget(target)).sessionKey).toBe(
             runKey,
           );
+          const terminalPayload = setReplyPayloadMetadata(
+            { text: failure },
+            {
+              terminalProviderError: true,
+              providerFailure: { reason: "overloaded", rawError: failure },
+            },
+          );
           return {
-            payloads: [],
+            payloads: [terminalPayload],
             meta: {
               durationMs: 1,
+              status: "error",
               error: { kind: "test", message: failure },
-              agentMeta: { sessionId, provider: "mock", model: "mock" },
+              agentMeta: { sessionId, provider: "openai", model: "gpt-5.4" },
             },
           };
         },
@@ -193,6 +204,29 @@ describe("cron terminal error persistence", () => {
         }),
       );
       expect(result.error ?? "").not.toContain("session rebound");
+      const retryDecision = resolveTransientCronRetryDecision({
+        error: result.status === "error" ? result.error : undefined,
+        errorClassification: result.status === "error" ? result.errorClassification : undefined,
+        executionStarted: true,
+        consecutiveErrors: 0,
+      });
+      const permanentControl = resolveTransientCronRetryDecision({
+        error: failure,
+        errorClassification: { kind: "reason", reason: "auth_permanent" },
+        executionStarted: true,
+        consecutiveErrors: 0,
+      });
+      expect(result).toMatchObject({
+        status: "error",
+        errorClassification: { kind: "reason", reason: "overloaded" },
+      });
+      expect(retryDecision).toMatchObject({
+        retryable: true,
+        retryCategory: "overloaded",
+        backoffMs: 30_000,
+        reason: "transient retry",
+      });
+      expect(permanentControl).toMatchObject({ retryable: false, reason: "permanent error" });
       const messages = SessionManager.open(target)
         .getBranch()
         .filter((e) => e.type === "message");
@@ -201,5 +235,47 @@ describe("cron terminal error persistence", () => {
         message: { stopReason: "error", errorMessage: failure },
       });
     });
+  });
+
+  it.each<[string, string]>([
+    ["generic HTTP 503", "Synthetic failure HTTP 503"],
+    ["timeout copy", "LLM request timed out."],
+    ["retry-limit copy", "Request failed after repeated internal retries."],
+  ])("keeps returned %s text unknown and non-retryable", async (_name, errorMessage) => {
+    const sessionSuffix = errorMessage.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    harness.runEmbeddedAgentMock.mockImplementationOnce(async () => ({
+      payloads: [],
+      meta: {
+        durationMs: 1,
+        status: "error",
+        error: { kind: "test", message: errorMessage },
+        agentMeta: {
+          sessionId: `synthetic-${sessionSuffix}`,
+          provider: "openai",
+          model: "gpt-5.4",
+        },
+      },
+    }));
+    const result = await runCron(
+      makeIsolatedAgentParamsFixture({
+        sessionKey: `cron:return-error-${sessionSuffix}`,
+        job: makeIsolatedAgentJobFixture({
+          id: `returned-error-${sessionSuffix}`,
+          delivery: { mode: "none" },
+        }),
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "error",
+      errorClassification: { kind: "reason", reason: "unknown" },
+    });
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.status === "error" ? result.error : undefined,
+        errorClassification: result.status === "error" ? result.errorClassification : undefined,
+        executionStarted: true,
+        consecutiveErrors: 0,
+      }),
+    ).toMatchObject({ retryable: false, reason: "permanent error" });
   });
 });
