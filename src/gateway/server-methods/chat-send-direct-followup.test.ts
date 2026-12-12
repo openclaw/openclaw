@@ -414,8 +414,9 @@ async function createHumanSteeringFixture(prefix: "queued" | "strict", signal: A
 
 it("replays a queued followup timeout without a notice", async ({ signal }) => {
   await using fixture = await createFixture({ preserveContent: true });
+  const runId = "queued-followup-timeout";
+  fixture.params.idempotencyKey = runId;
   fixture.params.message = "/followup Answer this after the current turn.";
-  const runId = fixture.params.idempotencyKey;
   const config = steeringConfig(fixture);
   const dispatch = await loadRealChatDispatch();
   const queued = createDeferred();
