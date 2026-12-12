@@ -98,6 +98,15 @@ describe("models-config merge", () => {
 
     const routed = merge.mergeProviderModels(discovered, { ...configured, baseUrl: configUrl });
     expect([routed.models[0]?.api, routed.models[0]?.baseUrl]).toEqual([undefined, undefined]);
+
+    const authoredRow = merge.mergeProviderModels(discovered, {
+      ...configured,
+      models: [{ ...configured.models[0], baseUrl: configUrl }],
+    });
+    expect([authoredRow.models[0]?.api, authoredRow.models[0]?.baseUrl]).toEqual([
+      undefined,
+      configUrl,
+    ]);
   });
 
   it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
