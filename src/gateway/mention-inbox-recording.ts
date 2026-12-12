@@ -4,7 +4,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { createHumanMentionPolicy, MentionSharingTarget } from "./human-mention-policy.js";
-import { hasValidMentionReferences, type MentionCommittedInput } from "./mention-inbox-input.js";
+import {
+  hasValidMentionReferences,
+  readNotificationPage,
+  type MentionCommittedInput,
+} from "./mention-inbox-input.js";
 import { formatMentionExcerpt } from "./mention-inbox-presentation.js";
 import {
   indexMentionItem,
@@ -82,10 +86,11 @@ export function createMentionInputRecorder(params: {
     if (bounds.sourceIndex.has(sourceKey)) {
       return [];
     }
+    const pluginPage = readNotificationPage(input);
     // Never evict consumption early to make room: doing so could re-alert a dismissed message.
     if (bounds.sourceIndex.size >= MAX_MENTION_SOURCES) {
       params.onCapacityReached();
-      if (input.pluginPage) {
+      if (pluginPage) {
         throw new Error("The Inbox cannot store another page notification.");
       }
       return [];
@@ -118,7 +123,7 @@ export function createMentionInputRecorder(params: {
         messageId: input.messageId,
         createdAt: now,
         ...(excerpt ? { excerpt } : {}),
-        ...(input.pluginPage ? { pluginPage: input.pluginPage } : {}),
+        ...(pluginPage ? { pluginPage } : {}),
       },
     };
     const created: StoredMention[] = [];

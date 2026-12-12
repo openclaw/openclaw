@@ -39,7 +39,6 @@ export type MentionInbox = {
     client: GatewayClient | null,
     input: UsersMentionableParams,
     profileIds: readonly string[],
-    purpose?: "mention" | "notification",
   ) => Promise<Result<readonly string[], ErrorShape>>;
   /** @deprecated Await listAsync and publish its current result. The synchronous adapter rejects calls; its signature is removed in a later release after stable deprecation. */
   list: (client: GatewayClient | null) => Result<MentionsListResult, ErrorShape>;
@@ -58,7 +57,7 @@ export type MentionInbox = {
     publish: (result: Result<MentionsListResult, ErrorShape>) => undefined,
   ) => Promise<void>;
   /** @deprecated Queues recording; await recordCommittedInputAsync for completion. */
-  recordCommittedInput: (input: Omit<MentionCommittedInput, "pluginPage">) => void;
+  recordCommittedInput: (input: MentionCommittedInput) => void;
   /** @deprecated Await invalidateAsync. The synchronous adapter rejects calls; its signature is removed in a later release after stable deprecation. */
   invalidate: (sessionKey?: string) => void;
   recordCommittedInputAsync: (

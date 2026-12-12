@@ -1,4 +1,7 @@
-import { MAX_HUMAN_MENTIONS } from "../../packages/gateway-protocol/src/index.js";
+import {
+  MAX_HUMAN_MENTIONS,
+  type UsersMentionableParams,
+} from "../../packages/gateway-protocol/src/index.js";
 import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 
 export type MentionCommittedInput = {
@@ -11,8 +14,19 @@ export type MentionCommittedInput = {
   senderProfileId: string;
   recipientProfileIds: readonly string[];
   excerpt?: string;
-  pluginPage?: MentionPluginPage;
 };
+
+const destination = Symbol("notificationPage");
+
+export function pageNotification(page: MentionPluginPage) {
+  return { [destination]: page };
+}
+
+export function readNotificationPage(
+  input: (UsersMentionableParams | MentionCommittedInput) & { [destination]?: MentionPluginPage },
+) {
+  return input[destination];
+}
 
 export function hasValidMentionReferences(input: MentionCommittedInput): boolean {
   const references = [

@@ -9,11 +9,12 @@ import {
   type ErrorShape,
   type HumanMention,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
-import type { MentionCommittedInput } from "./mention-inbox-input.js";
+import { pageNotification } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.types.js";
 import { normalizeChatHumanMentions } from "./server-methods/chat-human-mentions.js";
 import {
@@ -45,7 +46,7 @@ export async function injectAssistantMessageWithHumanMentions(
     text: string;
     mentions: readonly HumanMention[];
     notification?: {
-      page: NonNullable<MentionCommittedInput["pluginPage"]>;
+      page: MentionPluginPage;
       client: GatewayClient;
     };
     /** Human profile the Inbox names as sender, for example the session owner. */
@@ -135,7 +136,7 @@ export async function injectAssistantMessageWithHumanMentions(
         senderProfileId: params.onBehalfOfProfileId,
         recipientProfileIds,
         excerpt,
-        pluginPage: notification?.page,
+        ...(notification ? pageNotification(notification.page) : {}),
       },
       notification?.client,
     );

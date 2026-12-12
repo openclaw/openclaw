@@ -105,7 +105,7 @@ it("records one Inbox mention and involvement for a Gateway-authored assistant m
     expect(await retry.result).toMatchObject({ ok: true, value: { replayed: true } });
     expect(retry.context.broadcast).not.toHaveBeenCalled();
     expect(await assistantRows()).toHaveLength(1);
-    expect(await f.items(f.bobClient, f.openInbox())).toEqual(items);
+    expect(await f.items()).toEqual(items);
     expect(f.push).toHaveBeenCalledOnce();
   }));
 

@@ -31,6 +31,7 @@ import {
   type CurrentUserProfileDisplay,
 } from "./current-user-profile-display.js";
 import { prepareHumanMentionInvitation } from "./human-mention-invitation.js";
+import { readNotificationPage } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.contracts.js";
 import type { MentionCommittedInput } from "./mention-inbox.types.js";
 import {
@@ -657,7 +658,6 @@ export function createHumanMentionPolicy(params: {
       input: UsersMentionableParams,
       profileIds: readonly string[],
       prepared?: { readTarget: () => MentionSharingTarget | null },
-      purpose: "mention" | "notification" = "mention",
     ): Result<readonly string[], ErrorShape> {
       if (profileIds.length === 0) {
         return ok([]);
@@ -668,9 +668,10 @@ export function createHumanMentionPolicy(params: {
         return context;
       }
       const { target, profile, canInvite } = context.value;
+      const page = readNotificationPage(input);
       const recipients = new Set<string>();
       for (const id of profileIds) {
-        const candidate = recipientProfile(id, target, cfg, canInvite && purpose === "mention");
+        const candidate = recipientProfile(id, target, cfg, canInvite && !page);
         if (
           !candidate ||
           candidate.profileId === profile.profileId ||
@@ -679,7 +680,7 @@ export function createHumanMentionPolicy(params: {
           return err(
             errorShape(
               ErrorCodes.INVALID_REQUEST,
-              purpose === "notification"
+              page
                 ? "Select someone who can already read this conversation."
                 : "One or more mentioned people are unavailable. Select the recipients again.",
             ),

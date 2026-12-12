@@ -10,6 +10,7 @@ import { injectAssistantMessageWithHumanMentions } from "./assistant-human-menti
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import { humanMentionDisplayLabel } from "./human-mention-policy.js";
+import { pageNotification } from "./mention-inbox-input.js";
 import { mentionPluginPage } from "./mention-inbox-store.js";
 import { normalizeChatHumanMentions } from "./server-methods/chat-human-mentions.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -112,9 +113,8 @@ export async function notifyPluginPage(
       }
       const recipients = await context.mentionInbox.validateRecipientsAsync(
         client,
-        { sessionKey, agentId },
+        { sessionKey, agentId, ...pageNotification(page) },
         [profileId],
-        "notification",
       );
       if (!recipients.ok) {
         throw new Error(recipients.error.message);
