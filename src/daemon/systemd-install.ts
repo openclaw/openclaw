@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getCommandPathWithRootOptions } from "../cli/argv.js";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -245,10 +247,17 @@ async function writeSystemdUnit(
       const entrypoint = command
         ? resolveServiceEntrypointIndex(command.programArguments)
         : undefined;
-      const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
+      const primary =
+        command && entrypoint !== undefined
+          ? getCommandPathWithRootOptions(
+              ["node", ...command.programArguments.slice(entrypoint)],
+              1,
+            )[0]
+          : undefined;
       if (
-        kind !== GATEWAY_SERVICE_KIND &&
-        (entrypoint === undefined || command?.programArguments[entrypoint + 1] !== "gateway")
+        primary !== "gateway" ||
+        normalizeProfileName(command?.environment.OPENCLAW_PROFILE) !==
+          normalizeProfileName(env.OPENCLAW_PROFILE)
       ) {
         throw new Error(
           `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
