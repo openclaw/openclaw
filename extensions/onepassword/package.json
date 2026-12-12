@@ -2,6 +2,7 @@
   "name": "@openclaw/onepassword",
   "version": "2026.12.10",
   "description": "1Password SecretRef resolver and audited agent secrets broker for OpenClaw",
+  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

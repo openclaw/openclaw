@@ -2,6 +2,7 @@
   "name": "@openclaw/matrix",
   "version": "2026.12.10",
   "description": "OpenClaw Matrix channel plugin for rooms and direct messages.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

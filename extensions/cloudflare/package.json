@@ -2,6 +2,7 @@
   "name": "@openclaw/cloudflare",
   "version": "2026.12.10",
   "description": "Cloudflare R2 storage provider for OpenClaw.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

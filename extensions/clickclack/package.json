@@ -2,6 +2,7 @@
   "name": "@openclaw/clickclack",
   "version": "2026.12.10",
   "description": "OpenClaw ClickClack channel plugin",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./dist/index.js",

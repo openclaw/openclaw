@@ -2,6 +2,7 @@
   "name": "@openclaw/memory-lancedb",
   "version": "2026.12.10",
   "description": "OpenClaw LanceDB-backed long-term memory plugin with auto-recall, auto-capture, and vector search.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

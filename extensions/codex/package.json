@@ -2,6 +2,7 @@
   "name": "@openclaw/codex",
   "version": "2026.12.10",
   "description": "OpenClaw Codex app-server harness and native session supervision plugin.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

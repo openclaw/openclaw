@@ -2,6 +2,7 @@
   "name": "@openclaw/searxng-plugin",
   "version": "2026.12.10",
   "description": "OpenClaw SearXNG plugin",
+  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

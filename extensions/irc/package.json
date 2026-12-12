@@ -2,6 +2,7 @@
   "name": "@openclaw/irc",
   "version": "2026.12.10",
   "description": "OpenClaw IRC channel plugin",
+  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

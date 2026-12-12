@@ -2,6 +2,7 @@
   "name": "@openclaw/fish-audio-speech",
   "version": "2026.12.10",
   "description": "OpenClaw Fish Audio speech plugin.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

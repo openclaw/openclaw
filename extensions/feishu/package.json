@@ -2,6 +2,7 @@
   "name": "@openclaw/feishu",
   "version": "2026.12.10",
   "description": "OpenClaw Feishu/Lark channel plugin for chats and workplace tools (community maintained by @m1heng).",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

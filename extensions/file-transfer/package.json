@@ -2,6 +2,7 @@
   "name": "@openclaw/file-transfer",
   "version": "2026.12.10",
   "description": "OpenClaw file transfer plugin (file_fetch, dir_list, dir_fetch, file_write)",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.28.2",

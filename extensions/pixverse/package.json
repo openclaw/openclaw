@@ -2,6 +2,7 @@
   "name": "@openclaw/pixverse-provider",
   "version": "2026.12.10",
   "description": "OpenClaw PixVerse video generation provider plugin.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

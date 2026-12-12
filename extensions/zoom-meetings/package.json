@@ -2,6 +2,7 @@
   "name": "@openclaw/zoom-meetings",
   "version": "2026.12.10",
   "description": "OpenClaw Zoom browser meeting participant plugin.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

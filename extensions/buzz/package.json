@@ -2,6 +2,7 @@
   "name": "@openclaw/buzz",
   "version": "2026.12.10",
   "description": "Connect OpenClaw agents to Buzz rooms",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

@@ -2,6 +2,7 @@
   "name": "@openclaw/diffs",
   "version": "2026.12.10",
   "description": "OpenClaw read-only diff viewer plugin and file renderer for agents.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

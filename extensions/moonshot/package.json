@@ -2,6 +2,7 @@
   "name": "@openclaw/moonshot-provider",
   "version": "2026.12.10",
   "description": "OpenClaw Moonshot provider plugin",
+  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

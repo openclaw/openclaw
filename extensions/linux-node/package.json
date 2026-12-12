@@ -2,6 +2,7 @@
   "name": "@openclaw/linux-node",
   "version": "2026.12.10",
   "description": "OpenClaw Linux node device capabilities",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "zod": "4.6.7"

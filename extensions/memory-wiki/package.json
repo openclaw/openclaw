@@ -2,6 +2,7 @@
   "name": "@openclaw/memory-wiki",
   "version": "2026.12.10",
   "description": "OpenClaw persistent wiki plugin",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "mdast-util-from-markdown": "2.1.0",

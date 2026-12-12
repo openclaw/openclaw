@@ -2,6 +2,7 @@
   "name": "@openclaw/signal",
   "version": "2026.12.10",
   "description": "OpenClaw Signal channel plugin",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.28.2",

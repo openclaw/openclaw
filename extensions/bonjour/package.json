@@ -2,6 +2,7 @@
   "name": "@openclaw/bonjour",
   "version": "2026.12.10",
   "description": "OpenClaw Bonjour/mDNS gateway discovery",
+  "license": "MIT",
   "type": "module",
   "bundleDependencies": [
     "@homebridge/ciao"

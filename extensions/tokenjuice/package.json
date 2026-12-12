@@ -2,6 +2,7 @@
   "name": "@openclaw/tokenjuice",
   "version": "2026.12.10",
   "description": "OpenClaw tokenjuice exec output compaction plugin",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

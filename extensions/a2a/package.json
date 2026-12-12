@@ -2,6 +2,7 @@
   "name": "@openclaw/a2a",
   "version": "2026.12.10",
   "description": "OpenClaw A2A v1.0 Agent-to-Agent protocol channel plugin",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

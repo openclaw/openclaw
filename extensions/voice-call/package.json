@@ -2,6 +2,7 @@
   "name": "@openclaw/voice-call",
   "version": "2026.12.10",
   "description": "OpenClaw voice-call plugin for Twilio, Telnyx, and Plivo phone calls.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

@@ -2,6 +2,7 @@
   "name": "@openclaw/opencode-go-provider",
   "version": "2026.12.10",
   "description": "OpenClaw OpenCode Go provider plugin",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"
