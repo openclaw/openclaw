@@ -49,12 +49,10 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
   isImplicitLocalGatewayTarget,
 }));
 
-vi.mock("../../config/config.js", () => ({
+vi.mock("../../config/io.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/io.js")>()),
   readConfigFileSnapshot: async () => ({ valid: true, config: {} }),
   readBestEffortConfig: readCliConfig,
-  resolveGatewayPort: vi.fn(() => 18_789),
-}));
-vi.mock("../../config/io.js", () => ({
   createConfigIO: vi.fn(() => ({ readBestEffortConfig: () => readServiceConfig() })),
 }));
 vi.mock("../../daemon/service.js", async (importOriginal) => ({
