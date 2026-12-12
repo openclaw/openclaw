@@ -295,6 +295,7 @@ describe("handleFastCommand", () => {
       fastModeDeclined: {
         provider: "anthropic",
         model: "claude-opus-5-5",
+        runtime: "claude-cli",
         reason: "extra_usage_disabled",
       },
     });

@@ -263,7 +263,14 @@ export function readSessionRowInputs(params: {
       contextWindowProfile,
       fastModeState:
         provider && model
-          ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
+          ? resolveFastModeState({
+              cfg,
+              provider,
+              model,
+              agentId,
+              sessionEntry: entry,
+              agentRuntimeId: thinkingProjection.agentRuntime?.id,
+            })
           : undefined,
       hasAutomation: sessionHasAutomation(key, cfg, agentId) ? true : undefined,
       rowModelIdentity,

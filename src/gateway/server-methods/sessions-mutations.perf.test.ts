@@ -58,6 +58,7 @@ const sessionScope = (sessionKey: string) => ({ agentId: "main", sessionKey });
 const fastModeDeclined = {
   provider: "anthropic",
   model: "claude-opus-5-5",
+  runtime: "claude-cli",
   reason: "extra_usage_disabled",
 };
 const seedSession = (key: string, sessionId: string, entry: Partial<SessionEntry>) =>
