@@ -9,7 +9,7 @@ import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import { restrictToolOperations } from "../agents/tool-operation-policy.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
-import type { SessionEntry } from "../config/sessions.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { withSessionToolGrants } from "./session-participant-tool-grants.js";
 
 vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
@@ -52,7 +52,7 @@ it("keeps a granted tool to the operations its other policies admit", async () =
         { profileId: "participant", tool: "knowledge_history", grantedBy: "owner", grantedAt: 1 },
       ],
     },
-  } satisfies SessionEntry;
+  } satisfies InternalSessionEntry;
   const ceiling: ParticipationCeiling = {
     kind: "send",
     profileId: "participant",

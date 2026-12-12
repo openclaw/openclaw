@@ -59,6 +59,7 @@ it("labels a participant session grant on the approval page and in approval hist
     ...pending,
     status: "allowed",
     decision: "allow-always",
+    reason: "user",
     resolvedAtMs: 2_000,
   };
   const resolved = mountSolid(() => (
