@@ -129,6 +129,7 @@ async function controlUsage(page: Page) {
         contextWeight?: string;
         computing?: boolean;
         totalCost: number | null;
+        partial: boolean;
       }
     >,
   };
@@ -157,7 +158,7 @@ async function controlUsage(page: Page) {
               error: { code: "UNAVAILABLE", message: "Usage is busy", retryable: true },
             }),
           );
-          state.responses.push({ ...request, ok: false, ms: 0 });
+          state.responses.push({ ...request, ok: false, ms: 0, totalCost: null, partial: false });
           return;
         }
       }
@@ -194,6 +195,11 @@ async function controlUsage(page: Page) {
                   ? "null"
                   : "present",
             computing: row?.computing === true,
+            partial:
+              asOptionalRecord(frame.payload)?.partial !== undefined ||
+              ((asOptionalRecord(asOptionalRecord(frame.payload)?.cacheStatus)?.status as
+                | string
+                | undefined) ?? "fresh") !== "fresh",
             totalCost: (() => {
               const cost = asOptionalRecord(row?.usage)?.totalCost;
               return typeof cost === "number" ? cost : null;
@@ -760,7 +766,10 @@ suite.define(() => {
           const settled = () =>
             usage.state.responses.findLast(
               (response) =>
-                response.key === alpha.key && response.totalCost !== null && !response.computing,
+                response.key === alpha.key &&
+                response.totalCost !== null &&
+                !response.computing &&
+                !response.partial,
             )?.totalCost;
           await expect
             .poll(() => showsCost(page, settled(), provisional), { timeout: 30_000 })
