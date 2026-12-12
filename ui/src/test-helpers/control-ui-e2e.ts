@@ -552,7 +552,6 @@ async function runProductionControlUiBuild(
         );
   await build({
     ...config,
-    build: { ...config.build, manifest: true },
     plugins: [plugins, ...(await controlUiE2eBuildPlugins(options))],
     configFile: false,
     logLevel: "info",

@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
-import type { Manifest } from "vite";
+import { parseSync } from "vite";
 import { inject } from "vitest";
 import { selectControlUiRoutePreloads } from "../../../src/gateway/control-ui-route-preloads.ts";
 import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
@@ -64,23 +64,25 @@ export function controlUiE2eBuiltModuleRequest(
   buildRoot = inject("controlUiE2eBuildRoot"),
 ): RegExp {
   const { assetsDir } = buildPaths(buildRoot);
-  const sourceSuffix = `/${modulePath.replaceAll("\\", "/")}`;
-  const files = readdirSync(assetsDir);
-  const chunks = files.filter((file) => {
-    if (!file.endsWith(".js.map")) {
-      return false;
-    }
-    const sourceMap: { sources: string[] } = JSON.parse(
-      readFileSync(path.join(assetsDir, file), "utf8"),
-    );
-    return sourceMap.sources.some((source) => source.replaceAll("\\", "/").endsWith(sourceSuffix));
-  });
-  const manifestPath = path.join(assetsDir, "../.vite/manifest.json");
-  if (chunks.length === 0 && existsSync(manifestPath)) {
-    const manifest: Manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    const entry = manifest[sourceSuffix.replace(/^\/ui\//u, "")];
-    if (entry?.isDynamicEntry) {
-      chunks.push(...files.filter((file) => `assets/${file}` === `${entry.file}.map`));
+  const source = modulePath.replaceAll("\\", "/");
+  const maps = readdirSync(assetsDir).filter((file) => file.endsWith(".js.map"));
+  const findChunks = (id: string) =>
+    maps.filter((file) => {
+      const sourceMap: { sources: string[] } = JSON.parse(
+        readFileSync(path.join(assetsDir, file), "utf8"),
+      );
+      return sourceMap.sources.some((entry) => entry.replaceAll("\\", "/").endsWith(`/${id}`));
+    });
+  let chunks = findChunks(source);
+  if (chunks.length === 0 && source.endsWith(".ts")) {
+    const file = new URL(`../../../${source}`, import.meta.url);
+    const { module } = parseSync(source, readFileSync(file, "utf8"));
+    const exports = module.staticExports
+      .flatMap((item) => item.entries)
+      .filter((item) => !item.isType);
+    const target = exports.length === 1 ? exports[0]?.moduleRequest?.value : undefined;
+    if (target?.startsWith(".")) {
+      chunks = findChunks(path.posix.join(path.posix.dirname(source), target));
     }
   }
   if (chunks.length !== 1) {
