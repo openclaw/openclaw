@@ -154,8 +154,8 @@ const serviceReadCommand = vi.fn<
   ) => Promise<{ programArguments: string[]; environment?: Record<string, string> } | null>
 >(async () => serviceCommand());
 
-const resolveGatewayBindHost = vi.fn(
-  async (_bindMode?: string, _customBindHost?: string) => "0.0.0.0",
+const resolveGatewayBindHost = vi.fn(async (bindMode?: string, _customBindHost?: string) =>
+  bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
 );
 const resolveAdvertisedControlUiLinks = vi.fn(async (_opts?: unknown) => ({
   httpUrl: "https://10.211.55.3:19001/",
@@ -181,18 +181,8 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
-let daemonLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "lan",
-    tls: { enabled: true },
-    auth: { token: "daemon-token" },
-  },
-};
-let cliLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "loopback",
-  },
-};
+let daemonLoadedConfig: Record<string, unknown>;
+let cliLoadedConfig: Record<string, unknown>;
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -424,6 +414,10 @@ describe("gatherDaemonStatus", () => {
   let envSnapshot: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
+    vi.resetAllMocks();
+    readGatewayLastShutdownAsync.mockResolvedValue(undefined);
+    readGatewayRecentCrashesAsync.mockResolvedValue([]);
+    formatPortDiagnostics.mockReturnValue(["port diagnostics"]);
     serviceFixture.useSystemdCommand = false;
     readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
       if (
@@ -451,62 +445,6 @@ describe("gatherDaemonStatus", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("DAEMON_GATEWAY_TOKEN");
     deleteTestEnvValue("DAEMON_GATEWAY_PASSWORD");
-    isDefaultInstallIdentity.mockReset().mockReturnValue(true);
-    isGatewayExternallySupervised.mockReset().mockReturnValue(false);
-    auditGatewayServiceConfig.mockClear();
-    callGatewayStatusProbe.mockClear();
-    resolveAdvertisedControlUiLinks.mockClear();
-    resolveAdvertisedControlUiLinks.mockResolvedValue({
-      httpUrl: "https://10.211.55.3:19001/",
-      wsUrl: "wss://10.211.55.3:19001",
-    });
-    resolveGatewayBindHost.mockClear();
-    resolveGatewayBindHost.mockImplementation(async (bindMode?: string) =>
-      bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
-    );
-    resolveGatewayProbeAuthSafeWithSecretInputsCalls.mockClear();
-    createConfigIOCalls.mockClear();
-    findExtraGatewayServices.mockReset().mockResolvedValue({ services: [], errors: [] });
-    findStaleOpenClawUpdateLaunchdJobs.mockReset();
-    findStaleOpenClawUpdateLaunchdJobs.mockResolvedValue([]);
-    findForeignLaunchdJobs.mockReset().mockResolvedValue([]);
-    loadInstalledPluginIndexInstallRecords.mockClear();
-    loadInstalledPluginIndexInstallRecords.mockResolvedValue({});
-    fetchNpmPackageTargetStatus.mockClear();
-    fetchNpmPackageTargetStatus.mockImplementation(async (params) => ({
-      version: params.target,
-      nodeEngine: null,
-    }));
-    inspectGatewayTlsCertificate.mockClear();
-    inspectGatewayRestart.mockClear();
-    inspectPortUsage.mockReset().mockImplementation(async (port) => freePort(port));
-    inspectPortUsages
-      .mockReset()
-      .mockImplementation(async (ports) => new Map(ports.map((port) => [port, freePort(port)])));
-    inspectPortConnections.mockClear();
-    formatPortDiagnostics.mockReset().mockReturnValue(["port diagnostics"]);
-    inspectWindowsGatewayFirewall.mockClear();
-    inspectWindowsGatewayFirewall.mockResolvedValue({
-      applies: false,
-      severity: "info",
-      code: "windows_firewall_not_applicable",
-      message: "Windows LAN firewall diagnostics do not apply.",
-      details: [],
-    });
-    readLastGatewayErrorLine.mockReset();
-    readLastGatewayErrorLine.mockResolvedValue(null);
-    readGatewayRestartHandoffSync.mockClear();
-    readGatewayLastShutdownAsync.mockReset().mockResolvedValue(undefined);
-    readGatewayRecentCrashesAsync.mockReset().mockResolvedValue([]);
-    preflightOpenClawDatabaseSchemas
-      .mockReset()
-      .mockResolvedValue({ incompatible: [], indeterminate: [] });
-    findSystemdGatewayInstallation.mockReset().mockResolvedValue({ kind: "none" });
-    serviceIsLoaded.mockClear();
-    serviceReadCommand.mockClear();
-    serviceReadRuntime.mockClear();
-    readConfigFileSnapshotCalls.mockClear();
-    loadConfigCalls.mockClear();
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];

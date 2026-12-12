@@ -197,6 +197,14 @@ export function resolveServiceEntrypoint(
   return undefined;
 }
 
+export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
+  const index = resolveServiceEntrypointIndex(programArguments);
+  const entrypoint = resolveServiceEntrypoint({ programArguments });
+  return index !== undefined && entrypoint
+    ? programArguments.with(index, entrypoint)
+    : programArguments;
+}
+
 /** The physical program a service starts, not the release a resident launcher would select. */
 export async function findPinnedGatewayReleaseEntry(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,

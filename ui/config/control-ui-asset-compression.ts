@@ -15,7 +15,7 @@ export function shouldPrecompressControlUiAsset(file: string, bytes: number, boo
   if (asset === "sw.js" || asset.startsWith("assets/plugins/")) {
     return bytes >= 24 * 1024;
   }
-  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 96) * 1024;
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */

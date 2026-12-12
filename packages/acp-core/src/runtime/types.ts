@@ -110,6 +110,29 @@ export type AcpElicitationHandler = (
   context: AcpElicitationContext,
 ) => Promise<AcpElicitationResponse>;
 
+export type AcpRuntimeApprovalRequest = {
+  title: string;
+  description: string;
+  detail?: string;
+  warning?: string;
+  toolName: string;
+  toolCallId?: string;
+  canAllow: boolean;
+  signal: AbortSignal;
+};
+
+export type AcpRuntimeApprovalOutcome =
+  | { decision: "allow" | "deny" }
+  | { decision: null; reason: "no-route" | "expired" | "cancelled" | "unavailable" };
+
+export type AcpRuntimeTurnApprovals = {
+  request: (request: AcpRuntimeApprovalRequest) => Promise<AcpRuntimeApprovalOutcome>;
+};
+
+export type AcpRuntimeTurnHost = Readonly<{
+  approvals?: AcpRuntimeTurnApprovals;
+}>;
+
 export type AcpRuntimeTurnInput = {
   handle: AcpRuntimeHandle;
   text: string;
@@ -119,6 +142,8 @@ export type AcpRuntimeTurnInput = {
   signal?: AbortSignal;
   /** Handles provider-neutral user input requests owned by this exact turn. */
   onElicitation?: AcpElicitationHandler;
+  /** Host operations bound to this exact backend attempt. */
+  host?: AcpRuntimeTurnHost;
 };
 
 export type AcpRuntimeCapabilities = {

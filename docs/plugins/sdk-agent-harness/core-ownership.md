@@ -161,13 +161,19 @@ preserves the existing 50 MiB staging allowance and higher configured limits.
 The host supplies `createBridge(assertCurrent, signal)` over its own backend;
 check that authority and signal before each transport command.
 
-A failed enabled transfer prevents dispatch. Harnesses that require prepared
+A file whose size is already over the staging allowance before any transfer
+starts is not transferred. The execution note then carries a
+`[media unavailable: ...]` line naming the file, its size, the limit and
+`agents.defaults.mediaMaxMb` instead of a Harness path, and the turn runs.
+Any other failed enabled transfer (I/O, bridge or partial write) prevents
+dispatch. Harnesses that require prepared
 files pass `requirePreparation: true` to `prepareAgentWorkspaceAttachments`.
 This resolves stored attachment facts, including deferred transcript input,
 and requires a nonblank execution-path note for each file with a path or URL.
 Preparation runs one file at a time under the same workspace binding and total
-timeout. If any file cannot be prepared, dispatch fails even when other files
-were prepared successfully. Text-only input still needs no attachment provider.
+timeout. If any file cannot be prepared, including a file over the staging
+allowance, dispatch fails even when other files were prepared successfully.
+Text-only input still needs no attachment provider.
 
 When `requirePreparation` is omitted, bindings without the optional callback
 keep their existing input handling, including inline images; they do not gain
