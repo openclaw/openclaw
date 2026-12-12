@@ -923,6 +923,62 @@ describe("runtime web tools resolution", () => {
       );
     });
 
+    it("writes a load-path key only to the literal dotted plugin entry", async () => {
+      const pluginId = "host.config.extra";
+      const other = {
+        config: { extra: { config: { webFetch: { apiKey: "independent-sentinel" } } } },
+      };
+      const config = asConfig({
+        plugins: {
+          load: { paths: ["/test/host"] },
+          entries: {
+            host: other,
+            [pluginId]: createWebCredentialEntry("webFetch", envRef("HOST_API_KEY"), {
+              enabled: true,
+            }),
+          },
+        },
+        ...webTool("fetch", { provider: "custom" }),
+      });
+      const manifestRegistry = {
+        plugins: [
+          createPluginManifestRecordFixture({
+            id: pluginId,
+            origin: "config",
+            contracts: { webFetchProviders: ["custom"] },
+          }),
+        ],
+      };
+      const [provider] = buildTestWebFetchProviders();
+      if (!provider) {
+        throw new Error("Missing test fetch provider");
+      }
+      const host = { ...provider, id: "custom", pluginId, envVars: ["HOST_API_KEY"] };
+      fallbackFetch.mockImplementation(({ sandboxed }) => (sandboxed ? [] : [host]));
+      const active = await runRuntimeWebTools({
+        config,
+        manifestRegistry,
+        env: { HOST_API_KEY: "synthetic-selected" },
+      });
+      const checkDestination = (resolved: OpenClawConfig) => {
+        expect(resolved.plugins?.entries?.[pluginId]?.config?.webFetch).toEqual({
+          apiKey: "synthetic-selected",
+        });
+        expect(resolved.plugins?.entries?.host?.config?.extra).toEqual({
+          config: { webFetch: { apiKey: "independent-sentinel" } },
+        });
+      };
+      checkDestination(active.resolvedConfig);
+      activateRuntimeWebToolsResult(config, active);
+      const refreshed = await runRuntimeWebTools({
+        config,
+        manifestRegistry,
+        env: {},
+        allowUnavailableSecretOwners: true,
+      });
+      checkDestination(refreshed.resolvedConfig);
+    });
+
     it.each([{ paths: [] }, { paths: ["/other-plugin"] }])(
       "keeps an unverified install's SecretRef unresolved with load paths $paths",
       async ({ paths }) => {

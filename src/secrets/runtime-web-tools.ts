@@ -523,6 +523,7 @@ export async function resolveRuntimeWebTools(params: {
     }
     let allProviders = await resolveProviders();
     let sandboxProviders: typeof allProviders | undefined;
+    let mirrorCredentialPath = true;
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&
@@ -564,6 +565,8 @@ export async function resolveRuntimeWebTools(params: {
           // Keep the original trusted candidates separate: the host selection must never
           // participate in sandbox auto-detection or mark its fallback credential inactive.
           sandboxProviders = allProviders;
+          // Plugin IDs may contain dots. Only the scoped literal-entry setter may write.
+          mirrorCredentialPath = false;
           allProviders = [
             scopeLoadPathFetchCredential(selected, configuredPluginId, params.sourceConfig),
           ];
@@ -732,7 +735,10 @@ export async function resolveRuntimeWebTools(params: {
         };
       },
     } satisfies Parameters<typeof resolveRuntimeWebProviderSelection>[0];
-    const selection = await resolveRuntimeWebProviderSelection(selectionParams);
+    const selection = await resolveRuntimeWebProviderSelection({
+      ...selectionParams,
+      mirrorCredentialPath,
+    });
     let preparedSandbox: RuntimeWebFetchMetadata | undefined;
     if (sandboxProviders?.length) {
       const sandboxMetadata: RuntimeWebFetchMetadata = {
