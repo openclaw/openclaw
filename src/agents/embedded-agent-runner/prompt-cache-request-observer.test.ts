@@ -46,7 +46,7 @@ async function measure(observer: Observer, body: unknown, cacheRead?: number) {
       ? undefined
       : {
           cacheRead,
-          contextUsage: { state: "available", promptTokens: 10_000, totalTokens: 10_100 },
+          contextUsage: { state: "available", promptTokens: 30_000, totalTokens: 30_100 },
         },
     fingerprint(body),
     { responseId: "resp-cache-fixture" },
@@ -182,7 +182,7 @@ describe("prompt cache request observer", () => {
         changes: null,
         providerPrefix: expected,
         requestGapMs: 2_000,
-        promptTokens: 10_000,
+        promptTokens: 30_000,
         responseId: "resp-cache-fixture",
       });
       if (dropCause) {
@@ -253,23 +253,23 @@ describe("prompt cache request observer", () => {
     });
   });
 
-  it("bounds cumulative multi-iteration cache totals by the final prompt", async () => {
+  it("does not compare against cumulative multi-iteration cache totals", async () => {
     const observer = createObserver(scopedKey("iterations"));
-    const usage = (cacheRead: number, cacheWrite: number, promptTokens: number) => ({
-      input: 50,
+    const usage = (input: number, cacheRead: number, cacheWrite: number, promptTokens: number) => ({
+      input,
       cacheRead,
       cacheWrite,
       contextUsage: { state: "available" as const, promptTokens, totalTokens: promptTokens + 10 },
     });
     await requestContext(observer);
-    // Iterations wrote 6,000, then read 6,000 and wrote 2,000: an 8,050-token final prompt.
-    observer.onModelUsage(usage(6_000, 8_000, 8_050));
+    // Iteration 1 wrote 6,000; the final iteration read them with 3,000 uncached tokens.
+    observer.onModelUsage(usage(3_100, 6_000, 6_000, 9_050));
     await requestContext(observer);
-    observer.onModelUsage(usage(8_000, 100, 8_150));
+    observer.onModelUsage(usage(3_100, 6_000, 0, 9_100));
     expect(observer.getObservation()?.broke).toBe(false);
     await requestContext(observer);
-    observer.onModelUsage(usage(2_000, 6_200, 8_250));
-    expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 8_100 });
+    observer.onModelUsage(usage(9_150, 0, 0, 9_150));
+    expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
   });
 
   it("attributes a drop after a declared compaction to compaction", async () => {

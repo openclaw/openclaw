@@ -67,8 +67,8 @@ type PromptCacheTracker = {
   lastCacheRead: number | null;
   /** Prefix the last measured request stored; the next request can reuse it with its read. */
   lastCacheWrite: number;
-  /** Final-iteration prompt size of the last measured request; bounds cumulative cache totals. */
-  lastPromptTokens?: number;
+  /** Prefix the last measured request made reusable; null when its usage cannot tell. */
+  lastReusable: number | null;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
@@ -401,7 +401,7 @@ export function beginPromptCacheObservation(
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheWrite: previous?.lastCacheWrite ?? 0,
-    lastPromptTokens: previous?.lastPromptTokens,
+    lastReusable: previous?.lastReusable ?? null,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
@@ -581,26 +581,25 @@ export function completePromptCacheObservation(
   }
   tracker.unmeasuredChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
-  const previousCacheWrite = tracker.lastCacheWrite;
-  const previousPromptTokens = tracker.lastPromptTokens;
+  const previousReusable = tracker.lastReusable;
   const previousSnapshot = tracker.lastCacheReadSnapshot;
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
   tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
-  tracker.lastPromptTokens =
-    params.usage?.contextUsage?.state === "available"
-      ? params.usage.contextUsage.promptTokens
-      : undefined;
+  // A cold write is reusable by the next request even though its own read was zero.
+  // Multi-iteration responses report cumulative cache totals, larger than their final prompt;
+  // those totals do not say which prefix the next request can reuse.
+  const contextUsage = params.usage?.contextUsage;
+  const reusable = cacheRead + tracker.lastCacheWrite;
+  tracker.lastReusable =
+    contextUsage?.state === "available" &&
+    contextUsage.promptTokens < (params.usage?.input ?? 0) + reusable
+      ? null
+      : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
 
-  // A cold write is reusable by the next request even though its own read was zero.
-  // Multi-iteration responses report cumulative cache totals; no prefix exceeds the prompt.
-  const previousReusable = Math.min(
-    (previousCacheRead ?? 0) + previousCacheWrite,
-    previousPromptTokens ?? Number.POSITIVE_INFINITY,
-  );
-  if (previousCacheRead == null || previousReusable <= 0) {
+  if (previousReusable == null || previousReusable <= 0) {
     return null;
   }
 
