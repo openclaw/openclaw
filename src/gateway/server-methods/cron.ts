@@ -500,6 +500,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         takingOwnership ||
         (currentJob.requiresOperatorSource
           ? renewScriptCopy ||
+            (authenticatedSave &&
+              (touchesToolRuntime || "name" in patch) &&
+              sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
           : receivingOwnerSave ||

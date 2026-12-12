@@ -91,8 +91,9 @@ it("runs a script copy only with the cloner’s authority across another operato
       }),
     });
     const scheduler = createTestGatewayScheduler();
+    const storePath = path.join(stateDir, "cron", "jobs.json");
     const cron = new CronService({
-      storePath: path.join(stateDir, "cron", "jobs.json"),
+      storePath,
       scheduler,
       cronEnabled: false,
       defaultAgentId: "main",
@@ -171,7 +172,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       }
       const toggle = (enabled: boolean) => rpc(manager, "cron.update", { id, patch: { enabled } });
       const force = () => rpc(manager, "cron.run", { id, mode: "force" });
-      const storePath = path.join(stateDir, "cron", "jobs.json");
       const stored = await loadCronStore(storePath);
       const stale = expectDefined(
         stored.jobs.find((job) => job.id === id),
@@ -188,6 +188,12 @@ it("runs a script copy only with the cloner’s authority across another operato
         await rpc(caller, "cron.update", { id, patch: { description: "Metadata only" } });
         expect((await cron.readJob(id))?.operatorSource).toEqual(staleSource);
       }
+      const unchangedSave = { ...settings, name: "Script copy", schedule: definition.schedule };
+      const beforeDeniedSave = (await loadCronStore(storePath)).jobs;
+      await expect(rpc(manager, "cron.update", { id, patch: unchangedSave })).rejects.toThrow(
+        /original requester|person who made it/,
+      );
+      expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
       await expect(
         rpc(ui(editor, "operator.cron"), "cron.update", {
           id,
@@ -196,7 +202,7 @@ it("runs a script copy only with the cloner’s authority across another operato
       ).rejects.toThrow(/role on this Gateway does not allow/i);
       await rpc(cloner, "cron.update", {
         id,
-        patch: { ...settings, name: "Script copy", payload },
+        patch: unchangedSave,
       });
       saved = await cron.readJob(id);
       source = saved?.operatorSource;

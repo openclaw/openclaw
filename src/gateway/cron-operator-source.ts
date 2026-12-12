@@ -202,6 +202,14 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     return params.capture;
   }
   const controlOnly = cronJobControlInputsEqual(params.job, params.nextJob);
+  if (
+    controlOnly &&
+    params.job.requiresOperatorSource &&
+    fresh &&
+    !isCronScriptClonerSource(params.nextJob, fresh)
+  ) {
+    return params.capture;
+  }
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !controlOnly &&
