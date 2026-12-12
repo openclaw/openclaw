@@ -119,6 +119,12 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Verify release checks",
       "reason": "Operator-approved reseal: suite summary fails only because of the waived Linux fresh-install job on this candidate."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.2",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-32 (node)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.12-beta.2; this job failed only on decision-inference.google.integration (Google deadline), and the release owner verifies each FRV that no non-Google case failed."
     }
   ]
 }
