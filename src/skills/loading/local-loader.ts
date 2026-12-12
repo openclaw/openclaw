@@ -211,12 +211,13 @@ export function loadSingleSkillDirectory(params: {
   skillDir: string;
   source: string;
   rootRealPath: string;
+  readDir?: string;
   maxBytes?: number;
   rejectHardlinks?: boolean;
   nameQuery?: DeferredNameQuery;
   onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
 }): LoadedLocalSkill | null {
-  const skillFilePath = path.join(params.skillDir, "SKILL.md");
+  const skillFilePath = path.join(params.readDir ?? params.skillDir, "SKILL.md");
   const file = readSkillFileSync({
     rootRealPath: params.rootRealPath,
     filePath: skillFilePath,

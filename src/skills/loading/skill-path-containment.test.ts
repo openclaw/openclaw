@@ -398,4 +398,29 @@ describe.runIf(process.platform !== "win32")("execution workspace skill root", (
     expect(names("plain/workspace")).toEqual(["local"]);
     expect(names(".openclaw/workspace")).toEqual(["local"]);
   });
+
+  it("derives fallback names from the requested skill directory, not its canonical target", async () => {
+    const root = await newDir();
+    for (const dir of ["state", "other-dir/skills/actual"]) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+    }
+    await link(path.join(root, "state"), path.join(root, ".openclaw"));
+    await link(path.join(root, "other-dir"), path.join(root, ".openclaw", "workspace"));
+    await fs.writeFile(
+      path.join(root, "other-dir", "skills", "actual", "SKILL.md"),
+      "---\ndescription: Nameless fixture\n---\nBody.\n",
+    );
+    await link(
+      path.join(root, "other-dir", "skills", "actual"),
+      path.join(root, "other-dir", "skills", "alias"),
+    );
+
+    const entries = loadExecutionSkillEntries(path.join(root, ".openclaw", "workspace"));
+    expect(
+      entries.some(
+        (entry) =>
+          entry.skill.name === "alias" && entry.skill.baseDir.endsWith("/skills/alias"),
+      ),
+    ).toBe(true);
+  });
 });
