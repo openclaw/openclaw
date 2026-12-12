@@ -2,11 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
-import {
-  landDueMemberOnNewSession,
-  MEMBER_WELCOME_ANSWERED_PREFERENCE_KEY as KEY,
-  memberWelcomeOwner,
-} from "./member-welcome.ts";
+import { landDueMemberOnNewSession, memberWelcomeOwner } from "./member-welcome.ts";
+
+const KEY = "ui.openclawId.memberWelcomeAnswered";
 
 afterEach(() => {
   localStorage.clear();
@@ -88,6 +86,14 @@ it("dismisses the welcome when browser storage cannot be written", async () => {
   } finally {
     setItem.mockRestore();
   }
+});
+
+it("is due for a member invited from a mention, whose placeholder is named by their email", async () => {
+  const invitee = arrive("Sam.Rivera@example.test");
+  await vi.waitFor(() => expect(invitee.owner.state.kind).toBe("due"));
+  expect(invitee.owner.state).toMatchObject({
+    welcome: { currentName: "Sam.Rivera@example.test", email: "sam.rivera@example.test" },
+  });
 });
 
 it("is never due for a member who chose a name", async () => {

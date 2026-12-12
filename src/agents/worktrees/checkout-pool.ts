@@ -1,14 +1,18 @@
-import { withWorktreeGitConfig } from "./checkout-git-config.js";
+import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
 import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { resolveGitMetadataPath } from "./git.js";
 import { retainWorktreeTemplate } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
-import type { WorktreeTemplateRecord, WorktreeWarmPoolRequest } from "./template-registry.js";
+import {
+  worktreeTemplateMutationKey,
+  type WorktreeTemplateRecord,
+  type WorktreeWarmPoolRequest,
+} from "./template-registry.js";
 
 export const selectWarmWorktree = (template: WorktreeTemplateRecord) => ({
-  cacheKey: `warm:${template.cacheKey}`,
+  cacheKey: `warm:${worktreeTemplateMutationKey(template.cacheKey)}`,
   contentKey: `${template.id}:${template.contentKey}`,
   backend: `warm-${template.backend}`,
 });
@@ -26,6 +30,9 @@ export async function isWarmWorktreeClean(
     killProcessTree: true,
   };
   const output = await withWorktreeGitConfig(record.path, sourceOnly, gitOptions, async (git) => {
+    if (sourceOnly && (await worktreeHasGitlinks(git, record.path, gitOptions))) {
+      return undefined;
+    }
     if (
       (await resolveWorktreeCheckoutKey({
         destination: record.path,

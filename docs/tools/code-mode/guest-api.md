@@ -58,6 +58,9 @@ rejected before execution. In the Node executor, dynamic imports constructed
 through `eval` or `Function` reject with the same module-access guidance and
 can be caught inside the cell. Uncaught rejections fail the owning cell.
 
+Cells cannot set `Error.prepareStackTrace` under either executor; `error.stack`
+keeps the engine's default text.
+
 `console.log`, `console.info`, `console.warn`, `console.error`, and
 `console.debug` emit diagnostic text through the same ordered output channel as
 `text` and `json`, not through host logs. They return `undefined`;
@@ -154,8 +157,17 @@ limit as native tools. An MCP handle has `source: "mcp"`, a fully qualified
 `callableName` such as `MCP.accounting.listInvoices`, the original MCP
 `toolName`, and an `apiPath` such as `mcp/accounting.d.ts`. Its remote description
 is limited to 512 UTF-16 code units without splitting surrogate pairs; input and
-output hints remain absent. Returning or emitting MCP discovery metadata uses
-the normal untrusted-content wrapper, even if no MCP tool is called.
+output hints remain absent.
+
+Reading external metadata marks the cell even if the program returns only a
+number. Returning or emitting a handle also exposes its metadata. An unused
+search result leaves the cell unmarked.
+
+Code Mode treats a local stdio tool with `openWorldHint: false` as closed-world.
+Reading its description or discovering its declaration leaves the cell unmarked
+when every tool in that declaration is closed-world and it contains no shared
+server instructions. Client metadata, other MCP tools, and shared instructions
+mark the cell as external. Later memory writes in that turn are then untrusted.
 
 MCP handles invoke the existing namespace path with one object argument, including
 its input defaults, policy checks, approvals, and native MCP result projection.
@@ -262,10 +274,37 @@ Native Gateway and sandbox exec workdir errors and foreground process failures
 include their concise diagnostic in `message`, with command output in `aggregated`. Returned failures
 remain values; thrown tool errors remain catchable.
 
+A successful foreground `exec` returns exactly what the command wrote in
+`aggregated`, so it is safe to parse. What OpenClaw has to say about the call is
+in `warningText`: for example, that the command left a process running, with the
+session ID to pass to `process`. The field is absent when there is nothing to report.
+
 The `ls`, `find`, and `grep` tools include their bounded listing or search text
 in `content`, including empty-result messages and truncation notices. Directory
 pages retain `nextAfter`; search results retain their existing limit and
 truncation metadata.
+
+## File edits and multiline commands
+
+Prefer the enabled `edit` or `apply_patch` tool for file changes instead of
+nesting a Python replacement script inside JavaScript and a shell command.
+Use the callable names in the current quick index.
+
+For shell commands, ordinary JavaScript strings cannot contain literal newlines.
+Join command lines with `"\n"`; escape a backslash as `\\` inside each string:
+
+```javascript
+return await exec({
+  command: ["printf '%s\\n' '$HOME'", "printf '%s\\n' '`literal` ${value}\\n'"].join("\n"),
+});
+```
+
+This passes two command lines to the shell. The single-quoted shell arguments
+keep `$HOME`, backticks, `${value}`, and the final `\n` literal; the format
+argument `\n` is interpreted by `printf`. The JavaScript source goes in the
+outer tool's JSON `code` string, with normal JSON escaping. Code Mode does not
+unescape or repair JavaScript or change shell failure semantics. Check an edit
+or command result before running dependent validation.
 
 ## Reading skill companions
 

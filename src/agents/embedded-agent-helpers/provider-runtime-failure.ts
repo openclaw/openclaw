@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { temporaryAuthorizationFailureKind } from "../../../packages/agent-core/src/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { extractLeadingHttpStatus } from "../../shared/assistant-error-format.js";
 import { extractHttpResponseBody } from "../../shared/http-error-response.js";
@@ -33,7 +34,6 @@ const SANDBOX_BLOCKED_RE =
 const OAUTH_FAILURE_PATTERNS = [
   [/\boauth refresh call\b.*\bexceeded hard timeout\b/i, "refresh_timeout"],
   [/\bcallback_timeout\b/i, "callback_timeout"],
-  [/\bcallback_validation_failed\b/i, "callback_validation"],
 ] as const;
 function isHtmlErrorResponse(raw: string, status?: number): boolean {
   if (status === undefined || status < 400) {
@@ -83,10 +83,11 @@ export function classifyProviderRuntimeFailureKind(
   if (!message && typeof status !== "number" && !hasStructuredErrorSignal) {
     return "empty_response" as const;
   }
-  if (
-    normalizedSignal.code === "refresh_contention" ||
-    (message && isOAuthRefreshContentionMessage(message))
-  ) {
+  const temporaryAuth = temporaryAuthorizationFailureKind(normalizedSignal.code);
+  if (temporaryAuth) {
+    return temporaryAuth;
+  }
+  if (message && isOAuthRefreshContentionMessage(message)) {
     return "refresh_contention" as const;
   }
   for (const [pattern, kind] of OAUTH_FAILURE_PATTERNS) {
@@ -120,6 +121,11 @@ export function classifyProviderRuntimeFailureKind(
   const failoverReason =
     failoverClassification?.kind === "reason" ? failoverClassification.reason : undefined;
   switch (failoverReason) {
+    case "format":
+      if (normalizedSignal.code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
+        return "schema" as const;
+      }
+      break;
     case "tls_certificate":
     case "rate_limit":
     case "model_not_found":

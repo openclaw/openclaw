@@ -8,7 +8,6 @@ import {
 import { getRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 
-/** Capture once, before queueing. A later turn or preference change cannot relabel this reply. */
 export async function prepareReplyMessageLocale(
   ctx: MsgContext,
   cfg: OpenClawConfig,
@@ -27,7 +26,6 @@ export async function prepareReplyMessageLocale(
       const preferences = await getCanonicalUserPreferences(profile.id, [
         MESSAGE_LOCALE_PREFERENCE_KEY,
       ]);
-      // The existing requester owner validates identity; a preference never conveys authority.
       if (profile.isCurrent()) {
         personal = preferences?.entries[MESSAGE_LOCALE_PREFERENCE_KEY];
       }

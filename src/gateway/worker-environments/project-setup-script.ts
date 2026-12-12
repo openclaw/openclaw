@@ -233,7 +233,7 @@ const runSetup = (command, workspaceDir, homeDir) => {
     const preparedBytes = readManifest(completedManifest, preparedManifestRef);
     readManifest(path.join(manifestRoot, preparedFile), preparedManifestRef);
     manifestEntries(sourceBytes, baseCommit);
-    if (verified === undefined && manifest(workspaceDir, baseCommit, [preparedManifestRef, sourceManifestRef], homeDir) !== preparedManifestRef) throw new Error("Prepared project completed workspace changed");
+    if (verified === undefined && baseCommit !== input.baseCommit && manifest(workspaceDir, baseCommit, [preparedManifestRef, sourceManifestRef], homeDir) !== preparedManifestRef) throw new Error("Prepared project completed workspace changed");
     phase("retainedManifest");
     previous = { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, baseCommit, sourceBytes, preparedBytes, completedManifest, completionDirectory, manifestRoot };
     if (inspectOnly) { phase("inspection"); return { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, baseCommit, recipePreparation: { source: input.recipe?.source ?? (input.setupRecipe ? "script" : "none"), phaseDurationsMs } }; }

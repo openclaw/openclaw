@@ -1,6 +1,6 @@
 import type { BoardGetParams, BoardSnapshot } from "@openclaw/gateway-protocol";
 import { createMemo, onSettled, Show } from "solid-js";
-import { GATEWAY_SERVER_CAPS } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
+import { BOARD_WIDGET_PUT_CANVAS_DOC } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
@@ -30,7 +30,7 @@ import type {
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
-import { IconButton } from "../solid/icon-button.tsx";
+import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import "../../styles/board-document.css";
 import { BoardView } from "./board-view.tsx";
@@ -104,9 +104,7 @@ function createBoardDocument(
       canMutate,
       canGrant: connected && hasOperatorApprovalsAccess(snapshot.hello?.auth ?? null),
       canPinWidgets:
-        canMutate &&
-        isGatewayCapabilityAdvertised(snapshot, GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC) ===
-          true,
+        canMutate && isGatewayCapabilityAdvertised(snapshot, BOARD_WIDGET_PUT_CANVAS_DOC) === true,
       canPinMcpApps:
         canMutate &&
         hasOperatorReadAccess(auth) &&
@@ -375,9 +373,11 @@ function createBoardDocument(
   return {
     update,
     dispose: releaseProvider,
+    retry: () => providerLease?.retrySnapshot(),
     read: (passive: boolean) => ({
       kind: documentState,
       error: errorText,
+      canRetry: !passive && providerLease !== null && props.gatewaySnapshot?.phase === "connected",
       board: presentation(passive),
     }),
   };
@@ -390,6 +390,7 @@ function BoardDocumentContent(
   host: SolidBridgeElement<BoardDocumentProps>,
 ) {
   const context = useOptionalApplication();
+  let dashboard: HTMLElement | undefined;
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
@@ -430,23 +431,63 @@ function BoardDocumentContent(
         ? t("dashboardDocument.notFound")
         : t("dashboardDocument.unavailable");
   return (
-    <main class="board-document" aria-label={t("board.label")}>
+    <main
+      ref={(node) => {
+        dashboard = node;
+      }}
+      class="board-document"
+      aria-label={t("board.label")}
+      tabindex={-1}
+    >
       {props.onDocumentClose ? (
-        <IconButton
-          class="board-document__close"
-          icon="x"
-          label={t("dashboardDocument.close")}
-          tooltip={false}
+        <button
+          class="btn btn--ghost board-document__close board-document__action"
+          type="button"
           onClick={() => props.onDocumentClose?.()}
-        />
+        >
+          <Icon name="x" />
+          {t("dashboardDocument.close")}
+        </button>
       ) : null}
       <div class="board-document__content">
         <Show when={state().kind === "loading"}>
           <PanelLoadingSkeleton variant="board" label={t("common.loading")} />
         </Show>
         <Show when={state().kind === "error"}>
-          <div class="board-document__state board-document__state--error" role="alert">
-            {t("dashboardDocument.loadFailed", { error: state().error })}
+          <div class="board-document__state board-document__state--error">
+            <div class="stack">
+              <span role="alert">
+                {props.passive
+                  ? state().error
+                  : t("dashboardDocument.loadFailed", { error: state().error })}
+              </span>
+              <Show when={state().canRetry}>
+                <button
+                  type="button"
+                  class="btn board-document__action board-document__retry"
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    const focused = button.matches(":focus");
+                    void document.retry()?.then(() => {
+                      if (
+                        !dashboard?.isConnected ||
+                        props.passive ||
+                        !focused ||
+                        document.read(false).kind !== "ready"
+                      ) {
+                        return;
+                      }
+                      const { activeElement, body } = dashboard.ownerDocument;
+                      if (activeElement === button || activeElement === body) {
+                        dashboard.focus();
+                      }
+                    });
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
         <Show when={["missing-session", "not-found", "unavailable"].includes(state().kind)}>

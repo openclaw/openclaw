@@ -139,6 +139,24 @@ export type DiagnosticWorkerRetainedData = {
   truncated?: boolean;
 };
 
+/** Direct physical workers; unknown external policies and missing heap samples stay explicit. */
+export type DiagnosticWorkerCensus = {
+  kind: string;
+  poolId?: number;
+  workerClass: WorkerPoolClass | "other";
+  count: number;
+  floor: number | null;
+  cap: number | null;
+  pointReadCap?: number;
+  idlePolicy: "timeout" | "retain-one" | "until-close" | "unknown";
+  idleTimeoutMs?: number;
+  burstIdleTimeoutMs?: number;
+  heapUsedBytes: number | null;
+  heapSampledCount: number;
+  /** Logical endpoints inside a shared worker host; they are not additional workers. */
+  hostedEndpoints?: number;
+};
+
 export type DiagnosticMemoryUsage = {
   rssBytes: number;
   /** Linux RssAnon: resident anonymous pages, including managed heaps and buffers. */
@@ -211,6 +229,9 @@ export type DiagnosticMemoryUsage = {
   }[];
   /** Main-thread transport totals; unknown payload sizes remain separate from known zero bytes. */
   workerMessages?: WorkerMessageMetric[];
+  workerPoolAdmission?: { kind: WorkerRequestKind; tasks: number; inputBytes: number }[];
+  sessionActorReplica?: { entries: number; estimatedBytes: number };
+  sqliteCachedStatements?: number;
   /** Linux physical reads by outer operation in direct reader workers, including retired workers. */
   sqliteReaderMetrics?: { operation: string; count: number; readBytes: number }[];
   /** Process-lifetime selector totals with bounded shape and caller labels. */
@@ -259,6 +280,10 @@ export type DiagnosticChildProcessSpawnFields = {
   family: string;
   /** Bounded Git owner or SQLite session/transport; unknown for unattributed Git. */
   operation?: string;
+  transport?:
+    | "broker"
+    | `native.${"no-broker" | "ipc" | "independent" | "descriptor" | "inherit" | "stdio"}`;
+  thread?: "main" | "worker";
   count: number;
   intervalMs: number;
 };

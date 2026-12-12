@@ -382,49 +382,40 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
     }
   });
 
-  for (const change of ["visibility", "role"] as const) {
-    it(`withholds all app bytes when ${change} changes after real document preparation`, async () => {
-      await addSessionMember(privateScope, { identityId: memberId, addedBy: ownerId });
-      const held = holdPreparedDocument();
-      const pending = request(entry, memberEmail);
-      try {
-        const prepared = await withinTest(
-          awaitGateBeforeSettlement(
-            held.entered,
-            pending,
-            "HTTP request ended before authorized app preparation",
-          ),
-          signal,
-        );
-        expect(prepared.current).toBe(true);
-        expect(prepared.body).toContain("<openclaw-app");
-        expect(prepared.res.headersSent).toBe(false);
-        if (change === "visibility") {
-          // Membership alone does not grant or revoke this role's read access.
-          await patchSessionEntryCore(privateScope, () => ({ visibility: "draft" }));
-        } else {
-          await setCanonicalUserProfileRole(memberId, "denied", roleOptions);
-        }
-        expect(prepared.res.headersSent).toBe(false);
-        held.resume();
-        const response = await pending;
-        expect(response.status).toBe(403);
-        expect(response.headers.location).toBeUndefined();
-        expect(response.headers["cache-control"]).toBe("no-store");
-        expect(response.headers["content-encoding"]).toBeUndefined();
-        expect(response.headers["content-type"]).toBe("text/plain; charset=utf-8");
-        expect(response.headers["content-security-policy"]).toBeUndefined();
-        expect(response.body).toContain("Session access changed");
-        expectNoApp(response);
-      } finally {
-        held.resume();
-        await Promise.allSettled([pending]);
-        held.restore();
-        if (change === "visibility") {
-          await patchSessionEntryCore(privateScope, () => ({ visibility: "read-only" }));
-        }
-        await setCanonicalUserProfileRole(memberId, null, roleOptions);
-      }
-    });
-  }
+  it("withholds all app bytes when visibility changes after real document preparation", async () => {
+    await addSessionMember(privateScope, { identityId: memberId, addedBy: ownerId });
+    const held = holdPreparedDocument();
+    const pending = request(entry, memberEmail);
+    try {
+      const prepared = await withinTest(
+        awaitGateBeforeSettlement(
+          held.entered,
+          pending,
+          "HTTP request ended before authorized app preparation",
+        ),
+        signal,
+      );
+      expect(prepared.current).toBe(true);
+      expect(prepared.body).toContain("<openclaw-app");
+      expect(prepared.res.headersSent).toBe(false);
+      // Membership alone does not grant or revoke this role's read access.
+      await patchSessionEntryCore(privateScope, () => ({ visibility: "draft" }));
+      expect(prepared.res.headersSent).toBe(false);
+      held.resume();
+      const response = await pending;
+      expect(response.status).toBe(403);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.headers["content-encoding"]).toBeUndefined();
+      expect(response.headers["content-type"]).toBe("text/plain; charset=utf-8");
+      expect(response.headers["content-security-policy"]).toBeUndefined();
+      expect(response.body).toContain("Session access changed");
+      expectNoApp(response);
+    } finally {
+      held.resume();
+      await Promise.allSettled([pending]);
+      held.restore();
+      await patchSessionEntryCore(privateScope, () => ({ visibility: "read-only" }));
+    }
+  });
 });

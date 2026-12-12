@@ -43,6 +43,13 @@ export function resolveNodeSqliteLocation(location: string): string {
   return resolveSqliteFilesystemPath(location);
 }
 
+export function openPrivateNodeSqliteDatabase(
+  location: string,
+): import("node:sqlite").DatabaseSync {
+  const { DatabaseSync } = requireNodeSqlite();
+  return new DatabaseSync(resolveNodeSqliteLocation(location));
+}
+
 /** Preserve native Windows path prefixes before adding SQLite URI parameters. */
 function resolveSqliteFileUriPath(pathname: string, platform: NodeJS.Platform): string {
   if (platform === "win32") {
@@ -51,6 +58,17 @@ function resolveSqliteFileUriPath(pathname: string, platform: NodeJS.Platform): 
     return `file:${encodeURIComponent(namespacedPath)}`;
   }
   return pathToFileURL(path.resolve(pathname)).href;
+}
+
+/**
+ * Read a WAL database without writing its shared-memory index: no reader mark, no
+ * index rebuild. SQLite reads the WAL itself when no live writer keeps the index valid.
+ */
+export function resolveReadOnlyShmSqliteFileUri(
+  pathname: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return `${resolveSqliteFileUriPath(pathname, platform)}?mode=ro&readonly_shm=1`;
 }
 
 /** Open an existing writable database without SQLite's create-if-missing flag. */

@@ -10,7 +10,7 @@ import {
 } from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "./mcp-http.loopback-runtime.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
 export type MockGatewayTool = Pick<AnyAgentTool, "name" | "label" | "description"> & {
@@ -29,7 +29,11 @@ export type MockGatewayScopedTools = {
 export type McpToolResultPayload = {
   result?: {
     instructions?: string;
-    tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
+    tools?: Array<{
+      name: string;
+      inputSchema?: Record<string, unknown>;
+      _meta?: Record<string, unknown>;
+    }>;
     content?: Array<{ text?: string; [key: string]: unknown }>;
     isError?: boolean;
   };
@@ -49,16 +53,14 @@ export function setMinimalCliPrepareDeps(
 }
 
 export async function connectPreparedCliTurn(context: PreparedCliRunContext, signal: AbortSignal) {
-  const { createCliRunCurrentAssertion } = await import("../agents/cli-runner/execution-target.js");
   const runtime = getActiveMcpLoopbackRuntime();
   const token = context.preparedBackend.env?.OPENCLAW_MCP_TOKEN;
   if (!runtime || !token) {
     throw new Error("Expected prepared CLI grant and MCP loopback runtime");
   }
   const captureKey = `capture-${context.params.runId}`;
-  context.preparedBackend.mcpClientGrantCapture?.activate(
-    captureKey,
-    createCliRunCurrentAssertion(context.params),
+  context.preparedBackend.mcpClientGrantCapture?.activate(captureKey, () =>
+    context.params.abortSignal?.throwIfAborted(),
   );
   return {
     token,
@@ -79,7 +81,7 @@ export function scopedToolFixture<T>(tools: T[], workspaceDir: string) {
   return {
     agentId: "main",
     workspaceDir,
-    captureFinalCronCreatorTools: undefined,
+    captureFinalToolAllowlists: undefined,
     tools,
   };
 }
@@ -157,11 +159,16 @@ export function jsonHeaders(headers: Record<string, string> = {}) {
   return { "content-type": "application/json", ...headers };
 }
 
-export const mcpToolCallBody = (name: string, args: Record<string, unknown> = {}, id = 1) =>
-  JSON.stringify(mcpToolCallMessage(name, args, id));
+export const mcpToolCallBody = (name: string, args: Record<string, unknown> = {}) =>
+  JSON.stringify(mcpToolCallMessage(name, args));
 
-export function mcpToolCallMessage(name: string, args: Record<string, unknown> = {}, id = 1) {
-  return { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } as const;
+export function mcpToolCallMessage(name: string, args: Record<string, unknown> = {}) {
+  return {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name, arguments: args },
+  } as const;
 }
 
 export function expectMcpToolNames(payload: McpToolResultPayload, expected: string[]) {
@@ -213,15 +220,14 @@ export function buildMockMcpToolSchema(tools: MockGatewayTool[]) {
   return buildMcpToolSchema(tools as unknown as Parameters<typeof buildMcpToolSchema>[0]);
 }
 
-type McpToolCacheParams = Parameters<McpLoopbackToolCache["resolve"]>[0];
+type McpToolCacheParams = Parameters<typeof resolveMcpLoopbackScopedTools>[0];
 
 export function createMcpToolCacheResolver({
   cfg = {},
   ...baseContext
 }: Partial<McpToolCacheParams["context"] & Pick<McpToolCacheParams, "cfg">> = {}) {
-  const cache = new McpLoopbackToolCache();
   return (context: Partial<McpToolCacheParams["context"]> = {}) =>
-    cache.resolve({
+    resolveMcpLoopbackScopedTools({
       cfg,
       context: {
         sessionKey: "agent:main:direct:test",

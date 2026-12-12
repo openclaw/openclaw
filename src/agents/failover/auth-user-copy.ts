@@ -1,4 +1,5 @@
 import { resolveMessageLocale } from "../../shared/message-locale.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import type { FailoverReason } from "./signal.js";
 
 type AuthProfileFailureCopyParams = {
@@ -60,22 +61,23 @@ const AUTH_PROFILE_RECOVERY_REASONS = new Set<FailoverReason>([
 ]);
 
 export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyParams): string {
+  const provider = resolveProviderDisplayName(params.provider);
   if (resolveMessageLocale(params.locale) === "de") {
     const descriptions: Partial<Record<FailoverReason, string>> = {
-      auth: `Die Anmeldung bei ${params.provider} ist fehlgeschlagen. Deine gespeicherte Anmeldung ist möglicherweise abgelaufen.`,
-      auth_permanent: `${params.provider} akzeptiert deine gespeicherte Anmeldung nicht mehr.`,
-      session_expired: `Die Anmeldung bei ${params.provider} ist abgelaufen.`,
-      billing: `${params.provider} meldet ein Abrechnungsproblem. Prüfe dein Guthaben und die Nutzungslimits.`,
-      rate_limit: `${params.provider} benötigt eine kurze Pause. Bitte versuche es gleich erneut.`,
-      overloaded: `${params.provider} ist gerade überlastet. Bitte versuche es gleich erneut.`,
-      timeout: `${params.provider} antwortet nicht rechtzeitig. Prüfe erledigte Arbeit, bevor du es erneut versuchst.`,
-      server_error: `Bei ${params.provider} ist ein Fehler aufgetreten. Bitte versuche es gleich erneut.`,
-      route_unavailable: `${params.provider} kann dieses Modell gerade nicht bereitstellen. Wähle ein anderes Modell.`,
-      model_not_found: `${params.provider} findet dieses Modell nicht. Wähle ein anderes Modell.`,
+      auth: `Die Anmeldung bei ${provider} ist fehlgeschlagen. Deine gespeicherte Anmeldung ist möglicherweise abgelaufen.`,
+      auth_permanent: `${provider} akzeptiert deine gespeicherte Anmeldung nicht mehr.`,
+      session_expired: `Die Anmeldung bei ${provider} ist abgelaufen.`,
+      billing: `${provider} meldet ein Abrechnungsproblem. Prüfe dein Guthaben und die Nutzungslimits.`,
+      rate_limit: `${provider} benötigt eine kurze Pause. Bitte versuche es gleich erneut.`,
+      overloaded: `${provider} ist gerade überlastet. Bitte versuche es gleich erneut.`,
+      timeout: `${provider} antwortet nicht rechtzeitig. Prüfe erledigte Arbeit, bevor du es erneut versuchst.`,
+      server_error: `Bei ${provider} ist ein Fehler aufgetreten. Bitte versuche es gleich erneut.`,
+      route_unavailable: `${provider} kann dieses Modell gerade nicht bereitstellen. Wähle ein anderes Modell.`,
+      model_not_found: `${provider} findet dieses Modell nicht. Wähle ein anderes Modell.`,
     };
     const description =
       descriptions[params.reason] ??
-      `Keine deiner gespeicherten Anmeldungen bei ${params.provider} ist gerade verfügbar.`;
+      `Keine deiner gespeicherten Anmeldungen bei ${provider} ist gerade verfügbar.`;
     return [
       description,
       AUTH_PROFILE_RECOVERY_REASONS.has(params.reason) ? params.recoveryHint : undefined,
@@ -84,34 +86,8 @@ export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyPara
       .join(" ");
   }
   const description = params.allInCooldown
-    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](params.provider)
-    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(params.provider);
+    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](provider)
+    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(provider);
   const hint = AUTH_PROFILE_RECOVERY_REASONS.has(params.reason) ? params.recoveryHint : null;
-  return [description ?? authProfileUnavailableCopy(params.provider), hint]
-    .filter(Boolean)
-    .join(" ");
-}
-
-export function renderMissingApiKeyReplyCopy(params?: {
-  locale?: string;
-  provider: string;
-  providerGuidance?: boolean;
-}): string | null {
-  const provider = params?.provider.trim().toLowerCase();
-  if (!provider) {
-    return null;
-  }
-  if (resolveMessageLocale(params?.locale) === "de") {
-    return provider === "openai" && params?.providerGuidance
-      ? "⚠️ OpenAI benötigt für dieses Modell eine andere Anmeldung. Wähle unter Modelle in der OpenClaw-App oder mit `openclaw configure`, wie du dich verbinden möchtest."
-      : provider === "openai"
-        ? "⚠️ Die Verbindung zu OpenAI ist fehlgeschlagen. Führe `openclaw doctor --fix` aus und versuche es erneut. Prüfe bei erneutem Auftreten die Anmeldung unter Modelle oder mit `openclaw configure`."
-        : "⚠️ Dieser KI-Dienst ist noch nicht eingerichtet. Melde dich unter Modelle in der OpenClaw-App an oder führe `openclaw configure` aus.";
-  }
-  if (provider === "openai" && params?.providerGuidance) {
-    return "⚠️ OpenAI needs a different sign-in for this model. Open Models in the OpenClaw app or run `openclaw configure` to choose how to connect.";
-  }
-  return provider === "openai"
-    ? "⚠️ Couldn't connect to OpenAI. Run `openclaw doctor --fix`, then try again. If it still fails, open Models in the OpenClaw app or run `openclaw configure`."
-    : "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.";
+  return [description ?? authProfileUnavailableCopy(provider), hint].filter(Boolean).join(" ");
 }

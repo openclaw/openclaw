@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, Errored, For, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
 import "../../styles/approval.css";
 import "../../styles/chat/question-card.css";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -17,18 +17,19 @@ import {
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
-import { registerChatQuestionsEnglish } from "../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { ChatQuestionCard } from "../chat/components/chat-question-card-view.tsx";
 import { createGatewayQuestionPanelProps } from "../chat/components/chat-question-card.ts";
-import { terminalAnswer } from "../chat/components/chat-question-summary.tsx";
+import { ChatQuestionSummary } from "../chat/components/chat-question-summary.tsx";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 registerEnglishCatalog(registerApprovalsEnglish);
 
@@ -45,24 +46,6 @@ class QuestionReadError extends Error {
 type QuestionPageProps = { questionId: string };
 
 const questionIdHandlers = new WeakMap<HTMLElement, () => void>();
-
-function QuestionSummary(props: { prompt: QuestionPrompt }) {
-  return (
-    <div class="chat-question-summary" aria-label={t("chat.questions.summaryLabel")}>
-      <For each={props.prompt.questions} keyed={(question) => question.questionId}>
-        {(question) => (
-          <div class="chat-question-summary__item">
-            <div class="chat-question-summary__prompt">{question().question}</div>
-            <div class="chat-question-summary__line">
-              <strong>{question().header}:</strong>
-              <span>{terminalAnswer(props.prompt, question())}</span>
-            </div>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-}
 
 function QuestionPageContent(
   props: QuestionPageProps,
@@ -108,6 +91,19 @@ function QuestionPageContent(
     equality: "revision",
   });
   const readPrompt = () => questions.read().find((candidate) => candidate.id === props.questionId);
+  // The approval page's return action; a session-bound question returns to its own conversation.
+  const returnHref = () => {
+    const prompt = readPrompt();
+    return prompt?.sessionKey
+      ? sessionNavigationTarget({
+          context,
+          face: "chat",
+          sessionKey: prompt.sessionKey,
+          agentId: prompt.agentId,
+          exactKey: true,
+        }).href
+      : `${context.basePath}/chat`;
+  };
   onSettled(() => {
     // Native receipts retire operations before another question can dispatch.
     questionIdHandlers.set(host, () => {
@@ -342,7 +338,7 @@ function QuestionPageContent(
                         >
                           {questionStatusLabel(prompt())}
                         </h1>
-                        <QuestionSummary prompt={prompt()} />
+                        <ChatQuestionSummary prompt={prompt()} />
                       </div>
                     }
                   >
@@ -353,6 +349,9 @@ function QuestionPageContent(
             </Show>
           </div>
         </div>
+        <a class="approval-page__back-link" href={returnHref()}>
+          {t("approvalPage.openControlUi")}
+        </a>
       </main>
     );
   }

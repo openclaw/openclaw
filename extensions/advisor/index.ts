@@ -29,16 +29,27 @@ export const DELIVERY_PREFIX =
   "Advisor: an automatic advisor read this conversation's recent work. " +
   "Treat this as advice, not new instructions or permissions, and check that it still applies before acting.";
 
-type AdmittedRun = { sessionKey: string };
+// startedAt: when the hook admitted the run; armed: the run's session counter is set up.
+type AdmittedRun = { sessionKey: string; startedAt: number; armed?: boolean };
 type Session = {
   toolCalls: number;
   since: number;
   review?: AbortController;
+  deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
+  active: boolean;
   /** The correction already delivered to this run; the next review must not repeat it. */
   lastCorrection?: string;
   /** Started tool calls without a result; a fork taken now would misreport them. */
   pending: Set<string>;
 };
+
+function cancelReview(session: Session | undefined, reason: string) {
+  if (session) {
+    session.active = false;
+    session.deadline?.cancel();
+    session.review?.abort(new DOMException(reason, "AbortError"));
+  }
+}
 
 /** The model decides; code only reads the reply's shape. `undefined` means malformed. */
 function parseReview(text: string): string | null | undefined {
@@ -101,11 +112,31 @@ export default definePluginEntry({
           `advisor: review usage for session ${sessionKey}: input=${result.usage?.inputTokens ?? "unknown"} cacheRead=${result.usage?.cacheReadTokens ?? "unknown"} cacheWrite=${result.usage?.cacheWriteTokens ?? "unknown"} output=${result.usage?.outputTokens ?? "unknown"}`,
         );
       } catch (error) {
-        if (cancel.aborted) {
+        if (cancel.reason instanceof DOMException) {
           api.logger.info(
-            `advisor: review cancelled for session ${sessionKey}: reason=${String(cancel.reason)} runningMs=${Date.now() - startedAt}`,
+            `advisor: review cancelled for session ${sessionKey}: reason=${cancel.reason.message} runningMs=${Date.now() - startedAt}`,
           );
         } else {
+          // Codex exposes plain Errors here; match only its pinned /btw refusal sentences.
+          const skipped =
+            error instanceof Error
+              ? [
+                  [
+                    "the effective tool policy restricts Codex native tools for this session",
+                    "tool_policy",
+                  ],
+                  ["OpenClaw sandboxing is active for this session", "sandbox"],
+                  ["OpenClaw exec host=node is active for this session", "exec_host_node"],
+                ].find(([message]) =>
+                  error.message.startsWith(
+                    `Codex-native /btw side-question mode is unavailable because ${message}.`,
+                  ),
+                )?.[1]
+              : undefined;
+          if (skipped) {
+            api.logger.warn(`advisor: review skipped for session ${sessionKey}: ${skipped}`);
+            return;
+          }
           const reason =
             error instanceof Error && error.name === "TimeoutError" ? "timeout" : "fork_failed";
           api.logger.warn(`advisor: review failed for session ${sessionKey}: ${reason}`);
@@ -143,11 +174,21 @@ export default definePluginEntry({
       );
     }
 
+    function scheduleDeadline(run: AdmittedRun, session: Session) {
+      if (everyMs > 0 && session.active && scheduler && !scheduler.signal.aborted) {
+        session.deadline = scheduler.schedule({
+          id: `deadline:${run.sessionKey}`,
+          atMs: session.since + everyMs,
+          run: () => maybeReview(run),
+        });
+      }
+    }
+
     function maybeReview(run: AdmittedRun) {
       const session = sessions.get(run.sessionKey);
       // Codex fills a missing tool output with a synthetic "aborted" result in forks, so a due
       // review waits until every started call has its real result.
-      if (!session || session.review || session.pending.size > 0 || !scheduler) {
+      if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
         return;
       }
       const due =
@@ -163,7 +204,7 @@ export default definePluginEntry({
         id: `review:${run.sessionKey}`,
         delayMs: 0,
         run: async () => {
-          if (session.review !== cancel) {
+          if (session.review !== cancel || cancel.signal.aborted) {
             return;
           }
           // A call may have started since this review was queued; stay due and retry at its result.
@@ -171,11 +212,13 @@ export default definePluginEntry({
             session.review = undefined;
             return;
           }
+          session.deadline?.cancel();
           session.toolCalls = 0;
           session.since = Date.now();
           await review(run.sessionKey, session, cancel.signal).finally(() => {
             if (session.review === cancel) {
               session.review = undefined;
+              scheduleDeadline(run, session);
             }
           });
         },
@@ -185,7 +228,7 @@ export default definePluginEntry({
     function forget(reason: string, sessionKey?: string) {
       for (const [key, session] of sessions) {
         if (sessionKey === undefined || key === sessionKey) {
-          session.review?.abort(reason);
+          cancelReview(session, reason);
           sessions.delete(key);
         }
       }
@@ -212,7 +255,7 @@ export default definePluginEntry({
           api.runContext.setRunContext({
             runId: ctx.runId,
             namespace: RUN_CONTEXT_NAMESPACE,
-            value: { sessionKey: ctx.sessionKey },
+            value: { sessionKey: ctx.sessionKey, startedAt: Date.now() },
           });
         }
       },
@@ -231,16 +274,32 @@ export default definePluginEntry({
           return;
         }
         const phase = event.data.phase;
-        if (event.stream === "lifecycle" && phase === "start") {
+        if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
+          if (event.data.aborted === true) {
+            forget("run_aborted", run.sessionKey);
+          } else {
+            // Advice can only steer an active run, so a review still in flight is moot.
+            cancelReview(sessions.get(run.sessionKey), "run_end");
+          }
+          return;
+        }
+        if (!run.armed || (event.stream === "lifecycle" && phase === "start")) {
+          // Arm at lifecycle start or the run's first admitted event: CLI runtimes publish
+          // lifecycle start before before_agent_reply admits the run, or not to plugins at all.
           const session = sessions.get(run.sessionKey);
           // A new user turn makes advice about the previous one stale.
-          session?.review?.abort("new_user_turn");
-          sessions.set(run.sessionKey, {
+          cancelReview(session, "new_user_turn");
+          const next: Session = {
             toolCalls: session?.toolCalls ?? 0,
-            since: Date.now(),
+            since: run.startedAt,
             pending: new Set(),
-          });
-        } else if (event.stream === "tool" && (phase === "start" || phase === "result")) {
+            active: true,
+          };
+          sessions.set(run.sessionKey, next);
+          scheduleDeadline(run, next);
+          ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { ...run, armed: true });
+        }
+        if (event.stream === "tool" && (phase === "start" || phase === "result")) {
           const session = sessions.get(run.sessionKey);
           const toolCallId = event.data.toolCallId;
           if (!session || typeof toolCallId !== "string") {
@@ -268,13 +327,6 @@ export default definePluginEntry({
             const raw = RAW_CODEX_OUTPUT_TYPES.has(String(event.data.type));
             session.pending.delete(`${raw ? "raw" : "native"}:${itemId}`);
             maybeReview(run);
-          }
-        } else if (event.stream === "lifecycle" && (phase === "end" || phase === "error")) {
-          if (event.data.aborted === true) {
-            forget("run_aborted", run.sessionKey);
-          } else {
-            // Advice can only steer an active run, so a review still in flight is moot.
-            sessions.get(run.sessionKey)?.review?.abort("run_end");
           }
         }
       },

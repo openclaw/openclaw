@@ -14,9 +14,12 @@ import { hasInboundAudio } from "../auto-reply/reply/inbound-media.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAuthorityError,
+  MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendQueueMessageOptions,
@@ -41,6 +44,7 @@ import {
 } from "./session-controller.state.js";
 import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
+import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
 
@@ -141,6 +145,7 @@ export function captureReplyMessageInjectionTarget(
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
+      acceptUserReply: (expectation) => markReplyOperationUserReplyAccepted(operation, expectation),
       abort: () => operation.abortByUser(),
     },
     ...(backend.runId ? { runId: backend.runId } : {}),
@@ -168,7 +173,7 @@ function resolveReplyMessageInjectionRejection(params: {
     return { reason: "no_active_run" };
   }
   const operationState = readSessionControllerOperationState(operation);
-  if (operation.result || operationState?.phase !== "running") {
+  if (operation.result || operation.abortSignal.aborted || operationState?.phase !== "running") {
     return { reason: "not_running" };
   }
   if (isReplyRunEvidenceStale(operation)) {
@@ -220,10 +225,15 @@ function resolveReplyMessageInjectionRejection(params: {
     if (
       !isCurrentSessionControllerOperation(operation) ||
       operation.result ||
+      operation.abortSignal.aborted ||
       operationState?.phase !== "running" ||
       getAttachedBackendAttachment(operation) !== backendAttachment
     ) {
-      return false;
+      // The receiver no longer owns this delivery. The independent sender's input
+      // may still run as a follow-up if the backend did not accept it.
+      throw new MessageInjectionTargetUnavailableError(
+        "Reply steering target is no longer running",
+      );
     }
     toolAuthority?.assertActive();
     if (
@@ -334,6 +344,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     requesterToolAuthority,
     toolAuthorityPreparation,
     personalToolParticipant,
+    inputRequesterDeviceId,
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
@@ -561,6 +572,8 @@ async function beginPreparedReplyMessageInjectionTarget(
     if (participantRecorded || !queueOptions?.isInboundUserMessage) {
       return;
     }
+    // Hooks keep reporting this run's device only while all human input came from it.
+    recordRunInjectedInputDevice(targetRunId, inputRequesterDeviceId);
     const participant = incomingOverlay
       ? {
           ...incomingOverlay,
@@ -581,9 +594,22 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
+    if (
+      accepted &&
+      resolved.backend.supportsUserReplyPromotion === true &&
+      queueOptions?.isInboundUserMessage === true &&
+      queueOptions.terminalReplyExpectation !== "optional"
+    ) {
+      owner.acceptUserReply(
+        queueOptions.terminalReplyExpectation === "result-required"
+          ? "result-required"
+          : "required",
+      );
+    }
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);
   };
+  let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
     // Preserve the admitted human reply even when it cannot answer the incumbent's question.
@@ -605,6 +631,10 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
       }
+    },
+    onNativeInputCommitted: (identity) => {
+      nativeInputIdentity = identity;
+      queueOptions?.onNativeInputCommitted?.(identity);
     },
   };
   const failed = (error: unknown): ReplyMessageInjectionOutcome => {
@@ -630,8 +660,11 @@ async function beginPreparedReplyMessageInjectionTarget(
         if (result?.transcriptCommit === "unconfirmed") {
           return { status: "indeterminate", errorMessage: result.errorMessage };
         }
-        if (targetRunId && queueOptions?.waitForTranscriptCommit === true) {
-          await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(targetRunId);
+        if (targetRunId) {
+          await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
+            targetRunId,
+            nativeInputIdentity,
+          );
         }
         return { status: "accepted" };
       })

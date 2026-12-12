@@ -2,6 +2,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayAuthMode, GatewayTailscaleMode } from "../../config/config.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
+import { withoutFileLogging } from "../../logging/state.js";
+import type { RuntimeEnv } from "../../runtime.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 import { formatInvalidPortOption } from "../error-format.js";
 import { parseEnumOption, toOptionString } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
@@ -24,6 +27,12 @@ export type GatewayRunFlagOpts = Pick<
   GatewayRunOpts,
   "auth" | "bind" | "compact" | "port" | "tailscale" | "wsLog"
 >;
+
+export function refuseGatewayRunOption(runtime: RuntimeEnv, message: string): void {
+  withoutFileLogging(() => runtime.error(message));
+  reportLauncherUsageError(1);
+  runtime.exit(1);
+}
 
 /** Returns the first invalid-flag error, checking only CLI values (config is not loaded yet). */
 export function findGatewayRunFlagError(opts: GatewayRunFlagOpts): string | undefined {

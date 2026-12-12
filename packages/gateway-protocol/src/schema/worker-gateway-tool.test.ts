@@ -36,12 +36,14 @@ describe("worker Gateway tool transport", () => {
     }
   });
 
-  it("rejects a transcript whose image extraction fails", () => {
+  it("rejects an unserializable transcript", () => {
     const frame = {
       type: "req" as const,
       id: "unreadable",
       method: "worker.transcript.commit" as const,
-      toJSON: () => ({}),
+      toJSON: () => {
+        throw new Error("unserializable transcript");
+      },
       get params(): never {
         throw new Error("unreadable transcript");
       },

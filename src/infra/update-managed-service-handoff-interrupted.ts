@@ -10,8 +10,10 @@ import {
 import { createPublicationOwner } from "./package-update-publication-owner.js";
 import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import { verifyPackageUpdateRecovery } from "./update-global.js";
+import { resolveUpdateInstallRoot } from "./update-install-root.js";
 import type { ManagedUpdateLeaseDatabaseIdentity } from "./update-managed-service-handoff-identity.js";
 import type { UpdateRecovery } from "./update-recovery.js";
+import { listUnverifiedDataAtRisk, readRecordedDataAtRisk } from "./update-run-data-at-risk.js";
 import { findUpdateGatewayStop } from "./update-run-gateway-stop.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import { readUpdateRunRecord, readUpdateRuns } from "./update-run-read.kernel.js";
@@ -33,6 +35,8 @@ export function readManagedHandoffGatewayStop() {
 /** The parked helper continues its own run; publication keeps its sealed owner and checks. */
 export async function recoverInterruptedManagedUpdate(params: {
   root: string;
+  /** The generation the service runs; pnpm replaces the versioned root behind its stable link. */
+  installedRoot: string;
   runId: string;
   owner: string;
   databaseIdentity: ManagedUpdateLeaseDatabaseIdentity;
@@ -43,12 +47,14 @@ export async function recoverInterruptedManagedUpdate(params: {
   /** Returns the run as read by the installed runtime after post-core repair. */
   finalize: () => Promise<UpdateRunRecord | undefined>;
 }) {
-  const { root, assertCurrent } = params;
+  const { root, installedRoot, assertCurrent } = params;
   const run = readManagedHandoffUpdateRun(params.runId);
   if (!run || run.status !== "running") {
     throw new Error("Interrupted updater has no current running record");
   }
-  assertRestartSafe(run);
+  // Only this run's own mark blocks entry: post-core repair below verifies earlier marks
+  // and records their receipts before the history-wide check after it.
+  assertRunRestartSafe(readRecordedDataAtRisk(run));
   assertCurrent();
   const anchor = resolvePackageActivationAnchor(root);
   let publication;
@@ -87,16 +93,18 @@ export async function recoverInterruptedManagedUpdate(params: {
   assertCurrent();
   const installed =
     params.original.serviceRestartSafe && params.original.buildId
-      ? await readCurrentGitUpdateRecovery(root, params.timeoutMs)
+      ? await readCurrentGitUpdateRecovery(installedRoot, params.timeoutMs)
       : {
-          ...(await verifyPackageUpdateRecovery(root)),
-          buildId: (await readBuiltGatewayBuildId(root)) ?? undefined,
+          ...(await verifyPackageUpdateRecovery(installedRoot)),
+          buildId: (await readBuiltGatewayBuildId(installedRoot)) ?? undefined,
         };
   assertCurrent();
   if (!installed.serviceRestartSafe || !installed.version) {
     throw new Error("Installed runtime identity could not be verified");
   }
-  const identity = packageActivationIdentity(root, true);
+  // A release link is read through; the link itself is the installation's lease key.
+  const installedIdentity = () => packageActivationIdentity(fs.realpathSync(installedRoot), true);
+  const identity = installedIdentity();
   const original =
     identity === params.originalIdentity &&
     params.original.serviceRestartSafe &&
@@ -120,13 +128,22 @@ export async function recoverInterruptedManagedUpdate(params: {
     return { recovery: params.original, status: "rolled-back" as const, warning };
   }
   const candidate = publication?.descriptor.candidate;
+  // A release switch has no journal; the run record names the release it intended.
+  const release = run.origin.packageRelease;
   const expected = candidate
     ? candidate.identity === identity
       ? candidate
       : undefined
-    : params.original.serviceRestartSafe && params.original.buildId && run.after.buildId
-      ? run.after
-      : undefined;
+    : release && resolveUpdateInstallRoot(release.slot) === root
+      ? release.to.identity === identity
+        ? { version: release.to.version, buildId: release.to.build }
+        : undefined
+      : params.original.serviceRestartSafe && params.original.buildId && run.after.buildId
+        ? run.after
+        : // A package manager that replaced the root has no journal; the run names its target.
+          installedRoot !== root && run.target.kind === "package" && run.target.version
+          ? { version: run.target.version, buildId: run.after.buildId }
+          : undefined;
   if (
     !expected?.version ||
     installed.version !== expected.version ||
@@ -137,7 +154,7 @@ export async function recoverInterruptedManagedUpdate(params: {
   const repaired = await params.finalize();
   assertCurrent();
   assertRestartSafe(repaired);
-  if (packageActivationIdentity(root, true) !== identity) {
+  if (installedIdentity() !== identity) {
     throw new Error("Installed generation changed during post-core repair");
   }
   await publicationOwner?.retireVerified();
@@ -146,8 +163,27 @@ export async function recoverInterruptedManagedUpdate(params: {
 }
 
 function assertRestartSafe(run: UpdateRunRecord | undefined) {
-  const recovery = run?.verification.recovery;
-  if (recovery?.serviceRestartSafe === false && recovery.dataAtRisk) {
-    throw new Error(`keep the gateway stopped: data at risk (${recovery.dataAtRisk})`);
+  // Post-core repair records a receipt on its own run when it verified a mark, and it
+  // refuses for a mark on any recent run, so any unverified mark keeps the Gateway down.
+  // Repair may have advanced the schema past this helper's reader; then only this run's
+  // own record can be judged, and its mark still stands.
+  let history: UpdateRunRecord[] | undefined;
+  try {
+    history = withUpdateRunRead(({ db }) => readUpdateRuns(db, { limit: 100 }), {
+      allowNativeRead: true,
+    });
+  } catch {
+    history = undefined;
+  }
+  assertRunRestartSafe(
+    history ? listUnverifiedDataAtRisk(history)[0]?.mark : readRecordedDataAtRisk(run),
+  );
+}
+
+function assertRunRestartSafe(dataAtRisk: string | undefined) {
+  if (dataAtRisk) {
+    throw new Error(
+      `gateway left stopped: data at risk (${dataAtRisk}) recorded and not verified by repair`,
+    );
   }
 }

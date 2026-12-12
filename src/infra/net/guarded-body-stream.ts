@@ -2,6 +2,7 @@
  * Shared body-stream cleanup for guarded fetch consumers (`fetchWithSsrFGuard`
  * callers that re-wrap streaming responses).
  */
+import { runWithMainThreadTask } from "../main-thread-stall.js";
 import { runBestEffortCleanup } from "../non-fatal-cleanup.js";
 
 // Catches wrapper bodies abandoned without cancel/consume so guarded dispatchers
@@ -40,8 +41,11 @@ function attachBodyAbort(
 type BodyStreamOptions = {
   body: ReadableStream<Uint8Array>;
   cleanup: () => Promise<void> | void;
+  task?: string;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
+  /** Adds request-owner diagnostics before releasing the failed body's resources. */
+  mapError?: (error: unknown) => Promise<unknown>;
 };
 
 function wrapBodyStream(
@@ -49,6 +53,7 @@ function wrapBodyStream(
   errorSource: "cancellation" | "release",
 ): ReadableStream<Uint8Array> {
   const reader = params.body.getReader();
+  const { task } = params;
   let finalized = false;
   let abortAttached = false;
   let detachAbort = () => {};
@@ -93,15 +98,16 @@ function wrapBodyStream(
             if (finalized) {
               return;
             }
+            const failure = params.mapError ? await params.mapError(error) : error;
             // The SDK response contract exposes release failures; guarded streams
             // report the source failure immediately and release resources best-effort.
             if (errorSource === "release") {
               await finalize();
             }
-            controller.error(error);
+            controller.error(failure);
             await finalize();
           };
-          onChunk = (chunk) => {
+          const forwardChunk = (chunk: ReadableStreamReadResult<Uint8Array>) => {
             try {
               if (chunk.done) {
                 controller.close();
@@ -114,6 +120,9 @@ function wrapBodyStream(
               return onError(error);
             }
           };
+          onChunk = task
+            ? (chunk) => runWithMainThreadTask(task, () => forwardChunk(chunk), null)
+            : forwardChunk;
         },
         pull(controller: ReadableStreamDefaultController<Uint8Array>) {
           const signal = params.signal;
@@ -158,21 +167,30 @@ export function responseWithAbortSignal(
       headers: response.headers,
     },
   );
-  const applyMetadata = (target: Response): Response => {
-    Object.defineProperties(target, {
-      headers: { value: response.headers },
-      url: { value: response.url },
-      redirected: { value: response.redirected },
-      type: { value: response.type },
-      clone: {
-        configurable: true,
-        value: (): Response => applyMetadata(Response.prototype.clone.call(target)),
-        writable: true,
-      },
-    });
-    return target;
-  };
-  return applyMetadata(wrapped);
+  return preserveResponseMetadata(response, wrapped, response.headers);
+}
+
+function preserveResponseMetadata(
+  response: Response,
+  target: Response,
+  headers?: Headers,
+): Response {
+  // Abort wrappers retain the original header guard; release wrappers keep native header copies.
+  if (headers) {
+    Object.defineProperty(target, "headers", { value: headers });
+  }
+  Object.defineProperties(target, {
+    url: { value: response.url },
+    redirected: { value: response.redirected },
+    type: { value: response.type },
+    clone: {
+      configurable: true,
+      value: (): Response =>
+        preserveResponseMetadata(response, Response.prototype.clone.call(target), headers),
+      writable: true,
+    },
+  });
+  return target;
 }
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
@@ -189,9 +207,12 @@ export function responseWithRelease(response: Response, release: () => Promise<v
     });
     return response;
   }
-  return new Response(wrapBodyStream({ body: response.body, cleanup: release }, "release"), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return preserveResponseMetadata(
+    response,
+    new Response(wrapBodyStream({ body: response.body, cleanup: release }, "release"), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+  );
 }

@@ -167,7 +167,14 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   }): Promise<Array<ChannelIngressQueueRecord<TPayload, TMetadata>>>;
   listClaims(): Promise<Array<ChannelIngressQueueClaim<TPayload, TMetadata>>>;
   /** Coherent lane state; optional for existing external queue implementations. */
-  listUnsettled?(options?: { orderBy?: "received" | "id" }): Promise<{
+  listUnsettled?(options?: {
+    orderBy?: "received" | "id";
+    laneKey?: string;
+    /** Persisted lane keys that may be reconciled into laneKey by the drain. */
+    laneKeyAliases?: readonly string[];
+    /** Persisted lane prefixes that may be reconciled into laneKey by the drain. */
+    laneKeyPrefixes?: readonly string[];
+  }): Promise<{
     pending: Array<ChannelIngressQueueRecord<TPayload, TMetadata>>;
     claims: Array<ChannelIngressQueueClaim<TPayload, TMetadata>>;
   }>;
@@ -274,6 +281,12 @@ export type ChannelIngressListInput = {
   status: "pending" | "claimed" | "failed" | "unsettled";
   limit?: number | "all";
   orderBy?: "received" | "id";
+  /** Keep rows without stored lanes so the caller can apply its legacy lane derivation. */
+  laneKey?: string;
+  /** Candidate persisted lane identities accepted by a caller's reconciliation policy. */
+  laneKeyAliases?: readonly string[];
+  /** Candidate persisted lane prefixes accepted by a caller's reconciliation policy. */
+  laneKeyPrefixes?: readonly string[];
 };
 export type ChannelIngressClaimRequest = {
   queueName: string;

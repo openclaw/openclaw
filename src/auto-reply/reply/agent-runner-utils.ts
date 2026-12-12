@@ -3,16 +3,14 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import {
   findModelInCatalog,
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
-import {
-  normalizeThinkingCatalogProviders,
-  resolveCandidateThinkingLevel,
-} from "../../agents/thinking-runtime.js";
+import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
@@ -41,6 +39,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import { normalizeThinkLevel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -52,6 +51,7 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import type { FollowupRun } from "./queue.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 export { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 
@@ -185,21 +185,28 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
     : queued.messageId;
 }
 
-/** Remaps the original inline request without reusing a queued model's clamped level. */
-export function resolveRunThinkingLevelForFallbackCandidate(
-  params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
-    run: FollowupRun["run"];
-  },
-) {
-  const { run, ...candidate } = params;
-  return resolveCandidateThinkingLevel({
-    ...candidate,
-    // Reset and inherited choices already resolved defaults when this turn was admitted.
-    level:
+export function buildRunEntryThinking(
+  run: InternalFollowupRun["run"],
+  sessionThinkLevel: SessionEntry["thinkingLevel"],
+): RunEntryThinkingInput {
+  const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+  return {
+    pinnedLevel:
       run.thinkLevelOverride === "default"
-        ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
-  });
+        ? undefined
+        : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    selected:
+      run.thinkLevel !== undefined
+        ? {
+            provider: run.provider,
+            model: run.model,
+            level: override ?? run.thinkLevel,
+            explicit: run.thinkingExplicit !== false,
+          }
+        : undefined,
+    catalog: run.thinkingCatalog,
+    preparedModelProfile: run.preparedModelProfile,
+  };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {
@@ -208,6 +215,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   provider: string;
   model: string;
   sessionEntry?: Pick<SessionEntry, "fastMode">;
+  sessionModel?: { provider: string; model: string };
 }) {
   const state = resolveFastModeState({
     cfg: params.config,
@@ -215,6 +223,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
     model: params.model,
     agentId: params.run.agentId,
     sessionEntry: params.sessionEntry,
+    sessionModel: params.sessionModel ?? params.run,
   });
   return {
     fastMode: params.run.fastModeOverride ? params.run.fastMode : state.requestMode,
@@ -495,6 +504,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(authProfile.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }

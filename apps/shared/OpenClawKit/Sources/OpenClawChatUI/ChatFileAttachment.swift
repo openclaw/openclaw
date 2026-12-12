@@ -7,12 +7,12 @@ import UIKit
 #endif
 
 /// Owns only the temporary copy handed to the system exporter, not Gateway paths.
-final class ChatDownloadedFile: Identifiable, Sendable {
-    let id = UUID()
-    let url: URL
+public final class ChatDownloadedFile: Identifiable, Sendable {
+    public let id = UUID()
+    public let url: URL
     private let directory: URL
 
-    init(data: Data, fileName: String) throws {
+    public init(data: Data, fileName: String) throws {
         let name = (fileName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let safeName = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
             .map(String.init).joined()
@@ -40,6 +40,7 @@ struct ChatFileAttachment: View {
     let artifactId: String
     let label: String
     let fileName: String
+    let mimeType: String
     let resolverReady: Bool
     let load: @MainActor @Sendable (String) async throws -> OpenClawChatLoadedMedia?
 
@@ -52,8 +53,24 @@ struct ChatFileAttachment: View {
         Button {
             self.requestID = UUID()
         } label: {
+            #if os(iOS)
+            ChatResourceTile(name: self.label, nameLineLimit: 2) {
+                if self.isLoading {
+                    ProgressView()
+                } else {
+                    OpenClawChatPickerAttachmentMetadata.glyph(mimeType: self.mimeType, fileName: self.fileName)
+                }
+            } detail: {
+                Text(self.isLoading ? "Downloading…" : "Download file")
+            } trailing: {
+                if !self.isLoading {
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                }
+            }
+            #else
             HStack(spacing: 8) {
-                Image(systemName: "doc")
+                Image(systemName: "doc").accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.label)
                         .font(OpenClawChatTypography.footnote)
@@ -67,10 +84,12 @@ struct ChatFileAttachment: View {
                     ProgressView()
                 } else {
                     Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
                 }
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            #endif
         }
         .buttonStyle(.plain)
         .disabled(!self.resolverReady || self.isLoading)

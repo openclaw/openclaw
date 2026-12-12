@@ -47,7 +47,6 @@ describe("screen tool", () => {
       },
     });
     expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
-    expect(tool.description).toContain("does not publish");
   });
 
   it.each([

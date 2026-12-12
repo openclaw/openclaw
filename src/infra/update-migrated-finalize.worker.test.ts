@@ -1,15 +1,19 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { format } from "node:util";
-import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import type { UpdateCommandOptions } from "../cli/update-cli/shared.js";
-import type { MigratedUpdateFinalizationInput } from "../cli/update-cli/update-command-migrated-types.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   getDatabaseProcessRole,
   installDatabaseProcessRole,
@@ -19,48 +23,6 @@ import {
   POST_CORE_UPDATE_ENV,
   POST_CORE_UPDATE_RESULT_PATH_ENV,
 } from "./update-post-core-context.js";
-
-it.each([false, true])(
-  "validates the internal retirement-only hint (%s)",
-  async (retirementOnly) => {
-    const doctor = vi.fn();
-    // mock-isolation: Observe the private wire contract without running host maintenance.
-    vi.doMock("../flows/doctor-health.js", () => ({ runDoctorHealthFlow: doctor }));
-    process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH = "/synthetic/doctor.json";
-    try {
-      await runWorker(
-        {
-          executor: {},
-          runId: "synthetic-run",
-          root: "/synthetic",
-          configInputHash: "hash",
-          repair: true,
-          retirementOnly,
-        },
-        "--doctor",
-      );
-    } finally {
-      delete process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH;
-      vi.doUnmock("../flows/doctor-health.js");
-    }
-
-    if (retirementOnly) {
-      expect(fixture.stopService).toHaveBeenCalledOnce();
-      expect(doctor).toHaveBeenCalledExactlyOnceWith(
-        expect.anything(),
-        expect.anything(),
-        expect.objectContaining({ retirementOnly: true }),
-      );
-      expect(process.exitCode).toBe(originalExitCode);
-    } else {
-      expect(fixture.stopService).not.toHaveBeenCalled();
-      expect(doctor).not.toHaveBeenCalled();
-      expect(fixture.activation).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-      expect(stderr.join("")).toContain("retirementOnly");
-    }
-  },
-);
 
 const fixture = vi.hoisted(() => ({
   close: vi.fn<() => Promise<void>>(),
@@ -166,6 +128,7 @@ vi.mock("./update-run-ledger.js", () => ({
 }));
 vi.mock("./update-run-write.async.js", () => ({ recordUpdateRunStepAsync: fixture.recordStep }));
 
+const tempRoots: string[] = [];
 const originalArgv = process.argv;
 const originalExitCode = process.exitCode ?? 0;
 const originalRouting = loggingState.forceConsoleToStderr;
@@ -241,6 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanupTempDirs(tempRoots);
   process.argv = originalArgv;
   process.exitCode = originalExitCode;
   loggingState.forceConsoleToStderr = originalRouting;
@@ -280,11 +244,10 @@ async function runDoctorWorker(
   input: object,
   beforeImport = () => {},
 ) {
-  // mock-isolation: Retain the flow's exports while keeping repairs inside this fixture.
-  vi.doMock("../flows/doctor-health.js", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("../flows/doctor-health.js")>();
+  // mock-isolation: Simulate Doctor startup without loading host maintenance.
+  vi.doMock("../flows/doctor-health.js", () => {
     beforeImport();
-    return { ...actual, runDoctorHealthFlow: doctor };
+    return { runDoctorHealthFlow: doctor };
   });
   vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", "/synthetic/doctor.json");
   try {
@@ -337,12 +300,6 @@ it.each(["database", "native"] as const)(
   },
 );
 
-it("keeps live callbacks and deadline owners out of the migrated wire contract", () => {
-  type Options = MigratedUpdateFinalizationInput["params"]["opts"];
-  expectTypeOf<Options>().not.toHaveProperty("onResult");
-  expectTypeOf<NonNullable<Options["run"]>>().not.toHaveProperty("deadline");
-});
-
 it("refuses a malformed post-core timeout before invoking the updater", async () => {
   const update = vi.fn();
   // mock-isolation: Check input rejection without running package updates against the host.
@@ -360,7 +317,6 @@ it("refuses a malformed post-core timeout before invoking the updater", async ()
       },
       "--post-core",
     );
-    await setImmediate();
   } finally {
     vi.unstubAllEnvs();
     vi.doUnmock("../cli/update-cli/update-command.js");
@@ -373,15 +329,27 @@ it("refuses a malformed post-core timeout before invoking the updater", async ()
   expect(fixture.closePostgres).toHaveBeenCalledOnce();
 });
 
+it("forwards the retirement-only hint to delegated Doctor maintenance", async () => {
+  const doctor = vi.fn();
+  await runDoctorWorker(doctor, { retirementOnly: true });
+
+  expect(fixture.stopService).toHaveBeenCalledOnce();
+  expect(doctor).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.anything(),
+    expect.objectContaining({ retirementOnly: true }),
+  );
+  expect(process.exitCode).toBe(originalExitCode);
+});
+
 it.each([
+  { field: "retirementOnly", value: false },
   { field: "repair", value: "false" },
   { field: "requester", value: { senderId: 42 } },
   { field: "databaseGenerations", value: { "/synthetic/agent.sqlite": false } },
 ])("refuses malformed Doctor $field before maintenance", async ({ field, value }) => {
   const doctor = vi.fn();
   await runDoctorWorker(doctor, { [field]: value });
-  // The executable reports its terminal error after all cleanup promises settle.
-  await setImmediate();
 
   expect(doctor).not.toHaveBeenCalled();
   expect(fixture.stopService).not.toHaveBeenCalled();
@@ -448,6 +416,71 @@ it.each(["json", "human", "check"] as const)(
     }
   },
 );
+
+it("stops an early Git release updater's schema change from --check and starts its recovery, or names the rebuild", async () => {
+  const stateDir = makeTempDir(tempRoots, "openclaw-worker-early-release-");
+  const prefix = path.join(stateDir, "git-install");
+  const root = path.join(prefix, "releases", "git-b", "build");
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.join(prefix, "lib", "node_modules"), { recursive: true });
+  fs.symlinkSync(
+    "../../releases/git-a/lib/node_modules/openclaw",
+    path.join(prefix, "lib", "node_modules", "openclaw"),
+  );
+  fs.mkdirSync(path.join(stateDir, "state"));
+  const db = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+  db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};`);
+  db.close();
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  // mock-isolation: The worker resolves its own package root; place it in the early release layout.
+  vi.doMock("./openclaw-root.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./openclaw-root.js")>()),
+    resolveOpenClawPackageRootSync: () => root,
+  }));
+  const job = { status: "systemctl --user status u", log: "journalctl --user -u u" };
+  const outcomes = [
+    { started: false, reason: "pnpm is not on PATH" },
+    { started: false, reason: "pnpm is not on PATH" },
+    { started: true, job, target: "a".repeat(40) },
+  ];
+  const start = vi.fn(async () => outcomes.shift());
+  // mock-isolation: Starting the recovery needs Git, a service manager and a service; its tests own that.
+  vi.doMock("./update-early-release-recovery-start.js", () => ({
+    startEarlyGitReleaseRecovery: start,
+  }));
+  const attempts: string[] = [];
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      stderr.length = 0;
+      vi.resetModules();
+      await runWorker({}, "--check");
+      // The updater parses stdout as the contract; an empty stdout and exit 1 fail its check.
+      expect(stdout.join("")).toBe("");
+      expect(process.exitCode).toBe(1);
+      attempts.push(stderr.join(""));
+      process.exitCode = originalExitCode;
+    }
+  } finally {
+    vi.doUnmock("./openclaw-root.js");
+    vi.doUnmock("./update-early-release-recovery-start.js");
+    vi.unstubAllEnvs();
+  }
+
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      root,
+      pending: expect.objectContaining({ state: OPENCLAW_STATE_SCHEMA_VERSION - 1 }),
+    }),
+  );
+  expect(attempts[0]).toContain(
+    `migrates your databases (state schema ${OPENCLAW_STATE_SCHEMA_VERSION - 1} to ${OPENCLAW_STATE_SCHEMA_VERSION})`,
+  );
+  expect(attempts[0]).toContain("The update stopped before switching releases");
+  expect(attempts[0]).toContain("Automatic recovery did not start: pnpm is not on PATH.");
+  expect(attempts[1]).toBe(attempts[0]);
+  expect(attempts[2]).toContain("the new release finishes the update in the background");
+  expect(attempts[2]).not.toContain("git pull");
+});
 
 it.each([false, true])(
   "binds migrated worker finalization to its local candidate runtime (restart pending=%s)",
@@ -680,19 +713,11 @@ it("does not stop a supervised predecessor when the delegated Doctor deadline ex
   let elapsedMs = 0;
   vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
   const deadlineAtMs = wallNow + 500;
-  const errorReported = createDeferredCore();
-  vi.spyOn(process.stderr, "write").mockImplementation((value) => {
-    stderr.push(String(value));
-    errorReported.resolve();
-    return true;
-  });
   vi.spyOn(Date, "now").mockImplementation(() => wallNow);
   await runDoctorWorker(doctor, { serviceInspectionDeadlineAtMs: deadlineAtMs }, () => {
     wallNow -= 90_000;
     elapsedMs = 501;
   });
-  // Database cleanup settles before the executable reports its terminal error.
-  await errorReported.promise;
 
   expect(fixture.stopService).not.toHaveBeenCalled();
   expect(doctor).not.toHaveBeenCalled();

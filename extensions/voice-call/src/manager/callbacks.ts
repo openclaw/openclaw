@@ -8,17 +8,19 @@ type CallbackContext = Pick<
   "config" | "storePath" | "stateRuntime" | "activeCalls"
 >;
 
+/** The callback rule: realtime callers answering a recent outbound call skip `allowFrom`. */
+export function callbacksAdmitted(config: VoiceCallConfig): boolean {
+  return (
+    config.realtime.enabled && config.inboundPolicy === "allowlist" && config.callbacks.enabled
+  );
+}
+
 /** Callback admission requires a full international number, never a local-number alias. */
 export async function findRecentOutboundCallback(
   ctx: CallbackContext,
   from?: string,
 ): Promise<CallRecord | undefined> {
-  if (
-    ctx.config.inboundPolicy !== "allowlist" ||
-    !ctx.config.callbacks.enabled ||
-    !from ||
-    !/^\+[1-9]\d{1,14}$/.test(from)
-  ) {
+  if (!callbacksAdmitted(ctx.config) || !from || !/^\+[1-9]\d{1,14}$/.test(from)) {
     return undefined;
   }
   const history = await getCallHistoryFromStore(
@@ -55,6 +57,10 @@ export function buildCallbackMetadata(
     ...(original.metadata?.brief ? { callbackOriginalBrief: original.metadata.brief } : {}),
     ...(original.metadata?.requesterSessionKey
       ? { requesterSessionKey: original.metadata.requesterSessionKey }
+      : {}),
+    // A callback continues the placer's call, so its turns keep the placer's required sandbox.
+    ...(original.metadata?.sessionCreation
+      ? { sessionCreation: original.metadata.sessionCreation }
       : {}),
     initialMessage:
       config.callbacks.greeting ||

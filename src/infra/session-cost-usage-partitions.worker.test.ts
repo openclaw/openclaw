@@ -2,9 +2,17 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
+import {
+  deleteSessionEntryLifecycle,
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
+import { loadSessionCostSummariesFromCache } from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite as rollup,
@@ -22,8 +30,57 @@ import {
 } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
-import { withUsageWorkerPreload } from "./session-cost-usage-worker-io.test-support.js";
-import { loadSessionUsageOverviewFromCache } from "./session-cost-usage.js";
+import {
+  observeUsageWorkerReads,
+  withUsageWorkerPreload,
+} from "./session-cost-usage-worker-io.test-support.js";
+import {
+  discoverAllSessions,
+  loadSessionCostSummary,
+  loadSessionUsageOverviewFromCache,
+} from "./session-cost-usage.js";
+
+it("reads selected usage months through the index after outgrowing sparse statistics", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-indexed-months";
+    const files = ["first", "second"].map((name) =>
+      path.join(state.sessionsDir(agentId), `${name}.jsonl`),
+    );
+    const observer = await observeUsageWorkerReads(state.stateDir, files);
+    await observer.run(async () => {
+      await fs.mkdir(path.dirname(files[0]!), { recursive: true });
+      const transcript =
+        ["2026-01-01", "2026-09-01", "2026-10-01"]
+          .map((date) =>
+            JSON.stringify(
+              createUsageTranscriptEntry(3, { timestamp: `${date}T00:00:00Z`, cost: 3 }),
+            ),
+          )
+          .join("\n") + "\n";
+      await Promise.all(files.map((file) => fs.writeFile(file, transcript)));
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      db.exec(
+        "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES ('other', 'seed', '{}', 1); ANALYZE cache_entries; DELETE FROM cache_entries",
+      );
+      await refreshUsage({ config: {}, agentId, sessionFiles: files });
+      await observer.clear();
+      const result = await loadSessionCostSummariesFromCache({
+        config: {},
+        agentId,
+        sessions: files.map((sessionFile) => ({ sessionFile })),
+        startMs: Date.UTC(2026, 8, 1),
+        endMs: Date.UTC(2026, 9, 1) - 1,
+        requestRefresh: false,
+      });
+      expect(result.summaries.map((summary) => summary?.totalTokens)).toEqual([3, 3]);
+      const reads = await observer.read();
+      const plans = reads.flatMap((read) => (read.kind === "partitions" ? read.plan : []));
+      expect(plans.length).toBeGreaterThan(0);
+      expect(plans.filter((detail) => detail.startsWith("SCAN cache_entries"))).toEqual([]);
+      expect(reads.filter((read) => read.kind === "transcript")).toEqual([]);
+    });
+  });
+});
 
 it("rebuilds retired usage partitions even when the transcript is unchanged", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -325,5 +382,176 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
     await fs.unlink(second);
     await refreshUsage({ config: {}, agentId });
     expect(coverage()).toEqual({ partitions: 1, quarters: 1, paired: 1 });
+  });
+});
+
+it("does not materialize quarter partitions of unrequested sessions in the overview", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.UTC(2026, 10, 20, 12);
+    for (const [sessionId, tokens] of [
+      ["selected", 10],
+      ["unrelated", 20],
+    ] as const) {
+      const scope = {
+        agentId,
+        sessionKey: "agent:main:dashboard:" + sessionId,
+        sessionId,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: usageMessage(tokens, now, tokens / 100, 2), now }],
+      });
+    }
+    const sessions = await discoverAllSessions({ agentId });
+    await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    const session = sessions.find(({ sessionId }) => sessionId === "selected");
+    assert(session);
+    const observer = await observeUsageWorkerReads(state.stateDir, []);
+    await observer.run(async () => {
+      const overview = overviewRows(
+        await loadSessionUsageOverviewFromCache({
+          config: {},
+          agentId,
+          families: [[session]],
+          startMs: Date.UTC(2026, 10, 7),
+          endMs: Date.UTC(2026, 11, 7) - 1,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        }),
+      );
+      expect(overview).toMatchObject({
+        rows: [{ totalTokens: 10, totalCost: 0.1 }],
+        computing: [false],
+        cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
+      });
+      expect((await observer.read()).filter(({ kind }) => kind === "quarter-row")).toEqual([
+        { kind: "quarter-row", key: session.sessionFile },
+      ]);
+    });
+  });
+});
+
+const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,
+    s.created_actor_id, s.private, s.family_key,
+    (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq
+  FROM session_usage_sources s ORDER BY s.session_id`;
+
+it("keeps each usage source's applied seq and session facts, and fills stores written before them", async () => {
+  await withOpenClawTestState({ label: "usage-source-facts" }, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.now() - 60_000;
+    const sessions: Array<[string, Partial<SessionEntry>]> = [
+      ["by-agent", { createdActor: { type: "agent", id: "main" }, usageFamilyKey: "family-1" }],
+      ["by-human", { createdActor: { type: "human", source: "profile", id: "p1" } }],
+      ["draft", { visibility: "draft" }],
+    ];
+    const write = async (sessionId: string, entry: Partial<SessionEntry>, turns: number) => {
+      const scope = {
+        agentId,
+        sessionKey: `agent:main:dashboard:${sessionId}`,
+        sessionId,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now, ...entry });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: Array.from({ length: turns }, (_, turn) => ({
+          message: usageMessage(10 + turn, now - turn * 1000, 0.01, 2),
+          now: now - turn * 1000,
+        })),
+      });
+    };
+    const refresh = async () => {
+      for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId })) {
+        await loadSessionCostSummary({ agentId, sessionId, sessionFile, config: {} });
+      }
+    };
+    for (const [index, [sessionId, entry]] of sessions.entries()) {
+      await write(sessionId, entry, index + 1);
+    }
+    await refresh();
+    const { db } = openOpenClawAgentDatabase({ agentId });
+    const facts = () => db.prepare(SOURCE_FACTS).all();
+    const expected = [
+      {
+        session_id: "by-agent",
+        agent_id: "main",
+        created_actor_type: "agent",
+        created_actor_id: "main",
+        private: 0,
+        family_key: "family-1",
+      },
+      {
+        session_id: "by-human",
+        agent_id: "main",
+        created_actor_type: "human",
+        created_actor_id: "p1",
+        private: 0,
+        family_key: "agent:main:dashboard:by-human",
+      },
+      {
+        session_id: "draft",
+        agent_id: "main",
+        created_actor_type: null,
+        created_actor_id: null,
+        private: 1,
+        family_key: "agent:main:dashboard:draft",
+      },
+    ];
+    const rows = facts();
+    expect(rows).toMatchObject(expected);
+    for (const row of rows) {
+      expect(row.applied_seq).toBe(row.max_seq);
+    }
+
+    // The entry writer keeps the facts current when sharing changes.
+    await upsertSessionEntryCore(
+      { agentId, sessionKey: "agent:main:dashboard:by-agent", storePath },
+      { sessionId: "by-agent", updatedAt: now + 1, visibility: "draft" },
+    );
+    expect(facts()[0]).toMatchObject({ session_id: "by-agent", private: 1 });
+
+    // A store written by a build without the columns gets them filled on the next usage write,
+    // except for a session whose entry was deleted while its transcript was kept.
+    db.exec(
+      ["applied_seq", "agent_id", "created_actor_type", "created_actor_id", "private", "family_key"]
+        .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
+        .join(" "),
+    );
+    // `sessions.delete` with `deleteTranscript: false`.
+    await deleteSessionEntryLifecycle({
+      agentId,
+      storePath,
+      target: {
+        canonicalKey: "agent:main:dashboard:draft",
+        storeKeys: ["agent:main:dashboard:draft"],
+      },
+      archiveTranscript: false,
+    });
+    await write("later", {}, 1);
+    await refresh();
+    const filled = facts();
+    expect(filled).toMatchObject([
+      { ...expected[0], private: 1 },
+      expected[1],
+      {
+        session_id: "draft",
+        agent_id: null,
+        created_actor_type: null,
+        created_actor_id: null,
+        private: null,
+        family_key: null,
+      },
+      { session_id: "later", agent_id: "main", private: 0 },
+    ]);
+    for (const row of filled) {
+      expect(row.applied_seq).toBe(row.max_seq);
+    }
   });
 });

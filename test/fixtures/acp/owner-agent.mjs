@@ -12,9 +12,11 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
 const loadSession = !process.argv.slice(3).includes("--no-session-load");
+const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
@@ -37,6 +39,18 @@ const configOptions = (state) => [
       { value: "brief", name: "Brief" },
     ],
   },
+  ...(modelControls && state.currentModelId === "selected"
+    ? [
+        {
+          id: "thinking_level",
+          category: "thought_level",
+          name: "Effort",
+          type: "select",
+          currentValue: state.effort,
+          options: ["low", "high"].map((value) => ({ value, name: value })),
+        },
+      ]
+    : []),
   ...(modelControls
     ? [
         {
@@ -84,19 +98,25 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      loadSession,
+      sessionCapabilities: { close: {} },
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
+      ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+    },
     authMethods: [],
   }))
-  .onRequest(methods.agent.session.new, async ({ params: { mcpServers } }) => {
+  .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {
     const sessionId = randomUUID();
     const state = {
+      cwd,
       history: [],
       tone: "plain",
       mode: "normal",
       mcpServers,
       argv: process.argv.slice(3),
       ...(captureWorkerEnv ? { workerThreads: process.env.TOKIO_WORKER_THREADS ?? null } : {}),
-      ...(modelControls ? { currentModelId: "initial", modelChanges: [] } : {}),
+      ...(modelControls ? { currentModelId: "initial", modelChanges: [], effort: "high" } : {}),
     };
     sessions.set(sessionId, state);
     await save(sessionId);
@@ -129,6 +149,12 @@ agent()
         }
         state.currentModelId = value;
         state.modelChanges.push(value);
+      } else if (
+        configId === "thinking_level" &&
+        state.currentModelId === "selected" &&
+        (value === "low" || value === "high")
+      ) {
+        state.effort = value;
       } else if (configId === "tone") {
         state.tone = value;
       } else {
@@ -189,5 +215,9 @@ agent()
     await fs.rm(file(sessionId), { force: true });
     return {};
   })
-  .onNotification(methods.agent.session.cancel, () => {})
+  .onNotification(methods.agent.session.cancel, () => {
+    if (holdPromptReply) {
+      receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
+    }
+  })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

@@ -1,3 +1,4 @@
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -15,10 +16,8 @@ import { readCodexCatalogRollout } from "./session-catalog-rollouts.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scanners = new Set<CodexCatalogRolloutScanner>();
-afterEach(() => {
-  for (const scanner of scanners) {
-    scanner.close();
-  }
+afterEach(async () => {
+  await Promise.all(Array.from(scanners, (scanner) => scanner.close()));
   scanners.clear();
   vi.restoreAllMocks();
 });
@@ -255,9 +254,33 @@ describe("resident catalog rollout currency", () => {
     const { watch: restoredWatch } = watchWithControlledEvents("linux");
     await f.scan();
     const restoredClose = vi.spyOn(restoredWatch.mock.results[0]!.value, "close");
-    f.scanner.close();
+    const closing = f.scanner.close();
+    expect(restoredClose, "watcher closes on the retiring request stack").not.toHaveBeenCalled();
+    await closing;
     expect(restoredClose).toHaveBeenCalledOnce();
     await expect(f.scan()).rejects.toThrow("closed");
+  });
+
+  it("yields between native watcher closes even when homes retire together", async () => {
+    const homes = await Promise.all([fixture(), fixture()]);
+    const watch = vi.spyOn(nodeFs, "watch");
+    await Promise.all(homes.map((home) => home.scan()));
+    expect(watch).toHaveBeenCalledTimes(2);
+    const events: string[] = [];
+    for (const { value: watcher } of watch.mock.results) {
+      const close = watcher.close.bind(watcher);
+      vi.spyOn(watcher, "close").mockImplementation(() => {
+        if (!events.length) {
+          setImmediate(() => events.push("next turn"));
+        }
+        events.push("close");
+        close();
+      });
+    }
+    const closing = Promise.all(homes.map((home) => home.scanner.close()));
+    expect(events).toEqual([]);
+    await closing;
+    expect(events).toEqual(["close", "next turn", "close"]);
   });
 
   it("bounds a wide day-folder scan to the newest resident fingerprint budget", async () => {

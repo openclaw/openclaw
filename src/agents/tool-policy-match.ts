@@ -1,15 +1,37 @@
+import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
+import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 /**
  * Runtime matcher for sandbox tool policies. Deny patterns always win, then
  * an empty allow list means "allow everything not denied".
  */
-import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
-import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
-import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
+  createToolExecutionMatcher,
   expandToolGroups,
+  isToolExecutionAllowlist,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
+
+const MAX_COMPILED_TOOL_POLICIES = 256;
+const compiledToolPatterns = new Map<string, ReturnType<typeof compileGlobPatterns>>();
+const emptyToolPatterns: ReturnType<typeof compileGlobPatterns> = [];
+
+function compileToolPolicyPatterns(patterns: string[] | undefined) {
+  if (!patterns?.length) {
+    return emptyToolPatterns;
+  }
+  const expanded = expandToolGroups(patterns);
+  const key = JSON.stringify(expanded);
+  let compiled = compiledToolPatterns.get(key);
+  if (!compiled) {
+    compiled = compileGlobPatterns({ raw: expanded, normalize: normalizeToolPolicyName });
+    compiledToolPatterns.set(key, compiled);
+    pruneMapToMaxSize(compiledToolPatterns, MAX_COMPILED_TOOL_POLICIES);
+  }
+  return compiled;
+}
 
 /** Exclude a server before discovery only when every tool in its namespace is denied. */
 export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
@@ -45,14 +67,13 @@ export function createToolPolicyMatcher(
     );
     return (name) => matchers.every((matches) => matches(name));
   }
-  const deny = compileGlobPatterns({
-    raw: expandToolGroups(policy.deny ?? []),
-    normalize: normalizeToolPolicyName,
-  });
-  const allow = compileGlobPatterns({
-    raw: expandToolGroups(policy.allow ?? []),
-    normalize: normalizeToolPolicyName,
-  });
+  if (isToolExecutionAllowlist(policy.allow)) {
+    const allowed = createToolExecutionMatcher(policy.allow ?? []);
+    const notDenied = createToolPolicyMatcher({ deny: policy.deny });
+    return (name) => allowed(name) && notDenied(name);
+  }
+  const deny = compileToolPolicyPatterns(policy.deny);
+  const allow = compileToolPolicyPatterns(policy.allow);
   return (name: string) => {
     const normalized = normalizeToolPolicyName(name);
     // Shipped wildcard policies (for example tool_*) also govern the renamed dispatcher.
@@ -86,7 +107,8 @@ export function createToolPolicyMatcher(
     if (
       writeAllowsApplyPatch &&
       normalized === "apply_patch" &&
-      matchesAnyGlobPattern("write", allow)
+      matchesAnyGlobPattern("write", allow) &&
+      !matchesAnyGlobPattern("write", deny)
     ) {
       return true;
     }
@@ -104,30 +126,19 @@ export function createRuntimeToolMatcher(
   writeAllowsApplyPatch = true,
 ) {
   const matchers = (
-    toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
+    toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow])
   ).map((allow) =>
-    allow.length > 0 ? createToolPolicyMatcher({ allow }, writeAllowsApplyPatch) : () => false,
+    isToolExecutionAllowlist(allow)
+      ? createToolExecutionMatcher(allow)
+      : allow.length > 0
+        ? createToolPolicyMatcher({ allow: [...allow] }, writeAllowsApplyPatch)
+        : () => false,
   );
   return (name: string) => matchers.every((matches) => matches(name));
 }
 
 export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
-}
-
-/** Filter runtime tools by policy without rebuilding its patterns for each tool. */
-export function filterToolsByPolicy<TTool extends { name: string }>(
-  tools: TTool[],
-  policy?: SandboxToolPolicy,
-): TTool[] {
-  if (!policy) {
-    return tools;
-  }
-  if (tools.length === 0) {
-    return [];
-  }
-  const matches = createToolPolicyMatcher(policy);
-  return tools.filter((tool) => matches(tool.name));
 }
 
 export function isToolAllowedByPolicies(

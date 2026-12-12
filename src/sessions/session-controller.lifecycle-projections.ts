@@ -303,19 +303,24 @@ export function captureGatewaySessionControllerWork(resolveGatewayContext: Gatew
     },
   };
 }
+export function listSessionControllerWorkHolders(): string[] {
+  return [...sessionControllers.values()]
+    .filter(
+      (entry) =>
+        entry.active ||
+        entry.mailbox?.claim ||
+        entry.mailbox?.preparing ||
+        // Idle dedupe-expiry timers do not own runnable work.
+        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+        entry.lifecycle?.operations.size ||
+        [...(entry.lifecycle?.effects ?? [])].some(
+          (effect) => effect.phase === "acquired" || effect.phase === "writer",
+        ),
+    )
+    .map((entry) => entry.target?.sessionKey ?? entry.key);
+}
 export function getSessionControllerWorkCount(): number {
-  return [...sessionControllers.values()].filter(
-    (entry) =>
-      entry.active ||
-      entry.mailbox?.claim ||
-      entry.mailbox?.preparing ||
-      // Idle dedupe-expiry timers do not own runnable work.
-      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
-      entry.lifecycle?.operations.size ||
-      [...(entry.lifecycle?.effects ?? [])].some(
-        (effect) => effect.phase === "acquired" || effect.phase === "writer",
-      ),
-  ).length;
+  return listSessionControllerWorkHolders().length;
 }
 export function getSessionMutationCount(): number {
   return [...allMutations()].filter((mutation) => mutation.phase === "active").length;
@@ -342,6 +347,23 @@ export function hasOnlySessionMutationKindActive(
     (entry) => entry.lifecycle?.mutations.filter((mutation) => mutation.phase === "active") ?? [],
   );
   return mutations.length > 0 && mutations.every((mutation) => mutation.kind === kind);
+}
+/**
+ * Kinds of the active mutations on a chat that fence its outbound delivery; a mutation without
+ * a kind reports "unlabeled". A background-result append never changes the chat's sessionId or
+ * lifecycleRevision (it pins both and only touches activity timestamps), and the transcript
+ * writer orders appends, so it never fences delivery.
+ */
+export function collectDeliveryFencingMutationKinds(
+  scope: string,
+  identities: Iterable<string | undefined>,
+): Array<SessionMutationKind | "unlabeled"> {
+  return matchingEntries(targetFrom({ scope, identities })).flatMap(
+    (entry) =>
+      entry.lifecycle?.mutations
+        .filter((mutation) => mutation.phase === "active" && mutation.kind !== "background-result")
+        .map((mutation) => mutation.kind ?? "unlabeled") ?? [],
+  );
 }
 export function collectSessionMutationIdentities(scope: string): string[] {
   const normalizedScope = scope.trim();

@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { defaultPrepareModel } from "./session-observer-model.js";
 import {
   advanceAndFlush as advance,
   broadcastDigest as lastDigest,
@@ -31,6 +35,77 @@ async function addToolNotes(harness: Harness, runId = "run-1") {
     await emitEvent(harness, "tool", { phase: "start", name: "read", args: { index } }, { runId });
   }
 }
+
+it("runs the watched session's utility model, profile and CLI route when the agent has no utility route", async () => {
+  vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
+    createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          modelCatalog: {
+            providers: { anthropic: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+          },
+        },
+      ],
+    }),
+  );
+  const entry = {
+    sessionId: "session-id",
+    updatedAt: 0,
+    providerOverride: "other",
+    modelOverride: "large",
+    authProfileOverride: "anthropic:team",
+  };
+  const harness = createHarness({
+    config: {
+      agents: {
+        defaults: {
+          model: "other/large",
+          models: { "anthropic/large": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    },
+    readSession: vi.fn(() => entry),
+    prepareModel: vi.fn(defaultPrepareModel),
+  });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  entry.providerOverride = "anthropic";
+  sessionChanges.emit({
+    sessionKey: "agent:main:session-1",
+    agentId: "main",
+    scope: "session-entry",
+  });
+  await addToolNotes(harness);
+  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  await advance(12_000);
+  await vi.dynamicImportSettled();
+  expect(harness.completeModel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      provider: "anthropic",
+      model: "small",
+      authProfileId: "anthropic:team",
+      agentHarnessRuntimeOverride: "claude-cli",
+    }),
+  );
+});
+
+it("does not retain notes for a watched run with no offered utility model", async () => {
+  const defaults: { model: string; utilityModel?: string } = { model: "unoffered/large" };
+  const harness = createHarness({ config: { agents: { defaults } } });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  expect(await harness.observer.getCompanionSnapshotAsync("agent:main:session-1", "main")).toEqual({
+    agentId: "main",
+    notes: [],
+  });
+  // Re-establish a miss after the snapshot, then make the utility route eligible.
+  await addToolNotes(harness);
+  defaults.utilityModel = "restored/small";
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(harness.completeModel).toHaveBeenCalledOnce();
+});
 
 it("keeps global observer streams scoped to their owning agents", async () => {
   vi.setSystemTime(1_000);
@@ -146,6 +221,33 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   expect(prompt).toContain(toolCommand);
 });
 
+it("accepts a second assessment when the model echoes the previous digest", async () => {
+  const firstAssessment = {
+    headline: "Checking the fix",
+    assessment: "Tests are passing.",
+    health: "on-track" as const,
+  };
+  const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
+    const { previousDigest } = JSON.parse(prompt) as {
+      previousDigest: typeof firstAssessment | null;
+    };
+    return modelMessage(previousDigest ?? firstAssessment);
+  });
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 1 });
+
+  await addToolNotes(harness);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 2 });
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const secondRequest = JSON.parse(completeModel.mock.calls[1]?.[0].prompt ?? "{}") as {
+    previousDigest?: unknown;
+  };
+  expect(secondRequest.previousDigest).toEqual(firstAssessment);
+});
+
 it("coalesces live completions and cancels in-flight work for the terminal digest", async ({
   signal,
 }) => {
@@ -245,6 +347,36 @@ it("retries unparseable model JSON and enforces the accepted digest's string cap
   expect(completeModel).toHaveBeenCalledTimes(2);
   expect(harness.broadcastToConnIds).toHaveBeenCalledOnce();
   expectBroadcast(harness, { headline: "h".repeat(120), assessment: "a".repeat(320) }, 0);
+});
+
+it("publishes plan progress only from the run's own plan", async () => {
+  const completeModel = vi.fn(async () =>
+    modelMessage({
+      headline: "Working",
+      health: "on-track",
+      planProgress: { completed: 1, total: 1 },
+    }),
+  );
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expect(lastDigest(harness)).not.toHaveProperty("planProgress");
+  expect(harness.persistDigest.mock.calls.at(-1)?.[0]?.digest).not.toHaveProperty("planProgress");
+
+  await emitEvent(harness, "plan", {
+    steps: [
+      { step: "Read logs", status: "completed" },
+      { step: "Fix config", status: "in_progress" },
+      { step: "Verify", status: "pending" },
+    ],
+  });
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const nextRequest = JSON.parse(String(harness.completeModel.mock.calls[1]?.[0]?.prompt));
+  expect(nextRequest.previousDigest).not.toHaveProperty("planProgress");
+  expect(nextRequest.planProgress).toEqual({ completed: 1, total: 3 });
+  expect(lastDigest(harness)?.planProgress).toEqual({ completed: 1, total: 3 });
 });
 
 it("demotes the least recently active model while retaining preamble state", async () => {

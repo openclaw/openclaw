@@ -13,7 +13,8 @@ const LEGACY_LEADING_TIMESTAMP_PREFIX_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{
 // FENCED: "Conversation info" (711), "Sender" (block removed before merge-base; its sentinel survived
 //   at strip-inbound-meta.ts:31, so old transcripts still carry it), "Thread starter" (718),
 //   "Reply chain of current user message" (729), "Reply target of current user message" (735),
-//   "Replied message" (renamed in 64e28a6ac94), "Forwarded message context" (755), "Location" (761),
+//   "Replied message" (now "Reply target of current user message"), "Forwarded message context" (755),
+//   "Location" (761),
 //   dynamic `${label}` + "Structured object" fallback (271-272, 774).
 // PLAIN: "Untrusted context (metadata, …)" (untrusted-context.ts:16 and active-memory/types.ts:334),
 //   "Chat history since last reply" (805).
@@ -70,7 +71,7 @@ function applyLegacyInboundLabelRewrites(text: string): string {
     `Reply chain of current user message (nearest first): ${INBOUND_CONTEXT_MARKER}\n\`\`\`json`,
   );
 
-  // 64e28a6ac94 renamed this block; retain its canonical label for the current recognizers.
+  // Map the old block name to the canonical label used by current recognizers.
   normalized = normalized.replace(
     /^Replied message \(untrusted, for context\):[ \t]*\n```json/gm,
     `Reply target of current user message: ${INBOUND_CONTEXT_MARKER}\n\`\`\`json`,

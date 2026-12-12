@@ -43,6 +43,23 @@ class RoomChatTranscriptCacheTest {
   private val store = RoomChatTranscriptCache(database = database)
 
   @Test
+  fun privateCommandCachesOnlyCanonicalContent() =
+    runTest {
+      val safe = listOf(ChatMessageContent(type = "text", text = "[login code redacted]"))
+      val message =
+        ChatMessage(
+          id = "pair-reply",
+          role = "assistant",
+          content = listOf(ChatMessageContent(type = "text", text = "synthetic-requester-code")),
+          timestampMs = 1000,
+          privateCommandRedactedContent = safe,
+        )
+      saveTranscript(listOf(message))
+      assertEquals(safe, loadTranscript().single().content)
+      assertEquals("synthetic-requester-code", message.content.single().text)
+    }
+
+  @Test
   fun completedWorkKeepsExplicitAnswersAndUnresolvedErrorsAfterOfflineReload() =
     runTest {
       val controller =
@@ -478,7 +495,7 @@ class RoomChatTranscriptCacheTest {
   @Test
   fun transcribedVoiceNoteKeepsItsTranscriptQuoteAfterOfflineReopen() =
     runTest {
-      // Fails on 5f35c4ed: the cache dropped `transcribed`, so a cold offline open showed the raw echo.
+      // The cache dropped `transcribed`, so a cold offline open showed the raw echo.
       val voice =
         ChatMessageContent(
           type = "audio",
@@ -729,6 +746,50 @@ class RoomChatTranscriptCacheTest {
       assertEquals(MAX_CACHED_MESSAGES_PER_SESSION, loadedTexts.size)
       assertEquals("m50", loadedTexts.first())
       assertEquals("m249", loadedTexts.last())
+    }
+
+  @Test
+  fun transcriptProjectionStopsAfterNewestPersistableMessages() =
+    runTest {
+      val retained =
+        (0 until MAX_CACHED_MESSAGES_PER_SESSION)
+          .map { index ->
+            message("retained-$index", idempotencyKey = "retained-$index")
+          }.toMutableList()
+      retained[0] = retained[0].copy(role = "assistant", content = emptyList())
+      val marker = ChatTranscriptMarker(kind = "compaction", id = "checkpoint")
+      retained[1] = retained[1].copy(role = "system", content = emptyList(), transcriptMarker = marker)
+      val redacted = listOf(ChatMessageContent(type = "text", text = "[private reply]"))
+      retained[2] = retained[2].copy(privateCommandRedactedContent = redacted)
+      val messages =
+        (0 until 1800).map { message("discarded-$it") } +
+          retained.flatMapIndexed { index, retainedMessage ->
+            listOf(
+              retainedMessage,
+              if (index % 2 == 0) message("ignored", role = "internal") else message(""),
+            )
+          }
+      var visited = 0
+      val counted =
+        object : AbstractList<ChatMessage>() {
+          override val size: Int get() = messages.size
+
+          override fun get(index: Int): ChatMessage {
+            visited++
+            return messages[index]
+          }
+        }
+
+      saveTranscript(counted)
+      val loaded = loadTranscript()
+
+      assertEquals(retained.map { it.idempotencyKey }, loaded.map { it.idempotencyKey })
+      assertEquals(retained.map { it.role }, loaded.map { it.role })
+      assertTrue(loaded[0].content.isEmpty())
+      assertEquals(marker, loaded[1].transcriptMarker)
+      assertEquals(redacted, loaded[2].content)
+      assertEquals(retained.drop(3).map { it.content }, loaded.drop(3).map { it.content })
+      assertEquals(MAX_CACHED_MESSAGES_PER_SESSION * 2, visited)
     }
 
   @Test

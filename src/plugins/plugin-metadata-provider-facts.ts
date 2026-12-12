@@ -39,30 +39,6 @@ export function normalizePluginProviderBaseUrl(value: string): string | undefine
   return normalizeOptionalLowercaseString(url.toString().replace(/\/+$/, ""));
 }
 
-function hostMatchesSuffix(host: string, suffix: string): boolean {
-  if (!suffix) {
-    return false;
-  }
-  return suffix.startsWith(".") || suffix.startsWith("-")
-    ? host.endsWith(suffix)
-    : host === suffix || host.endsWith(`.${suffix}`);
-}
-
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
-export function matchesPluginProviderEndpoint(
-  endpoint: PluginManifestProviderEndpoint,
-  params: {
-    host: string;
-    normalizedBaseUrl?: string;
-  },
-): boolean {
-  return (
-    (endpoint.hosts ?? []).includes(params.host) ||
-    (endpoint.hostSuffixes ?? []).some((suffix) => hostMatchesSuffix(params.host, suffix)) ||
-    Boolean(params.normalizedBaseUrl && endpoint.baseUrls?.includes(params.normalizedBaseUrl))
-  );
-}
-
 export function prepareProviderEndpoints(
   value: readonly PluginManifestProviderEndpoint[] | undefined,
 ): PluginManifestProviderEndpoint[] {
@@ -165,9 +141,27 @@ export function buildPluginMetadataProviderFacts(
     ]),
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
+  const providerNames = new Map<string, string>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
+    // A plugin names only the ids it declares, so one plugin cannot rename another's provider.
+    const declared = new Set(
+      [
+        ...plugin.providers,
+        ...plugin.cliBackends,
+        ...Object.keys(plugin.modelCatalog?.providers ?? {}),
+        ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
+      ].map(normalizeProviderId),
+    );
+    for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
+      const provider = normalizeProviderId(rawProvider);
+      if (declared.has(provider) && !providerNames.has(provider)) {
+        providerNames.set(provider, name);
+      }
+    }
     if (enabledPluginIds?.has(plugin.id)) {
       for (const rawProvider of plugin.providers) {
         const provider = normalizeProviderId(rawProvider);
@@ -204,6 +198,7 @@ export function buildPluginMetadataProviderFacts(
     providerEndpoints,
     providerRequests,
     providerAuthContributions,
+    providerNames,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

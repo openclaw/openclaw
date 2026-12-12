@@ -8,8 +8,6 @@ openclaw-assistant-panel {
 .assistant-panel {
   position: fixed;
   display: flex;
-  min-width: 0;
-  min-height: 0;
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
@@ -31,8 +29,18 @@ openclaw-assistant-panel {
   left: var(--shell-nav-width, 0);
 }
 
+/* Linux and Windows desktop shells draw caption buttons over the window's
+   top-right corner; start below that strip so the header keeps its full width.
+   The shell publishes a zero controls width on macOS and in fullscreen, plain
+   browsers publish neither variable, and a mobile topbar already clears it. */
 .assistant-panel--right {
-  top: var(--shell-topbar-height, 0);
+  top: max(
+    var(--shell-topbar-height, 0px),
+    min(
+      var(--openclaw-native-window-controls-width, 0px),
+      var(--openclaw-native-titlebar-height, 0px)
+    )
+  );
 }
 
 .assistant-panel-resizer {
@@ -70,15 +78,14 @@ openclaw-assistant-panel {
   flex: none;
 }
 
-.assistant-panel-icon {
-  flex: 0 0 auto;
-}
-
 @media (max-width: 640px) {
+  :root {
+    --oc-assistant-sidebar-reserve-right: 0px;
+  }
+
   .assistant-panel--right {
-    right: 0;
+    inset-inline: 0;
     bottom: 0;
-    left: 0;
     width: auto !important;
   }
 }
@@ -95,6 +102,23 @@ openclaw-assistant-panel {
 .assistant-panel-tab[aria-pressed="true"] {
   color: var(--text-strong);
   font-weight: 600;
+}
+
+.assistant-panel-session-link {
+  margin-inline: -6px;
+  padding: calc((var(--rail-header-action-size) - 1lh) / 2) 6px;
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.assistant-panel-session-link:hover {
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.assistant-panel-session-link:focus-visible {
+  outline-offset: 1px;
 }
 
 .assistant-panel[hidden] {

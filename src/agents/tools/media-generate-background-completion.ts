@@ -1,5 +1,7 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureSessionTranscriptStorageEnvironment,
@@ -26,6 +28,7 @@ import type {
 } from "../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
@@ -44,6 +47,7 @@ import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce
 import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
+const MESSAGE_TOOL_MEDIA_SCAN_EVENTS = 200;
 
 export type MediaGenerationTaskHandle = {
   taskId: string;
@@ -425,6 +429,28 @@ async function wakeMediaGenerationTaskCompletionOnce(
   if (!target || !requesterEntry || !isSourceCurrent()) {
     return { status: "permanent_failure" };
   }
+  if (!reviewCandidate && params.status === "ok" && mediaUrls.length > 0) {
+    const sent = new Set<string>();
+    const events = await prepareSessionTranscriptHydration(target)
+      .readRecentActiveEvents(MESSAGE_TOOL_MEDIA_SCAN_EVENTS)
+      .catch(() => []);
+    for (const event of events) {
+      const message = asOptionalRecord(asOptionalRecord(event)?.message);
+      const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
+      if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
+        continue;
+      }
+      const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;
+      for (const url of Array.isArray(urls) ? urls : []) {
+        if (typeof url === "string") {
+          sent.add(normalizeMediaReferenceForComparison(url));
+        }
+      }
+    }
+    if (mediaUrls.every((url) => sent.has(normalizeMediaReferenceForComparison(url)))) {
+      return { status: "delivered" };
+    }
+  }
   const requesterBinding: SessionDeliveryRequesterBinding = {
     agentId: target.agentId,
     sessionKey: target.sessionKey,
@@ -524,8 +550,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
     targetRequesterSessionKey: target.sessionKey,
     preparedRequester: { binding: requesterBinding, entry: requesterEntry },
     resolveGatewayContext: handle.resolveGatewayContext,
-    completionRequesterSessionId: target.sessionId,
-    completionRequesterLifecycleRevision: target.lifecycleRevision ?? undefined,
     triggerMessage,
     internalEvents,
     ...(inputAttachments.length ? { inputAttachments } : {}),
@@ -542,22 +566,9 @@ async function wakeMediaGenerationTaskCompletionOnce(
   if (delivery.delivered) {
     return { status: "delivered" };
   }
-  if (delivery.disposition === "session_queued") {
+  // The durable media queue owns the handoff; its receipt settles this completion.
+  if (delivery.path === "queued") {
     return { status: "queued" };
-  }
-  if (delivery.disposition === "retryable" || delivery.reason === "completion_handoff_pending") {
-    return { status: "pending" };
-  }
-  if (delivery.disposition === "ambiguous") {
-    log.warn("Media generation completion delivery stopped after terminal fallback", {
-      taskId: handle.taskId,
-      runId: handle.runId,
-      toolName: params.toolName,
-      error: delivery.error,
-    });
-    // Send evidence makes another attempt unsafe even when the transport's
-    // terminal acknowledgment failed, so settle without risking a duplicate.
-    return { status: "delivered" };
   }
   if (delivery.error) {
     log.error("Media generation completion wake failed; requester session was not woken", {

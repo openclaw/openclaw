@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -7,16 +7,23 @@ import type {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CLAUDE_CLI_BACKEND_ID,
+  CLAUDE_CLI_COMMAND,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CLAUDE_CLI_CLEAR_ENV,
   CLAUDE_CLI_MODEL_ALIASES,
   CLAUDE_CLI_SESSION_ID_FIELDS,
 } from "./cli-constants.js";
+import { createClaudeUserInput } from "./cli-input-message.js";
 import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
+  createClaudeCompactionValidator,
 } from "./cli-output.js";
+import {
+  assertClaudeManagedRuntimeSupported,
+  CLAUDE_MANAGED_INPUT_ENV,
+} from "./cli-runtime-policy-api.js";
 import {
   normalizeClaudeBackendConfig,
   resolveClaudeCliAutoCompactEnv,
@@ -82,8 +89,8 @@ function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): reado
 
 // Agent and Workflow descendants inherit the parent's tool list, so they confer no
 // capability of their own. WebSearch runs on Anthropic's servers and confers web_search,
-// which core keeps only while the turn's OpenClaw policy allows it and no configured
-// OpenClaw search provider already serves it. Order is canonical:
+// which core keeps only while the turn's OpenClaw policy allows it and no OpenClaw search
+// provider is pinned; it then replaces the managed web_search. Order is canonical:
 // equivalent selections launch one argv.
 const CLAUDE_MANAGED_NATIVE_TOOLS = ["Agent", "Workflow", "WebSearch"] as const;
 // Used when the operator sets no `default` list; an explicit list (even []) replaces it.
@@ -233,30 +240,13 @@ export function buildAnthropicCliBackend(
       // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
       // the resumed compaction process must too, or its prefix misses their cache.
       systemPromptFileArg: "--system-prompt-file",
-      validateOutput: (rawOutput) => {
+      createJsonlValidator: createClaudeCompactionValidator,
+      validateOutput(rawOutput) {
+        const validator = createClaudeCompactionValidator();
         for (const line of rawOutput.split("\n")) {
-          try {
-            const event = JSON.parse(line) as {
-              compact_result?: unknown;
-              type?: unknown;
-              subtype?: unknown;
-            };
-            // Claude Code 2.0.76, 2.1.225, and 2.1.226 emit these terminal
-            // records; system/status with status=compacting is progress only.
-            if (
-              event.compact_result === "success" ||
-              (event.type === "system" && event.subtype === "compact_boundary")
-            ) {
-              return { ok: true };
-            }
-          } catch {
-            // Ignore non-JSON process noise; the positive acknowledgement is authoritative.
-          }
+          validator.observeLine(line);
         }
-        return {
-          ok: false,
-          reason: "Claude CLI did not confirm that native compaction ran.",
-        };
+        return validator.finish();
       },
     },
     // Anthropic routes direct anthropic-messages calls on subscription OAuth
@@ -265,7 +255,7 @@ export function buildAnthropicCliBackend(
     // backend on plan limits instead.
     subscriptionAuthDispatch: true,
     config: {
-      command: "claude",
+      command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
       resumeArgs: [...CLAUDE_CLI_DEFAULT_ARGS, "--resume", "{sessionId}"],
       forkArg: "--fork-session",
@@ -277,8 +267,6 @@ export function buildAnthropicCliBackend(
       input: "stdin",
       modelArg: "--model",
       modelAliases: CLAUDE_CLI_MODEL_ALIASES,
-      imageArg: "@",
-      imagePathScope: "workspace",
       sessionArgs: ["--session-id", "{sessionId}"],
       sessionMode: "always",
       reseedFromRawTranscriptWhenUncompacted: true,
@@ -291,6 +279,15 @@ export function buildAnthropicCliBackend(
       serialize: true,
     },
     normalizeConfig: normalizeClaudeBackendConfig,
+    encodeInput: ({ prompt, images }) =>
+      images.length > 0
+        ? {
+            stdin: `${JSON.stringify(createClaudeUserInput({ text: prompt, images, uuid: randomUUID() }))}\n`,
+            args: ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+            output: "jsonl",
+          }
+        : undefined,
+    validateExecution: assertClaudeManagedRuntimeSupported,
     // Bare ids keep the CLI default; an explicit 1M selection must override
     // Claude's settings.json 200K limit. The 200K choice is enforced by env below.
     resolveModelId: ({ modelId, contextWindow }) =>
@@ -321,6 +318,7 @@ export function buildAnthropicCliBackend(
           // the conversation prefix after workspace edits or commits. OpenClaw
           // supplies workspace instructions; Git state can be read with tools.
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+          ...CLAUDE_MANAGED_INPUT_ENV,
           ...(context.toolAvailability
             ? {
                 ENABLE_TOOL_SEARCH:

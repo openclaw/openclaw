@@ -204,7 +204,16 @@ function cloneSigningRepo(manifest, workspace, materializedDir) {
   assertWorkspaceInsideMaterialized(workspace, materializedDir);
   fs.rmSync(workspace, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(workspace), { recursive: true });
-  run("git", ["clone", "--branch", manifest.signingBranch, manifest.signingRepo, workspace]);
+  run("git", [
+    "clone",
+    "--depth=1",
+    "--no-local",
+    "--no-tags",
+    "--branch",
+    manifest.signingBranch,
+    manifest.signingRepo,
+    workspace,
+  ]);
 }
 
 function opensslCrypt({ decrypt, inputPath, outputPath }) {

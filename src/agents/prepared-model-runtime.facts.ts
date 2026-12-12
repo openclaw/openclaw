@@ -500,7 +500,7 @@ export async function prepareWorkspaceBuildGroup(
 }
 
 /** Record discovery scope before config projection or auth-owner publication can replace it. */
-export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): string {
+export function preparedModelInventoryKeys(input: PreparedModelRuntimeInput) {
   const { models, auth, env } = input.config;
   const normalized = normalizePluginsConfig(input.config.plugins);
   // Normalized policy is shared and frozen; key absent plugin config as empty without mutating it.
@@ -513,22 +513,39 @@ export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): str
       ]),
     ),
   };
-  return fingerprintPreparedRuntimeFacts({
+  const scope = fingerprintPreparedRuntimeFacts({
     ...input,
     config: { models, auth, env, plugins },
-    configuredModelRefs: collectConfiguredModelRefs(input.config),
     env: input.env ?? process.env,
     runtimePluginSelections: undefined,
     order:
       getPreparedRuntimeAuthProfileStoreSnapshotCore(input.agentDir, input.inheritedAuthDir)
         ?.order ?? {},
   });
+  const refs = collectConfiguredModelRefs(input.config);
+  const inventoryRefs = refs.filter((ref) => {
+    const entry = input.config.agents?.defaults?.models?.[ref.value];
+    return (
+      ref.path !== `agents.defaults.models.${ref.value}` ||
+      !entry ||
+      Object.keys(entry).some((key) => key !== "alias")
+    );
+  });
+  const attemptKey = fingerprintPreparedRuntimeFacts([scope, refs]);
+  return {
+    attemptKey,
+    inventoryKey:
+      inventoryRefs.length === refs.length
+        ? attemptKey
+        : fingerprintPreparedRuntimeFacts([scope, inventoryRefs]),
+  };
 }
 export async function prepareConfiguredRuntimeFactsBatch(params: {
   agentFacts: readonly PreparedModelRuntimeAgentFacts[];
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   assertCurrent?: (input: PreparedModelRuntimeInput) => void;
   registries?: PreparedConfiguredModelRegistries;
+  ownedCatalogProviders?: ReadonlyMap<PreparedModelRuntimeInput, readonly string[]>;
 }) {
   const catalogs = new Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>();
   let registryCount = 0;
@@ -545,9 +562,11 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
   for (const facts of params.agentFacts) {
     await nextTurn();
     params.assertCurrent?.(facts.input);
+    // A live inventory owns retention across account changes; saved rows only seed cold owners.
+    const excludeGeneratedProviderIds = params.ownedCatalogProviders?.get(facts.input) ?? [];
     const { contents: modelsJsonContents } = await captureModelsJsonSource(facts.input.agentDir);
-    // Signed-in providers browse known manifest rows until their account listing publishes. Scope
-    // by current credentials: config reloads (API-key sign-in rewrites auth.profiles) leave
+    // Signed-in providers whose manifest is their list browse it at once. Scope by current
+    // credentials: config reloads (API-key sign-in rewrites auth.profiles) leave
     // credential-only providers out of facts.providerIds.
     const staticProviderConfigs = {
       ...loadManifestModelProviderConfigs({
@@ -571,6 +590,7 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       credentials: facts.credentials,
       modelsJsonContents,
       pluginCatalogs,
+      excludeGeneratedProviderIds,
       staticProviderConfigs,
     });
     const candidates = registriesBySource.get(key) ?? [];
@@ -600,6 +620,7 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
           includePluginCatalogs: true,
           modelsJsonContents,
           pluginCatalogs,
+          excludeGeneratedProviderIds,
           staticProviderConfigs,
           pluginMetadataSnapshot,
           ...(facts.input.workspaceDir ? { workspaceDir: facts.input.workspaceDir } : {}),

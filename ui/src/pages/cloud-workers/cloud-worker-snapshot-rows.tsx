@@ -13,6 +13,7 @@ import {
   snapshotState,
   type CloudEnvironment,
   type SnapshotImage,
+  type SnapshotPinPreview,
   type SnapshotProfile,
 } from "./cloud-worker-environment-model.ts";
 import { CloudWorkerRepositoryMachine } from "./cloud-worker-repository-machine.tsx";
@@ -20,6 +21,7 @@ import { CloudWorkerRepositoryMachine } from "./cloud-worker-repository-machine.
 type SnapshotActions = {
   busy: boolean;
   canCall: (method: string) => boolean;
+  pinPreview?: SnapshotPinPreview;
   deleteReason: (image: SnapshotImage) => string | null;
   onMutate: (
     image: SnapshotImage,
@@ -33,11 +35,20 @@ function SnapshotMenu(props: SnapshotActions & { image: SnapshotImage }) {
   const menu = (): MenuItem[] => {
     const current = props.image;
     const blocked = props.busy || Boolean(current.capture || current.retirement);
+    const preview = props.pinPreview;
+    const pinned = (previous: boolean) => {
+      const checkpoint = previous ? current.previous : current;
+      return preview?.profileKey === current.profileKey &&
+        preview.previous === previous &&
+        preview.checkpointId === checkpoint?.checkpointId
+        ? preview.pinned
+        : Boolean(checkpoint?.pinned);
+    };
     const items: MenuItem[] = [];
     if (current.checkpointId && props.canCall("crabbox.images.pin")) {
       items.push({
         id: "pin",
-        label: t(`cloudWorkersPage.snapshots.${current.pinned ? "unpin" : "pin"}`),
+        label: t(`cloudWorkersPage.snapshots.${pinned(false) ? "unpin" : "pin"}`),
         disabled: blocked,
       });
     }
@@ -45,7 +56,7 @@ function SnapshotMenu(props: SnapshotActions & { image: SnapshotImage }) {
       items.push({
         id: "pinPrevious",
         label: t(
-          current.previous.pinned
+          pinned(true)
             ? "cloudWorkersPage.environments.unpinPrevious"
             : "cloudWorkersPage.environments.pinPrevious",
         ),
@@ -177,6 +188,7 @@ export function CloudWorkerBuildRow(props: {
   };
   return (
     <SettingsRow
+      info
       title={`${props.label ? `${props.label} · ` : ""}${stateLabel()}`}
       description={props.environment.worker?.error}
       control={
@@ -201,6 +213,7 @@ export function CloudWorkerEnvironmentSheet(
     environment: CloudEnvironment;
     profiles: SnapshotProfile[];
     snapshotsKnown: boolean;
+    refreshing: boolean;
     destroying: boolean;
     onRebuild: (profileId: string, root: string) => void;
     onDestroy: (worker: EnvironmentSummary, dismiss: boolean) => void;
@@ -220,6 +233,8 @@ export function CloudWorkerEnvironmentSheet(
       : !props.canCall("environments.prepare") || profile()?.warmImages !== "on"
         ? t("cloudWorkersPage.snapshots.invalidProfile")
         : undefined;
+  const rebuildDisabled = () => props.busy || Boolean(rebuildReason());
+  const snapshotBusy = () => props.busy || props.refreshing;
   const images = createMemo(() => {
     const defaultProfile = props.environment.defaultProfile;
     return props.environment.images.toSorted(
@@ -268,8 +283,12 @@ export function CloudWorkerEnvironmentSheet(
             <button
               class="btn btn--sm"
               type="button"
-              disabled={props.busy || Boolean(rebuildReason())}
+              disabled={rebuildDisabled()}
+              aria-disabled={props.refreshing && !rebuildDisabled() ? "true" : undefined}
               onClick={() => {
+                if (props.refreshing || rebuildDisabled()) {
+                  return;
+                }
                 const current = selectedImage();
                 const id = profileId();
                 if (id && current?.projectRoot) {
@@ -282,7 +301,7 @@ export function CloudWorkerEnvironmentSheet(
           </span>
           <Show when={images().length === 1}>
             <For each={images()} keyed={(image) => image.profileKey}>
-              {(image) => <SnapshotMenu {...props} image={image()} />}
+              {(image) => <SnapshotMenu {...props} busy={snapshotBusy()} image={image()} />}
             </For>
           </Show>
         </div>
@@ -303,6 +322,7 @@ export function CloudWorkerEnvironmentSheet(
             {(image) => (
               <CloudWorkerSnapshotRow
                 {...props}
+                busy={snapshotBusy()}
                 image={image()}
                 label={images().length > 1 ? (image().profileId ?? image().profileKey) : undefined}
                 actions={images().length > 1}

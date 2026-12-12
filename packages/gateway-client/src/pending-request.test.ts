@@ -181,6 +181,40 @@ it.each(["waiting", "synchronous refusal", "redispatched", "overdue retry"])(
   },
 );
 
+it.each([false, true])(
+  "bounds opening history even if admission never finishes (dispatched: %s)",
+  async (dispatched) => {
+    const { requests, sender, frame, frames } = fixture();
+    const pending = requests
+      .request(
+        sender,
+        "sessions.messages.subscribe",
+        { key: "main", initialHistory: { limit: 24 } },
+        { timeoutMs: 1_000, initialHistoryResponseWindow: true },
+        true,
+      )
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(800);
+    if (dispatched) {
+      requests.releaseHeldRequests(() => true);
+      refuse(requests, frame(), "startup-sidecars", 500);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(frames).toHaveLength(2);
+      expect(frames[1]).toBe(frames[0]);
+      await vi.advanceTimersByTimeAsync(500);
+    } else {
+      await vi.advanceTimersByTimeAsync(200);
+      requests.releaseHeldRequests(() => true);
+      expect(frames).toHaveLength(0);
+    }
+    expectSettled(requests);
+    await expect(pending).resolves.toMatchObject({
+      code: "CLIENT_TIMEOUT",
+      requestSent: dispatched,
+    });
+  },
+);
+
 it("settles each retired request once when its timing observer shuts down again", async () => {
   const timings: string[] = [];
   const { requests } = fixture({
