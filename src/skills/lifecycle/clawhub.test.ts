@@ -91,10 +91,55 @@ describe("skills-clawhub", () => {
 
   beforeEach(async () => {
     workspaceDir = await hub.tempDirs.make("openclaw-clawhub-workspace-");
-    resetClawHubSkillTestMocks(workspaceDir);
+    await resetClawHubSkillTestMocks(workspaceDir);
   });
 
   registerRemoteClawHubTests(() => workspaceDir);
+
+  it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"])(
+    "installs the exact canonical filename from %s",
+    async (marker) => {
+      const source = path.join(workspaceDir, "extracted-skill");
+      await fs.unlink(path.join(source, "SKILL.md"));
+      await fs.writeFile(path.join(source, marker), "# Legacy skill\n");
+      mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+        await fs.cp(sourceDir, targetDir, { recursive: true });
+        return { ok: true, targetDir };
+      });
+
+      const result = await install("agentreceipt");
+      expect(result.ok).toBe(true);
+      const files = await fs.readdir(path.join(workspaceDir, "skills/agentreceipt"));
+      expect(files).toContain("SKILL.md");
+      expect(files.filter((name) => name.toLowerCase() === "skill.md")).toEqual(["SKILL.md"]);
+      if (marker === "skills.md") {
+        expect(files).toContain(marker);
+      }
+      expect(
+        await fs.readFile(path.join(workspaceDir, "skills/agentreceipt/SKILL.md"), "utf8"),
+      ).toBe("# Legacy skill\n");
+    },
+  );
+
+  it.each(["SKILL.md", "skills.md"])(
+    "refuses conflicting %s and SKILL.MD before installation",
+    async (marker, context) => {
+      const source = path.join(workspaceDir, "extracted-skill");
+      await fs.unlink(path.join(source, "SKILL.md"));
+      await fs.writeFile(path.join(source, marker), "# Selected\n");
+      await fs.writeFile(path.join(source, "SKILL.MD"), "# Conflicting\n");
+      if ((await fs.readdir(source)).length !== 2) {
+        context.skip();
+        return;
+      }
+      expect(await install("agentreceipt")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("conflicting root filenames"),
+      });
+      expect(mocks.install).not.toHaveBeenCalled();
+      expect(await fs.readFile(path.join(source, marker), "utf8")).toBe("# Selected\n");
+    },
+  );
 
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",
@@ -439,7 +484,9 @@ describe("skills-clawhub", () => {
     }
     expect(result.warning).toBeUndefined();
 
-    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe("/tmp/extracted-skill");
+    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
+      path.join(workspaceDir, "extracted-skill"),
+    );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
         registry: "https://clawhub.internal.example",
@@ -765,9 +812,12 @@ describe("skills-clawhub", () => {
       contentHash: "hash-aiq-deploy",
       sourceUrl: `https://github.com/NVIDIA/skills/tree/${commit}/skills/aiq-deploy`,
     });
+    const extractedRoot = path.join(workspaceDir, "extracted-github-repo");
+    await fs.mkdir(path.join(extractedRoot, "skills/aiq-deploy"), { recursive: true });
+    await fs.writeFile(path.join(extractedRoot, "skills/aiq-deploy/SKILL.md"), "# AIQ Deploy\n");
     mocks.extract.mockImplementationOnce(async (params) => {
       expect(params.rootMarkers).toBeUndefined();
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(extractedRoot);
     });
     mocks.install.mockResolvedValueOnce({
       ok: true,
@@ -786,7 +836,7 @@ describe("skills-clawhub", () => {
     expect(mocks.verdict).not.toHaveBeenCalled();
     expect(mocks.github).toHaveBeenCalledWith({ repo: "NVIDIA/skills", commit });
     expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
-      "/tmp/extracted-github-repo/skills/aiq-deploy",
+      path.join(extractedRoot, "skills/aiq-deploy"),
     );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
@@ -838,8 +888,11 @@ describe("skills-clawhub", () => {
         sourceUrl: `https://github.com/openclaw/skills/tree/${commit}/skills/weather`,
       },
     });
+    const extractedRoot = path.join(workspaceDir, "extracted-github-repo");
+    await fs.mkdir(path.join(extractedRoot, "skills/weather"), { recursive: true });
+    await fs.writeFile(path.join(extractedRoot, "skills/weather/SKILL.md"), "# Weather\n");
     mocks.extract.mockImplementationOnce(async (params) => {
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(extractedRoot);
     });
     hub.mockInstalledSkillFile("# Weather\n");
 

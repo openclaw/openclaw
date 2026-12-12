@@ -24,8 +24,7 @@ import {
   type ClawHubSkillDetail,
   type ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
-import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
-import { pathExists } from "../../infra/fs-safe.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import type { PackageDirInstallTransaction } from "../../infra/install-package-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -55,18 +54,16 @@ const log = createSubsystemLogger("skills");
 
 async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
   const canonical = path.join(rootDir, "SKILL.md");
-  if (await pathExists(canonical)) {
-    return rootDir;
+  const entries = await fs.readdir(rootDir);
+  const singular = entries.filter((name) => name.toLowerCase() === "skill.md");
+  const marker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => entries.includes(name));
+  if (singular.length > 1 || (marker === "skills.md" && singular.length > 0)) {
+    throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
   }
-  for (const marker of CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.slice(1)) {
-    try {
-      await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
-      break;
-    } catch (error) {
-      if (!isMissingPathError(error)) {
-        throw error;
-      }
-    }
+  if (marker === "skills.md") {
+    await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
+  } else if (marker && marker !== "SKILL.md") {
+    await fs.rename(path.join(rootDir, marker), canonical);
   }
   return rootDir;
 }
