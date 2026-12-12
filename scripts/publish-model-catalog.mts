@@ -48,6 +48,7 @@ type ModelCatalogManifestInput = {
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
+      installedThinking?: Record<string, string[]>;
       modelsDev?: Record<string, unknown>;
       suppressions?: Array<{ provider?: string; model?: string; when?: unknown }>;
     };
@@ -385,9 +386,6 @@ export async function assembleModelCatalogBundle(options: {
   // Validate raw authoring first. Published values share the runtime projection,
   // but only the admitted runtime producer can attach profile ownership.
   const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
-  if (defaults.length === 0) {
-    return validated;
-  }
   for (const { manifest } of options.manifests) {
     for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
       const provider = validated.providers[providerId];
@@ -405,6 +403,51 @@ export async function assembleModelCatalogBundle(options: {
             ? projectModelProfileDefaultValue(model, source.defaultThinkingLevel)
             : model;
         });
+      }
+    }
+  }
+  // A hosted profile can reach readers whose installed transport ignores its effort.
+  // Leave the profile unowned and mask generic effort choices. A plugin that owns
+  // the profile restores its whole map in mergeRemoteModelWithTrustedTransport.
+  for (const { manifest } of options.manifests) {
+    for (const [providerId, ids] of Object.entries(
+      manifest.modelCatalog?.installedThinking ?? {},
+    )) {
+      if (
+        !Object.hasOwn(manifest.modelCatalog?.providers ?? {}, providerId) ||
+        !Array.isArray(ids)
+      ) {
+        throw new Error(`Invalid installedThinking provider: ${providerId}`);
+      }
+      for (const id of ids) {
+        const model = validated.providers[providerId]?.models.find((row) => row.id === id);
+        if (!model?.compat?.defaultThinkingLevel || !model.thinkingLevelMap) {
+          throw new Error(`Missing installed thinking profile for ${providerId}/${id}`);
+        }
+        const {
+          defaultThinkingLevel: _default,
+          thinkingLevels: _levels,
+          thinkingRequired: _required,
+          adaptiveThinking: _adaptive,
+          thinkingLevelLabels: _labels,
+          supportedReasoningEfforts: _efforts,
+          reasoningEffortMap: _map,
+          supportsReasoningEffort: _supports,
+          ...compat
+        } = model.compat;
+        if (Object.keys(compat).length) {
+          model.compat = compat;
+        } else {
+          delete model.compat;
+        }
+        model.thinkingLevelMap = {
+          minimal: null,
+          low: null,
+          medium: null,
+          high: null,
+          xhigh: null,
+          max: null,
+        };
       }
     }
   }

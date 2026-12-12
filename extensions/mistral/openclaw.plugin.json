@@ -24,6 +24,17 @@
     }
   },
   "modelCatalog": {
+    "installedThinking": {
+      "mistral": [
+        "mistral-large-latest",
+        "mistral-large-4",
+        "mistral-large-4-0",
+        "zai-glm-5-4",
+        "zai-glm-5-3",
+        "zai-glm-5-3-flash",
+        "deepseek-v4-1-flash-1017"
+      ]
+    },
     "modelsDev": {
       "mistral": "mistral"
     },
@@ -250,7 +261,7 @@
             "id": "ministral-3b-latest",
             "name": "Ministral 3 3B (latest)",
             "input": ["text", "image"],
-            "contextWindow": 262144,
+            "contextWindow": 131072,
             "maxTokens": 16384,
             "cost": {
               "input": 0.1,
@@ -263,7 +274,7 @@
             "id": "ministral-3b-2512",
             "name": "Ministral 3 3B (2512)",
             "input": ["text", "image"],
-            "contextWindow": 262144,
+            "contextWindow": 131072,
             "maxTokens": 16384,
             "cost": {
               "input": 0.1,
@@ -331,6 +342,20 @@
             "reasoning": true,
             "contextWindow": 1048576,
             "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
             "cost": {
               "input": 1.4,
               "output": 4.4,
@@ -401,6 +426,19 @@
             "reasoning": true,
             "contextWindow": 1048576,
             "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingLevels": ["off", "low", "high", "xhigh", "max"]
+            },
             "cost": {
               "input": 0.3,
               "output": 1.2,

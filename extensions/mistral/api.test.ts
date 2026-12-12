@@ -71,27 +71,42 @@ describe("applyMistralModelCompat", () => {
     },
   );
 
-  it.each(["zai-glm-5-3", "zai-glm-5-3-flash"])("maps %s to low, high or max", (id) => {
-    expect(applyMistralModelCompat({ id })).toMatchObject({
+  it.each(["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-4"])(
+    "maps %s to low, high or max",
+    (id) => {
+      expect(applyMistralModelCompat({ id })).toMatchObject({
+        compat: {
+          supportsReasoningEffort: true,
+          reasoningEffortMap: {
+            off: "low",
+            minimal: "low",
+            low: "low",
+            medium: "high",
+            high: "high",
+            adaptive: "high",
+            xhigh: "max",
+            max: "max",
+          },
+        },
+      });
+    },
+  );
+
+  it("maps DeepSeek Flash to the efforts accepted by Mistral", () => {
+    expect(applyMistralModelCompat({ id: "deepseek-v4-1-flash-1017" })).toMatchObject({
       compat: {
         supportsReasoningEffort: true,
         reasoningEffortMap: {
-          off: "low",
+          off: "none",
           minimal: "low",
           low: "low",
           medium: "high",
           high: "high",
           adaptive: "high",
-          xhigh: "max",
+          xhigh: "xhigh",
           max: "max",
         },
       },
-    });
-  });
-
-  it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])("leaves effort to Mistral for %s", (id) => {
-    expect(applyMistralModelCompat({ id })).toMatchObject({
-      compat: { supportsReasoningEffort: false },
     });
   });
 

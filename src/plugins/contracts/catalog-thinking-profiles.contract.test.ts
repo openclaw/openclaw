@@ -21,6 +21,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "mistral/deepseek-v4-1-flash-1017": {
+    levels: ["off", "low", "high", "xhigh", "max"],
+    defaultLevel: "high",
+  },
   "mistral/mistral-large-4": { levels: ["low", "medium", "high"], defaultLevel: "high" },
   "mistral/mistral-large-4-0": { levels: ["low", "medium", "high"], defaultLevel: "high" },
   "mistral/mistral-large-latest": { levels: ["low", "medium", "high"], defaultLevel: "high" },
@@ -29,6 +33,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "mistral/mistral-small-latest": mistralReasoning(),
   "mistral/zai-glm-5-3": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/zai-glm-5-3-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-5-4": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
