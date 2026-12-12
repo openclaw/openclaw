@@ -21,7 +21,12 @@ async function readJobState(storePath: string, id: string) {
   return (await loadCronStore(storePath)).jobs.find((job) => job.id === id)?.state;
 }
 
-function startCatchup(storePath: string, nowMs: () => number, selectedId: string) {
+// Overflow waits for the immediate command run; agent turns never hold it.
+function selectedCommand(id: string, nowMs: number) {
+  return { ...dueJob(id, nowMs, 60_000), payload: { kind: "command" as const, argv: ["true"] } };
+}
+
+function startCatchup(storePath: string, nowMs: () => number) {
   const started = createDeferred();
   const release = createDeferred();
   const state = createCronRegressionState({
@@ -29,11 +34,10 @@ function startCatchup(storePath: string, nowMs: () => number, selectedId: string
     nowMs,
     maxMissedJobsPerRestart: 1,
     missedJobStaggerMs: 5_000,
-    runIsolatedAgentJob: vi.fn(async ({ job }) => {
-      if (job.id === selectedId) {
-        started.resolve();
-        await release.promise;
-      }
+    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+    runCommandJob: vi.fn(async () => {
+      started.resolve();
+      await release.promise;
       return { status: "ok" as const };
     }),
   });
@@ -46,7 +50,7 @@ describe("cron startup catch-up concurrency", () => {
     async (change) => {
       const { storePath } = fixtures.makeStorePath();
       let now = Date.parse("2025-12-13T17:00:00.000Z");
-      const selected = dueJob("selected", now, 60_000);
+      const selected = selectedCommand("selected", now);
       const deferred = dueJob("deferred", now, 50_000);
       deferred.declarationKey = "daily-check";
       deferred.schedule = { kind: "every", everyMs: 60_000, anchorMs: now - 110_000 };
@@ -59,7 +63,7 @@ describe("cron startup catch-up concurrency", () => {
         }
       }
       await saveCronStore(storePath, { version: 1, jobs: [selected, deferred] });
-      const { state, started, release, catchup } = startCatchup(storePath, () => now, selected.id);
+      const { state, started, release, catchup } = startCatchup(storePath, () => now);
       try {
         await started.promise;
         let reconciled = await add(state, {
@@ -82,10 +86,10 @@ describe("cron startup catch-up concurrency", () => {
         if (change === "timer") {
           now += 2_000;
           await onTimer(state);
-          expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+          expect(state.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
           now += 6_000;
           await onTimer(state);
-          expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+          expect(state.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
         }
         release.resolve();
         await catchup;
@@ -97,7 +101,8 @@ describe("cron startup catch-up concurrency", () => {
         // A fresh scheduler must see the durable pacing fact, not replay the old due slot.
         const restarted = createCronServiceState(state.deps);
         await runMissedJobs(restarted);
-        expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+        expect(state.deps.runCommandJob).toHaveBeenCalledTimes(1);
+        expect(state.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
       } finally {
         release.resolve();
         await catchup;
@@ -108,12 +113,12 @@ describe("cron startup catch-up concurrency", () => {
   it("does not defer a recurring job completed by another gateway during catch-up", async () => {
     const { storePath } = fixtures.makeStorePath();
     const startNow = Date.parse("2025-12-13T17:00:00.000Z");
-    const selected = dueJob("foreign-window-selected", startNow, 60_000);
+    const selected = selectedCommand("foreign-window-selected", startNow);
     const deferred = dueJob("foreign-window-deferred", startNow, 50_000);
     selected.schedule = { kind: "every", everyMs: 60_000, anchorMs: startNow - 120_000 };
     deferred.schedule = { kind: "every", everyMs: 60_000, anchorMs: startNow - 110_000 };
     await saveCronStore(storePath, { version: 1, jobs: [selected, deferred] });
-    const { started, release, catchup } = startCatchup(storePath, () => startNow, selected.id);
+    const { started, release, catchup } = startCatchup(storePath, () => startNow);
     try {
       await started.promise;
       const foreignNow = startNow + 1;
