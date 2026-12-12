@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawChatUI
+import SwiftUI
 import Testing
 @testable import OpenClaw
 
@@ -261,6 +262,28 @@ struct LiveActivityStateMapperTests {
         #expect(state.phase == .question)
         #expect(presentation.actions == [.answer])
         #expect(presentation.lockLines.map(\.text) == ["Which of the 4 failing tests matter?"])
+    }
+
+    @MainActor @Test func `long questions wrap to two lines only on the Lock Screen`() {
+        func size(_ question: String, on surface: OpenClawActivitySurface) -> CGSize {
+            let presentation = OpenClawActivityPresentation(state: .init(
+                phase: .question,
+                caption: "Chat",
+                line: question))
+            let rows = OpenClawActivityLinesView(
+                lines: surface == .lockScreen ? presentation.lockLines : presentation.islandLines,
+                surface: surface,
+                stepID: presentation.stepID)
+                .dynamicTypeSize(.large)
+            return UIHostingController(rootView: rows).sizeThatFits(in: CGSize(width: 320, height: 1000))
+        }
+
+        let question = "Example agent: What should I take care of for you today?"
+        let wrapped = size(question, on: .lockScreen)
+        #expect(wrapped.width <= 320)
+        #expect(wrapped.height > size("Ready?", on: .lockScreen).height)
+        #expect(wrapped.height == size(String(repeating: question, count: 4), on: .lockScreen).height)
+        #expect(size(question, on: .island).height == size("Ready?", on: .island).height)
     }
 
     @Test func `a question with two choices offers them as buttons`() throws {
