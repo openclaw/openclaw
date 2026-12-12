@@ -156,11 +156,6 @@ function isWaitingSubagentRun(entry: SubagentRunRecord): boolean {
   return !entry.collect && isYieldedSubagentRun(entry);
 }
 
-/** The settle wake, not the original spawn, records which yielded requester it owes. */
-export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string): boolean {
-  return child.requesterSettleWake?.requesterRunId === runId;
-}
-
 type YieldWaitSource = "waiting" | "resume" | undefined;
 
 function resolveYieldWaitingChild(
@@ -174,7 +169,8 @@ function resolveYieldWaitingChild(
     if (
       resolveRecordedRequester(child) !== agentId ||
       child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId && !hasRequesterWakeForRun(child, runId))
+      (child.requesterSettleWake.requesterRunId &&
+        child.requesterSettleWake.requesterRunId !== runId)
     ) {
       continue;
     }
