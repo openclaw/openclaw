@@ -441,9 +441,12 @@ describe("dreaming sweep diary publication", () => {
       expect(reads).not.toHaveBeenCalledWith(sweep.workspaceDir, brokenFile);
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
-        expect(report).toContain(FRAGMENT);
+        expect(report).toContain(healthyPath);
         expect(report).not.toContain(brokenSnippet);
       }
+      const modelInputs = JSON.stringify(sweep.narratives);
+      expect(modelInputs).toContain(FRAGMENT);
+      expect(modelInputs).not.toContain(brokenSnippet);
     },
   );
 
