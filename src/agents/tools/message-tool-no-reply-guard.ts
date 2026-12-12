@@ -1,39 +1,58 @@
-/** Pre-send guard: the silent-reply control token is never channel content. */
-import { isSilentReplyText } from "../../auto-reply/tokens.js";
-import {
-  MESSAGE_BODY_TEXT_FIELDS,
-  hasSanitizedSendPayloadContent,
-} from "./message-tool-visible-content.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { SILENT_REPLY_TOKEN, isSilentReplyText } from "../../auto-reply/tokens.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SendPayloadParts } from "../../infra/outbound/message-action-send-payload.js";
+import { buildMessagePayload } from "../../infra/outbound/message-action-send.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { readToolStringParam } from "./common.js";
+import { MessageToolSchema } from "./message-tool-schema.js";
 
-/** Tool-result reason code for refused exact-`NO_REPLY` sends. */
 export const NO_REPLY_SEND_SUPPRESSION_REASON = "no_reply_control_token";
 
-/**
- * True when a send's only visible payload is text that is exactly the
- * silent-reply control token (whole-string, trimmed, case-insensitive).
- * Any other visible text, media, attachment, inline buffer, or rich payload
- * keeps the send deliverable: only a payload that could leak the bare token
- * is refused.
- */
-export function isNoReplyOnlyTextSendPayload(params: Record<string, unknown>): boolean {
-  let sawControlTokenText = false;
-  for (const field of MESSAGE_BODY_TEXT_FIELDS) {
-    const value = params[field];
-    if (typeof value !== "string" || value.trim().length === 0) {
-      continue;
-    }
-    if (!isSilentReplyText(value)) {
-      // Any sibling text field with real content makes this a visible send.
-      return false;
-    }
-    sawControlTokenText = true;
-  }
-  if (!sawControlTokenText) {
+const CORE_MESSAGE_TOOL_PARAMS: ReadonlySet<string> = new Set(
+  Object.keys(MessageToolSchema.properties),
+);
+const SILENT_REPLY_TOKEN_LOWER = SILENT_REPLY_TOKEN.toLowerCase();
+
+function mayCarrySilentReplyText(args: Record<string, unknown>): boolean {
+  return Object.values(args).some(
+    (value) => typeof value === "string" && value.toLowerCase().includes(SILENT_REPLY_TOKEN_LOWER),
+  );
+}
+
+function hasChannelPreparedArgument(args: Record<string, unknown>): boolean {
+  return Object.entries(args).some(
+    ([key, value]) =>
+      !CORE_MESSAGE_TOOL_PARAMS.has(key) &&
+      typeof value === "object" &&
+      value !== null &&
+      Object.keys(value).length > 0,
+  );
+}
+
+export async function isNoReplyOnlySend(
+  args: Record<string, unknown>,
+  cfg: OpenClawConfig,
+): Promise<boolean> {
+  if (
+    !mayCarrySilentReplyText(args) ||
+    readToolStringParam(args, "buffer", { trim: false }) ||
+    hasChannelPreparedArgument(args)
+  ) {
     return false;
   }
-  const textFreeParams = { ...params };
-  for (const field of MESSAGE_BODY_TEXT_FIELDS) {
-    delete textFreeParams[field];
+  let prepared: SendPayloadParts;
+  try {
+    prepared = await buildMessagePayload({
+      actionParams: { ...args },
+      input: { cfg, action: "send", params: args, actionOrigin: "message-tool" },
+    });
+  } catch {
+    return false;
   }
-  return !hasSanitizedSendPayloadContent(textFreeParams);
+  return (
+    isSilentReplyText(prepared.message) &&
+    !hasReplyPayloadContent({ ...prepared.payload, text: undefined }) &&
+    !getReplyPayloadMetadata(prepared.payload)?.tts?.text
+  );
 }

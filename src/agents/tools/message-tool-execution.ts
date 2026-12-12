@@ -74,7 +74,7 @@ import {
 } from "./message-tool-idempotency.js";
 import {
   NO_REPLY_SEND_SUPPRESSION_REASON,
-  isNoReplyOnlyTextSendPayload,
+  isNoReplyOnlySend,
 } from "./message-tool-no-reply-guard.js";
 import {
   prepareMessageActionAccount,
@@ -373,7 +373,7 @@ function* createMessageToolSteps(
               : "Suppressed outbound message text because it matched internal runtime context.",
         });
       }
-      if (action === "send" && isNoReplyOnlyTextSendPayload(params)) {
+      if (action === "send" && (await isNoReplyOnlySend(params, rawConfig))) {
         log.warn("refused send of the NO_REPLY control token");
         decisions.recordNoReplyControlTokenSuppressed();
         return jsonResult({

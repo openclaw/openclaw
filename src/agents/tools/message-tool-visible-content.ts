@@ -227,18 +227,9 @@ function readStructuredAttachmentMediaParam(value: unknown): string | undefined 
   return media;
 }
 
-/** Params that carry a message tool call's visible body text, in sanitization order. */
-export const MESSAGE_BODY_TEXT_FIELDS = [
-  "text",
-  "content",
-  "message",
-  "caption",
-  "SendMessage",
-] as const;
-
 export function hasSanitizedSendPayloadContent(params: Record<string, unknown>): boolean {
   let text: string | undefined;
-  for (const field of MESSAGE_BODY_TEXT_FIELDS) {
+  for (const field of ["message", "text", "content", "caption", "SendMessage"]) {
     const value = typeof params[field] === "string" ? params[field] : "";
     if (value.trim()) {
       text = value;
@@ -301,7 +292,15 @@ export function sanitizeMessageToolVisiblePayload(
   };
   parseJsonMessageParam(params, "presentation");
   parseJsonMessageParam(params, "interactive");
-  for (const field of [...MESSAGE_BODY_TEXT_FIELDS, "quoteText", "quote_text"]) {
+  for (const field of [
+    "text",
+    "content",
+    "message",
+    "caption",
+    "SendMessage",
+    "quoteText",
+    "quote_text",
+  ]) {
     if (typeof params[field] === "string") {
       params[field] = sanitizeText(params[field]);
     }
