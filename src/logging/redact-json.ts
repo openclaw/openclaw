@@ -448,7 +448,7 @@ export function redactJsonRecord(
             visitMatches(decodedToken.currentValue, pattern, visitDecodedMatch);
           }
         } else {
-          visitMatches(current, pattern, (match) => {
+          const visitSerializedMatch = (match: RedactMatch) => {
             const capture = getCapture(match, pattern);
             if (!capture || capture.end < capture.start) {
               return;
@@ -533,7 +533,22 @@ export function redactJsonRecord(
               }
               add(token, { ...edit, replacement });
             }
-          });
+          };
+          if (group.scalarOnly) {
+            if (batch && tokens.length === 0) {
+              tokens = readBatchTokens(input, origins, batch.preserveLines);
+            }
+            for (const token of tokens) {
+              const text = current.slice(token.currentStart, token.currentEnd);
+              if (text.includes("=")) {
+                visitMatches(text, pattern, (match) =>
+                  visitSerializedMatch({ ...match, sourceOffset: token.currentStart }),
+                );
+              }
+            }
+          } else {
+            visitMatches(current, pattern, visitSerializedMatch);
+          }
         }
         if (pending.size === 0) {
           continue;

@@ -1069,7 +1069,11 @@ const scalarPreparationPatterns: ResolvedRedactPattern[] = [
 ];
 const preparationPatternGroups: RedactionPatternGroup[] = [
   { patterns: preparationPatterns },
-  { patterns: scalarPreparationPatterns, scalarOnly: true },
+  {
+    patterns: scalarPreparationPatterns,
+    scalarOnly: true,
+    couldMatch: (text) => text.includes("="),
+  },
 ];
 const CONSOLE_STRUCTURAL_FIELDS = new Set(["time", "level"]);
 

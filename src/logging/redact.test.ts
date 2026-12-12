@@ -845,6 +845,43 @@ describe("redactSensitiveLines", () => {
     ).toEqual([JSON.stringify(expected)]);
   });
 
+  it.each([
+    [2, "record"],
+    [2, "tail"],
+    [3, "record"],
+    [3, "tail"],
+  ])("masks all %i URL-shaped keys in %s output", (count, output) => {
+    const upstreams = Object.fromEntries(
+      ["alpha", "bravo", "charlie"]
+        .slice(0, count)
+        .map((name, index) => [
+          `https://${name}.test/?client%5Fsecret=${name}-secret`,
+          503 + index,
+        ]),
+    );
+    const record = {
+      upstreams,
+      message: "upstream result",
+      _meta: { logLevelName: "ERROR", name: JSON.stringify({ subsystem: "gateway" }) },
+    };
+    const expected = {
+      ...record,
+      upstreams: Object.fromEntries(
+        Object.entries(upstreams).map(([key, value]) => [
+          key.replace(/[=][a-z]+-secret$/, "=***"),
+          value,
+        ]),
+      ),
+    };
+    if (output === "record") {
+      expect(redactLogRecordForTransport(record)).toEqual(expected);
+    } else {
+      expect(
+        redactSensitiveLines([JSON.stringify(record)], resolveRedactOptions({ mode: "tools" })),
+      ).toEqual([JSON.stringify(expected)]);
+    }
+  });
+
   it("returns lines unmodified when redaction is off", () => {
     const resolved = resolveRedactOptions({ mode: "off", patterns: defaults });
     const secret = "opaque-registry-value-1234567890";
