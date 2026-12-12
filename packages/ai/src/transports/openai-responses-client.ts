@@ -304,6 +304,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          messages: context.messages,
         });
         if (
           httpContinuationEligible &&

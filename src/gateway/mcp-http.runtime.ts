@@ -24,6 +24,7 @@ import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import {
   isCoreCodingSurfaceToolName,
@@ -91,6 +92,7 @@ type McpLoopbackScopeParams = {
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
   defaultMediatedToolNames?: readonly string[];
+  preparedSandbox?: SandboxContext;
   messageActionTurnCapability?: string;
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
@@ -389,6 +391,7 @@ async function constructMcpLoopbackTools(
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
+    preparedSandbox: params.preparedSandbox,
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,

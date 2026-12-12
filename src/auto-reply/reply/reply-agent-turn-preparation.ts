@@ -452,7 +452,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // This same once-only preparation also guards runtime admission below.
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
-        await params.signalRunStart?.();
+        await params.signalRunStart?.(turn);
         participation = await prepareGroupParticipation({
           run: turn.queued,
           operation,

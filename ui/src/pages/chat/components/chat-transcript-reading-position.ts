@@ -234,7 +234,9 @@ export class TranscriptReadingPosition {
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        if (row.getBoundingClientRect().bottom <= line + 0.5) {
+        // A fast upward scroll can leave only rows below the reading line painted.
+        const rect = row.getBoundingClientRect();
+        if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;
