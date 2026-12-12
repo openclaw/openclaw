@@ -159,6 +159,8 @@ export type OpenClawIdSignedIn = {
   /** ID token expiry, seconds since the epoch. */
   exp: number;
   idToken: string;
+  /** Renews the ID token through the Gateway before it expires; absent when none was issued. */
+  refreshToken?: string;
 };
 
 export type { OpenClawIdLinkPreparation };

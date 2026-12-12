@@ -94,8 +94,9 @@ export async function finishOpenClawIdDeviceSignIn(params: {
     const result = await params.client.request<
       | { pending: true; interval: number }
       | {
-          account: Omit<OpenClawIdSignedIn, "idToken">;
+          account: Omit<OpenClawIdSignedIn, "idToken" | "refreshToken">;
           idToken: string;
+          refreshToken?: string;
           link?: OpenClawIdLinkOutcome;
         }
     >("openclawId.account", {
@@ -108,7 +109,11 @@ export async function finishOpenClawIdDeviceSignIn(params: {
       interval = result.interval;
       continue;
     }
-    const signedIn = { ...result.account, idToken: result.idToken };
+    const signedIn = {
+      ...result.account,
+      idToken: result.idToken,
+      ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
+    };
     keepOpenClawIdDeviceSignIn(
       signedIn,
       new URL(params.started.verificationUri).origin,

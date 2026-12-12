@@ -5,9 +5,10 @@
 // Elsewhere (a Control UI the issuer cannot redirect to): the device authorization
 // grant (RFC 8628). The Gateway gets a user code for the browser to show, then polls
 // the token endpoint for the ID token.
-// Either way the ID token goes back to the browser, which keeps the account; the
-// Gateway keeps only display claims in its claw record through the trusted completion
-// callback, which only the loopback flow supplies.
+// Either way the ID token and its refresh token go back to the browser, which keeps the
+// account; the Gateway keeps only display claims in its claw record through the trusted
+// completion callback, which only the loopback flow supplies. Before the ID token expires
+// the browser hands the refresh token back, and the Gateway redeems it for new tokens.
 import { createHash, randomBytes } from "node:crypto";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawIdAccount } from "./claw-store.js";
@@ -20,6 +21,7 @@ type IssuerMetadata = {
   authorization_endpoint: string;
   token_endpoint: string;
   device_authorization_endpoint?: string;
+  revocation_endpoint?: string;
 };
 
 type PendingDeviceSignIn = {
@@ -69,6 +71,9 @@ type IdTokenClaims = {
   email_verified?: unknown;
   name?: unknown;
 };
+
+// offline_access asks the issuer for a refresh token alongside the ID token.
+const SCOPE = "openid profile email offline_access";
 
 /** Where the Control UI receives the issuer's redirect (registered per client). */
 const SIGN_IN_CALLBACK_PATH = "/openclaw-id/callback";
@@ -219,6 +224,13 @@ function accountFrom(claims: IdTokenClaims & { sub: string; exp: number }): Open
   };
 }
 
+// The refresh token a token response carries, if the issuer issued one.
+function refreshTokenOf(body: Record<string, unknown>): { refreshToken?: string } {
+  return typeof body.refresh_token === "string" && body.refresh_token
+    ? { refreshToken: body.refresh_token }
+    : {};
+}
+
 function httpUrl(value: unknown): value is string {
   try {
     const url = new URL(String(value));
@@ -311,7 +323,17 @@ export function createOpenClawIdSignIn(
       ...(onIssuerOrigin(meta.device_authorization_endpoint, issuerUrl)
         ? { device_authorization_endpoint: meta.device_authorization_endpoint }
         : {}),
+      ...(onIssuerOrigin(meta.revocation_endpoint, issuerUrl)
+        ? { revocation_endpoint: meta.revocation_endpoint }
+        : {}),
     };
+  };
+
+  // Remembers an ID token this Gateway received from the issuer for `owner` (see verifyHeld).
+  const hold = (idToken: string, entry: HeldSignIn) => {
+    prune();
+    makeRoom(held, MAX_HELD);
+    held.set(tokenHash(idToken), entry);
   };
 
   return {
@@ -348,7 +370,7 @@ export function createOpenClawIdSignIn(
         response_type: "code",
         client_id: params.clientId,
         redirect_uri: params.redirectUri,
-        scope: "openid profile email",
+        scope: SCOPE,
         state,
         nonce,
         code_challenge: base64url(createHash("sha256").update(verifier).digest()),
@@ -363,7 +385,10 @@ export function createOpenClawIdSignIn(
       code: unknown;
       /** Gateway-owned sink, called only after all issuer-token checks pass. */
       onVerifiedAccount?: (account: OpenClawIdAccount) => Promise<void>;
-    }): Promise<{ account: OpenClawIdAccount; idToken: string } | OpenClawIdSignInRefusal> {
+    }): Promise<
+      | { account: OpenClawIdAccount; idToken: string; refreshToken?: string }
+      | OpenClawIdSignInRefusal
+    > {
       const entry = typeof params.state === "string" ? pending.get(params.state) : undefined;
       if (typeof params.state === "string") {
         pending.delete(params.state);
@@ -422,7 +447,7 @@ export function createOpenClawIdSignIn(
       }
       const account = accountFrom(claims);
       await params.onVerifiedAccount?.(account);
-      return { idToken, account };
+      return { idToken, account, ...refreshTokenOf(tokens) };
     },
 
     /**
@@ -450,7 +475,7 @@ export function createOpenClawIdSignIn(
             "content-type": "application/x-www-form-urlencoded",
             accept: "application/json",
           },
-          body: new URLSearchParams({ client_id: params.clientId, scope: "openid profile email" }),
+          body: new URLSearchParams({ client_id: params.clientId, scope: SCOPE }),
         },
         "issuer_unavailable",
       );
@@ -513,7 +538,7 @@ export function createOpenClawIdSignIn(
       owner: string;
     }): Promise<
       | { pending: true; interval: number }
-      | { account: OpenClawIdAccount; idToken: string }
+      | { account: OpenClawIdAccount; idToken: string; refreshToken?: string }
       | OpenClawIdSignInRefusal
     > {
       const state = typeof params.state === "string" ? params.state : "";
@@ -581,15 +606,126 @@ export function createOpenClawIdSignIn(
       if (!acceptedClaims(claims, expected)) {
         return refusal("id_token_invalid", "the issuer returned an unusable ID token");
       }
-      prune();
-      makeRoom(held, MAX_HELD);
-      held.set(tokenHash(idToken), {
+      hold(idToken, {
         owner: entry.owner,
         issuer: entry.issuer,
         clientId: entry.clientId,
         exp: claims.exp,
       });
-      return { idToken, account: accountFrom(claims) };
+      return { idToken, account: accountFrom(claims), ...refreshTokenOf(body) };
+    },
+
+    /**
+     * Redeems a refresh token the browser kept from a sign-in for a new ID token and refresh
+     * token (the issuer rotates it). With `owner`, a device sign-in's new ID token is held for
+     * that profile like the first one. `signed_out` means the issuer ended the sign-in.
+     */
+    async refresh(params: {
+      issuerUrl: string;
+      clientId: string;
+      refreshToken: unknown;
+      owner?: string;
+      onVerifiedAccount?: (account: OpenClawIdAccount) => Promise<void>;
+    }): Promise<
+      | { account: OpenClawIdAccount; idToken: string; refreshToken?: string }
+      | OpenClawIdSignInRefusal
+    > {
+      if (typeof params.refreshToken !== "string" || !params.refreshToken) {
+        return refusal("malformed", "refreshToken is required");
+      }
+      const meta = await metadata(params.issuerUrl);
+      if (isRefusal(meta)) {
+        return meta;
+      }
+      const response = await fetchJson(
+        fetchImpl,
+        meta.token_endpoint,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            accept: "application/json",
+          },
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: params.refreshToken,
+            client_id: params.clientId,
+          }),
+        },
+        "issuer_unavailable",
+      );
+      if (isRefusal(response)) {
+        return response;
+      }
+      const body = asRecord(response.body);
+      if (!response.httpOk) {
+        return body.error === "invalid_grant"
+          ? refusal("signed_out", "your OpenClaw ID sign-in ended; sign in again")
+          : refusal("issuer_unavailable", `token refresh failed with HTTP ${response.status}`);
+      }
+      const idToken = typeof body.id_token === "string" ? body.id_token : "";
+      const claims = decodeClaims(idToken);
+      const expected = {
+        issuer: meta.issuer,
+        clientId: params.clientId,
+        nonce: null,
+        nowMs: now(),
+      };
+      if (!acceptedClaims(claims, expected)) {
+        return refusal("id_token_invalid", "the issuer returned an unusable ID token");
+      }
+      const account = accountFrom(claims);
+      await params.onVerifiedAccount?.(account);
+      if (params.owner) {
+        hold(idToken, {
+          owner: params.owner,
+          issuer: meta.issuer,
+          clientId: params.clientId,
+          exp: claims.exp,
+        });
+      }
+      return { idToken, account, ...refreshTokenOf(body) };
+    },
+
+    /** Asks the issuer to revoke a refresh token the browser is discarding at sign-out. */
+    async revoke(params: {
+      issuerUrl: string;
+      clientId: string;
+      refreshToken: unknown;
+    }): Promise<{ revoked: true } | OpenClawIdSignInRefusal> {
+      if (typeof params.refreshToken !== "string" || !params.refreshToken) {
+        return refusal("malformed", "refreshToken is required");
+      }
+      const meta = await metadata(params.issuerUrl);
+      if (isRefusal(meta)) {
+        return meta;
+      }
+      if (!meta.revocation_endpoint) {
+        return refusal("issuer_invalid", "the OpenClaw ID issuer offers no token revocation");
+      }
+      const response = await fetchJson(
+        fetchImpl,
+        meta.revocation_endpoint,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            accept: "application/json",
+          },
+          body: new URLSearchParams({
+            token: params.refreshToken,
+            token_type_hint: "refresh_token",
+            client_id: params.clientId,
+          }),
+        },
+        "issuer_unavailable",
+      );
+      if (isRefusal(response)) {
+        return response;
+      }
+      return response.httpOk
+        ? { revoked: true }
+        : refusal("issuer_unavailable", `token revocation failed with HTTP ${response.status}`);
     },
 
     /**
