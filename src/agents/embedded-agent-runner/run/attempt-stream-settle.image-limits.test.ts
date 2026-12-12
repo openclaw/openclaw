@@ -73,6 +73,7 @@ describe("embedded provider image handoff", () => {
         getProviderRuntimeHandle: () => runtimeHandle,
         sandboxSessionKey: "agent:main:main",
         codeModeControlsEnabled: false,
+        preparedRequesterPolicy: undefined,
         providerPromptState: { state: {}, effectiveContextTokenBudget: 32_768 },
       });
       const message = {

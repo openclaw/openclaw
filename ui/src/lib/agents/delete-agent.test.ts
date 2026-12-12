@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { AgentsListResult } from "../../api/types.ts";
+import type { AgentsDeleteResult, AgentsListResult } from "../../api/types.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -96,6 +96,98 @@ it("excludes system and absent agents and preserves the last normal agent", asyn
     await deleteAgent(context, { id: "research", name: "Research" });
     expect(confirm).not.toHaveBeenCalled();
   } finally {
+    context.agents.dispose();
+  }
+});
+
+it("blocks a repeated delete until that target settles without blocking another agent", async () => {
+  const { context, roster, request } = await fixture();
+  roster.agents.push({ id: "other" });
+  await context.agents.refreshList();
+  const target = { id: "research", name: "Research" };
+  const dispatched = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<AgentsDeleteResult>();
+  let first = true;
+  confirm.mockResolvedValue(true);
+  request.mockImplementation(async (method, params?: { agentId: string }) => {
+    if (method === "agents.list") {
+      return structuredClone(roster);
+    }
+    if (method === "agents.delete" && params?.agentId === target.id && first) {
+      first = false;
+      dispatched.resolve();
+      return reply.promise;
+    }
+    return {};
+  });
+  const writes = () => request.mock.calls.filter(([method]) => method === "agents.delete");
+  const pending = deleteAgent(context, target);
+  try {
+    await dispatched.promise;
+    await deleteAgent(context, target);
+    expect(writes()).toEqual([["agents.delete", { agentId: "research", deleteFiles: true }]]);
+    expect(confirm).toHaveBeenCalledOnce();
+    await deleteAgent(context, { id: "other", name: "Other" });
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toEqual(["agents.delete", { agentId: "other", deleteFiles: true }]);
+    reply.reject(new Error("Synthetic deletion failure"));
+    await pending;
+    expect(toast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Synthetic deletion failure",
+    });
+    await deleteAgent(context, target);
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]).toEqual(writes()[0]);
+  } finally {
+    reply.resolve({ ok: true, agentId: target.id, removedBindings: 0 });
+    await pending;
+    context.agents.dispose();
+  }
+});
+
+it("keeps the successor deletion pending when the old connection settles", async () => {
+  const { context, source, roster, request } = await fixture();
+  const target = { id: "research", name: "Research" };
+  const reply = { ok: true, agentId: target.id, removedBindings: 0 } satisfies AgentsDeleteResult;
+  const oldReply = Promise.withResolvers<AgentsDeleteResult>();
+  const newReply = Promise.withResolvers<AgentsDeleteResult>();
+  const oldDispatch = Promise.withResolvers<void>();
+  const newDispatch = Promise.withResolvers<void>();
+  confirm.mockResolvedValue(true);
+  request.mockImplementation(async (method) => {
+    if (method === "agents.delete") {
+      oldDispatch.resolve();
+      return oldReply.promise;
+    }
+    return structuredClone(roster);
+  });
+  const successor = vi.fn(async (method: string) => {
+    if (method === "agents.delete") {
+      newDispatch.resolve();
+      return newReply.promise;
+    }
+    return structuredClone(roster);
+  });
+  try {
+    const first = deleteAgent(context, target);
+    await oldDispatch.promise;
+    source.publish({ ...source.gateway.snapshot, client: createTestGatewayClient(successor) });
+    await context.agents.ensureList();
+    const second = deleteAgent(context, target);
+    await newDispatch.promise;
+    oldReply.resolve(reply);
+    await first;
+    expect(context.agents.isDeleting(target.id)).toBe(true);
+    await deleteAgent(context, target);
+    expect(successor.mock.calls.filter(([method]) => method === "agents.delete")).toHaveLength(1);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    newReply.resolve(reply);
+    await second;
+    expect(context.agents.isDeleting(target.id)).toBe(false);
+  } finally {
+    oldReply.resolve(reply);
+    newReply.resolve(reply);
     context.agents.dispose();
   }
 });
