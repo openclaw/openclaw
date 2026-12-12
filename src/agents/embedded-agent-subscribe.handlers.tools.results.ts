@@ -478,7 +478,7 @@ export async function emitToolResultOutput(params: {
   const approvalUnavailable =
     !isToolError && approvalPending ? null : readExecApprovalUnavailableDetails(result);
   if (!isToolError && (approvalPending || approvalUnavailable)) {
-    if (!ctx.params.onToolResult) {
+    if (!ctx.params.onToolResult || ctx.state.unsubscribed) {
       return;
     }
     // Setup notices are progress; only pending approvals suppress the final answer.
@@ -487,11 +487,16 @@ export async function emitToolResultOutput(params: {
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
+      if (ctx.state.unsubscribed) {
+        return;
+      }
       if (approvalPending) {
         await ctx.params.onToolResult(
           replies.buildTypedExecApprovalPendingReplyPayload(approvalPending),
         );
-        ctx.state.deterministicApprovalPromptSent = true;
+        if (!ctx.state.unsubscribed) {
+          ctx.state.deterministicApprovalPromptSent = true;
+        }
       } else if (approvalUnavailable) {
         await ctx.params.onToolResult?.(
           replies.buildExecApprovalUnavailableReplyPayload(approvalUnavailable),
@@ -500,6 +505,9 @@ export async function emitToolResultOutput(params: {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.log.warn(`failed to deliver exec approval prompt: ${message}`);
+      if (ctx.state.unsubscribed) {
+        return;
+      }
       const approvalMeta = meta ? `${meta} · approval prompt delivery` : "approval prompt delivery";
       const terminal = (ctx.params.observeToolTerminal ?? resolveFallbackToolTerminalObserver(ctx))(
         {

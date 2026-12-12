@@ -661,9 +661,11 @@ export async function prepareToolExecutionEnd(
         sanitizedResult,
       });
     }
-    await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
-      ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);
-    });
+    if (!ctx.state.unsubscribed) {
+      await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
+        ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);
+      });
+    }
   }
 }
 
