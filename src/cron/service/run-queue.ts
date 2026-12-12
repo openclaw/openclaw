@@ -85,6 +85,16 @@ export type RequestedCronRun = CronQueuedRun & {
   activation: Promise<void>;
 };
 
+function registerServiceCronRunQueue(state: CronServiceState): void {
+  registerCronRunQueue(state, {
+    drain: () => drainCronRunQueue(state),
+    preservesCadence: (receiptId) => {
+      const pending = launchStates.get(state)?.contexts.get(receiptId);
+      return pending ? isImmediateCronRunMode(pending.options.mode) : undefined;
+    },
+  });
+}
+
 function pumpCronRunQueues(state: CronServiceState, wake = true): void {
   const queue = launchState(state);
   if (!queue.contexts.size && !queue.running.size) {
@@ -143,7 +153,7 @@ export function adoptCronRunRequests(
     };
     void launch.completion.promise.catch(() => {});
     launchState(state).contexts.set(entry.runReceipt.receiptId, launch);
-    registerCronRunQueue(state, () => drainCronRunQueue(state));
+    registerServiceCronRunQueue(state);
     watchCronRunCancellation(state, launch);
     return Object.assign({}, entry, {
       completion: launch.completion.promise,
@@ -481,7 +491,7 @@ export async function launchCronRunQueueResult(
       // Recovered requests have no caller waiting on their completion.
       void pending.completion.promise.catch(() => {});
       launchState(state).contexts.set(entry.runReceipt.receiptId, pending);
-      registerCronRunQueue(state, () => drainCronRunQueue(state));
+      registerServiceCronRunQueue(state);
     }
     pending.receipt = entry.runReceipt;
     if (preparing && pending.preparation?.agentId === entry.runReceipt.agentId) {

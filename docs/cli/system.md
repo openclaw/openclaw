@@ -52,9 +52,12 @@ notice instead. When both one-shots must wait, the one whose window opens first
 can receive the notice even if it was due later. A reminder with an empty window
 (equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
 is skipped as a receiver if none of its scheduled hours and minutes fall inside
-that window.
-For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
-09:00–17:00 UTC window. It does not take the notice away from a later reminder.
+that window. For staggered UTC cron reminders, the check includes the actual
+per-reminder delay and scheduled seconds.
+Interval reminders whose scheduled times miss their UTC active hours are also
+skipped as receivers. For example, a reminder that repeats every 12 hours at
+08:00 and 20:00 UTC misses a 09:00–10:00 UTC window. It does not take the notice
+away from a later reminder.
 If a cron reminder’s next run is outside its active hours, another reminder can
 receive the notice while the first one is still outside its active hours, even
 if the first reminder skips several scheduled runs. This also works

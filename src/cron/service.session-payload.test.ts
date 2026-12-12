@@ -68,7 +68,7 @@ async function service(overrides: Partial<CronServiceDeps> = {}, now = Date.now(
     clock.setTime(at);
     await onTimer(state);
   };
-  return { cron, storePath, scheduler, events, run, tick };
+  return { cron, storePath, scheduler, events, run, tick, clock };
 }
 
 const jobInput = (overrides: Partial<CronJobCreate> = {}) =>
@@ -262,6 +262,496 @@ describe("ordinary session agent turns", () => {
         });
       } finally {
         settlement.resolve({ status: "error", error: "fixture cleanup" });
+        await running;
+      }
+    },
+  );
+});
+
+describe("deferred wake during recurring execution", () => {
+  it.each([
+    ["cron", "before"],
+    ["every", "before"],
+    ["cron", "during"],
+  ] as const)(
+    "keeps an active paced %s/%s eligible when its authored slots miss the window",
+    async (kind, timing) => {
+      const entered = createDeferred();
+      const release = createDeferred();
+      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "ok",
+          executionStarted: true,
+          nextCheck: { delayMs: timing === "during" ? 240_000 : 86_399_000 },
+        };
+      });
+      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+      const { cron, tick, clock } = await service(
+        {
+          runSessionEvent,
+          deferSessionEvent,
+          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        },
+        Date.parse("2026-12-09T07:59:00Z"),
+      );
+      const job = await cron.add(
+        jobInput({
+          schedule:
+            kind === "cron"
+              ? { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 300_000 }
+              : { kind, everyMs: 43_200_000, anchorMs: Date.parse("2026-12-09T08:00:00Z") },
+          pacing: { min: "1m", max: "26h" },
+          activeHours: { start: "08:00", end: "10:00", timezone: "UTC" },
+          payload: { kind: "agentTurn", message: "Check the inbox" },
+        }),
+      );
+      if (kind === "cron") {
+        expect(job.schedule).toMatchObject({ kind: "cron", staggerMs: 300_000 });
+      }
+      const first = job.state.nextRunAtMs;
+      if (first === undefined) {
+        throw new Error("Cron did not schedule its first occurrence");
+      }
+      const minute = new Date(first).getUTCMinutes() === 0 ? 2 : 0;
+      const started = Date.parse("2026-12-10T09:00:30Z") + minute * 60_000;
+      const runningAt = kind === "every" ? started + 30_000 : started;
+      const next =
+        timing === "during" ? Date.parse("2026-12-10T09:15:00Z") : runningAt + 86_400_000;
+      let running: Promise<void> | undefined;
+      try {
+        await cron.start();
+        runSessionEvent.mockResolvedValueOnce({
+          status: "ok",
+          executionStarted: true,
+          nextCheck: { delayMs: started - first },
+        });
+        await tick(first);
+        expect(cron.getJob(job.id)?.state.pacedNextRunAtMs).toBe(started);
+        clock.setTime(first + 60_000);
+        if (timing === "before") {
+          await cron.update(job.id, {
+            activeHours: {
+              start: kind === "every" || minute === 0 ? "09:00" : "09:02",
+              end: kind === "every" ? "10:00" : minute === 0 ? "09:01" : "09:03",
+              timezone: "UTC",
+            },
+          });
+        }
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(started);
+        if (kind === "every") {
+          runSessionEvent.mockResolvedValueOnce({
+            status: "error",
+            error: "provider request timed out",
+            errorClassification: { kind: "reason", reason: "timeout" },
+            executionStarted: true,
+          });
+          await tick(started);
+          expect(cron.getJob(job.id)?.state).toMatchObject({
+            consecutiveErrors: 1,
+            nextRunAtMs: runningAt,
+          });
+        }
+        running = tick(runningAt);
+        await awaitGateBeforeSettlement(entered.promise, running, "Paced occurrence did not start");
+        if (timing === "during") {
+          clock.setTime(Date.parse("2026-12-10T09:10:00Z"));
+          await cron.update(job.id, {
+            activeHours: { start: "09:10", end: "09:20", timezone: "UTC" },
+          });
+          clock.setTime(Date.parse("2026-12-10T09:11:00Z"));
+        } else {
+          clock.setTime(runningAt + 1_000);
+        }
+        const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
+        release.resolve();
+        await running;
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+        await tick(next);
+        expect(runSessionEvent).toHaveBeenCalledTimes(kind === "every" ? 4 : 3);
+        expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
+        expect(wake).toMatchObject({ ok: true });
+        expect(deferSessionEvent).toHaveBeenCalledOnce();
+        expect(deferSessionEvent.mock.calls[0]?.[4]).toBeGreaterThan(runningAt);
+        expect(deferSessionEvent.mock.calls[0]?.[4]).toBeLessThanOrEqual(next);
+      } finally {
+        release.resolve();
+        await running;
+      }
+    },
+  );
+
+  it("refuses a wake whose cutoff changes during target capture", async () => {
+    const anchor = Date.parse("2026-12-11T09:00:00Z");
+    const next = Date.parse("2026-12-11T10:00:00Z");
+    const capturing = createDeferred();
+    const releaseCapture = createDeferred();
+    const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>(
+      async (_text, _job, _target, assertCurrent) => {
+        assertCurrent();
+      },
+    );
+    const { cron, tick, clock, run } = await service(
+      {
+        deferSessionEvent,
+        resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+      },
+      anchor - 60_000,
+    );
+    const job = await cron.add(
+      jobInput({
+        schedule: { kind: "every", everyMs: 3_600_000, anchorMs: anchor },
+        payload: { kind: "agentTurn", message: "Check the inbox" },
+      }),
+    );
+    let waking: Promise<unknown> | undefined;
+    try {
+      await cron.start();
+      run.mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        provider: "openai",
+        rateLimitResetAt: Date.parse("2026-12-11T15:30:00Z"),
+        executionStarted: true,
+      });
+      await tick(anchor);
+      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(Date.parse("2026-12-11T16:00:00Z"));
+      clock.setTime(anchor + 120_000);
+      waking = cron
+        .wake({
+          mode: "next-heartbeat",
+          text: "new notice",
+          captureWakeTarget: async (agentId, sessionKey) => {
+            capturing.resolve();
+            await releaseCapture.promise;
+            return {
+              agentId,
+              sessionKey,
+              sessionId: "capture-fixture",
+              generation: "capture-fixture",
+            };
+          },
+        })
+        .catch((error: unknown) => error);
+      await awaitGateBeforeSettlement(capturing.promise, waking, "Wake did not capture its target");
+      clock.setTime(anchor + 300_000);
+      await cron.run(job.id, "force");
+      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+      releaseCapture.resolve();
+      const result = await waking;
+      await tick(next);
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
+      expect(result).toBeInstanceOf(Error);
+      expect(String(result)).toContain("Scheduled wake receiver changed during admission");
+    } finally {
+      releaseCapture.resolve();
+      await waking;
+    }
+  });
+
+  it.each(["before", "during"] as const)(
+    "reschedules notices accepted %s manual recovery",
+    async (timing) => {
+      const anchor = Date.parse("2026-12-11T09:00:00Z");
+      const started = Date.parse("2026-12-11T09:05:00Z");
+      const next = Date.parse("2026-12-11T10:00:00Z");
+      const entered = createDeferred();
+      const release = createDeferred();
+      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+        entered.resolve();
+        await release.promise;
+        return { status: "ok", executionStarted: true };
+      });
+      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+      const rescheduleDeferredSessionEvents =
+        vi.fn<NonNullable<CronServiceDeps["rescheduleDeferredSessionEvents"]>>();
+      const { cron, tick, clock } = await service(
+        {
+          runSessionEvent,
+          deferSessionEvent,
+          rescheduleDeferredSessionEvents,
+          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        },
+        anchor - 60_000,
+      );
+      const job = await cron.add(
+        jobInput({
+          schedule: { kind: "every", everyMs: 3_600_000, anchorMs: anchor },
+          activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+          payload: { kind: "agentTurn", message: "Check the inbox" },
+        }),
+      );
+      let running: Promise<unknown> | undefined;
+      try {
+        await cron.start();
+        runSessionEvent.mockResolvedValueOnce({
+          status: "error",
+          error: "429 rate limited",
+          provider: "openai",
+          rateLimitResetAt: Date.parse("2026-12-11T15:30:00Z"),
+          executionStarted: true,
+        });
+        await tick(anchor);
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          consecutiveErrors: 1,
+          nextRunAtMs: Date.parse("2026-12-11T16:00:00Z"),
+        });
+        clock.setTime(anchor + 120_000);
+        const priorWake =
+          timing === "before"
+            ? await cron.wake({ mode: "next-heartbeat", text: "new notice" })
+            : undefined;
+        clock.setTime(started);
+        running = cron.run(job.id, "force");
+        await awaitGateBeforeSettlement(entered.promise, running, "Manual recovery did not start");
+        clock.setTime(started + 60_000);
+        const wake = priorWake ?? (await cron.wake({ mode: "next-heartbeat", text: "new notice" }));
+        release.resolve();
+        await running;
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+        await tick(next);
+        expect(runSessionEvent).toHaveBeenCalledTimes(3);
+        expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
+        expect(wake).toMatchObject({ ok: true });
+        expect(deferSessionEvent).toHaveBeenCalledOnce();
+        expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(Date.parse("2026-12-11T16:00:00Z"));
+        expect(rescheduleDeferredSessionEvents).toHaveBeenCalledExactlyOnceWith(
+          job.id,
+          Date.parse("2026-12-11T16:00:00Z"),
+          next,
+        );
+      } finally {
+        release.resolve();
+        await running;
+      }
+    },
+  );
+
+  it("keeps a paced interval notice eligible for the next actual run", async () => {
+    const anchor = Date.parse("2026-12-09T09:10:00Z");
+    const previous = Date.parse("2026-12-10T09:07:00Z");
+    const started = Date.parse("2026-12-11T09:05:00Z");
+    const next = Date.parse("2026-12-12T09:05:00Z");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+      entered.resolve();
+      await release.promise;
+      return { status: "ok", executionStarted: true };
+    });
+    const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+    const { cron, tick, clock } = await service(
+      {
+        runSessionEvent,
+        deferSessionEvent,
+        resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+      },
+      anchor - 60_000,
+    );
+    const job = await cron.add(
+      jobInput({
+        schedule: { kind: "every", everyMs: 86_400_000, anchorMs: anchor },
+        pacing: { min: "1m", max: "24h" },
+        activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+        payload: { kind: "agentTurn", message: "Check the inbox" },
+      }),
+    );
+    let running: Promise<void> | undefined;
+    try {
+      await cron.start();
+      for (const [at, delayMs, nextRunAtMs] of [
+        [anchor, 86_220_000, previous],
+        [previous, 86_280_000, started],
+      ] as const) {
+        runSessionEvent.mockResolvedValueOnce({
+          status: "ok",
+          executionStarted: true,
+          nextCheck: { delayMs },
+        });
+        await tick(at);
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastRunAtMs: at,
+          lastRunStatus: "ok",
+          nextRunAtMs,
+          pacedNextRunAtMs: nextRunAtMs,
+        });
+      }
+      running = tick(started);
+      await awaitGateBeforeSettlement(entered.promise, running, "Paced interval did not start");
+      clock.setTime(Date.parse("2026-12-11T09:11:00Z"));
+      const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
+      release.resolve();
+      await running;
+      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+      await tick(next);
+      expect(runSessionEvent).toHaveBeenCalledTimes(4);
+      expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
+      expect(wake).toMatchObject({ ok: true });
+      expect(deferSessionEvent).toHaveBeenCalledOnce();
+      const cutoff = deferSessionEvent.mock.calls[0]?.[4];
+      expect(cutoff).toBeGreaterThan(started);
+      expect(cutoff).toBeLessThanOrEqual(next);
+    } finally {
+      release.resolve();
+      await running;
+    }
+  });
+
+  it.each(["ordinary", "recovery", "unreachable-recovery"] as const)(
+    "defers notices only to reachable occurrences after delayed %s",
+    async (scenario) => {
+      const recovery = scenario !== "ordinary";
+      const unreachable = scenario === "unreachable-recovery";
+      const anchor = Date.parse(
+        unreachable
+          ? "2026-12-10T08:00:00Z"
+          : recovery
+            ? "2026-12-10T09:00:00Z"
+            : "2026-12-11T08:59:00Z",
+      );
+      const started = Date.parse(
+        unreachable
+          ? "2026-12-11T09:10:00Z"
+          : recovery
+            ? "2026-12-11T09:05:00Z"
+            : "2026-12-11T09:01:00Z",
+      );
+      const cutoff = started + 1;
+      const next = Date.parse(
+        unreachable
+          ? "2026-12-12T08:00:00Z"
+          : recovery
+            ? "2026-12-12T09:00:00Z"
+            : "2026-12-11T21:01:00Z",
+      );
+      const entered = createDeferred();
+      const release = createDeferred();
+      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+        entered.resolve();
+        await release.promise;
+        return { status: "ok", executionStarted: true };
+      });
+      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+      const { cron, tick, clock } = await service(
+        {
+          runSessionEvent,
+          deferSessionEvent,
+          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        },
+        anchor - 60_000,
+      );
+      const job = await cron.add(
+        jobInput({
+          schedule: {
+            kind: "every",
+            everyMs: recovery ? 86_400_000 : 43_200_000,
+            anchorMs: anchor,
+          },
+          activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+          payload: { kind: "agentTurn", message: "Check the inbox" },
+        }),
+      );
+      let running: Promise<void> | undefined;
+      try {
+        await cron.start();
+        if (recovery) {
+          runSessionEvent.mockResolvedValueOnce({
+            status: "error",
+            error: unreachable ? "provider request timed out" : "provider unavailable",
+            errorClassification: unreachable ? { kind: "reason", reason: "timeout" } : undefined,
+            executionStarted: true,
+          });
+          await tick(Date.parse(unreachable ? "2026-12-11T09:05:00Z" : "2026-12-10T09:00:00Z"));
+          expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(1);
+          if (unreachable) {
+            expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeLessThanOrEqual(started);
+          }
+        }
+        running = tick(started);
+        await awaitGateBeforeSettlement(entered.promise, running, "Interval did not start");
+        clock.setTime(started + 60_000);
+        expect(await cron.wake({ mode: "next-heartbeat", text: "new notice" })).toMatchObject({
+          ok: !unreachable,
+        });
+        expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual(
+          unreachable ? [] : [cutoff],
+        );
+        release.resolve();
+        await running;
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
+      } finally {
+        release.resolve();
+        await running;
+      }
+    },
+  );
+});
+
+describe("deferred wake during edited schedule execution", () => {
+  it.each(["at", "cron"] as const)(
+    "keeps an overdue edited %s eligible for a later notice",
+    async (kind) => {
+      const started = Date.parse("2026-12-11T09:00:00Z");
+      const replacement = started + 120_000;
+      const entered = createDeferred();
+      const release = createDeferred();
+      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
+        entered.resolve();
+        await release.promise;
+        return { status: "ok", executionStarted: true };
+      });
+      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+      const { cron, tick, clock } = await service(
+        {
+          runSessionEvent,
+          deferSessionEvent,
+          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        },
+        started - 60_000,
+      );
+      const job = await cron.add(
+        jobInput({
+          schedule:
+            kind === "at"
+              ? schedule("at", started)
+              : { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+          deleteAfterRun: false,
+          payload: { kind: "agentTurn", message: "Check the inbox" },
+        }),
+      );
+      let running: Promise<void> | undefined;
+      try {
+        await cron.start();
+        running = tick(started);
+        await awaitGateBeforeSettlement(entered.promise, running, "One-shot did not start");
+        clock.setTime(started + 60_000);
+        await cron.update(job.id, {
+          schedule:
+            kind === "at"
+              ? schedule("at", replacement)
+              : { kind, expr: "2 9 * * *", tz: "UTC", staggerMs: 0 },
+        });
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          runningAtMs: started,
+          nextRunAtMs: replacement,
+        });
+        clock.setTime(started + 180_000);
+        const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
+        release.resolve();
+        await running;
+        expect(cron.getJob(job.id)).toMatchObject({
+          enabled: true,
+          state: { nextRunAtMs: replacement },
+        });
+        await tick(started + 180_000);
+        expect(runSessionEvent).toHaveBeenCalledTimes(2);
+        expect(cron.getJob(job.id)?.enabled).toBe(kind === "cron");
+        expect(wake).toMatchObject({ ok: true });
+        expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual([replacement]);
+      } finally {
+        release.resolve();
         await running;
       }
     },

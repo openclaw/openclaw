@@ -2,7 +2,6 @@
 import { CronPattern } from "croner";
 import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveCronTimezone } from "./expression.js";
-import { resolveCronStaggerMs } from "./stagger.js";
 import type { CronActiveHours } from "./types-shared.js";
 import type { CronSchedule } from "./types.js";
 
@@ -55,29 +54,47 @@ export function canCronScheduleReachActiveHours(
   schedule: CronSchedule,
   active: CronActiveHours,
   runAtMs: number,
+  staggerOffsetMs: number,
   userTimezone?: string,
 ): boolean {
   if (active.start === active.end) {
     return false;
   }
-  if (schedule.kind === "every" && schedule.everyMs % 86_400_000 === 0) {
-    // Whole days preserve the UTC clock slot. A delayed run can differ from its anchor.
-    return (
-      !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
-      isCronWithinActiveHours(active, runAtMs, userTimezone) ||
-      schedule.anchorMs === undefined ||
-      isCronWithinActiveHours(active, schedule.anchorMs, userTimezone)
-    );
-  }
-  if (schedule.kind !== "cron" || resolveCronStaggerMs(schedule) !== 0) {
+  if (schedule.kind !== "every" && schedule.kind !== "cron") {
     return true;
+  }
+  const clockMs = (time: string) =>
+    (Number(time.slice(0, 2)) * 60 + Number(time.slice(3))) * 60_000;
+  const startMs = clockMs(active.start);
+  const endMs = clockMs(active.end);
+  const windowMs = (endMs > startMs ? endMs : endMs + 86_400_000) - startMs;
+  if (schedule.kind === "every") {
+    if (
+      !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
+      schedule.anchorMs === undefined
+    ) {
+      return true;
+    }
+    let periodMs = 86_400_000;
+    let intervalMs = Math.floor(schedule.everyMs);
+    while (intervalMs > 0) {
+      const remainder = periodMs % intervalMs;
+      periodMs = intervalMs;
+      intervalMs = remainder;
+    }
+    const cycleReachesWindow = (phaseMs: number) =>
+      (((Math.floor(phaseMs) - startMs) % periodMs) + periodMs) % periodMs < windowMs;
+    return cycleReachesWindow(runAtMs) || cycleReachesWindow(schedule.anchorMs);
   }
   const timezone = resolveCronTimezone(schedule.tz);
   // Catch-up and paced runs need not land on the authored cron expression.
   if (isCronWithinActiveHours(active, runAtMs, userTimezone)) {
     return true;
   }
-  if (!sameTimeZone(timezone, activeHoursTimezone(active, userTimezone))) {
+  if (
+    !sameTimeZone(timezone, activeHoursTimezone(active, userTimezone)) ||
+    (staggerOffsetMs > 0 && !sameTimeZone(timezone, "UTC"))
+  ) {
     return true;
   }
   // Cron also accepts one-time ISO dates, which have no repeating clock pattern.
@@ -93,7 +110,10 @@ export function canCronScheduleReachActiveHours(
       pattern.minute.some(
         (minuteSet, m) =>
           minuteSet &&
-          containsMinute(active, `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`),
+          pattern.second.some((secondSet, s) => {
+            const shiftedMs = ((h * 3_600 + m * 60 + s) * 1_000 + staggerOffsetMs) % 86_400_000;
+            return secondSet && (shiftedMs - startMs + 86_400_000) % 86_400_000 < windowMs;
+          }),
       ),
   );
 }

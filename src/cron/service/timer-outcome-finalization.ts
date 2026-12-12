@@ -222,6 +222,27 @@ export async function finalizeCompletedCronRunOutcomes(
         return !committedSuccessfully && canRetry();
       },
     );
+    for (const plan of committed.eventPlans) {
+      const outcome = outcomes[plan.outcomeIndex]!;
+      const fromMs = outcome.job.state.nextRunAtMs;
+      const toMs = plan.job.state.nextRunAtMs;
+      if (
+        outcome.request?.preserveCadence &&
+        outcome.status === "ok" &&
+        fromMs !== undefined &&
+        toMs !== undefined &&
+        toMs < fromMs
+      ) {
+        try {
+          await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, fromMs, toMs);
+        } catch (error) {
+          state.deps.log.warn(
+            { jobId: plan.job.id, err: String(error) },
+            "cron: deferred notice reschedule failed",
+          );
+        }
+      }
+    }
     // Notification failures cannot hold the writer or undo terminal accounting.
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: post-run notification failed");

@@ -23,6 +23,7 @@ import {
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
   resolveCronRestartRetryAtMs,
+  shouldPreserveEveryAnchor,
 } from "./jobs-scheduling.js";
 import { cronNotificationJob, resolveCronNotificationQueueOwner } from "./notification-intents.js";
 import {
@@ -117,7 +118,7 @@ export function applyJobResult(
       : undefined;
   // A provider's stated rate-limit reset bounds every retry: running earlier only hits it again.
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
-  const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
+  const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
@@ -596,9 +597,7 @@ export function applyJobResult(
       );
       job.state.pacedNextRunAtMs = nextRunAtMs;
     } else if (isJobEnabled(job)) {
-      const naturalNext = computeNaturalNext(
-        previousConsecutiveErrors > 0 || previousRunInterruptedByRestart,
-      );
+      const naturalNext = computeNaturalNext(preserveEveryAnchor);
       if (job.schedule.kind === "cron") {
         // Safety net: ensure the next fire is at least MIN_REFIRE_GAP_MS
         // after the current run ended.  Prevents spin-loops when the

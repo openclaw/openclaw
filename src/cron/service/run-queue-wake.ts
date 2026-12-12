@@ -1,6 +1,11 @@
 import type { CronServiceState } from "./state.js";
 
-const pendingQueues = new Map<CronServiceState, () => Promise<void>>();
+type CronRunQueueOwner = {
+  drain: () => Promise<void>;
+  preservesCadence: (receiptId: string) => boolean | undefined;
+};
+
+const pendingQueues = new Map<CronServiceState, CronRunQueueOwner>();
 const queueTurns = new Map<CronServiceState, Set<() => void>>();
 const schedulers = new Map<CronServiceState, { refresh: () => void; drain: () => Promise<void> }>();
 
@@ -16,8 +21,8 @@ export function registerCronSchedulerRefresh(
 }
 
 /** Only services with pending launch contexts receive same-store wake notifications. */
-export function registerCronRunQueue(state: CronServiceState, drain: () => Promise<void>): void {
-  pendingQueues.set(state, drain);
+export function registerCronRunQueue(state: CronServiceState, owner: CronRunQueueOwner): void {
+  pendingQueues.set(state, owner);
 }
 
 export function releaseCronRunQueue(state: CronServiceState): void {
@@ -27,6 +32,22 @@ export function releaseCronRunQueue(state: CronServiceState): void {
 export function listCronRunQueueOwners(state: CronServiceState): CronServiceState[] {
   const storeKey = state.deps.storeKey;
   return [...pendingQueues.keys()].filter((owner) => owner.deps.storeKey === storeKey);
+}
+
+export function isCronRunPreservingCadence(
+  state: CronServiceState,
+  receiptId: string | undefined,
+): boolean {
+  if (!receiptId) {
+    return false;
+  }
+  for (const owner of listCronRunQueueOwners(state)) {
+    const preserves = pendingQueues.get(owner)?.preservesCadence(receiptId);
+    if (preserves !== undefined) {
+      return preserves;
+    }
+  }
+  return false;
 }
 
 export function wakeCronRunQueues(state: CronServiceState): void {
@@ -46,7 +67,7 @@ export function wakeCronRunQueues(state: CronServiceState): void {
       }
     }
   }
-  for (const [owner, drain] of pendingQueues) {
+  for (const [owner, { drain }] of pendingQueues) {
     if (owner.deps.storeKey === storeKey) {
       void drain().catch((error: unknown) =>
         owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
