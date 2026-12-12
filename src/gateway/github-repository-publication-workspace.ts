@@ -114,7 +114,6 @@ export async function captureCheckpoint<T>(
     prepared: {
       snapshot: GitHubRepositoryPublicationSnapshot;
       snapshotRoot: string;
-      history?: import("./worker-environments/session-repository-checkpoints.types.js").RepositoryGitHistory;
       authority: GitHubPublicationTransitionAuthority;
     },
   ) => Promise<T>,
@@ -227,7 +226,6 @@ export async function captureCheckpoint<T>(
         {
           snapshot,
           snapshotRoot: payload.publicationStagingRoot,
-          history: payload,
           authority: selectedAuthority,
         },
       );
