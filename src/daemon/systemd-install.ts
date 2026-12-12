@@ -212,7 +212,11 @@ async function writeSystemdUnit(
     warn,
     beforeRecovery,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
-  load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
+  load?: (
+    env: GatewayServiceEnv,
+    replacing: boolean,
+    beforeAction?: (action: string) => void,
+  ) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
   await withGatewayServiceInstallationRecovery(
     async () => {
@@ -222,6 +226,13 @@ async function writeSystemdUnit(
     async () => false,
   );
 
+  if (!env.OPENCLAW_SYSTEMD_UNIT?.trim()) {
+    const installed = await findSystemdGatewayScope(env, "user");
+    if (installed && installed.unitName !== `${resolveSystemdServiceName(env)}.service`) {
+      env = { ...env, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
+      environment = { ...environment, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
+    }
+  }
   const unitPath = resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(
     env,
@@ -458,11 +469,11 @@ async function writeSystemdUnit(
       if (load) {
         if (recovery) {
           await withGatewayServiceInstallationRecovery(
-            () => load(existingUnit !== null, recovery.beforeAction),
+            () => load(env, existingUnit !== null, recovery.beforeAction),
             restore,
           );
         } else {
-          await load(existingUnit !== null);
+          await load(env, existingUnit !== null);
         }
       }
       return { unitPath, backedUp: existingUnit !== null };
@@ -564,8 +575,12 @@ export async function stageSystemdService({
 export async function installSystemdService(
   args: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
-    const { env, preserveAutoStart } = args;
+  const load = async (
+    env: GatewayServiceEnv,
+    replacing: boolean,
+    beforeAction?: (action: string) => void,
+  ) => {
+    const { preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
     // A system unit may appear after publication. Refuse before the user manager
     // can load a second supervisor for the same gateway name.
