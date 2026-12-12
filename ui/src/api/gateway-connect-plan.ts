@@ -303,6 +303,7 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
