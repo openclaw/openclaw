@@ -1128,7 +1128,7 @@ internal class WearViewModel(
         pendingNotificationSession = null
         cancelLoad()
       }
-      if (current.activeAgentId != agentId) {
+      if (current.activeAgentId != agentId || repository.status(phoneNodeId).activeAgentId != agentId) {
         repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
       }
       if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction

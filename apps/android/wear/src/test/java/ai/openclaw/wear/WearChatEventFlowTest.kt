@@ -266,13 +266,11 @@ class WearChatEventFlowTest {
   @Config(qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun pickingPhoneAgentAfterReconnectLeavesNotificationChat() {
-    for (pickAgent in listOf(false, true)) {
+    for (phoneAgentAtPick in listOf(null, "other", "main")) {
       withFlow { flow ->
         val notification = "agent:main:notification"
-        val phoneChat = "agent:other:phone"
         flow.offListSessionKey = notification
-        flow.phoneActiveChat = "other" to phoneChat
-        flow.sessionList = """[{"key":"$phoneChat","agentId":"other","displayName":"Phone chat"}]"""
+        flow.setPhoneAgent("other")
         val launch =
           Intent()
             .putExtra(EXTRA_SESSION_KEY, notification)
@@ -284,23 +282,22 @@ class WearChatEventFlowTest {
         flow.settleApp()
         assertEquals(notification, flow.state.selectedSession?.key)
         flow.scrollAppTo(4)
-        var phoneAgentSelected = false
-        if (pickAgent) {
+        if (phoneAgentAtPick != null) {
           flow.clickAppAction("Session: Current session")
           flow.scrollAppTo(2)
           flow.clickAppAction("AGENT")
           flow.scrollAppTo(3)
           flow.captureApp("picker")
-          phoneAgentSelected = flow.appAction("other").config[SemanticsProperties.Selected]
+          assertFalse(flow.appAction("other").config[SemanticsProperties.Selected])
+          flow.setPhoneAgent(phoneAgentAtPick)
           flow.clickAppAction("other")
           flow.settleApp()
           flow.scrollAppTo(4)
-          flow.captureApp("after-pick")
+          flow.captureApp(if (phoneAgentAtPick == "main") "after-phone-switch" else "after-pick")
         }
         flow.submitFromApp("Hello")
-        assertEquals(listOf(if (pickAgent) phoneChat else notification), flow.sentSessionKeys)
-        assertFalse(phoneAgentSelected)
-        assertFalse(WearRpcMethod.AgentsSelect in flow.rpcs)
+        assertEquals("Phone agent at pick: $phoneAgentAtPick", listOf(if (phoneAgentAtPick == null) notification else "agent:other:phone"), flow.sentSessionKeys)
+        assertEquals(phoneAgentAtPick == "main", WearRpcMethod.AgentsSelect in flow.rpcs)
       }
     }
   }
@@ -316,8 +313,7 @@ class WearChatEventFlowTest {
       }
 
       flow.offListSessionKey = originalKey
-      flow.phoneActiveChat = "other" to "agent:other:phone"
-      flow.sessionList = """[{"key":"agent:other:phone","agentId":"other"}]"""
+      flow.setPhoneAgent("other")
       flow.historyMessages = """[{"role":"assistant","content":"Reply from the notification's chat"}]"""
       openNotification()
       assertEquals(originalKey, flow.state.selectedSession?.key)
@@ -353,8 +349,7 @@ class WearChatEventFlowTest {
 
       openNotification()
       flow.connection(false)
-      flow.phoneActiveChat = "third" to "agent:third:phone"
-      flow.sessionList = """[{"key":"agent:third:phone","agentId":"third"}]"""
+      flow.setPhoneAgent("third")
       flow.connection(true)
       assertEquals("agent:third:phone", flow.state.selectedSession?.key)
     }
@@ -4116,6 +4111,12 @@ class WearChatEventFlowTest {
       eventStreamId = "epoch-a",
     )
 
+    fun setPhoneAgent(agentId: String) {
+      val key = "agent:$agentId:phone"
+      phoneActiveChat = agentId to key
+      sessionList = """[{"key":"$key","agentId":"$agentId","displayName":"Phone chat"}]"""
+    }
+
     fun changeReachablePhone(nodeId: String?) {
       reachablePhone = nodeId
       client.updatePreferredPhoneNodeId(nodeId)
@@ -4180,7 +4181,9 @@ class WearChatEventFlowTest {
           }
 
           WearRpcMethod.AgentsSelect -> {
-            buildJsonObject {}
+            val agentId = request.params.getValue("agentId")
+            if (error == null) setPhoneAgent(agentId.jsonPrimitive.content)
+            buildJsonObject { put("activeAgentId", agentId) }
           }
 
           WearRpcMethod.SessionsList -> {
