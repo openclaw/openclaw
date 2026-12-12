@@ -69,7 +69,7 @@ class WearReplyTextProjectionTest {
       val source = reply(full)
       val controller =
         WearProxyController(
-          requestGateway = { method, _ ->
+          requestGateway = { method, _, _ ->
             assertEquals("chat.history", method)
             buildJsonObject {
               put(

@@ -4,9 +4,11 @@ import { createMemo, For, lazy, merge, Show } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ActivityOperation } from "./chat-message-activity-operation.tsx";
@@ -18,16 +20,20 @@ import {
   ExpandedToolCardContent,
   ToolPreview,
 } from "./chat-message-deferred.tsx";
-import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
+import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
 import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
-const ToolMessageSummary = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
-  export: "ToolMessageSummary",
+registerEnglishCatalog(registerChatToolContentEnglish);
+
+const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
+  export: "StandaloneToolRow",
 });
 
-type ToolMessageProps = ContentProps & { renderContents: () => JSX.Element };
+type ToolMessageProps = ContentProps & {
+  renderContents: () => JSX.Element;
+};
 
 export function InlineToolCards(props: {
   cards: ToolCard[];
@@ -152,6 +158,12 @@ function ToolMessageFallback(props: ToolMessageProps) {
   return (
     <div
       ref={(element) => (host = element)}
+      style={{
+        display:
+          props.state().singleToolCard && isRoutineWidgetReceipt(props.state().singleToolCard!)
+            ? "none"
+            : undefined,
+      }}
       class={[
         "chat-tool-msg-collapse chat-tool-msg-collapse--manual",
         { "is-open": props.state().toolMessageExpanded },
@@ -161,13 +173,8 @@ function ToolMessageFallback(props: ToolMessageProps) {
         identity={[props.options.sessionKey, props.messageKey]}
         connected={() => Boolean(host?.isConnected)}
         fallback={() => (
-          <button
-            class="chat-inline-disclosure chat-tool-msg-summary"
-            type="button"
-            disabled
-            aria-busy="true"
-          >
-            <span class="chat-tool-msg-summary__icon">
+          <LoadingToolRow
+            icon={
               <Show when={identity()} fallback={<Icon name="zap" />}>
                 {(display) => (
                   <ChatToolIcon
@@ -180,27 +187,25 @@ function ToolMessageFallback(props: ToolMessageProps) {
                   />
                 )}
               </Show>
+            }
+          >
+            <span class="chat-tool-msg-summary__label">
+              {identity() && !props.state().markdown && props.state().images.length === 0
+                ? identity()!.label
+                : t("chat.toolCards.toolOutput")}
             </span>
-            <span class="chat-tool-disclosure__content">
-              <span class="chat-tool-msg-summary__label">
-                {identity() && !props.state().markdown && props.state().images.length === 0
-                  ? identity()!.label
-                  : t("chat.toolCards.toolOutput")}
-              </span>
-            </span>
-            <span class="chat-tool-row__chevron" aria-hidden="true">
-              <Icon name="chevronRight" />
-            </span>
-          </button>
+          </LoadingToolRow>
         )}
       >
-        <ToolMessageSummary state={props.state()} options={props.options} />
+        <StandaloneToolRow state={props.state()} options={props.options} />
       </ChatImportBoundary>
       <Show
         when={props.state().toolMessageExpanded}
         fallback={<OmittedMedia items={props.state().omittedMedia} />}
       >
-        <div class="chat-tool-msg-body">{props.renderContents()}</div>
+        <Show when={!props.state().inspectedImage}>
+          <div class="chat-tool-msg-body">{props.renderContents()}</div>
+        </Show>
       </Show>
       <For each={props.state().toolCards} keyed={(card) => card.callId ?? card}>
         {(card) => (

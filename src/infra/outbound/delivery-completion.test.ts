@@ -19,6 +19,7 @@ import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js
 import { classifyGatewayStorageFailure } from "../sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import * as workerAdmission from "../sqlite-worker-operation-admission.js";
+import { peekSystemEvents, resetSystemEventsForTest } from "../system-events.js";
 import { settleDurableDelivery, settlePendingFinalDelivery } from "./delivery-completion.js";
 import { createPendingFinalFixture } from "./delivery-queue.test-helpers.js";
 
@@ -126,6 +127,7 @@ describe("pending-final delivery completion", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    resetSystemEventsForTest();
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-delivery-completion-"));
     storePath = path.join(tmpDir, "sessions.json");
     completion.storePath = storePath;
@@ -389,6 +391,27 @@ describe("pending-final delivery completion", () => {
       }
     },
   );
+
+  it("tells the next turn once when the channel rejects the final", async () => {
+    await settle("queued", ["prepared"]);
+    const reason = `Bad Request: message is too long ${"x".repeat(1_000)}`;
+    for (let replay = 0; replay < 2; replay += 1) {
+      await expect(settleDurableDelivery(completion, { rejectionError: reason })).resolves.toEqual({
+        state: "suppressed",
+      });
+    }
+    const events = peekSystemEvents(sessionKey);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatch(
+      /^Your previous reply was not delivered: Bad Request: message is too long x+$/,
+    );
+    expect(events[0]!.length).toBeLessThan(reason.length);
+  });
+
+  it("keeps intentional suppression silent", async () => {
+    await check("suppressed", undefined, ["prepared"]);
+    expect(peekSystemEvents(sessionKey)).toEqual([]);
+  });
 
   it.each(["owed", "unresolved", "acknowledged"] as const)(
     "preserves %s notice history while another delivery remains unknown",

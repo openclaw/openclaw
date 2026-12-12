@@ -9,6 +9,7 @@ export {
 } from "./loader-cache.js";
 export {
   resolveRuntimePluginRegistry,
+  isAsyncPluginRegistryLoadBlocked,
   acquirePluginRegistryForInspection,
   loadAndActivateRootPluginRegistry,
   loadOpenClawPluginsAsync,

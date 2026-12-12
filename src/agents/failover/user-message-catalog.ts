@@ -1,6 +1,9 @@
 import { resolveMessageLocale } from "../../shared/message-locale.js";
 
 const english = {
+  SIGN_IN_TRY_AGAIN: "Please try again in a few minutes.",
+  SIGN_IN_ASK_ADMIN: "Ask your administrator to allow this account.",
+  SIGN_IN_CHECK_CONNECTION: "Open Models in the OpenClaw app to check the connection.",
   CONTEXT_OVERFLOW_ERROR_USER_MESSAGE:
     "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.",
   RATE_LIMIT_ERROR_USER_MESSAGE:
@@ -33,6 +36,9 @@ const english = {
 
 type MessageKey = keyof typeof english;
 const german: Record<MessageKey, string> = {
+  SIGN_IN_TRY_AGAIN: "Bitte versuche es in wenigen Minuten erneut.",
+  SIGN_IN_ASK_ADMIN: "Bitte deine Administration, dieses Konto freizugeben.",
+  SIGN_IN_CHECK_CONNECTION: "Öffne in der OpenClaw-App „Modelle“, um die Verbindung zu prüfen.",
   CONTEXT_OVERFLOW_ERROR_USER_MESSAGE:
     "⚠️ Das Kontextfenster dieses Modells ist für die Anfrage zu klein. Kürze die Nachricht oder wähle ein Modell mit einem größeren Kontextfenster.",
   RATE_LIMIT_ERROR_USER_MESSAGE:

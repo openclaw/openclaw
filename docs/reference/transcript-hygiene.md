@@ -60,9 +60,29 @@ rows. `/btw` and `/side` remain ephemeral.
 
 ## Delivered automation results
 
-Canonical `openclaw` / `automation-result` assistant rows remain in model history,
-even when their text matches the preceding assistant reply and their usage is
-zero. The historical duplicate filter still removes marker-free delivery mirrors.
+Canonical `openclaw` / `automation-result` rows stay assistant rows in the
+transcript and in chat history. Model context gets each one as a labelled user
+message instead: an `[OpenClaw background result]` line says the agent sent the
+text to the user from a separate background run, the user saw it, and it is a
+record, not a new request. The original text follows the label. When the row
+records its source, the label names it as quoted data: the scheduled job id, a
+subagent, or the session whose turn sent the message (for example a `message`
+tool send from an isolated session). Rows without a recorded source keep the
+generic label. The label uses only facts stored on the row, so the projection is
+the same for a row on every request.
+
+The model never produced these rows in this conversation, and nothing in the
+conversation prompted them. Replayed as assistant turns, a run of consecutive
+hourly automation results looked like the model's own spontaneous habit, and the
+model continued it with fabricated future reports. The same projection runs
+before history assembly, at provider dispatch, and in exact-replay facts, and it
+runs before turn merging, so a result can never merge into an assistant turn on
+any route. Sessions that already hold results get one prompt-cache miss when
+this projection first applies.
+
+The historical duplicate filter still removes marker-free delivery mirrors. It
+never removes an automation result, even when its text matches the preceding
+assistant reply.
 
 ## Failed attempts and recovery
 
@@ -75,6 +95,11 @@ has completed tool work, projection retains the completed calls and their signed
 thinking, omits unfinished calls and partial text, and uses a replayable stop reason.
 The stored failure and billing facts remain unchanged. This uses existing
 assistant-row shapes and requires no database migration.
+
+Responses item-conflict recovery receipts survive discarded failed or silent
+assistant content as empty replay rows. The transport consumes their metadata
+without sending an empty assistant message, preserving the repaired identity
+boundary after a failed retry or session reopen.
 
 Direct Anthropic Messages append-only replay also keeps failed and recovered
 assistant frames separate, along with consecutive user turns. Strict routes
@@ -187,6 +212,21 @@ Implementation:
 
 ---
 
+## Global rule: oversized saved tool arguments
+
+OpenClaw bounds each saved tool call's replayed arguments to 1,048,576 Unicode characters across model providers.
+This changes only the outbound model context. Saved chat history and call/result pairing stay intact.
+
+Responses replay first compacts oversized JSON formatting and string escapes, preserving number literals and whitespace inside strings.
+If the arguments still exceed the limit, OpenClaw replaces them with a visible `[Saved tool arguments omitted ...]` marker.
+The marker tells the model to use the paired tool result and avoid repeating completed actions.
+You can continue the same chat without resetting it. The original arguments remain in saved chat history.
+Rewritten Responses calls omit their immutable provider item ID while retaining the call ID and its result.
+
+Implementation: `packages/ai/src/tool-arguments-replay.ts`, shared by the library and host replay projections.
+
+---
+
 ## Global rule: tool result pairing
 
 The live runner rewrites a provider ID that repeats an earlier call, keeping IDs
@@ -212,6 +252,15 @@ next to their originating call before removing the source model's async metadata
 Call and result IDs are trimmed before matching, so surrounding whitespace does
 not turn a real result into a synthetic missing-result error. This projection
 runs in `packages/ai/src/transcript-transform.ts` and leaves stored history intact.
+
+Chat Completions replay represents unavailable historical calls as assistant text
+without adding those tools to the current catalog. Non-native results are sent
+as a separate user-role data message, explicitly labeled as tool output rather
+than human instructions or approvals. Results use JSON lines to retain call IDs,
+names, and output boundaries, including outputs containing newlines or quotes.
+Native results stay contiguous before that message, and result images share its
+input carrier when present. This preserves the results without ending a tool
+continuation on assistant prefill. Stored history is not changed.
 
 ---
 
@@ -263,7 +312,7 @@ inter-session user turns that only have provenance metadata.
 
 **OpenAI / OpenAI Codex**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 - Drop orphaned reasoning signatures (standalone reasoning items without a
   following content block) for OpenAI Responses/Codex transcripts, and drop
   replayable OpenAI reasoning after a model route switch.
@@ -293,9 +342,9 @@ inter-session user turns that only have provenance metadata.
 - Native ChatGPT Codex Responses follows Codex wire parity by replaying
   prior Responses reasoning/message/function payloads without prior item
   IDs while preserving session `prompt_cache_key`.
-- OpenAI Responses-family replay preserves valid `call_*|fc_*`
-  tool-call pairs, but uses fixed rules to normalize malformed or
-  overlong `call_id`/function-call item ids before pi-ai payload conversion.
+- OpenAI Responses-family replay preserves a valid `call_*` ID on both the tool
+  call and its result, even when its function-call item ID needs normalization.
+  Malformed call IDs are derived from the full pair to keep repeated calls distinct.
   When an assistant turn lacks preceding reasoning with an `rs_*` ID, the transport
   omits its `fc_*` item IDs from the outbound payload without changing the
   transcript's tool-call or tool-result IDs.
@@ -308,7 +357,8 @@ inter-session user turns that only have provenance metadata.
 - Historical calls to tools absent from the outgoing catalog, including tools whose
   schemas were rejected, replay as assistant text together with their results.
   The model still sees errors such as `Tool session_status not found`. Declared
-  calls retain native tool protocol, with their results kept together in mixed
+  calls, and calls to Tool Search directory tools that a direct call hydrates,
+  retain native tool protocol, with their results kept together in mixed
   batches. This deterministic request projection leaves stored history unchanged.
 - Historical assistant thinking/reasoning blocks are stripped before replay
   so local and proxy-style OpenAI-compatible servers do not receive
@@ -357,13 +407,12 @@ inter-session user turns that only have provenance metadata.
 - Trailing assistant prefill turns are stripped from outgoing Anthropic
   Messages payloads when thinking is enabled, including Cloudflare AI
   Gateway routes.
-- Pre-compaction assistant thinking signatures are stripped before provider
-  replay when a session has been compacted. On prefix-binding models,
-  compaction changes the signed prefix (summarized content replaces the
-  original), so replaying the original signatures can cause Anthropic to
-  reject the request with "Invalid signature in thinking block". The
-  thinking text is preserved as an unsigned block and then handled by the
-  rule below.
+- Pre-compaction assistant thinking is dropped before provider replay when a
+  session has been compacted, including the in-flight tool turn a mid-turn
+  compaction keeps. On prefix-binding models, compaction changes the signed
+  prefix (summarized content replaces the original), so replaying the original
+  signatures can cause Anthropic to reject the request with "Invalid signature
+  in thinking block". Every later request replays those turns the same way.
 - Thinking blocks with missing, empty, or blank replay signatures are
   stripped before provider conversion. If that empties an assistant turn,
   OpenClaw keeps turn shape with non-empty omitted-reasoning text.
@@ -378,9 +427,8 @@ inter-session user turns that only have provenance metadata.
   synthetic assistant prefill without rewriting the stored transcript.
 - Zero-usage empty stop turns are dropped too; billed silent replies and errors
   with real assistant content retain their existing replay handling.
-- Pre-compaction assistant thinking signatures are stripped before Converse
-  replay when a session has been compacted, for the same reason as
-  Anthropic above.
+- Pre-compaction assistant thinking is dropped before Converse replay when a
+  session has been compacted, for the same reason as Anthropic above.
 - Claude thinking blocks with missing, empty, or blank replay signatures
   are stripped before Converse replay. If that empties an assistant turn,
   OpenClaw keeps turn shape with non-empty omitted-reasoning text.
@@ -398,7 +446,9 @@ inter-session user turns that only have provenance metadata.
 **OpenRouter Gemini**
 
 - Thought signature cleanup: strip non-base64 `thought_signature` values
-  (keep base64).
+  (keep base64), except serialized `reasoning.encrypted` details on tool calls,
+  which replay as `reasoning_details` so stored history matches the request
+  that first sent them.
 
 **OpenRouter Anthropic**
 
@@ -408,7 +458,7 @@ inter-session user turns that only have provenance metadata.
 
 **Everything else**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 
 ---
 

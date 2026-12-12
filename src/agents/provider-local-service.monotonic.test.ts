@@ -21,6 +21,7 @@ describe("provider readiness wait clock domain", () => {
       models: {
         providers: {
           "local-never-ready": {
+            name: "Workshop GPU Server",
             baseUrl,
             models: [],
             localService: {
@@ -28,7 +29,7 @@ describe("provider readiness wait clock domain", () => {
               command: process.execPath,
               args: [
                 "-e",
-                `const http=require("http");http.createServer((req,res)=>{res.writeHead(503);res.end("booting")}).listen(${port},"127.0.0.1");`,
+                `console.error("loading weights");const http=require("http");http.createServer((req,res)=>{res.writeHead(503);res.end("booting")}).listen(${port},"127.0.0.1");`,
               ],
               readyTimeoutMs: 3_000,
               idleStopMs: 1,
@@ -52,7 +53,7 @@ describe("provider readiness wait clock domain", () => {
       reconcile: async () => {},
     };
     await expect(acquire(target)).rejects.toThrow(
-      "local-never-ready local service did not become ready",
+      "The Workshop GPU Server did not become ready in time.\nServer output: loading weights",
     );
     expect(rewound).toBe(true);
     wallClock.mockRestore();

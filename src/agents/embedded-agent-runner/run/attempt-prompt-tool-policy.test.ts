@@ -1,7 +1,17 @@
-import { expect, it } from "vitest";
+import { vi, expect, it } from "vitest";
+import * as hostHookState from "../../../plugins/host-hook-state.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
+import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
-import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
+import {
+  applyToolSearchCatalog,
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  type ToolSearchCatalogEntry,
+  type ToolSearchCatalogRef,
+} from "../../tool-search.js";
+import { resolvePromptBuildHookResult } from "./attempt-prompt-helpers.js";
 import {
   applyResolvedToolPromptFinalizer,
   createPromptBuildToolPolicy,
@@ -39,7 +49,8 @@ function createPolicyFixture(
   let names = [...activeToolNames];
   const session = {
     getActiveToolNames: () => [...names],
-    getToolDefinition: (name: string) => createStubTool(name),
+    getToolDefinition: (name: string): ReturnType<typeof createStubTool> | undefined =>
+      createStubTool(name),
     setActiveToolsByName: (next: string[]) => void (names = [...next]),
   };
   const params = {
@@ -128,6 +139,29 @@ it.each([
   },
 );
 
+it("leaves a listed tool the turn refuses out of the callable guidance", () => {
+  // A cron whose delivery may not send still lists message, but is not told to use it.
+  const { session, policy } = createPolicyFixture(["message", "read"]);
+  const refused = markAgentToolExecutionUnavailable(createStubTool("message"));
+  session.getToolDefinition = (name: string) =>
+    name === "message" ? refused : createStubTool(name);
+  const result = policy.apply(undefined);
+  expect(result.activeToolNames).toEqual(["message", "read"]);
+  expect(result.callableToolNames).toEqual(["read"]);
+  expect(finalize(result.callableToolNames)).toBe("cron:false");
+});
+
+it("leaves a cataloged tool the turn refuses out of the callable guidance", () => {
+  const tools = [markAgentToolExecutionUnavailable(createStubTool("exec")), createStubTool("read")];
+  const { session, policy } = createPolicyFixture(["tool_search"], tools, catalog(tools));
+  // Cataloged tools have no direct session definition.
+  session.getToolDefinition = (name: string) =>
+    name === "tool_search" ? createStubTool(name) : undefined;
+  const result = policy.apply(undefined);
+  expect(result.callableToolNames).toContain("read");
+  expect(result.callableToolNames).not.toContain("exec");
+});
+
 it("keeps cataloged plugin tools allowed through the plugin group", () => {
   const pluginTool = createStubTool("plugin_lookup");
   setPluginToolMeta(pluginTool, { pluginId: "example", optional: false });
@@ -139,4 +173,75 @@ it("keeps cataloged plugin tools allowed through the plugin group", () => {
   expect(result.activeToolNames).toEqual(["tool_search"]);
   expect(result.effectiveTools).toEqual([{ name: "tool_search" }]);
   expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["plugin_lookup"]);
+});
+
+it("preserves an explicit empty per-turn tool allowlist", async () => {
+  using _ = vi
+    .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
+    .mockResolvedValue({ queuedInjections: [] });
+  const result = await resolvePromptBuildHookResult({
+    config: {},
+    prompt: "answer without tools",
+    messages: [],
+    hookCtx: { sessionKey: "agent:main:main" },
+    hookRunner: {
+      hasHooks: (name) => name === "before_prompt_build",
+      runBeforePromptBuild: vi.fn(async () => ({ toolsAllow: [] })),
+    },
+  });
+  expect(result.toolsAllow).toEqual([]);
+});
+
+it("narrows and restores direct-call guidance for selector-excluded tools across prompt policies", async () => {
+  const browser = createStubTool("browser");
+  const lookup = createStubTool("lookup");
+  const catalogRef = createToolSearchCatalogRef();
+  const config = { tools: { toolSearch: { enabled: true, exclude: [{ name: "browser" }] } } };
+  const controls = createToolSearchTools({ config, catalogRef });
+  const compacted = applyToolSearchCatalog({
+    tools: [...controls, browser, lookup],
+    config,
+    catalogRef,
+  });
+  let activeToolNames = compacted.tools.map((tool) => tool.name);
+  const definitions = toToolDefinitions(compacted.tools);
+  const policy = createPromptBuildToolPolicy({
+    session: {
+      getActiveToolNames: () => activeToolNames,
+      getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+      setActiveToolsByName: (names) => {
+        activeToolNames = names;
+      },
+    },
+    effectiveTools: compacted.tools,
+    uncompactedEffectiveTools: [browser, lookup],
+    tools: compacted.tools,
+    catalogRef,
+    codeModeControlsEnabled: false,
+  });
+  const describeControl = compacted.tools.find((tool) => tool.name === "tool_describe")!;
+  const dispatchControl = compacted.tools.find((tool) => tool.name === "dispatch_action")!;
+
+  await expect(describeControl.execute("desc-1", { id: "browser" })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+  await expect(dispatchControl.execute("call-1", { id: "browser", args: {} })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+
+  policy.apply(["lookup"]);
+  await expect(describeControl.execute("desc-2", { id: "browser" })).rejects.toThrow(
+    "Unknown tool id: browser",
+  );
+  await expect(dispatchControl.execute("call-2", { id: "browser", args: {} })).rejects.toThrow(
+    "Unknown tool id: browser",
+  );
+
+  policy.apply(undefined);
+  await expect(describeControl.execute("desc-3", { id: "browser" })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+  await expect(dispatchControl.execute("call-3", { id: "browser", args: {} })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
 });

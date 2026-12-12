@@ -7,6 +7,7 @@ import {
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isCloudflareOrHtmlErrorPage,
   isGenericProviderInternalError,
@@ -16,15 +17,19 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { resolveMessageLocale } from "../../shared/message-locale.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   ERROR_PREFIX_RE,
   renderAssistantRequestFailureCopy,
 } from "./assistant-request-failure-copy.js";
+import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-error-detail.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  CLI_LIVE_SESSION_REFUSAL_TEXT,
+  MODEL_CHAT_REJECTED_CODE,
+  MODEL_CHAT_REJECTED_TEXT,
   MODEL_CHAT_UNSUPPORTED_TEXT,
   type CliTimeoutContext,
   type FallbackAttemptRecord,
@@ -32,6 +37,7 @@ import {
 import {
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
+  isServerErrorMessage,
   splitFailoverAggregateLegs,
 } from "./message-patterns.js";
 import {
@@ -41,24 +47,41 @@ import {
 import type { FailoverClassification, FailoverReason } from "./signal.js";
 import { messageCopy } from "./user-message-catalog.js";
 
+export { formatBillingErrorMessage } from "./billing-error-detail.js";
+
 export const AUTH_INVALID_TOKEN_USER_TEXT = messageCopy("en", "AUTH_INVALID_TOKEN_USER_TEXT");
 export const TLS_CERTIFICATE_ERROR_USER_TEXT = messageCopy("en", "TLS_CERTIFICATE_ERROR_USER_TEXT");
-export const OAUTH_REFRESH_CONTENTION_USER_TEXT = messageCopy(
-  "en",
-  "OAUTH_REFRESH_CONTENTION_USER_TEXT",
-);
-export const renderFailoverCodeUserCopy = (code: unknown, locale?: string): string | undefined =>
-  code === "model_chat_unsupported"
-    ? MODEL_CHAT_UNSUPPORTED_TEXT
-    : code === "selected_auth_profile_unavailable"
-      ? messageCopy(locale, "SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT")
-      : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-        ? messageCopy(locale, "RATE_LIMIT_ERROR_USER_MESSAGE")
-        : code === "refresh_contention"
-          ? messageCopy(locale, "OAUTH_REFRESH_CONTENTION_USER_TEXT")
-          : code === CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE
-            ? "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish."
-            : undefined;
+export const TEMPORARY_AUTHORIZATION_COPY = {
+  auth_unavailable: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
+  refresh_contention: messageCopy("en", "OAUTH_REFRESH_CONTENTION_USER_TEXT"),
+};
+export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
+  "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
+export function renderFailoverCodeUserCopy(
+  code: unknown,
+  reason?: FailoverReason,
+  locale?: string,
+): string | undefined {
+  switch (code) {
+    case "model_chat_unsupported":
+      return MODEL_CHAT_UNSUPPORTED_TEXT;
+    case MODEL_CHAT_REJECTED_CODE:
+      return MODEL_CHAT_REJECTED_TEXT;
+    case "selected_auth_profile_unavailable":
+      return messageCopy(locale, "SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT");
+    case AUTH_PROFILE_COOLDOWN_ERROR_CODE:
+      return (
+        (reason && renderAssistantRequestFailureCopy({ reason }, locale)) ||
+        messageCopy(locale, "RATE_LIMIT_ERROR_USER_MESSAGE")
+      );
+    case "refresh_contention":
+      return messageCopy(locale, "OAUTH_REFRESH_CONTENTION_USER_TEXT");
+    case "OPENAI_ACCESS_PROGRAM_UNAVAILABLE":
+      return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
+    default:
+      return CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+  }
+}
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
   /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
@@ -69,32 +92,6 @@ const PROVIDER_PROMPT_SIZE_LIMIT_RE =
 const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
-
-/** Format billing copy with optional provider/model and credential context. */
-export function formatBillingErrorMessage(
-  provider?: string,
-  model?: string,
-  authMode?: string,
-  locale?: string,
-): string {
-  const providerName = provider?.trim();
-  const modelName = model?.trim();
-  const providerLabel =
-    providerName && modelName ? `${providerName} (${modelName})` : providerName || undefined;
-  const isSubscriptionAuth = authMode === "oauth" || authMode === "token";
-  if (resolveMessageLocale(locale) === "de") {
-    const providerDisplayName = providerLabel ?? "Der KI-Dienst";
-    return isSubscriptionAuth
-      ? `⚠️ ${providerDisplayName} meldet ein Abrechnungsproblem. Prüfe dein Abonnement und die Nutzungslimits und versuche es dann erneut.`
-      : `⚠️ ${providerDisplayName} meldet ein Abrechnungsproblem. Prüfe dein Guthaben und die Nutzungslimits, bevor du es erneut versuchst.`;
-  }
-  if (isSubscriptionAuth) {
-    return `⚠️ ${providerLabel ?? "API provider"} returned a billing error — check your account for subscription or usage limits, then try again.`;
-  }
-  return providerLabel
-    ? `⚠️ ${providerLabel} returned a billing error — check your account's balance and usage limits before trying again.`
-    : "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
-}
 
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
@@ -167,51 +164,64 @@ export function renderRateLimitRecoveryStopped(retries: number, locale?: string)
 
 type RateLimitResetContext = {
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FallbackAttemptRecord["rateLimitAccounts"];
   provider?: string;
   model?: string;
   locale?: string;
   timeZone?: string;
   nowMs?: number;
+  /** Overload wording; the provider-stated wait renders the same way. */
+  overloaded?: boolean;
 };
 
 /** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
 export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const { nowMs = Date.now(), rateLimitAccounts: accounts } = params;
   const resetAt = params.rateLimitResetAt ?? 0;
-  const remainingMs = resetAt - (params.nowMs ?? Date.now());
-  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+  if (resetAt - nowMs <= 60_000 || !Number.isFinite(resetAt - nowMs)) {
     return undefined;
   }
-  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
-  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-    timeZone: params.timeZone,
+  const format = (at: number) => {
+    const remainingMs = at - nowMs;
+    const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+    const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+    const options: Intl.DateTimeFormatOptions = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+      timeZone: params.timeZone,
+    };
+    try {
+      return `${new Intl.RelativeTimeFormat(params.locale).format(Math.ceil(remainingMs / divisor), unit)} (${new Intl.DateTimeFormat(params.locale, options).format(at)})`;
+    } catch {
+      // Invalid saved display preferences must not hide the provider's reset.
+      return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
+    }
   };
-  let absolute: string;
-  let relative: string;
-  try {
-    absolute = new Intl.DateTimeFormat(resolveMessageLocale(params.locale), options).format(
-      resetAt,
-    );
-    relative = new Intl.RelativeTimeFormat(resolveMessageLocale(params.locale)).format(
-      Math.ceil(remainingMs / divisor),
-      unit,
-    );
-  } catch {
-    // Invalid saved display preferences must not hide the provider's reset.
-    absolute = new Date(resetAt).toISOString();
-    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
+  const provider = params.provider?.trim() && resolveProviderDisplayName(params.provider.trim());
+  const model = params.model?.trim();
+  const german = resolveMessageLocale(params.locale) === "de";
+  const route =
+    provider && model
+      ? `${provider} (${model})`
+      : provider || model || (german ? "Dieses Modell" : "This model");
+  // The enforced reset stays the latest; account facts only add which account resets first.
+  if (accounts && accounts.earliest.at > nowMs) {
+    if (german) {
+      return `⚠️ Versuche es mit Konto ${accounts.earliest.account} ${format(accounts.earliest.at)} erneut. Das Limit von Konto ${accounts.latest.account} wird ${format(accounts.latest.at)} zurückgesetzt. Wähle für eine frühere Antwort ein anderes Modell oder konfiguriere Ersatzmodelle in den Einstellungen.`;
+    }
+    return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
   }
-  const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
-  if (resolveMessageLocale(params.locale) === "de") {
-    return `⚠️ Das Nutzungslimit für ${route} ist erreicht. Laut Anbieter kannst du es ${relative} (${absolute}) erneut versuchen. Wähle ein anderes Modell oder konfiguriere Ersatzmodelle in den Einstellungen (\`agents.defaults.model.fallbacks\`).`;
+  if (german) {
+    const cause = params.overloaded
+      ? `${route} ist überlastet.`
+      : `Das Nutzungslimit für ${route} ist erreicht.`;
+    return `⚠️ ${cause} Laut Anbieter kannst du es ${format(resetAt)} erneut versuchen. Wähle ein anderes Modell oder konfiguriere Ersatzmodelle in den Einstellungen (\`agents.defaults.model.fallbacks\`).`;
   }
-  return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+  return `⚠️ ${route} is ${params.overloaded ? "overloaded" : "rate-limited"}. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
 /** Render rate-limit versus overload copy from the canonical classified reason. */
@@ -222,16 +232,14 @@ export function renderRateLimitOrOverloadedCopy(
     rateLimitRetriesExhausted?: number;
   },
 ): string {
-  const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
-  if (resetCopy) {
-    return resetCopy;
-  }
-  const exhaustion =
-    params.reason === "rate_limit"
+  // A provider-stated wait outranks generic "in a moment" advice for both reasons.
+  const deadlineCopy =
+    renderRateLimitResetCopy({ ...params, overloaded: params.reason === "overloaded" }) ??
+    (params.reason === "rate_limit"
       ? renderRateLimitRetryExhaustion(params.rateLimitRetriesExhausted, false, params.locale)
-      : undefined;
-  if (exhaustion) {
-    return exhaustion;
+      : undefined);
+  if (deadlineCopy) {
+    return deadlineCopy;
   }
   const raw = params.raw ?? "";
   if (MODEL_CAPACITY_ERROR_RE.test(raw)) {
@@ -334,7 +342,11 @@ export function renderSanitizedUserFacingText(
       ? formatRawAssistantErrorForUi(trimmed)
       : sanitized;
   }
+  if (renderBillingErrorDetail(trimmed, opts?.locale) === trimmed) {
+    return trimmed;
+  }
   for (const format of [
+    renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
     formatDiskSpaceErrorCopy,
@@ -344,8 +356,9 @@ export function renderSanitizedUserFacingText(
       return copy;
     }
   }
-  if (/incorrect role information|roles must alternate/i.test(trimmed)) {
-    return "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(trimmed, opts?.locale);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
   const reason = classifyFailoverReasonCore(trimmed);
   const status = extractLeadingHttpStatus(trimmed);
@@ -363,14 +376,15 @@ export function renderSanitizedUserFacingText(
   }
   if (reason === "billing" || reason === "rate_limit" || reason === "overloaded") {
     return reason === "billing"
-      ? formatBillingErrorMessage(undefined, undefined, undefined, opts?.locale)
+      ? formatBillingErrorMessage(undefined, undefined, undefined, trimmed, opts?.locale)
       : renderRateLimitOrOverloadedCopy({ reason, raw: trimmed, locale: opts?.locale });
   }
   // Labeled HTTP statuses require the full grammar; keep provider retry detail above.
+  const httpStatus = extractErrorHttpStatus(trimmed)?.code;
   const providerRequestCode = resolveProviderRequestFailureCode({
     classification: reason ? { kind: "reason", reason } : null,
     facet: null,
-    status: extractErrorHttpStatus(trimmed)?.code,
+    status: httpStatus,
   });
   if (providerRequestCode) {
     return renderProviderRequestCodeCopy(providerRequestCode, opts?.locale);
@@ -379,11 +393,20 @@ export function renderSanitizedUserFacingText(
     return formatRawAssistantErrorForUi(trimmed);
   }
   if (reason === "timeout" && resolveMessageLocale(opts?.locale) === "de") {
-    return (
-      formatTransportErrorCopy(trimmed, "de") ??
-      renderAssistantRequestFailureCopy({ reason: "timeout" }, "de") ??
-      sanitized
-    );
+    // The timeout retry bucket also contains server failures and phase-specific notices.
+    const transport = formatTransportErrorCopy(trimmed, "de");
+    if (transport) {
+      return transport;
+    }
+    if (
+      httpStatus === 504 ||
+      /^(?:(?:LLM )?request |gateway )?(?:timed out|timeout)\.?$/iu.test(trimmed)
+    ) {
+      return renderAssistantRequestFailureCopy({ reason: "timeout" }, "de") ?? sanitized;
+    }
+    if (isServerErrorMessage(trimmed)) {
+      return renderAssistantRequestFailureCopy({ reason: "server_error" }, "de") ?? sanitized;
+    }
   }
   if (isInvalidStreamingEventOrderError(trimmed)) {
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
@@ -513,7 +536,7 @@ export function renderRateLimitReplyCopy(
   const codeCopy =
     code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
       ? undefined
-      : renderFailoverCodeUserCopy(code, params.locale);
+      : renderFailoverCodeUserCopy(code, params.reason, params.locale);
   if (codeCopy) {
     return codeCopy;
   }
@@ -566,7 +589,7 @@ export function renderRateLimitReplyCopy(
   }
 
   if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
-    return formatBillingErrorMessage(undefined, undefined, undefined, params.locale);
+    return renderBillingReplyCopy({ ...params, rawError: params.message });
   }
   if (attempts.length === 0) {
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
@@ -618,9 +641,13 @@ export function renderBillingReplyCopy(params: {
   provider?: string;
   model?: string;
   authMode?: string;
+  rawError?: string;
   attempts?: readonly ReplyFallbackAttempt[];
 }): string {
   const attempts = params.attempts ?? [];
+  const detail = attempts.length
+    ? attempts.find((attempt) => attempt.reason === "billing")?.error
+    : params.rawError;
   const billingFailure =
     attempts.length > 0
       ? attempts.find(
@@ -636,9 +663,35 @@ export function renderBillingReplyCopy(params: {
         billingFailure.provider,
         billingFailure.model,
         billingFailure.authMode,
+        detail,
         params.locale,
       )
-    : formatBillingErrorMessage(undefined, undefined, undefined, params.locale);
+    : formatBillingErrorMessage(undefined, undefined, undefined, detail, params.locale);
+}
+
+export function renderMissingApiKeyReplyCopy(params?: {
+  locale?: string;
+  provider: string;
+  providerGuidance?: boolean;
+}): string | null {
+  const provider = params?.provider.trim().toLowerCase();
+  if (!provider) {
+    return null;
+  }
+  const german = resolveMessageLocale(params?.locale) === "de";
+  if (provider === "openai" && params?.providerGuidance) {
+    return german
+      ? "⚠️ OpenAI benötigt für dieses Modell eine andere Anmeldung. Wähle unter Modelle in der OpenClaw-App oder mit `openclaw configure`, wie du dich verbinden möchtest."
+      : "⚠️ OpenAI needs a different sign-in for this model. Open Models in the OpenClaw app or run `openclaw configure` to choose how to connect.";
+  }
+  if (provider === "openai") {
+    return german
+      ? "⚠️ Die Verbindung zu OpenAI ist fehlgeschlagen. Führe `openclaw doctor --fix` aus und versuche es erneut. Prüfe bei erneutem Auftreten die Anmeldung unter Modelle oder mit `openclaw configure`."
+      : "⚠️ Couldn't connect to OpenAI. Run `openclaw doctor --fix`, then try again. If it still fails, open Models in the OpenClaw app or run `openclaw configure`.";
+  }
+  return german
+    ? "⚠️ Dieser KI-Dienst ist noch nicht eingerichtet. Melde dich unter Modelle in der OpenClaw-App an oder führe `openclaw configure` aus."
+    : "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.";
 }
 
 const CODEX_APP_SERVER_CLIENT_CLOSED_BEFORE_REPLY_RE =
@@ -649,6 +702,16 @@ const CODEX_SESSION_GENERATION_NOT_CURRENT_RE =
   /\bcodex session generation is no longer current\b/iu;
 const CODEX_EXECUTION_NODE_DISCONNECTED_RE =
   /^Codex execution node disconnected; start a fresh attempt\. \((?:execution node (?:failed|disconnected)|execution socket (?:closed|failed))(?:: [^\r\n]{1,240})?\)(?:\r?\n|$)/u;
+
+// Codex forwards the provider's message without its structured refusal code.
+const CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE =
+  /^unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded\. Remove the reference from conversation history or restore provider access; body credential rewriting is disabled\.(?:, (?:url|cf-ray|request id|auth error|auth error code): [^\r\n]+)?$/u;
+
+function renderCodexCredentialPlaceholderCopy(message: string): string | null {
+  return CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE.test(message)
+    ? "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output."
+    : null;
+}
 
 export function renderCodexAppServerFailureCopy(message: string, locale?: string): string | null {
   const normalizedMessage = message.trim();
@@ -678,7 +741,7 @@ export function renderCodexAppServerFailureCopy(message: string, locale?: string
   if (CODEX_APP_SERVER_TURN_COMPLETION_IDLE_TIMEOUT_RE.test(normalizedMessage)) {
     return "⚠️ Codex hasn't confirmed whether the task finished. It may still be running. Check the conversation in the OpenClaw app before trying again.";
   }
-  return null;
+  return renderCodexCredentialPlaceholderCopy(normalizedMessage);
 }
 
 const CLI_BACKEND_NO_OUTPUT_STALL_RE =

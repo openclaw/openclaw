@@ -40,6 +40,35 @@ async function prepareHistoryRead(
   retainedDatabase?: OpenClawAgentReadOnlyDatabase,
 ): Promise<() => SessionTranscriptWorkerValues[SessionHistoryReadOperationRequest["kind"]]> {
   switch (request.kind) {
+    case "transcript-facts-discover": {
+      const [{ discoverTranscriptActiveFactsBackfillSessions }, { isPostgresSqlConnection }] =
+        await Promise.all([
+          import("./session-transcript-active-facts-backfill.worker.js"),
+          import("../../infra/sql-connection.js"),
+        ]);
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        ({ db }) =>
+          isPostgresSqlConnection(db)
+            ? { supported: false, sessions: [] }
+            : { supported: true, sessions: discoverTranscriptActiveFactsBackfillSessions(db) },
+        () => ({ supported: true, sessions: [] }),
+      );
+      return () => ({ kind: request.kind, result: read() });
+    }
+    case "transcript-facts-probe": {
+      const { probeTranscriptActiveFactsBackfill } =
+        await import("./session-transcript-active-facts-backfill.worker.js");
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        ({ db }) => probeTranscriptActiveFactsBackfill(db, request.cursor),
+        () => {
+          throw new Error("Transcript facts backfill database disappeared");
+        },
+        { snapshot: true },
+      );
+      return () => ({ kind: request.kind, result: read() });
+    }
     case "agent-tool-usage": {
       const { readAgentToolUsageInWorker } = await import("./tool-usage-read.worker.js");
       return () => readAgentToolUsageInWorker(request);
@@ -271,6 +300,30 @@ async function prepareHistoryRead(
             skillCommands: request.skillCommands,
           }),
         }));
+    }
+    case "session-search-titles": {
+      const [{ readSessionTitleFieldsFromTranscript }, { deriveGoalSessionTitle }] =
+        await Promise.all([
+          import("../../gateway/session-transcript-title-reader.worker.js"),
+          import("../../gateway/derive-goal-session-title.js"),
+        ]);
+      const { agentId, path: storePath } = request.database;
+      const env = cloneEnvWithPlatformSemantics(request.env);
+      return () => ({
+        kind: request.kind,
+        titles: request.sessions.map(({ sessionKey, sessionId }) =>
+          deriveGoalSessionTitle(
+            readSessionTitleFieldsFromTranscript({
+              agentId,
+              storePath,
+              env,
+              sessionKey,
+              sessionId,
+              sessionEntry: { sessionId },
+            }).firstUserMessage,
+          ),
+        ),
+      });
     }
     case "session-preview": {
       const { readSessionPreviewItemsReadOnly } =

@@ -26,6 +26,7 @@ import {
   createFakeCodexAppServerClient,
   disabledMcpServerStatus,
 } from "./codex-app-server.test-fixtures.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import type {
   CodexDynamicToolFunctionSpec,
@@ -176,7 +177,6 @@ function createThreadLifecycleAppServerOptions(): LifecycleInput["appServer"] {
     approvalsReviewer: "user",
     sandbox: "workspace-write",
     codeModeOnly: false,
-    loopDetectionPreToolUseRelay: true,
     connectionClass: "local-loopback",
   };
 }
@@ -1052,6 +1052,20 @@ describe("Codex app-server thread lifecycle bindings", () => {
     }
   });
 
+  it("cold-resumes when Codex persists an absent output schema as null", async () => {
+    const tool = createNamedDynamicTool("example");
+    const fixture = await createManualResumeFixture({
+      cold: true,
+      dynamicTools: [tool],
+      recordedTools: [{ ...tool, outputSchema: null }],
+    });
+    try {
+      expect((await fixture.start()).threadId).toBe(fixture.threadId);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it.each([
     { options: { receipt: "unrelated" as const }, error: "did not confirm unloading" },
     { options: { receipt: "stale" as const }, error: "did not confirm unloading" },
@@ -1162,6 +1176,24 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
     },
   );
+
+  it("refuses a turn-scoped tool policy on a pending manual resume", async () => {
+    const fixture = await createManualResumeFixture();
+    try {
+      const before = await readCodexAppServerBinding(fixture.sessionFile);
+      await expect(
+        fixture.start({
+          params: { ...fixture.common.params, pluginHarnessToolPolicyScope: "turn" },
+        }),
+      ).rejects.toThrow(
+        `Cannot configure resumed Codex thread ${fixture.threadId} under a transient or incompatible session policy. ` +
+          "The thread is preserved; retry from its normal session or use /new for the current policy.",
+      );
+      expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
+    } finally {
+      fixture.close();
+    }
+  });
 
   it.each(["attach", "release", "reset"] as const)(
     "queues same-thread %s behind ordinary preparation without blocking siblings",
@@ -1850,8 +1882,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor": true,
         "features.hooks": true,
         "features.image_generation": true,
-        "features.multi_agent": true,
-        "features.multi_agent_v2": true,
         "features.plugins": true,
         "features.skill_search": true,
         "features.shell_tool": true,
@@ -1922,8 +1952,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor",
         "features.hooks",
         "features.image_generation",
-        "features.multi_agent",
-        "features.multi_agent_v2",
         "features.plugins",
         "features.standalone_web_search",
         "features.token_budget",
@@ -1933,7 +1961,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       ]) {
         expect(threadConfig?.[disabledFeature]).toBe(false);
       }
-      expect(typedThreadRequest.developerInstructions).not.toContain("`spawn_agent`");
       expect(typedThreadRequest.developerInstructions).not.toContain("`tool_search`");
     }
     for (const [, startRequest] of threadRequests) {
@@ -2301,46 +2328,61 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
-  it.each([["gpt-5.6-luna", "gpt-5.6-sol"]])(
-    "starts a fresh thread when switching from %s to %s",
-    async (bindingModel, requestedModel) => {
-      const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
-      const workspaceDir = path.join(tempDir, "workspace");
-      await writeCodexAppServerBinding(sessionFile, {
-        threadId: "thread-existing",
-        cwd: workspaceDir,
-        model: bindingModel,
-      });
-      const params = createParams(sessionFile, workspaceDir);
-      params.modelId = requestedModel;
-      const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
-        if (method === "thread/start") {
-          const response = threadStartResult("thread-rebound");
-          response.model = (requestParams as { model: string }).model;
-          return response;
-        }
-        throw new Error(`unexpected method: ${method}`);
-      });
+  it.each([
+    ["gpt-5.6-luna", "gpt-5.6-sol"],
+    ["gpt-5.6-luna", "gpt-6-sol"],
+  ])("starts a fresh thread when switching from %s to %s", async (bindingModel, requestedModel) => {
+    const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
+    const workspaceDir = path.join(tempDir, "workspace");
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "thread-existing",
+      cwd: workspaceDir,
+      model: bindingModel,
+    });
+    const params = createParams(sessionFile, workspaceDir);
+    params.modelId = requestedModel;
+    const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
+      if (method === "model/list") {
+        return {
+          data: (
+            [
+              ["gpt-5.6-luna", "v1"],
+              ["gpt-5.6-sol", "v2"],
+              ["gpt-6-sol", "v2"],
+            ] as const
+          ).map(([model, multiAgentVersion]) =>
+            Object.assign(createModelFixture(model), { multiAgentVersion }),
+          ),
+          nextCursor: null,
+        };
+      }
+      if (method === "thread/start") {
+        const response = threadStartResult("thread-rebound");
+        response.model = (requestParams as { model: string }).model;
+        return response;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
 
-      const binding = await startOrResumeThread({
-        client: { request } as never,
-        params,
-      });
+    const binding = await startOrResumeThread({
+      client: { request } as never,
+      params,
+    });
 
-      expect(request.mock.calls.map(([method]) => method)).toEqual([
-        ...PREFLIGHT_METHODS,
-        "thread/start",
-      ]);
-      expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
-        model: requestedModel,
-      });
-      expect(binding).toMatchObject({
-        threadId: "thread-rebound",
-        model: requestedModel,
-        lifecycle: { action: "started" },
-      });
-    },
-  );
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...PREFLIGHT_METHODS,
+      "model/list",
+      "thread/start",
+    ]);
+    expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
+      model: requestedModel,
+    });
+    expect(binding).toMatchObject({
+      threadId: "thread-rebound",
+      model: requestedModel,
+      lifecycle: { action: "started" },
+    });
+  });
 
   it.each(["native-model", "aborted", "closed-host", "parent-owned"] as const)(
     "preserves the binding when cold preparation is %s",
@@ -2582,6 +2624,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       | undefined;
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(startParams?.model).toBe("local-model-2");
@@ -2685,14 +2728,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "thread/start",
       ...PREFLIGHT_METHODS,
     ]);
-    expect(
-      request.mock.calls.filter(([method]) => method === "thread/start")[1]?.[1],
-    ).toMatchObject({
-      config: {
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-      },
-    });
   });
 
   it("preserves the native-search binding when provider capability support is unknown", async () => {
@@ -2769,6 +2804,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.threadId).toBe("thread-fresh");
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
@@ -2878,42 +2914,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       expect(retried.lifecycle.action).toBe("resumed");
     },
   );
-
-  it("resumes a Codex thread when context-engine sidecar metadata is compatible", async () => {
-    const { sessionFile, workspaceDir } = createPaths();
-    const contextEngine = {
-      schemaVersion: 1 as const,
-      engineId: "lossless-claw",
-      policyFingerprint:
-        '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"contextTokenBudget":400000,"projectionMaxChars":1000000}',
-    };
-    await writeEmptyToolsBinding(sessionFile, workspaceDir, {
-      contextEngine,
-    });
-    const params = createParams(sessionFile, workspaceDir);
-    params.contextEngine = {
-      info: { id: "lossless-claw", name: "Lossless Claw", ownsCompaction: true },
-      assemble: vi.fn(),
-      compact: vi.fn(),
-    } as never;
-    params.contextTokenBudget = 400_000;
-
-    const respond = createFixedThreadRequest("thread-existing", ["thread/resume"]);
-    const fixture = await createAgentLifecycleHarness({
-      respond,
-      persistedThreads: ["thread-existing"],
-    });
-    const { client, request } = fixture;
-
-    const binding = await startOrResumeThread({
-      client,
-      params,
-    });
-
-    expect(binding.threadId).toBe("thread-existing");
-    expect(binding.lifecycle).toEqual({ action: "resumed" });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
-  });
 
   it("starts a fresh Codex thread when context-engine sidecar metadata is no longer active", async () => {
     const { sessionFile, workspaceDir } = createPaths();
@@ -3387,4 +3387,3 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.modelProvider).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

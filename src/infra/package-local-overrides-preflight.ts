@@ -16,13 +16,17 @@ export async function preflightLocalOverrides(params: {
   packageRoot: string;
   realPackageRoot: string;
   plan: LocalPackageOverridesPlan;
+  builtWorktree?: boolean;
 }): Promise<LocalPackageOverridesResult["conflicts"]> {
-  const nextInventory = new Map(
-    ((await readPackageDistContentInventoryIfPresent(params.packageRoot)) ?? []).map((entry) => [
-      entry.path,
-      entry,
-    ]),
-  );
+  // A Git build has no npm pack inventory. Compare its opened file to the shipped
+  // baseline directly; the guarded move verifies the same bytes again at publication.
+  const nextInventory = params.builtWorktree
+    ? undefined
+    : new Map(
+        ((await readPackageDistContentInventoryIfPresent(params.packageRoot)) ?? []).map(
+          (entry) => [entry.path, entry],
+        ),
+      );
   const packageFs = await openFsRoot(params.packageRoot, {
     hardlinks: "reject",
     symlinks: "reject",
@@ -31,14 +35,16 @@ export async function preflightLocalOverrides(params: {
     change: LocalPackageOverrideChange,
   ): Promise<LocalPackageOverrideConflictReason | undefined> => {
     const targetPath = resolveSafePackagePath(params.packageRoot, change.path);
-    const nextEntry = nextInventory.get(change.path);
     const targetProbe = await probeLocalOverrideTarget(targetPath);
     if (targetProbe.status === "error") {
       return "target-inspection-failed";
     }
     if (change.kind === "added") {
-      return nextEntry || targetProbe.status !== "missing" ? "target-exists" : undefined;
+      return nextInventory?.has(change.path) || targetProbe.status !== "missing"
+        ? "target-exists"
+        : undefined;
     }
+    const nextEntry = nextInventory ? nextInventory.get(change.path) : change.baseline;
     if (targetProbe.status === "blocked") {
       return "target-changed";
     }

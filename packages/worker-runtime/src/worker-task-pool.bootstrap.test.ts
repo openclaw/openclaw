@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { MessagePort } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRetainedOperation } from "./retained-operation.js";
 import type { WorkerLifecycle } from "./worker-lifecycle.js";
@@ -21,6 +23,7 @@ import type { WorkerTaskPoolOptions, WorkerTaskResponse } from "./worker-task-po
 class FixtureWorker extends EventEmitter implements WorkerLifecycle {
   readonly inputs: Array<{ taskId: number; input: unknown }> = [];
   nativeSections?: WorkerNativeSectionState;
+  terminalFailure?: Error;
   readonly terminate = vi.fn(async () => {
     this.threadId = -1;
     this.emit("exit", 0);
@@ -76,14 +79,21 @@ afterEach(async () => {
 function createPool({
   maxWorkers = 1,
   requiresReady,
+  retainedTransport,
   failure: initialFailure,
   computeCapacity = createWorkerComputeCapacity(4),
   ...options
 }: Pick<
   WorkerTaskPoolOptions<string>,
-  "maxWorkers" | "maxPendingTasks" | "maxPendingBytes" | "sharedCompute" | "onRotationComplete"
+  | "maxWorkers"
+  | "maxPendingTasks"
+  | "maxPendingBytes"
+  | "sharedCompute"
+  | "onRotationComplete"
+  | "restartOnError"
 > & {
   requiresReady?: false;
+  retainedTransport?: true;
   failure?: "error" | "exit" | "constructor";
   computeCapacity?: WorkerComputeCapacity;
 } = {}) {
@@ -131,6 +141,8 @@ function createPool({
       idleTimeoutMs: 0,
     },
     host,
+    undefined,
+    { retainedTransport },
   );
   pools.push(pool);
   return {
@@ -147,6 +159,140 @@ function createPool({
 
 const unavailable = { code: "unavailable" };
 const rejected = { status: "rejected", reason: expect.objectContaining(unavailable) };
+
+function resourceReceipt(pool: WorkerTaskPoolCore<string, string>, worker: FixtureWorker) {
+  const posted = vi.spyOn(worker, "postMessage").mockImplementation(() => {});
+  const cleanup = pool.startCloseResources("source").result;
+  const value = posted.mock.calls.at(-1)?.[0];
+  assert(value !== null && typeof value === "object" && "resourcePort" in value);
+  assert(value.resourcePort instanceof MessagePort);
+  return { cleanup, receipt: value.resourcePort };
+}
+
+it("latches startup failure when a cleanup receipt closes before the native error", async () => {
+  const { pool, workers, attempts } = createPool();
+  const tasks = Promise.allSettled([pool.run("failed boot", {}), pool.run("queued", {})]);
+  const worker = workers[0]!;
+  const entered = Promise.withResolvers<void>();
+  const exit = Promise.withResolvers<void>();
+  worker.terminate.mockImplementation(async () => {
+    entered.resolve();
+    await exit.promise;
+    worker.threadId = -1;
+    worker.emit("exit", 1);
+  });
+  try {
+    const { cleanup, receipt } = resourceReceipt(pool, worker);
+    receipt.close();
+    await entered.promise;
+    worker.emit("error", nativeFailure);
+    exit.resolve();
+    await cleanup;
+    await nextTurn();
+    expect(attempts()).toBe(1);
+    expect(await tasks).toEqual([rejected, rejected]);
+    await expect(pool.run("still unavailable", {})).rejects.toMatchObject(unavailable);
+  } finally {
+    exit.resolve();
+    await pool.close();
+    await tasks;
+  }
+});
+
+it("joins host cleanup after native exit when a cleanup receipt is lost", async () => {
+  const { pool, workers, host } = createPool();
+  const result = pool.run("active", {});
+  void result.catch(() => {});
+  const worker = workers[0]!;
+  worker.ready();
+  const entered = Promise.withResolvers<void>();
+  const joined = Promise.withResolvers<void>();
+  host.workerStopped = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return joined.promise;
+    })
+    .mockResolvedValue(undefined);
+  const { cleanup, receipt } = resourceReceipt(pool, worker);
+  const settled = vi.fn();
+  void cleanup.then(settled, settled);
+  try {
+    receipt.close();
+    await entered.promise;
+    await nextTurn();
+    expect(settled).not.toHaveBeenCalled();
+    const failure = new Error("host cleanup failed after native exit");
+    joined.reject(failure);
+    await expect(cleanup).rejects.toMatchObject({ errors: [failure] });
+  } finally {
+    joined.resolve();
+    await pool.close();
+    await Promise.allSettled([result, cleanup]);
+  }
+});
+
+it.each([
+  { method: "run", restartOnError: true },
+  { method: "runTask", restartOnError: true },
+  { method: "run", restartOnError: false },
+] as const)(
+  "preserves a native fault after cleanup receipt closure ($method, restart=$restartOnError)",
+  async ({ method, restartOnError }) => {
+    const { pool, host } = createPool({ restartOnError });
+    const worker = new FixtureWorker(1);
+    const entered = Promise.withResolvers<void>();
+    const stopped = createRetainedOperation<void>(() => {});
+    const native = Object.assign(worker, {
+      started: true,
+      executionStopped: false,
+      service() {},
+      stop: vi.fn(() => {
+        entered.resolve();
+        return stopped.operation;
+      }),
+    });
+    host.createWorker = () => ({ worker: native, native });
+    const owned = method === "runTask" ? pool.runTask("active", {}) : undefined;
+    const result = owned?.result ?? pool.run("active", {});
+    const settled = vi.fn();
+    void result.then(settled, settled);
+    worker.emit("started");
+    worker.ready();
+    let cleanup: Promise<void> | undefined;
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      worker.terminalFailure = nativeFailure;
+      worker.emit("error", new Error("task channel lost"));
+      native.executionStopped = true;
+      worker.threadId = -1;
+      worker.emit("execution-exit", 1);
+      worker.emit("exit", 1);
+      stopped.resolve();
+    };
+    try {
+      const closure = resourceReceipt(pool, worker);
+      cleanup = closure.cleanup;
+      const { receipt } = closure;
+      receipt.close();
+      await entered.promise;
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      release();
+      await cleanup;
+      await expect(result).rejects.toMatchObject({ cause: nativeFailure });
+      await owned?.close();
+    } finally {
+      release();
+      await pool.close();
+      await Promise.allSettled([cleanup, result]);
+    }
+  },
+);
 
 it.each([false, true])(
   "flushes diagnostics after native sections and before direct exit (flush fails=%s)",
@@ -224,6 +370,68 @@ it("services the diagnostic flush before native stop without Promise reactions",
   expect(flushDiagnostics).toHaveBeenCalledExactlyOnceWith(worker, "rotation");
   expect(stop).toHaveBeenCalledOnce();
 });
+
+it.each(["joined", "refused"] as const)(
+  "settles a lost task channel through %s retirement without Promise reactions",
+  async (ending) => {
+    const { pool, host } = createPool({ retainedTransport: true });
+    const worker = new FixtureWorker(1);
+    const channelFailure = new Error("task channel lost");
+    const stopFailure = new Error("native stop refused");
+    const stopped = createRetainedOperation<void>(() => {});
+    const retried = createRetainedOperation<void>(() => {});
+    const stop = vi.fn(() => {
+      worker.terminalFailure = nativeFailure;
+      if (ending === "refused" && stop.mock.calls.length === 1) {
+        stopped.reject(stopFailure);
+        return stopped.operation;
+      }
+      native.executionStopped = true;
+      worker.threadId = -1;
+      worker.emit("execution-exit", 1);
+      worker.emit("exit", 1);
+      const completion = ending === "refused" ? retried : stopped;
+      completion.resolve();
+      return completion.operation;
+    });
+    const native = Object.assign(worker, {
+      started: true,
+      executionStopped: false,
+      taskChannelFailure: channelFailure,
+      service() {},
+      stop,
+    });
+    host.createWorker = () => ({ worker: native, native });
+    const task = pool.startTask("read", {});
+    try {
+      worker.emit("started");
+      worker.ready();
+      worker.emit("error", channelFailure);
+      expect(task.read().status).toBe("pending");
+      task.service();
+      const outcome = task.read();
+      expect(outcome.status).toBe("rejected");
+      assert(outcome.status === "rejected");
+      if (ending === "refused") {
+        expect(outcome.error).toBeInstanceOf(AggregateError);
+        assert(outcome.error instanceof AggregateError);
+        expect(outcome.error.errors).toEqual([
+          expect.objectContaining({ cause: nativeFailure }),
+          stopFailure,
+        ]);
+        expect(pool.getSnapshot().pendingTasks).toBe(1);
+        expect(stop).toHaveBeenCalledOnce();
+        await expect(task.release().result).rejects.toBe(stopFailure);
+      } else {
+        expect(outcome.error).toMatchObject({ cause: nativeFailure });
+      }
+      await task.release().result;
+      expect(pool.getSnapshot().pendingTasks).toBe(0);
+    } finally {
+      await task.release().result.catch(() => task.release().result);
+    }
+  },
+);
 
 async function expectOverload(result: Promise<string>) {
   const error = await result.catch((reason: unknown) => reason);

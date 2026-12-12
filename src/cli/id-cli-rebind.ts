@@ -28,7 +28,7 @@ export async function describeRebind(
     `  Binding:      ${prep.current.binding_seq} -> ${binding.body.binding_seq}`,
     `  Endpoint key: ${await displayKey(prep.current.k_srv)} -> ${await displayKey(prep.k_srv)}`,
     `  Gateway key:  ${await displayKey(prep.current.k_gw)} -> ${await displayKey(prep.k_gw)}`,
-    "Your devices, people, nodes and invites stay. Every connected device disconnects for a",
+    "Signed-in devices, people, nodes and invites stay. Every connected device disconnects for a",
     "moment and reconnects by itself.",
   ].join("\n");
 }

@@ -34,14 +34,14 @@ it.for([
     // Keep advisory-report locks local even under an ancestor checkout.
     fs.mkdirSync(path.join(root, ".git"));
     const config = path.join(root, "config.json");
-    fs.writeFileSync(config, JSON.stringify({ rules: { "max-lines": "error" } }));
+    fs.writeFileSync(config, JSON.stringify({ rules: { "max-statements": "error" } }));
     const summary = path.join(root, "summary.md");
     // Multibyte output crosses the byte budget below the old character limit.
     // A warning-only success must remain visible; malformed failures still stream.
     const chunks =
       status === 0
         ? [
-            '{"diagnostics":[{"filename":"sample.ts","severity":"warning","code":"eslint(max-lines)","message":"',
+            '{"diagnostics":[{"filename":"sample.ts","severity":"warning","code":"eslint(max-statements)","message":"',
             `${"é".repeat(600_000)}"}]}`,
           ]
         : ["report:", "é".repeat(600_000)];

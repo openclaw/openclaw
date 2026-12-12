@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
   gateway: undefined as GatewayOptions | undefined,
   sinkError: undefined as Error | undefined,
   events: vi.fn(async (_event: unknown) => {}),
+  releaseSessionMessages: vi.fn(async (_sessionId: string) => {}),
   shutdown: vi.fn(),
   stop: vi.fn<() => Promise<void>>(),
   logs: vi.fn(),
@@ -112,6 +113,7 @@ vi.mock("./translator.js", () => ({
     }
     handleGatewayReconnect() {}
     handleGatewayDisconnect() {}
+    releaseSessionMessages = state.releaseSessionMessages;
     async handleGatewayEvent(event: unknown) {
       await state.events(event);
     }
@@ -234,6 +236,7 @@ beforeEach(() => {
   signals.clear();
   for (const mock of [
     state.events,
+    state.releaseSessionMessages,
     state.shutdown,
     state.stop,
     state.logs,
@@ -508,6 +511,7 @@ it("forgets recognition when the actual session store evicts an idle session", a
     await exchange(create(1, "evicted"));
     await beginSlow(2);
     expect(state.store?.hasSession("evicted")).toBe(false);
+    expect(state.releaseSessionMessages).toHaveBeenCalledWith("evicted");
     const before = state.output.length;
     await expectDefined(state.connection, "SDK connection").notify(
       "session/update",

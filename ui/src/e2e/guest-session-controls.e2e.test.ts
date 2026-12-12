@@ -105,7 +105,7 @@ suite.define(() => {
           await navigate(foreign);
           await expect.poll(() => composer.isDisabled()).toBe(true);
         }
-        const newSession = page.locator(".sidebar-rail .sidebar-new-session");
+        const newSession = page.locator(".sidebar-session-toolbar .sidebar-new-session");
         await expect.poll(() => newSession.isEnabled()).toBe(true);
         await newSession.click();
         const draft = page.locator(".new-session-page__message");
@@ -283,6 +283,7 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         await navigate(otherAgentSession);
         await gateway.deferNext("sessions.describe", { key });
+        await gateway.deferNext("sessions.list", { source: "agent-roster" });
         await gateway.setOnline(true);
         await gateway.waitForRequest("sessions.list", {
           after: researchListCount,
@@ -301,6 +302,9 @@ suite.define(() => {
           runId,
         });
         expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+        await gateway.resolveDeferred("sessions.list", roster, {
+          match: { source: "agent-roster" },
+        });
         await gateway.emitGatewayEvent("chat", { sessionKey: key, runId, state: "aborted" });
         await navigate(own);
         await expect.poll(() => composer.isEditable()).toBe(true);

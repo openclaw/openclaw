@@ -82,6 +82,7 @@ describe("handleTelegramQuestionCallback", () => {
       handleTelegramQuestionCallback({
         callback,
         cfg: {} as never,
+        accountId: "default",
         senderId: "42",
         feedback,
       }),

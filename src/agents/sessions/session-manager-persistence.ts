@@ -151,7 +151,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           event: entry,
           ...(appendIntent ? { appendIntent } : {}),
           expectedMutationAt:
-            expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt,
+            expectedMutationAt !== undefined || appendIntent === "active-branch"
+              ? expectedMutationAt
+              : this.transcriptMutationAt,
+          expectedVersion: this.transcriptVersion,
           ...(initialWriter && !initialWriter.committedFence ? { initializeEntry: true } : {}),
         }),
       ).catch((error: unknown) => {
@@ -269,6 +272,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           beforeFreshMessageCommit,
           toolResult: entry.type === "message" && entry.message.role === "toolResult",
           message: entry.type === "message" ? entry.message : null,
+          preparedMessage: message?.prepared.persistedMessage,
           append: {
             kind: "metadata",
             ...(modelPromptProjection ? { modelPromptProjection } : {}),

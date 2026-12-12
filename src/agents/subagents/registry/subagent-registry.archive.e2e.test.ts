@@ -71,9 +71,11 @@ vi.mock("../../../infra/agent-events.js", () => ({
   onAgentEvent: vi.fn((_handler: unknown) => noop),
   registerAgentEventLifecycleRotationHandler: vi.fn(),
 }));
+// mock-isolation: archive flows must not see live run contexts from other tests.
 vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: vi.fn(() => undefined),
   hasLiveAgentRunContext: vi.fn(() => false),
+  getAgentRunLifecycleGeneration: vi.fn(() => "test-lifecycle"),
 }));
 
 vi.mock("../../../config/config.js", { spy: true });
@@ -195,7 +197,7 @@ describe("subagent registry archive behavior", () => {
     vi.mocked(getAgentRunContext).mockReturnValue({} as never);
     vi.mocked(hasLiveAgentRunContext).mockReturnValue(true);
     vi.mocked(captureSubagentCompletionReply).mockResolvedValue("completed result");
-    vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("retryable");
+    vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("undelivered");
 
     await mod.registerSubagentRun({
       runId: "run-delete-completed",
@@ -241,37 +243,6 @@ describe("subagent registry archive behavior", () => {
       execution: { status: "terminal", endedAt },
       archiveAtMs: endedAt + 60_000,
     });
-  });
-
-  it("does not reap a queued collector waiting for a swarm slot past the stale grace", async () => {
-    // Queued collectors have no gateway run context until FIFO dispatch; the
-    // stale-context reap must not fabricate a lost-context failure for them.
-    const now = Date.now();
-    await addCanonicalSubagentRunForTests({
-      runId: "run-queued-collector",
-      childSessionKey: "agent:main:subagent:queued-collector",
-      childSessionIdentity: {
-        sessionId: "session-queued-collector",
-        lifecycleRevision: "lifecycle-queued-collector",
-      },
-      requesterSessionKey: "agent:main:main",
-      requesterDisplayKey: "main",
-      task: "wait for a swarm slot",
-      cleanup: "keep",
-      collect: true,
-      createdAt: now - 120_000,
-      execution: { status: "queued" },
-    });
-
-    await mod.testing.sweepOnceForTests();
-
-    expect(mod.listSubagentRunsForRequester("agent:main:main")[0]).toMatchObject({
-      runId: "run-queued-collector",
-      execution: { status: "queued" },
-    });
-    expect(
-      mod.listSubagentRunsForRequester("agent:main:main")[0]?.collectorCompletion,
-    ).toBeUndefined();
   });
 
   it("does not archive an active run carrying an obsolete persisted deadline", async () => {

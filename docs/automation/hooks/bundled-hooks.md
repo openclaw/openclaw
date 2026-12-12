@@ -38,6 +38,11 @@ sessions and their history are preserved. Normal final-response delivery is disa
 if the instructions need to notify someone, they must specify a channel and
 target for the message tool. Missing or empty files are skipped.
 
+For sandboxed boot runs, `BOOT.md` must resolve to a file inside the workspace.
+Links to files inside the workspace and readable hardlinks remain supported.
+Links outside it fail the startup task. Unsandboxed runs retain access to
+operator-managed links outside the workspace.
+
 Keep boot instructions short and safe to repeat on every restart. They can use
 model and tool capabilities, so enabling this hook can cause model calls and
 outbound side effects.

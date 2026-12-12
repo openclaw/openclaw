@@ -760,8 +760,7 @@ describe("embedded desktop panel presentation", () => {
       const disconnectReasons: Record<string, string> = {
         "transport failure": "desktop stream closed",
         "transport close code": "connection closed with code 1006",
-        "unclean disconnect":
-          "Reconnect. If it fails again, check the browser console and desktop service logs.",
+        "unclean disconnect": "Reconnect to the desktop to try again.",
       };
       const disconnectReason = disconnectReasons[outcome];
       if (outcome === "clean disconnect") {

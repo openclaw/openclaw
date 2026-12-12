@@ -91,7 +91,7 @@ it.each(["loaded", "unrestricted", "owner-only", "disabled"] as const)(
         },
       }),
     ]);
-    // Loaded plugins are absent from both catalog discovery buckets (#149672).
+    // Loaded plugins are absent from both catalog discovery buckets.
     discoverChannels.mockReturnValue(
       makeChannelSetupEntries({ entries: [{ id: channel, meta: makeMeta(channel, label) }] }),
     );

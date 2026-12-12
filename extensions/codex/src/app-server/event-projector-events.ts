@@ -3,13 +3,13 @@ import {
   emitAgentEvent as emitGlobalAgentEvent,
   formatSubagentProgressReference,
   projectAgentActivityItem,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asFiniteNumber,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { readCodexAppServerWarningMessage } from "./client-notifications.js";
 import {
   isNonSuccessItemStatus,
@@ -38,10 +38,10 @@ import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript
 import { readHookOutputEntries, readNullableString } from "./event-projector-values.js";
 import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
 /** Downstream event consumers must never corrupt the canonical Codex turn projection. */
-export function emitCodexAgentEvent(params: EmbeddedRunAttemptParams, event: AgentEvent): void {
+export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {
   try {
     emitGlobalAgentEvent({
       runId: params.runId,
@@ -389,6 +389,7 @@ export class CodexEventProjection {
       stream: "run_status",
       data: {
         phase: "retrying",
+        reason: "codex_retry",
         message: rateLimited
           ? "Rate limited. The provider is retrying."
           : "Connection interrupted. The provider is retrying.",

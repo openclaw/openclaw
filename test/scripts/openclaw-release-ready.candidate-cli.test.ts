@@ -62,7 +62,7 @@ async function dispatchPrepare(revokeBeforeDispatch: boolean) {
         }
         return "name: immutable Q plugin policy\n# Fixture data only; never executed.\n";
       }
-      return qualification.client.getWorkflowSource();
+      return qualification.client.getWorkflowSource(sha, path);
     },
   };
   const argv = process.argv;
@@ -77,6 +77,13 @@ async function dispatchPrepare(revokeBeforeDispatch: boolean) {
     const mocked = {
       ...original,
       execFileSync(this: void, command: string, args: string[]) {
+        if (
+          command === "git" &&
+          args.join(" ") ===
+            "fetch --depth=1 --no-tags --no-recurse-submodules origin " + qualification.q
+        ) {
+          return "";
+        }
         if (command === "git" && args.join(" ") === "show " + qualification.q + ":package.json") {
           return JSON.stringify({ version });
         }

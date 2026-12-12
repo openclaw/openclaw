@@ -1,4 +1,4 @@
-// "Your devices" from the account menu (OCF-280): the claw's active owner
+// "Signed-in devices" from the account menu (OCF-280): the claw's active owner
 // devices, who approved each one, which one is this browser, and Revoke for the
 // others. Revoking also removes the devices the revoked one approved; the dialog
 // names them first. Device keys are per claw, so a removal applies to this claw.
@@ -25,6 +25,7 @@ import type {
 } from "../../lib/openclaw-id/types.ts";
 import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { Icon } from "../solid/icon.tsx";
@@ -180,6 +181,7 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
       const [ownPub, setOwnPub] = createSignal<string | null>(null);
       const [ownerFp, setOwnerFp] = createSignal<string | null>(null);
       const [localOperator, setLocalOperator] = createSignal(false);
+      const [remoteOwner, setRemoteOwner] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
       const [confirming, setConfirming] = createSignal<string | null>(null);
       const [securityOpen, setSecurityOpen] = createSignal(false);
@@ -195,6 +197,7 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
             params.client.request<OpenClawIdStatusResult>("openclawId.status", {}),
           ]);
           setLocalOperator(status.channel === "local_operator" && next.linked);
+          setRemoteOwner(status.channel === "tunnel" && status.owner === true && next.linked);
           setOwnPub((await thisOwnerDevice(next).catch(() => undefined))?.devicePub ?? null);
           setOwnerFp(await ownerFingerprint(next));
           // Only a fresh Gateway listing can start removal, including cascade removals.
@@ -224,7 +227,9 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
           const statement = await signOwnerDeviceRevocation(current, device);
           await params.client.request("openclawId.authority", { action: "submit", statement });
         } catch (failure) {
-          setError(openClawIdUiError(failure, "remove"));
+          if (!modal.settled) {
+            showToast({ severity: "error", message: openClawIdUiError(failure, "remove").message });
+          }
         } finally {
           await refresh();
           revocationPending = false;
@@ -334,6 +339,13 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
                   {t("openclawId.securityDetails")}
                   <Icon name="chevronDown" />
                 </button>
+              </Show>
+              <Show when={remoteOwner()}>
+                <openclaw-modal-actions>
+                  <a class="btn primary" href="/_loader/?stay=1&view=approve">
+                    {t("openclawId.approveNewDevice")}
+                  </a>
+                </openclaw-modal-actions>
               </Show>
               <Show when={localOperator() && ownPub()}>
                 <openclaw-modal-actions>

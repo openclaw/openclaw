@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatDecisionSummary } from "../../packages/media-understanding-common/src/format.js";
+import {
+  formatDecisionSummary,
+  renderMediaAttachmentDisposition,
+} from "../../packages/media-understanding-common/src/format.js";
 import { ProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import { hasAvailableAuthForProvider, resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { createProviderHttpError } from "../agents/provider-http-errors.js";
@@ -76,7 +79,7 @@ describe("runCapability audio", () => {
     const failure =
       mode === "upload"
         ? await createProviderHttpError(
-            new Response('{"detail":"Synthetic provider response body"}', { status: 403 }),
+            new Response('{"detail":"Body","code":"insufficient_quota"}', { status: 403 }),
             "Audio transcription failed",
             { statusPrefix: "HTTP " },
           )
@@ -130,21 +133,18 @@ describe("runCapability audio", () => {
       );
     } else if (mode === "missing-auth") {
       expect(result.decision.attachments[0]?.attempts).toEqual([]);
+    } else if (explicit) {
+      expect(result.outputs).toMatchObject([{ text: "authored fallback transcript" }]);
     } else {
-      expect(result.decision.attachments[0]?.attempts[0]).toMatchObject({
-        provider: "openai",
-        outcome: "failed",
-        reason: String(failure),
-      });
-      if (explicit) {
-        expect(result.outputs).toMatchObject([{ text: "authored fallback transcript" }]);
-      } else {
-        expect(result.outputs).toEqual([]);
-        expect(hasAuth).not.toHaveBeenCalled();
-        expect(formatDecisionSummary(result.decision)).toBe(
-          "audio: failed (0/1) reason=Audio transcription failed (HTTP 403)",
-        );
-      }
+      expect(result.outputs).toEqual([]);
+      expect(hasAuth).not.toHaveBeenCalled();
+      expect(formatDecisionSummary(result.decision)).toBe(
+        "audio: failed (0/1) reason=Audio transcription failed (HTTP 403) code=insufficient_quota",
+      );
+      const disposition = result.decision.attachmentDispositions?.[0] ?? { kind: "handled" };
+      expect(renderMediaAttachmentDisposition("audio", disposition)).toBe(
+        "[Audio attachment could not be analyzed (HTTP 403 code=insufficient_quota)]",
+      );
     }
   });
 
@@ -238,6 +238,65 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
+  it("keeps per-file Deepgram model and language choices ahead of configured options", async () => {
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: {
+          providerOptions: {
+            deepgram: {
+              model: "nova-2",
+              language: "fr",
+              language_hint: "en",
+              detectLanguage: true,
+            },
+          },
+        },
+        models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
+      language: "en-GB",
+      query: undefined,
+    });
+  });
+
+  it("uses the proxy bearer and keeps the per-file Deepgram model and language", async () => {
+    resolveAuth.mockResolvedValueOnce({ source: "fixture", mode: "api-key" });
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: {
+          headers: { Authorization: "Bearer fixture-default" },
+          providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
+        },
+        models: [
+          {
+            provider: "deepgram",
+            model: "nova-3",
+            capabilities: ["audio"],
+            baseUrl: "https://proxy.example/v1",
+            headers: { authorization: "Bearer fixture-proxy" },
+            request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
+          },
+        ],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
+      language: "en-GB",
+      query: undefined,
+      request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
+    });
+  });
+
   it("merges provider, capability and entry transport options", async () => {
     const providerHeaders = { "X-Provider": "1", "X-Provider-Managed": "secretref-managed" };
     const configHeaders = {
@@ -258,7 +317,9 @@ describe("runCapability provider options", () => {
               headers: { "X-Config-Request": "cfg" },
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
-            providerOptions: { deepgram: { detect_language: true, punctuate: true } },
+            providerOptions: {
+              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+            },
           },
           models: [
             {
@@ -274,9 +335,9 @@ describe("runCapability provider options", () => {
               providerOptions: {
                 deepgram: {
                   ["__proto__"]: "ignored",
-                  detectLanguage: false,
+                  detect_language: true,
                   punctuate: false,
-                  smart_format: true,
+                  smartFormat: true,
                 },
               },
             },
@@ -311,7 +372,7 @@ describe("runCapability provider options", () => {
     }).toStrictEqual({
       baseUrl: "https://entry.example",
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
-      query: { detect_language: false, punctuate: false, smart_format: true },
+      query: { detect_language: true, punctuate: false, smart_format: true },
       request: {
         headers: { "X-Config-Request": "cfg", "X-Entry-Request": "entry" },
         auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },

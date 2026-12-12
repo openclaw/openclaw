@@ -1,23 +1,22 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveControlUiAssetHealth } from "./control-ui-assets.js";
-import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
-import { formatErrorMessage } from "./errors.js";
+import { hasErrnoCode } from "./errno.js";
 import { readPackageManagerSpec } from "./package-json.js";
-import { resolveExternalPackageRuntimeEntrypointUrl } from "./runtime-process-url.js";
 import { DEV_BRANCH } from "./update-channels.js";
-import { resolveDevUpdateTargetRevision, type DevUpdateTarget } from "./update-dev-target.js";
+import {
+  resolveDevUpdateTargetRevision,
+  type DevUpdateTarget,
+  type HistoricalDevCursor,
+} from "./update-dev-target.js";
 import { resolveGitUpdateTrackingRef, type GitFetchTarget } from "./update-git-metadata.js";
 import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
 import {
   parsePnpmPackageManagerVersion,
   resolveUpdateBuildManager,
 } from "./update-package-manager.js";
-import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { runStep } from "./update-runner-command.js";
 import { cleanupGitPreflight } from "./update-runner-git-cleanup.js";
@@ -37,6 +36,7 @@ import {
 } from "./update-runner-git-commands.js";
 import { prepareGitCandidateNodeRuntime } from "./update-runner-git-node-preflight.js";
 import {
+  DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
@@ -51,17 +51,12 @@ import {
 import type { CommandRunner, UpdateRunResult, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-const PREFLIGHT_MAX_COMMITS = 10;
-const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 const PREFLIGHT_WORKTREE_DIRNAME = process.platform === "win32" ? "wt" : "worktree";
 
 type GitCandidatePreflightResult =
   | {
       status: "ok";
       candidateSha: string;
-      selectedDevUpstream: string | null;
-      selectedDevSource: GitFetchTarget | null;
-      localDevBranchExists: boolean | null;
     }
   | { status: "error" | "skipped"; reason: NonNullable<UpdateRunResult["reason"]> };
 
@@ -98,25 +93,7 @@ async function testPreflightCandidate(
     factory = params.workStep,
   ) => {
     const check = factory(`preflight-${name}`, argv, params.worktreeDir, env);
-    const optionalReplay =
-      !params.referenceSource && (name === "local-checkout" || name === "rebase");
-    if (optionalReplay) {
-      check.timeoutMs = Math.min(check.timeoutMs ?? Infinity, LOCAL_REPLAY_TIMEOUT_MS);
-    }
-    return runClassifiedGitStep(check, (result) => {
-      const failed = isFailedUpdateStep(result);
-      if (
-        optionalReplay &&
-        (result.termination === "timeout" || result.termination === "no-output-timeout")
-      ) {
-        result.advisory = {
-          kind: "recoverable-maintenance",
-          message:
-            "Local commit replay exceeded its deadline; validating this candidate without replay. Excluded commits are preserved before main moves.",
-        };
-      }
-      return failed ? result : null;
-    });
+    return runClassifiedGitStep(check, (result) => (isFailedUpdateStep(result) ? result : null));
   };
   const checkout = await runCandidateCheck("checkout", [
     "git",
@@ -131,7 +108,7 @@ async function testPreflightCandidate(
   }
   if (params.rebaseFrom) {
     const rebaseFrom = params.rebaseFrom;
-    const replay = await replayLocalCommits({ ...params, rebaseFrom, runCandidateCheck });
+    const replay = await replayLocalCommits({ ...params, rebaseFrom });
     if (replay) {
       return replay;
     }
@@ -236,6 +213,8 @@ async function testPreflightCandidate(
       params.runCommand,
       params.timeoutMs,
     );
+    // This checkout, including any local replay, owns the build identity, not the invoking CLI.
+    candidateCommand.env.GIT_COMMIT = candidateSha;
     const scriptArgs = (script: string) =>
       manager.manager === "pnpm" ? ["pnpm", script] : [manager.manager, "run", script];
     const buildEnv = resolveBuildEnv(
@@ -274,33 +253,21 @@ async function testPreflightCandidate(
       );
     }
     if (failure) {
-      return { status: classifyPreflightFailure(failure) };
-    }
-    // Global source exposure can run package lifecycle scripts. Validate and retain
-    // the resulting candidate only after that preparation finishes.
-    await params.prepareGitExposure?.(params.worktreeDir, candidateSha, candidateCommand.env);
-    // Exposure can run another install after postbuild. Its final topology, not
-    // the earlier build graph, must own the packaged plugin dependency links.
-    const metadataScript = fileURLToPath(
-      resolveExternalPackageRuntimeEntrypointUrl("sourcePluginMetadata", params.worktreeDir),
-    );
-    if (
-      params.prepareGitExposure &&
-      (await fs.stat(metadataScript).catch(ignoreMissingPath))?.isFile()
-    ) {
-      const relink = await runCandidateCheck(
-        "bundled-plugin-dependency-links",
-        ["node", metadataScript],
-        candidateCommand.env,
-      );
-      if (relink) {
-        return { status: classifyPreflightFailure(relink) };
+      if (
+        params.release &&
+        (failure.exitCode === null ||
+          isInterruptedGitStep(failure) ||
+          failure.killed ||
+          failure.outputLimitExceeded ||
+          (failure.termination && failure.termination !== "exit"))
+      ) {
+        return { status: "stopped" };
       }
+      return { status: classifyPreflightFailure(failure) };
     }
     await candidateCommand.restoreWorkspace?.();
     params.steps.push(...((await params.validateCandidate(params.worktreeDir)) ?? []));
-    // Activation checks out candidateSha and promotes only generated runtime paths.
-    // Check after repair so validated source edits cannot disappear at activation.
+    // Verify repairs preserve the selected source before publishing the release.
     const { result: cleanCheck } = await runGitCleanCheckStep(
       params.step(
         "preflight-update-clean-check",
@@ -347,12 +314,11 @@ export async function runGitCandidatePreflight(params: {
   sourceRuntimePrepared?: boolean;
   /** Immutable releases must build exactly the candidate's recorded dependency graph. */
   frozenLockfile?: boolean;
-  beforeGitStaging?: UpdateRunnerOptions["beforeGitStaging"];
+  /** Build in this release worktree, under `prefix`, instead of a temporary one. */
+  release?: { prefix: string; worktreeDir: string };
   validateCandidate: UpdateRunnerOptions["validateCandidate"];
-  prepareGitExposure?: UpdateRunnerOptions["prepareGitExposure"];
   prepareCandidate?: (root: string, cleanupRoot: string) => Promise<void>;
   retainCleanup?: (cleanup: () => Promise<boolean>) => boolean;
-  onCleanupReportingError?: (error: unknown) => void;
   needsCheckoutMain: boolean;
   runCommand: CommandRunner;
   timeoutMs: number;
@@ -361,7 +327,7 @@ export async function runGitCandidatePreflight(params: {
   step: StepFactory;
   workStep: StepFactory;
   workTimeoutMs?: number;
-  beforeCandidate: (revision: string) => Promise<void>;
+  beforeCandidate: (revision: string, cursor?: HistoricalDevCursor) => Promise<void>;
 }): Promise<GitCandidatePreflightResult> {
   const step = createGitStepFactory(params.gitRoot, params.step);
   const workStep = createGitStepFactory(params.gitRoot, params.workStep);
@@ -388,8 +354,16 @@ export async function runGitCandidatePreflight(params: {
     ? normalizeNullableString(resolveDevUpdateTargetRevision(params.devTarget))
     : null;
   let candidates: string[];
-  let selectedDevUpstream: string | null = null;
-  let selectedDevSource: GitFetchTarget | null = null;
+  let implicitTip: string | undefined;
+  const cursor = params.devTarget?.mode === "detached" ? params.devTarget.cursor : undefined;
+  const readWindow = async (tip: string) => {
+    const list = await runStep(
+      step("git-rev-list", "rev-list", "--max-count=" + DEV_UPDATE_CANDIDATE_LIMIT, tip),
+    );
+    return isFailedUpdateStep(list)
+      ? null
+      : normalizeStringEntries((list.stdoutTail ?? "").split("\n"));
+  };
   let localDevBranchExists: boolean | null = null;
   let localDevBranchSha: string | undefined;
   if (params.targetRevision) {
@@ -410,6 +384,14 @@ export async function runGitCandidatePreflight(params: {
       return { status: "error", reason: "no-target-sha" };
     }
     candidates = [targetSha];
+    if (cursor) {
+      const window = await readWindow(cursor.tip);
+      const at = window?.indexOf(cursor.at) ?? -1;
+      if (!window || at < 0) {
+        return { status: "error", reason: "invalid-dev-target" };
+      }
+      candidates.push(...window.slice(at + 1));
+    }
     if (params.devTarget?.mode === "tracked") {
       const ancestryStep = await runStep(
         step(
@@ -443,7 +425,6 @@ export async function runGitCandidatePreflight(params: {
     if (!source || (source.remote !== "." && !params.refreshedRemotes.includes(source.remote))) {
       return { status: "skipped", reason: "no-upstream" };
     }
-    selectedDevSource = { remote: source.remote, mergeRef: source.mergeRef };
     // Keep the cache ref identity separate from the fetched source revision.
     const upstreamRef = await resolveGitUpdateTrackingRef(readGit, DEV_BRANCH, {
       remote: source.remote,
@@ -457,24 +438,20 @@ export async function runGitCandidatePreflight(params: {
     if (!upstreamSha) {
       return { status: "error", reason: "no-upstream-sha" };
     }
-    // Local branches are operator state, not remote cache refs to publish after admission.
-    selectedDevUpstream = upstreamRef?.startsWith("refs/heads/") ? null : upstreamRef;
-    const revListStep = await runStep(
-      step("git-rev-list", "rev-list", `--max-count=${PREFLIGHT_MAX_COMMITS}`, upstreamSha),
-    );
-    if (isFailedUpdateStep(revListStep)) {
+    implicitTip = upstreamSha;
+    const window = await readWindow(upstreamSha);
+    if (!window) {
       return { status: "error", reason: "preflight-revlist-failed" };
     }
-    candidates = normalizeStringEntries((revListStep.stdoutTail ?? "").split("\n"));
-    if (candidates.length === 0) {
+    if (!window.length) {
       return { status: "error", reason: "preflight-no-candidates" };
     }
+    candidates = window;
   }
 
   // Reference builds must consume operator inputs even when their Git HEAD is current.
   // Source identity alone cannot prove the installed build is complete.
-  const canSkipActivation =
-    !params.referenceSource && !params.prepareGitExposure && params.beforeRuntimeVerified;
+  const canSkipActivation = !params.referenceSource && params.beforeRuntimeVerified;
   let rebaseFrom = params.referenceSource
     ? params.referenceSource.branch === DEV_BRANCH
       ? undefined
@@ -485,6 +462,9 @@ export async function runGitCandidatePreflight(params: {
         : (params.beforeSha ?? undefined)
       : undefined;
 
+  if (cursor) {
+    rebaseFrom = cursor.replayFrom;
+  }
   if (rebaseFrom && !params.referenceSource) {
     const noLazyFetchArgs = await resolveGitNoLazyFetchArgs(params.runCommand, {
       cwd: params.gitRoot,
@@ -510,6 +490,10 @@ export async function runGitCandidatePreflight(params: {
         return result;
       },
     );
+    // A local branch already contained in the fetched tip has no operator change to hand back.
+    if (!cursor && params.release && relation.stdoutTail?.trim() === rebaseFrom) {
+      rebaseFrom = undefined;
+    }
     if (isFailedUpdateStep(relation)) {
       return { status: "error", reason: "preflight-no-good-commit" };
     }
@@ -561,20 +545,18 @@ export async function runGitCandidatePreflight(params: {
   if (canSkipActivation && preflightBaseSha === params.beforeSha) {
     return { status: "skipped", reason: "already-current" };
   }
-  if (params.beforeGitStaging) {
-    const admission = await params.beforeGitStaging();
-    params.steps.push(admission.step);
-    if (isFailedUpdateStep(admission.step)) {
-      return { status: "error", reason: admission.failureReason };
-    }
-  }
 
   // Worktree checkout can execute filters, and subsequent checks run target code.
   // Admit its metadata before either operation, then admit each distinct fallback.
-  await params.beforeCandidate(preflightBaseSha);
+  const admit = (revision: string, raw: string) =>
+    params.beforeCandidate(
+      revision,
+      implicitTip ? { tip: implicitTip, at: raw, replayFrom: rebaseFrom } : undefined,
+    );
+  await admit(preflightBaseSha, preflightBaseSha);
   let preflightRoot: string;
   try {
-    preflightRoot = await createPreflightRoot(params.artifactRoot);
+    preflightRoot = params.release?.prefix ?? (await createPreflightRoot(params.artifactRoot));
   } catch (error) {
     return {
       status: "error",
@@ -583,7 +565,8 @@ export async function runGitCandidatePreflight(params: {
         : "preflight-worktree-failed",
     };
   }
-  const worktreeDir = path.join(preflightRoot, PREFLIGHT_WORKTREE_DIRNAME);
+  const worktreeDir =
+    params.release?.worktreeDir ?? path.join(preflightRoot, PREFLIGHT_WORKTREE_DIRNAME);
   let tested: PreflightCandidateResult | undefined;
   let replayConflict: { sha: string; paths: string[] } | undefined;
   // Stays true only while every candidate was rejected by a local replay conflict.
@@ -619,7 +602,7 @@ export async function runGitCandidatePreflight(params: {
           onlyReplayConflicts = false;
           continue;
         }
-        await params.beforeCandidate(sha);
+        await admit(sha, sha);
       }
       const testCandidate = () =>
         testPreflightCandidate({
@@ -627,7 +610,9 @@ export async function runGitCandidatePreflight(params: {
           worktreeDir,
           preflightRoot,
           sha,
-          rebaseFrom,
+          // A historical handback can already name the first post-replay commit.
+          rebaseFrom: cursor && sha === devTargetRef && sha !== cursor.at ? undefined : rebaseFrom,
+          beforeCandidate: (revision) => admit(revision, sha),
           runLint: !params.targetRevision && shouldRunDevPreflightLint(),
         });
       let candidate = await testCandidate();
@@ -660,15 +645,7 @@ export async function runGitCandidatePreflight(params: {
     }
   } catch (error) {
     cleanupUncertain = hasCommandProcessCleanupError(error);
-    const failedStep = params.steps.findLast(isFailedUpdateStep);
-    throw cleanupUncertain ||
-      failedStep?.name !== "preflight-runtime-stage" ||
-      error instanceof UpdatePreMutationError
-      ? error
-      : new UpdatePreMutationError("git-preflight-failed", formatErrorMessage(error), {
-          cause: error,
-          stepResult: { steps: params.steps, failedStep },
-        });
+    throw error;
   } finally {
     if (!cleanupUncertain) {
       const cleanup = () =>
@@ -708,8 +685,5 @@ export async function runGitCandidatePreflight(params: {
   return {
     status: "ok",
     candidateSha: tested.candidateSha,
-    selectedDevUpstream,
-    selectedDevSource,
-    localDevBranchExists,
   };
 }

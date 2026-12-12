@@ -12,7 +12,6 @@ import {
 import { removeProviderAuthProfilesWithLock } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   resolveDefaultModelMaxTokens,
-  selectPreferredLocalModelId,
   type ModelDefinitionConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { withAgentModelAliases } from "openclaw/plugin-sdk/provider-onboard";
@@ -36,7 +35,6 @@ import {
   LMSTUDIO_DOCKER_HOST_BASE_URL,
   LMSTUDIO_DOCKER_HOST_INFERENCE_BASE_URL,
   LMSTUDIO_PROVIDER_LABEL,
-  LMSTUDIO_DEFAULT_MODEL_ID,
   LMSTUDIO_PROVIDER_ID as PROVIDER_ID,
 } from "./defaults.js";
 import { discoverLmstudioModels, fetchLmstudioModels } from "./models.fetch.js";
@@ -58,13 +56,16 @@ import {
   resolveLmstudioRequestContext,
 } from "./runtime.js";
 import {
+  selectAppGuidedLmstudioModel,
+  selectDefaultLmstudioModelId,
+} from "./setup-model-selection.js";
+import {
   type ProviderPromptNote,
   type ProviderPromptText,
   validateLmstudioSetupUrl,
 } from "./setup-prompts.js";
 import { buildLmstudioSetupProviderConfig } from "./setup-provider-config.js";
 type LmstudioDiscoveryResult = Awaited<ReturnType<typeof fetchLmstudioModels>>;
-const LMSTUDIO_APP_GUIDED_MIN_CONTEXT_TOKENS = 16_384;
 
 type LmstudioSetupDiscovery = {
   discovery: LmstudioDiscoveryResult;
@@ -190,6 +191,15 @@ function resolveLmstudioDiscoveryFailure(params: {
       reason: `LM Studio discovery failed (${discovery.status})`,
     };
   }
+  if (discovery.invalidModelList) {
+    return {
+      noteLines: [
+        `The server at ${baseUrl} answered, but not with an LM Studio model list.`,
+        "Use the base URL of an LM Studio server that serves /api/v1/models, then re-run setup.",
+      ],
+      reason: "Unexpected LM Studio model list",
+    };
+  }
   if (
     !(params.resetPreflight && params.requestedModelId) &&
     collectLoadedLmstudioModelIds(discovery).size === 0
@@ -204,34 +214,6 @@ function resolveLmstudioDiscoveryFailure(params: {
     };
   }
   return null;
-}
-
-function selectDefaultLmstudioModelId(
-  discoveredModels: ModelDefinitionConfig[],
-): string | undefined {
-  const ids = normalizeStringEntries(discoveredModels.map((model) => model.id));
-  if (ids.length === 0) {
-    return undefined;
-  }
-  return ids.includes(LMSTUDIO_DEFAULT_MODEL_ID)
-    ? LMSTUDIO_DEFAULT_MODEL_ID
-    : (selectPreferredLocalModelId(ids) ?? ids[0]);
-}
-
-function collectAppGuidedLmstudioModelIds(discovery: LmstudioDiscoveryResult): Set<string> {
-  return new Set(
-    discovery.models.flatMap((entry) => {
-      const id = entry.key?.trim();
-      if (entry.type !== "llm" || entry.capabilities?.trained_for_tool_use !== true || !id) {
-        return [];
-      }
-      const loadedContextWindow = resolveLoadedContextWindow(entry);
-      return loadedContextWindow !== null &&
-        loadedContextWindow >= LMSTUDIO_APP_GUIDED_MIN_CONTEXT_TOKENS
-        ? [id]
-        : [];
-    }),
-  );
 }
 
 async function discoverLmstudioSetupModels(params: {
@@ -325,17 +307,12 @@ export async function prepareAppGuidedLmstudioSetup(
   const requestedModelId = ctx.modelRef?.startsWith(requestedPrefix)
     ? ctx.modelRef.slice(requestedPrefix.length)
     : undefined;
-  const appGuidedModelIds = collectAppGuidedLmstudioModelIds(setupDiscovery.value.discovery);
-  const selectedModelId =
-    requestedModelId ??
-    selectDefaultLmstudioModelId(
-      setupDiscovery.value.models.filter((model) => appGuidedModelIds.has(model.id)),
-    );
-  if (
-    !selectedModelId ||
-    !appGuidedModelIds.has(selectedModelId) ||
-    !setupDiscovery.value.models.some((model) => model.id === selectedModelId)
-  ) {
+  const selectedModel = selectAppGuidedLmstudioModel(
+    setupDiscovery.value.models,
+    setupDiscovery.value.discovery.models,
+    requestedModelId,
+  );
+  if (!selectedModel) {
     return null;
   }
   const persistedAccess = accessValue
@@ -349,7 +326,7 @@ export async function prepareAppGuidedLmstudioSetup(
       : undefined;
   return {
     profiles: [],
-    defaultModel: `${PROVIDER_ID}/${selectedModelId}`,
+    defaultModel: `${PROVIDER_ID}/${selectedModel.id}`,
     configPatch: {
       models: {
         mode: ctx.config.models?.mode ?? "merge",
@@ -375,7 +352,8 @@ export async function detectAppGuidedLmstudioAvailability(
   if (!connection) {
     return false;
   }
-  return (await fetchLmstudioModels(connection.discoveryRequest)).reachable;
+  const discovery = await fetchLmstudioModels(connection.discoveryRequest);
+  return discovery.reachable && !discovery.invalidModelList;
 }
 
 /** Interactive LM Studio setup with connectivity and model-availability checks. */
@@ -852,4 +830,3 @@ export async function prepareLmstudioDynamicModel(
     ),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

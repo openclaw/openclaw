@@ -25,6 +25,15 @@ main.content:where(.content--portals-page) .portals-empty {
   flex: 1 1 auto;
 }
 
+/* Match the header column; the shell already supplies the gutter on phones. */
+openclaw-portals-page:not([embedded]) > .portals-empty,
+openclaw-portals-page:not([embedded]) > .portals-layout {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  padding-inline: var(--settings-header-inline-padding, var(--space-4));
+}
+
 /* The preview's own 480px frame floor keeps the layout tall enough to scroll in
    short windows; there is no viewport-offset cap. */
 .portals-layout {
@@ -32,6 +41,50 @@ main.content:where(.content--portals-page) .portals-empty {
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
   gap: var(--space-4);
   flex: 1 1 auto;
+}
+
+/* Beside the Portals sidebar the open portal is one card filling the rest of the page: its
+   address and controls on top, then the frame inset with concentric corners. */
+/* Like the side-by-side layout, a short window scrolls rather than squeezing the frame below
+   its own floor. */
+.portals-opened {
+  --portals-opened-inset: 8px;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.portals-opened .portals-preview {
+  flex: 1 0 auto;
+  gap: var(--portals-opened-inset);
+  padding: var(--portals-opened-inset);
+  border-radius: var(--composer-radius);
+}
+
+.portals-opened .portals-preview__header {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.portals-opened .portals-preview__url {
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: var(--radius-full);
+  background: var(--surface-hover);
+}
+
+.portals-opened .portals-preview__error {
+  margin: 0;
+}
+
+.portals-opened .portals-preview__frame,
+.portals-opened .portals-preview__notice,
+.portals-opened .portals-preview__state {
+  border-radius: max(calc(var(--composer-radius) - var(--portals-opened-inset)), 0px);
+}
+
+.portals-opened .portals-preview__frame {
+  border: 1px solid var(--border);
 }
 
 .portals-rail {
@@ -66,9 +119,18 @@ main.content:where(.content--portals-page) .portals-empty {
   background: var(--surface-selected-hover);
 }
 
-.portals-rail__title,
 .portals-preview__url span:first-child {
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portals-rail__title,
+.portals-page--embedded[data-mobile] .portals-embedded__name {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-align: match-parent;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -84,6 +146,25 @@ main.content:where(.content--portals-page) .portals-empty {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.35;
+}
+
+.portals-rail__port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.portals-rail__permanent {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text);
+}
+
+.portals-rail__permanent svg {
+  width: 12px;
+  height: 12px;
 }
 
 .portals-rail__description {
@@ -150,6 +231,57 @@ main.content:where(.content--portals-page) .portals-empty {
   margin: 10px;
 }
 
+.portals-preview__title {
+  min-width: 0;
+  max-width: 45%;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portals-preview__pin--pinned {
+  color: var(--accent);
+}
+
+/* Expanded: the shell's content area holds only the preview, edge to edge. The rail beside
+   the content area stays as the person left it; the page header and portal list step out
+   while the same preview element stays mounted. */
+main.content:where(.content--portal-expanded) {
+  padding: 0;
+}
+
+openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
+  max-width: none;
+  padding-inline: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.portals-layout--expanded .portals-preview {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.portals-layout--expanded .portals-preview__frame,
+.portals-layout--expanded .portals-preview__notice {
+  min-height: 0;
+}
+
+/* The unpinned expanded bar holds only the title and its two controls. */
+.portals-layout--expanded .portals-preview__title {
+  max-width: none;
+  flex: 1 1 auto;
+}
+
+.portals-rail__item--closed .portals-rail__title {
+  color: var(--muted);
+}
+
 .portals-preview__state {
   flex: 1;
   min-height: 480px;
@@ -175,6 +307,10 @@ main.content:where(.content--portals-page) .portals-empty {
   color: var(--text);
   font-size: 0.95rem;
   font-weight: 650;
+}
+
+.portals-preview__notice-title {
+  overflow-wrap: anywhere;
 }
 
 .portals-preview__notice p {
@@ -238,7 +374,7 @@ openclaw-portals-page[embedded],
 .portals-embedded .portals-preview__frame,
 .portals-embedded .portals-preview__notice,
 .portals-embedded .portals-preview__state,
-.portals-embedded .portals-empty {
+openclaw-portals-page[embedded] .portals-empty {
   flex: 1;
   min-height: 0;
 }
@@ -267,6 +403,9 @@ openclaw-portals-page[embedded],
 }
 
 .portals-page--embedded .portals-embedded__origin {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
 }
@@ -275,19 +414,12 @@ openclaw-portals-page[embedded],
   font: inherit;
 }
 
-.portals-page--embedded .portals-embedded__name,
-.portals-page--embedded .portals-embedded__origin {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.portals-page--embedded .portals-embedded__identity > span > span {
+.portals-page--embedded .portals-embedded__origin > span {
   display: block;
   width: max-content;
 }
 
-.portals-page--embedded .portals-embedded__identity [data-overflow] {
+.portals-page--embedded .portals-embedded__origin[data-overflow] {
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
 }
 
@@ -324,7 +456,7 @@ openclaw-portals-page[embedded],
 .portals-page--embedded[data-mobile] .portals-embedded__header {
   --session-rail-target: 32px;
   min-height: 40px;
-  padding: 0 8px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border-strong);
 }
 
@@ -334,8 +466,12 @@ openclaw-portals-page[embedded],
 
 .portals-page--embedded[data-mobile] .portals-embedded__name {
   display: block;
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--control-ui-text-md);
+  line-height: max(20px, 1.3em);
+}
+
+.portals-page--embedded[data-mobile] .portals-embedded__name:dir(ltr) {
+  text-align: left;
 }
 
 .portals-page--embedded[data-mobile] .portals-preview__frame {

@@ -105,7 +105,7 @@ export function createAuditEventWriter(options: {
     >(context, (scope) => (shutdownExpired ? Promise.resolve(undefined) : scope.execute(command)), {
       existingOnly: true,
     });
-    if (result !== undefined || shutdownExpired) {
+    if (result !== undefined || shutdownExpired || command.type === "audit.writer.prune") {
       return result;
     }
     return runOpenClawStateWorkerOperation<AuditWriterOperations[Key]["output"] | undefined>(

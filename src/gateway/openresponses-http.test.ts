@@ -216,7 +216,7 @@ const STREAM_FAILURE_CASES = [
         rawError: "Invalid top_p: expected a value less than or equal to 1.",
       }),
     tools: [],
-    expectedCode: "invalid_request_error",
+    expectedCode: "decimal_above_max_value",
     expectedMessage: "Invalid top_p",
   },
   {
@@ -546,14 +546,8 @@ describe("OpenResponses HTTP API (e2e)", () => {
         { message: "read this" },
       );
       const prompt = firstAgentOpts().extraSystemPrompt;
-      for (const text of [
-        '<file name="spaces.txt">',
-        "\n  hello  \n",
-        '<<<EXTERNAL_UNTRUSTED_CONTENT id="',
-        "Source: External",
-      ]) {
-        expect(prompt).toContain(text);
-      }
+      expect(prompt).toContain('<file name="spaces.txt">\n  hello  \n</file>');
+      expect(prompt).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       await accept(
         {
           input: buildFileInputMessage(
@@ -1535,4 +1529,3 @@ describe("OpenResponses HTTP API (e2e)", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

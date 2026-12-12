@@ -4,7 +4,7 @@ import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
@@ -225,13 +225,23 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 : wrapProgressCallback(params.replyOptions?.onPartialReply, {
                     onForward: async () => {
                       await explicitFollowupStartNotice;
-                      if (!state.deliverStandaloneCommentaryProgress) {
+                      if (
+                        !state.deliverStandaloneCommentaryProgress &&
+                        !state.preserveProgressCallbackStartOrder
+                      ) {
                         return;
                       }
                       // Previews bypass the dispatcher queue; settle earlier progress first.
                       await Promise.allSettled(pendingToolProgress);
-                      await flushPendingCommentaryProgress();
-                      await waitForReplyDispatcherIdle(dispatcher, getDispatchAbortSignal());
+                      if (state.deliverStandaloneCommentaryProgress) {
+                        await flushPendingCommentaryProgress();
+                      }
+                      if (
+                        state.deliverStandaloneCommentaryProgress ||
+                        dispatcher.getQueuedCounts().tool > 0
+                      ) {
+                        await waitForReplyDispatcherIdle(dispatcher, getDispatchAbortSignal());
+                      }
                     },
                     onVisible: (payload) => {
                       didDeliverVisiblePartialReply ||= hasOutboundReplyContent(payload, {
@@ -253,7 +263,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               onAssistantMessageStart: wrapProgressCallback(
                 params.replyOptions?.onAssistantMessageStart,
               ),
-              onQueuedFollowupSettled: async () => {
+              onQueuedFollowupSettled: async (outcome) => {
                 // Retained block callbacks only enqueue; cleanup must join their
                 // delivery even when this dispatch has already returned.
                 try {
@@ -267,7 +277,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   }
                 } catch (error) {
                   try {
-                    await params.replyOptions?.onQueuedFollowupSettled?.();
+                    await params.replyOptions?.onQueuedFollowupSettled?.("failed");
                   } catch (cleanupError) {
                     logVerbose(
                       `dispatch-from-config: queued cleanup failed; preserving delivery error: ${formatErrorMessage(cleanupError)}`,
@@ -275,7 +285,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   }
                   throw error;
                 }
-                await params.replyOptions?.onQueuedFollowupSettled?.();
+                await params.replyOptions?.onQueuedFollowupSettled?.(outcome);
               },
               onBlockReplyQueued: wrapProgressCallback(params.replyOptions?.onBlockReplyQueued),
               onToolStart: wrapProgressCallback(params.replyOptions?.onToolStart, {
@@ -558,10 +568,14 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
         !state.suppressDelivery &&
         !state.getObservedReplyDelivery()
-        ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
+        ? {
+            text: messageCopy(ctx.MessageLocale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
+            isError: true,
+          }
         : undefined;
     }
     return buildTerminalAgentRunFailureReplyPayload({
+      locale: ctx.MessageLocale,
       replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
       visibleReplyDelivered: true,
     });
@@ -617,6 +631,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       }
     }
     const nextState = Object.assign(state, {
+      resolvedCommandReply,
       pendingContinuation,
       pendingContinuationSettlement,
       replyResult,

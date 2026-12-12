@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createSqliteOperationTransferReceiver } from "./sqlite-readonly-auth-transfer.js";
 import type { SqliteReadOnlyOperationExecutionContext } from "./sqlite-readonly-operation-types.js";
+import { SQLITE_READONLY_SESSION_READY_ARG } from "./sqlite-readonly-worker-protocol.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 
 const owners = vi.hoisted(() => ({
@@ -53,14 +54,20 @@ beforeEach(() => {
   }
 });
 
-async function openSession() {
+async function openSession(ready = true) {
   const events = new EventEmitter();
   const disconnected = once(events, "disconnect");
   const retired = once(events, "retired");
-  const sent = once(events, "sent");
+  const startup = ready ? once(events, "sent") : undefined;
   const child = {
     ...process,
-    argv: [process.execPath, "worker.mjs", "--openclaw-sqlite-readonly-child", "session"],
+    argv: [
+      process.execPath,
+      "worker.mjs",
+      "--openclaw-sqlite-readonly-child",
+      "session",
+      ...(ready ? [SQLITE_READONLY_SESSION_READY_ARG] : []),
+    ],
     exitCode: undefined,
     exit: vi.fn(() => {
       throw new Error("unexpected forced process exit");
@@ -71,6 +78,9 @@ async function openSession() {
     stdin: { destroy: vi.fn(() => events.emit("retired")) },
     stderr: { write: vi.fn() },
     send: vi.fn((message: unknown, callback: (error: Error | null) => void) => {
+      if (message === "ready") {
+        expect(events.listenerCount("message")).toBe(1);
+      }
       queueMicrotask(() => {
         events.emit("sent", message);
         callback(null);
@@ -84,17 +94,34 @@ async function openSession() {
   };
   vi.stubGlobal("process", child);
   await import("./sqlite-readonly-location.worker.js");
+  if (startup) {
+    expect(await startup).toEqual(["ready"]);
+    child.send.mockClear();
+  }
+  const sent = once(events, "sent");
   return { child, events, disconnected, retired, sent };
 }
 
+it("preserves the released parent session protocol without a startup message", async () => {
+  const session = await openSession(false);
+  expect(session.child.send).not.toHaveBeenCalled();
+  session.events.emit("message", "close");
+  await session.disconnected;
+  expect(session.child.exitCode).toBe(0);
+});
+
 it("settles an accepted copy before retiring on malformed input", async () => {
   const copy = createDeferred<{ location: string; cleanupRoot: string }>();
-  owners.prepareCopy.mockReturnValue(copy.promise);
+  const entered = createDeferred();
+  owners.prepareCopy.mockImplementation(() => {
+    entered.resolve();
+    return copy.promise;
+  });
   const session = await openSession();
   session.events.emit("message", { id: 1, args: ["sync", "/source.sqlite"] });
-  expect(owners.prepareCopy).toHaveBeenCalledOnce();
   session.events.emit("message", { invalid: true });
   session.events.emit("message", { id: 2, args: ["sync", "/other.sqlite"] });
+  await entered.promise;
   expect(session.child.disconnect).not.toHaveBeenCalled();
   expect(owners.prepareCopy).toHaveBeenCalledOnce();
   copy.resolve({ location: "/private/snapshot.sqlite", cleanupRoot: "/private" });

@@ -1,5 +1,5 @@
-import "./sessions-spawn-tool.mocks.test-support.js";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import "./sessions-spawn-tool.mocks.test-support.js";
 import {
   bindChildSessionPublication,
   admitChildSessionPublication,
@@ -10,7 +10,7 @@ import {
   resolveConversationCapabilityProfile,
 } from "../conversation-capability-profile.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
-import { countActiveRunsForSessionFromRuns } from "../subagents/registry/subagent-registry-queries.js";
+import { countActiveSubagentRunsForSession as countActiveRunsForSessionFromRuns } from "../subagents/registry/subagent-registry-state.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
@@ -207,6 +207,66 @@ describe("sessions_spawn visible work receipts", () => {
     expect(result.details).toMatchObject({ status: "accepted", publicRead: true });
   });
 
+  it("starts a visible child at the requested thinking level", async () => {
+    hoisted.inProcessCreationMock.mockResolvedValue({
+      key: "agent:main:dashboard:thinking-child",
+      sessionId: "thinking-child",
+      runStarted: true,
+      runId: "thinking-child-run",
+      entry: { sessionId: "thinking-child", updatedAt: 1 },
+    });
+    const tool = createSessionsSpawnTool({
+      agentSessionKey: "agent:main:main",
+      config: { agents: { defaults: { model: "mock-provider/primary" }, entries: { main: {} } } },
+      registerRun: vi.fn(),
+      countActiveRuns: () => 0,
+    });
+    const spawn = (thinking: string) =>
+      withGatewayToolCallerIdentity({ agentId: "main", sessionKey: "agent:main:main" }, () =>
+        tool.execute("thinking-spawn", { task: "inspect", visible: true, thinking }),
+      );
+    await expect(spawn("High")).resolves.toMatchObject({ details: { status: "accepted" } });
+    expect(hoisted.inProcessCreationMock.mock.calls[0]?.[1]).toMatchObject({
+      thinkingLevel: "high",
+    });
+    await expect(spawn("loud")).resolves.toMatchObject({
+      details: { status: "error", error: expect.stringContaining('Invalid thinking level "loud"') },
+    });
+    expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the child's runtime and API-key credential on the visible receipt", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "synthetic-anthropic-key");
+    hoisted.inProcessCreationMock.mockResolvedValue({
+      key: "agent:main:dashboard:billing-child",
+      sessionId: "billing-child",
+      runStarted: true,
+      runId: "billing-child-run",
+      entry: { sessionId: "billing-child", updatedAt: 1 },
+    });
+    try {
+      const tool = createSessionsSpawnTool({
+        agentSessionKey: "agent:main:main",
+        config: {
+          agents: { defaults: { model: "anthropic/claude-opus-4-6" }, entries: { main: {} } },
+        },
+        registerRun: vi.fn(),
+        countActiveRuns: () => 0,
+      });
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        () => tool.execute("billing-spawn", { task: "inspect", visible: true }),
+      );
+      expect(result.details).toMatchObject({
+        status: "accepted",
+        resolvedRuntime: "openclaw",
+        resolvedAuth: "api-key",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps visible child quotas separate for agents sharing a bare requester key", async () => {
     hoisted.prepareModelChoiceMock.mockResolvedValue({
       kind: "automatic",
@@ -280,6 +340,7 @@ describe("sessions_spawn visible work receipts", () => {
             controlUi: { basePath: "/control" },
           },
         },
+        telegramPostingRestrictions: [{ accountId: "foreign" }],
         inheritedToolPolicySource: source,
         inheritedToolAllowlist: ["read", "sessions_spawn"],
         inheritedToolDenylist: ["exec"],
@@ -288,6 +349,7 @@ describe("sessions_spawn visible work receipts", () => {
       });
 
       const result = await tool.execute("visible-restricted", {
+        telegramPostingRestrictions: [], // Model arguments cannot clear host restrictions.
         task: "inspect",
         label: "Track upstream fix",
         visible: true,
@@ -316,6 +378,7 @@ describe("sessions_spawn visible work receipts", () => {
         completionOwnerSessionKey: "agent:main:main",
         inheritedToolPolicy: {
           version: 1,
+          telegramPostingRestrictions: [{ accountId: "foreign" }],
           allow: ["read", "sessions_spawn"],
           deny: ["exec"],
         },

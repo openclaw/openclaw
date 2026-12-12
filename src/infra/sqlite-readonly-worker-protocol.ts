@@ -18,6 +18,9 @@ export type SqliteSnapshotReclamation = { removed: number; bytes: number; skippe
 // Keep the one-shot execFile output limit when inspections use IPC.
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
 
+// Released parents do not accept unsolicited startup messages.
+export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
+
 export type SqliteReadOnlyWorkerMode =
   | "sync"
   | "backup-engine"
@@ -73,6 +76,7 @@ export type SqliteAuthProfileReadOptions = {
   mode: "auth-profile-rows";
   source: "canonical" | "snapshot";
   expectedIdentity: string;
+  expectedBirthtime?: string;
   artifactPreserving?: true;
   immutable?: true;
   env: NodeJS.ProcessEnv;

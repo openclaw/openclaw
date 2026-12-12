@@ -4,10 +4,12 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
-import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
 } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
@@ -16,6 +18,7 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
@@ -26,6 +29,7 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
+import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -200,12 +204,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         ...(deferredDirectoryToolsCallable ? uncompactedEffectiveTools : effectiveTools),
       ].filter((tool) => {
         const meta = getPluginToolMeta(tool);
-        return !meta?.mcp && meta?.pluginId !== "bundle-mcp";
+        return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
     for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
       ?.entries ?? []) {
-      if (entry.source === "openclaw") {
+      if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
     }
@@ -217,9 +221,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
     }
+    const catalogNames = (
+      preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []
+    )
+      .filter((entry) => !entry.requiresExactId)
+      .map((entry) => normalizeToolPolicyName(entry.name));
     const liveAllowedToolNames = deferredDirectoryToolsCallable
       ? collectUniqueCatalogToolNames(uncompactedEffectiveTools)
-      : visibleAllowedToolNames;
+      : new Set([...visibleAllowedToolNames, ...catalogNames]);
     if (deferredDirectoryToolsCallable) {
       // Hidden Tool Search controls are not deferred catalog entries.
       for (const controlName of TOOL_SEARCH_CONTROL_TOOL_NAMES) {
@@ -252,16 +261,24 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const explicitlyAllowedClientTool = (clientTools ?? []).some(({ function: fn }) =>
       Boolean(fn?.name?.trim() && clientToolMatchers.some((matches) => matches(fn.name))),
     );
+    // Run-policy refusals (absent on main) and auto-added controls cannot hide an empty allowlist.
+    const runPolicyDenied = collectAllowedToolNames({
+      tools: uncompactedEffectiveTools.filter(isAgentToolRunPolicyDenied),
+    });
     const emptyAllowlistVisibleToolNames = deferredDirectoryToolsCallable
       ? collectAllowedToolNames({ tools: effectiveTools })
       : visibleAllowedToolNames;
-    // Auto-added controls cannot conceal an explicit allowlist that matched nothing.
     const hasCallableTools =
       preparedToolBase.hasNativeWebSearch ||
-      toolSearch.catalogToolCount > 0 ||
+      toolSearch.catalogToolCount >
+        (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []).filter(
+          (entry) => runPolicyDenied.has(normalizeToolPolicyName(entry.name)),
+        ).length ||
       ((catalogedClientToolNames.size > 0 || deferredDirectoryToolsCallable) &&
         explicitlyAllowedClientTool) ||
-      [...emptyAllowlistVisibleToolNames].some((toolName) => !nonTaskControlNames.has(toolName));
+      [...emptyAllowlistVisibleToolNames].some(
+        (toolName) => !nonTaskControlNames.has(toolName) && !runPolicyDenied.has(toolName),
+      );
     const toolSearchRunPlan = {
       visibleAllowedToolNames,
       replayAllowedToolNames,
@@ -353,10 +370,35 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
   };
   return Object.assign(current, {
-    installToolListingPin: async (pin: NonNullable<typeof pinToolListing>) => {
+    /** Restores the established direct-tool pin, including pins created before this version. */
+    installToolListingPin: async (
+      pin: NonNullable<typeof pinToolListing>,
+      readPinnedToolNames?: () => ReadonlySet<string> | undefined,
+    ) => {
       pinToolListing = pin;
       const tools = input.bundleTools.uncompactedEffectiveTools;
-      if (pin(tools, false) === tools) {
+      const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
+      const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
+      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
+      const retainedPin = pinnedNames?.size
+        ? tools.some(
+            (tool) =>
+              pinnedNames.has(tool.name) &&
+              !current.effectiveTools.some((visible) => visible.name === tool.name),
+          )
+        : false;
+      let mcpChanged = false;
+      if (catalogRef?.current && (hasMcp || pinnedNames)) {
+        catalogRef.sessionPinnedToolNames =
+          pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
+        const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
+        const builtMcp = current.effectiveTools.filter(
+          (tool) => classifyAgentToolSource(tool).source === "mcp",
+        );
+        mcpChanged =
+          pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
+      }
+      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
@@ -389,8 +431,9 @@ function gateToolExecution(
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
-    executionAllowed(tool.name) || TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
+    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
-      : gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames)),
+      : (restrictToolOperations(tool, executionAllowed) ??
+        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
   );
 }

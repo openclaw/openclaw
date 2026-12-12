@@ -153,8 +153,11 @@ function widerAskOf(left: ExecAsk, right: string): ExecAsk {
 }
 
 /** The requested tools.exec policy intersected with host approvals, as the Gateway enforces it. */
-function resolveExecPolicy(root: Record<string, unknown>, live: SecurityLiveFacts): string {
-  if (live.configLoaded === false || !live.execApprovalDefaults) {
+export function resolveGatewayExecPolicy(
+  root: Record<string, unknown> | null,
+  host: ExecApprovalDefaults | null | undefined,
+): string {
+  if (!root || !host) {
     return "unknown";
   }
   const exec = asConfigRecord(asConfigRecord(root.tools)?.exec) ?? {};
@@ -167,12 +170,8 @@ function resolveExecPolicy(root: Record<string, unknown>, live: SecurityLiveFact
     (normalizeOptionalString(exec.security) || REQUESTED_EXEC_DEFAULTS.security)) as ExecSecurity;
   const ask = (modePolicy?.ask ??
     (normalizeOptionalString(exec.ask) || REQUESTED_EXEC_DEFAULTS.ask)) as ExecAsk;
-  const effectiveSecurity = stricterOf(
-    EXEC_SECURITY_ORDER,
-    security,
-    live.execApprovalDefaults.security,
-  );
-  const effectiveAsk = widerAskOf(ask, live.execApprovalDefaults.ask);
+  const effectiveSecurity = stricterOf(EXEC_SECURITY_ORDER, security, host.security);
+  const effectiveAsk = widerAskOf(ask, host.ask);
   if (mode && effectiveSecurity === security && effectiveAsk === ask) {
     return mode;
   }
@@ -200,7 +199,10 @@ export function extractQuickSettingsSecurity(
     // Gateways that report their exposure also report the auth connections are checked against.
     gatewayAuthReported: Boolean(live.authMode && live.bindHost && live.tailscaleMode),
     networkAccess: resolveNetworkAccess(root, live),
-    execPolicy: resolveExecPolicy(root, live),
+    execPolicy: resolveGatewayExecPolicy(
+      live.configLoaded === false ? null : root,
+      live.execApprovalDefaults,
+    ),
     browserEnabled: browser?.enabled !== false,
     toolProfile: typeof profile === "string" ? profile.trim() : "",
   };

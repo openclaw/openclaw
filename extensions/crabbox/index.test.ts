@@ -3,10 +3,7 @@ import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginApi, WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "openclaw/plugin-sdk/plugin-test-api";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -38,34 +35,30 @@ const inspectResult = (id: string): SpawnResult =>
 
 function registerCrabboxGeneration() {
   const providers: WorkerProvider[] = [];
-  const services: Parameters<OpenClawPluginApi["registerService"]>[0][] = [];
+  const lifecycles: Parameters<OpenClawPluginApi["lifecycle"]["registerRuntimeLifecycle"]>[0][] =
+    [];
   const registrars: Parameters<OpenClawPluginApi["registerCli"]>[0][] = [];
   const api = createTestPluginApi({
     runtime: { state: crabboxState } as OpenClawPluginApi["runtime"],
     id: "crabbox",
     rootDir: fileURLToPath(new URL(".", import.meta.url)),
     registerCli: (registrar) => registrars.push(registrar),
-    registerService: (service) => services.push(service),
     registerWorkerProvider: (provider) => providers.push(provider),
   });
+  api.lifecycle.registerRuntimeLifecycle = (lifecycle) => lifecycles.push(lifecycle);
   plugin.register(api);
-  const service = services[0];
-  if (!service || service.apiVersion === 2 || service.apiVersion === 3) {
-    throw new Error("Expected service API version 1");
-  }
   const generation = {
     provider: providers[0]!,
     registrars,
     inspect: (id: string) => providers[0]!.inspect({ leaseId: id, profile: PROFILE }),
     stopped: false,
-    async stop(this: void) {
-      const scheduler = createTestPluginServiceScheduler();
-      scheduler.beginClose();
-      try {
-        await service.stop?.({ config: {}, stateDir: ".", logger: console, scheduler });
-      } finally {
-        await scheduler.stop();
+    async restart() {
+      for (const lifecycle of lifecycles) {
+        await lifecycle.cleanup?.({ reason: "restart" });
       }
+    },
+    async stop(this: void) {
+      await generation.restart();
       generation.stopped = true;
     },
   };
@@ -201,6 +194,32 @@ it("keeps a replacement provider generation independently usable", async () => {
   const heartbeatLeaseIds = commands(runCommand, "heartbeat").map(([argv]) => leaseId(argv));
   expect(heartbeatLeaseIds).toEqual(["cbx_replacement", "cbx_replacement"]);
   await replacement.stop();
+});
+
+it("retires recovered heartbeats on restart before plugin services have started", async () => {
+  vi.useFakeTimers();
+  const runCommand = commandMock().mockImplementation(async (argv) =>
+    argv[1] === "inspect" ? inspectResult(leaseId(argv)) : commandResult(),
+  );
+  const retiring = registerCrabboxGeneration();
+  let replacement: ReturnType<typeof registerCrabboxGeneration> | undefined;
+  const id = "cbx_recovered";
+  try {
+    await retiring.inspect(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commands(runCommand, "heartbeat")).toHaveLength(1);
+    await retiring.restart();
+    replacement = registerCrabboxGeneration();
+    await replacement.inspect(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commands(runCommand, "heartbeat")).toHaveLength(2);
+    await replacement.provider.destroy({ leaseId: id, profile: { ...PROFILE, warmImage: false } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commands(runCommand, "heartbeat")).toHaveLength(2);
+  } finally {
+    await retiring.stop();
+    await replacement?.stop();
+  }
 });
 
 it.each(["binary acquisition", "image deletion"])("joins aborted %s on stop", async (stage) => {

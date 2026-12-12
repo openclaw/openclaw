@@ -312,13 +312,12 @@ describe("Code Mode subscribed host denial", () => {
     }
   });
 
-  it("does not transfer the consumed fact when awaited completion replaces the error", async () => {
-    const replacement = new Error("completion observer failed");
-    const harness = createHostHarness({
-      observeToolTerminal: () => {
-        throw replacement;
-      },
+  it("keeps the host denial when completion observation fails", async () => {
+    const observerError = new Error("completion observer failed");
+    const observeToolTerminal = vi.fn(() => {
+      throw observerError;
     });
+    const harness = createHostHarness({ observeToolTerminal });
     const execute = harness.source.execute;
     let producerError: unknown;
     const capture = wrapToolWithBeforeToolCallHook(
@@ -334,11 +333,12 @@ describe("Code Mode subscribed host denial", () => {
     );
     applyCodeModeCatalog({ ...harness, tools: [...harness.tools, capture] });
     const details = await harness.runToCompletion();
-    expect(details.error).toContain(replacement.message);
+    expect(details.error).toContain("exec host not allowed");
+    expect(observeToolTerminal).toHaveBeenCalledOnce();
     expect(producerError).toBeInstanceOf(Error);
     expect(consumeTrustedToolNoStartError(producerError)).toBe(false);
-    expect(consumeTrustedToolNoStartError(replacement)).toBe(false);
-    expect(harness.spawn).not.toHaveBeenCalled();
+    expect(consumeTrustedToolNoStartError(observerError)).toBe(false);
+    harness.expectNoStart();
   });
 
   it.each([

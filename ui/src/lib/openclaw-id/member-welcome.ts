@@ -1,9 +1,10 @@
 import type { UsersPrefsGetResult } from "../../../../packages/gateway-protocol/src/schema/users.ts";
 // A member's first arrival over the tunnel: they land on a new session, and the page asks who
 // they are before it offers a composer. The Gateway names a member from their OpenClaw ID
-// email until they choose a name. A chosen name ends it, and so does their answer, which is
-// kept with their Gateway profile so a name equal to the email's local part is not asked
-// about again on another device. Name and photo stay in this Gateway's profile.
+// email until they choose a name: its local part, or the whole address when an invite from
+// a mention named their profile. A chosen name ends it, and so does their answer, which is
+// kept with their Gateway profile so a name taken from the email is not asked about again
+// on another device. Name and photo stay in this Gateway's profile.
 import { openClawIdEmailDisplayName } from "../../../../src/shared/openclaw-id-email-display-name.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
@@ -13,14 +14,14 @@ import { getSafeLocalStorage } from "../../local-storage.ts";
 import type { OpenClawIdStatusResult } from "./types.ts";
 
 /** The profile preference that records the member's answer (named themselves or skipped). */
-export const MEMBER_WELCOME_ANSWERED_PREFERENCE_KEY = "ui.openclawId.memberWelcomeAnswered";
+const MEMBER_WELCOME_ANSWERED_PREFERENCE_KEY = "ui.openclawId.memberWelcomeAnswered";
 // This browser's copy of the answer, for a profile whose preferences cannot be read or written.
 // The tunnel origin belongs to one claw, so the account alone scopes it.
 const ANSWERED_KEY_PREFIX = "openclaw.openclawId.memberWelcome.v1:";
 // Set while this browser's last connection was due no welcome, so its composer shows at once.
 const SETTLED_KEY = "openclaw.openclawId.memberWelcome.settled.v1";
 
-export type MemberWelcome = {
+type MemberWelcome = {
   accountId: string;
   email: string | null;
   /** How the member appears until they choose a name. */
@@ -36,13 +37,17 @@ export type MemberWelcomeState =
   | { kind: "due"; client: GatewayBrowserClient; self: AuthenticatedUser; welcome: MemberWelcome };
 
 /** The welcome this connection is due: a member who has not chosen a name. */
-export function memberWelcomeFor(status: OpenClawIdStatusResult): MemberWelcome | null {
+function memberWelcomeFor(status: OpenClawIdStatusResult): MemberWelcome | null {
   const member = status.connection;
   if (member?.kind !== "member") {
     return null;
   }
   const currentName = member.displayName?.trim() || null;
-  if (currentName && currentName !== openClawIdEmailDisplayName(member.email)) {
+  if (
+    currentName &&
+    currentName !== openClawIdEmailDisplayName(member.email) &&
+    currentName.toLowerCase() !== member.email?.trim().toLowerCase()
+  ) {
     return null;
   }
   return {

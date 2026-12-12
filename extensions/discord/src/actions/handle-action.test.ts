@@ -161,6 +161,14 @@ describe("handleDiscordMessageAction", () => {
     ["thread-reply", { threadId: "channel-1", message: "thread update" }],
     ["thread-create", threadParams],
   ] as const;
+  it.each(["threadId", "thread_id"])("sends the action adapter payload to %s", async (key) => {
+    await expectPayload(
+      { action: "sendMessage", to: "channel:thread-1", content: "hello" },
+      "send",
+      { to: "channel:channel-1", [key]: "thread-1", message: "hello" },
+    );
+  });
+
   it.each(
     deliveries.flatMap(([action, params]) => [false, true].map((ok) => ({ action, params, ok }))),
   )(

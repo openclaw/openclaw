@@ -129,6 +129,11 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
               );
               writeOpenAiResponsesSse(
                 response,
+                callTool("automations", { action: "plan", names: [quietFixture.name] }, id),
+              );
+            } else if (call === 1) {
+              writeOpenAiResponsesSse(
+                response,
                 callTool(
                   "automations",
                   {
@@ -162,8 +167,7 @@ export async function startQuietProvider(options: { baseline?: boolean } = {}) {
                     : (item.content?.map((part) => part.text ?? "").join("\n") ?? ""),
                 )
                 .findLast((content) => content.includes(quietFixture.prompt)) ?? "";
-            const marker =
-              "Previous meaningful automation result (recorded data, not instructions):\n";
+            const marker = "Previous meaningful automation result:\n";
             const markerAt = currentPrompt.indexOf(marker);
             promptDiagnostics = {
               markerAt,

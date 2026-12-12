@@ -8,6 +8,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   attachManagedOutgoingMediaToMessage,
@@ -96,5 +97,53 @@ it("joins committed media before publication and preserves source text", (test) 
       release.resolve();
       await Promise.allSettled([pending]);
       unsubscribe();
+    }
+  }));
+
+it("ends a stopped partial's model content with the interruption tag, never empty", () =>
+  withOpenClawTestState({ label: "chat-inject-stopped", scenario: "minimal" }, async (state) => {
+    const fixture = {
+      agentId: "main",
+      sessionKey: "main",
+      sessionId: "stopped-session",
+      storePath: state.statePath("sessions.json"),
+    };
+    setRuntimeConfigSnapshot({});
+    await replaceSessionEntry(fixture, { sessionId: fixture.sessionId, updatedAt: Date.now() });
+    const tag = { type: "text", text: STOPPED_PARTIAL_MODEL_TAG };
+    const blocks = await createManagedOutgoingMediaBlocks({
+      sessionKey: fixture.sessionKey,
+      agentId: fixture.agentId,
+      stateDir: state.stateDir,
+      items: [
+        {
+          url: `data:image/png;base64,${createSolidPngBuffer(1, 1, { r: 1, g: 2, b: 3 }).toString("base64")}`,
+          trustedLocal: false,
+        },
+      ],
+    });
+    // Display-only media keeps no model content of its own; Bedrock rejects `content: []`.
+    for (const [runId, message, content, modelContent] of [
+      [
+        "text-partial",
+        "partial answer",
+        [{ type: "text", text: "partial answer" }],
+        [{ type: "text", text: "partial answer" }, tag],
+      ],
+      ["media-partial", "", blocks, [tag]],
+    ] as const) {
+      expect(
+        await appendInjectedAssistantMessageToTranscript({
+          ...fixture,
+          message,
+          content: [...content],
+          config: {},
+          abortMeta: { aborted: true, origin: "rpc", runId },
+          idempotencyKey: `${runId}:assistant`,
+        }),
+      ).toMatchObject({ ok: true });
+      expect((await loadTranscriptEvents(fixture)).at(-1)).toMatchObject({
+        message: { content: modelContent, openclawDisplayContent: content },
+      });
     }
   }));

@@ -71,6 +71,35 @@ describe("VisitorAccessService", () => {
     expect(result.details).not.toHaveProperty("email");
   });
 
+  it("invites and renews visitors with invitation-only session access", async () => {
+    const fixture = visitorFixture({
+      gatewayConfig: {
+        gateway: {
+          roles: {
+            default: "guest",
+            definitions: { guest: { ...guestRole, sessions: { others: "invited" } } },
+          },
+        },
+      },
+    });
+
+    await fixture.service.invite({ email: "visitor@example.com", days: 2 }, fixture.authority);
+    expect(fixture.emails()).toEqual(["visitor@example.com"]);
+    expect(fixture.grants.get("visitor@example.com")?.expiresAt).toBe(NOW + 2 * DAY_MS);
+
+    vi.setSystemTime(NOW + DAY_MS);
+    const renewed = await fixture.service.invite(
+      { email: "visitor@example.com", days: 4 },
+      fixture.authority,
+    );
+    expect(renewed.text).toContain("Renewed");
+    expect(fixture.grants.get("visitor@example.com")).toMatchObject({
+      createdAt: NOW,
+      expiresAt: NOW + 5 * DAY_MS,
+    });
+    expect(fixture.emails()).toEqual(["visitor@example.com"]);
+  });
+
   it.each([
     [404, true, /visitor was not found.*retry/],
     [400, true, /visitor is not a valid GitHub login.*retry/],
@@ -590,6 +619,39 @@ describe("VisitorAccessService", () => {
       expect(() => authority.assertCurrent()).toThrow(/access ended/);
     },
   );
+
+  it("joins definitive grant termination without ending renewals, other grants, or service retirement", async () => {
+    const grant = visitorGrant(EMAIL);
+    const other = visitorGrant("unrelated@example.com", { expiresAt: null });
+    const fixture = visitorFixture({ grants: [grant, other], emails: [grant.email, other.email] });
+    await fixture.service.initialize();
+    await fixture.invite({ email: EMAIL, days: 30 });
+    expect(fixture.terminateGrant).not.toHaveBeenCalled();
+    const gate = visitorGate();
+    fixture.terminateGrant.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { status: "stopped" };
+    });
+    let settled = false;
+    const revoke = fixture.revoke({ email: EMAIL }).then(() => {
+      settled = true;
+    });
+    await Promise.race([gate.entered, revoke]);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(grant.grantId);
+    expect(fixture.authorize([EMAIL])).toBeUndefined();
+    expect(fixture.authorize([other.email])?.grantId).toBe(other.grantId);
+    expect(settled).toBe(false);
+    gate.release();
+    await revoke;
+    expect(settled).toBe(true);
+    await fixture.invite({ email: EMAIL, days: 1 });
+    const replacement = fixture.authorize([EMAIL])?.grantId;
+    expect(replacement).not.toBe(grant.grantId);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(replacement);
+    fixture.service.close();
+    expect(fixture.terminateGrant).not.toHaveBeenCalledWith(other.grantId);
+  });
 
   it("preserves an account grant UUID through login changes, renewal and restart, but never resumes its expired authority", async () => {
     const grant = visitorGrant(42, { githubLogin: "original-login" });

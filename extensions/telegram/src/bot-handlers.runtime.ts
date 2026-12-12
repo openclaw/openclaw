@@ -32,6 +32,7 @@ export const createTelegramHandlers = (
         commandSource: "native",
         forceWasMentioned: true,
         pluginCommandDispatch: turn.pluginCommandDispatch,
+        channelIngressResolvers: [turn.channelIngress],
       },
     });
   };

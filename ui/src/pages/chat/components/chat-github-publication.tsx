@@ -6,6 +6,7 @@ import {
   createSignal,
   Errored,
   Loading,
+  latest,
   onSettled,
   refresh as refreshRead,
   Show,
@@ -290,11 +291,7 @@ export function GitHubPublicationAction(props: {
                 onClick={() => operation.run(props.publication.onNewAction)}
               >
                 <Loading on={operation.scope()} fallback={<Icon name="x" />}>
-                  {(() => {
-                    operation.read();
-                    operation.outcome();
-                    return <Icon name="x" />;
-                  })()}
+                  {(latest(operation.read), latest(operation.outcome), (<Icon name="x" />))}
                 </Loading>
               </button>
             </Show>
@@ -360,6 +357,7 @@ function PublicationButton(props: {
             : (props.publishLabel ?? t("chat.pullRequests.publishPr")),
     };
   });
+  // Observe completion without holding the live busy/disabled controls behind that read.
   // Accepted shared requests retain their status button even without a replay callback.
   return (
     <Errored fallback={operation.error}>
@@ -374,6 +372,7 @@ function PublicationButton(props: {
           ref={(element) => controlRef?.(element)}
           class="chat-pr__create"
           type="button"
+          aria-busy={operation.busy() ? "true" : undefined}
           disabled={action().disabled}
           onClick={() => operation.run(action().click)}
         >
@@ -382,11 +381,7 @@ function PublicationButton(props: {
           </Show>
           {action().label}
           <Loading on={operation.scope()} fallback={null}>
-            {(() => {
-              operation.read();
-              operation.outcome();
-              return null;
-            })()}
+            {(latest(operation.read), latest(operation.outcome), null)}
           </Loading>
         </button>
       </Show>
@@ -394,7 +389,7 @@ function PublicationButton(props: {
   );
 }
 
-function PublicationAccount(props: { publication: GitHubPublicationView }) {
+function PublicationAccount(props: { publication: GitHubPublicationView; mobile?: boolean }) {
   const publisher = () =>
     props.publication.result
       ? props.publication.result.publisher
@@ -403,7 +398,9 @@ function PublicationAccount(props: { publication: GitHubPublicationView }) {
     <Show when={publisher()}>
       {(value) => (
         <span data-publication-account>
-          {t("githubPublication.publishAs", { account: value().login })} ·{" "}
+          <Show when={!props.mobile}>
+            {t("githubPublication.publishAs", { account: value().login })} ·{" "}
+          </Show>
           {sourceLabel(value().source)}
         </span>
       )}
@@ -439,56 +436,12 @@ function PublicationRefresh(props: {
           onClick={() => operation.run(props.publication.onRefresh)}
         >
           <Loading on={operation.scope()} fallback={<Icon name="refresh" />}>
-            {(() => {
-              operation.read();
-              operation.outcome();
-              return <Icon name="refresh" />;
-            })()}
+            {(latest(operation.read), latest(operation.outcome), (<Icon name="refresh" />))}
           </Loading>
           <Show when={props.labelled}>{t("githubPublication.refresh")}</Show>
         </button>
       </openclaw-tooltip>
     </Errored>
-  );
-}
-
-function PublicationEffect(props: {
-  effect: NonNullable<GitHubPublicationView["result"]>["effect"];
-  controls?: MenuControls;
-}) {
-  const linkRef = props.controls?.ref();
-  return (
-    <Show when={props.effect}>
-      {(effect) => (
-        <span>
-          {t(
-            effect().status === "dispatched"
-              ? "githubPublication.dispatched"
-              : "githubPublication.observed",
-            {
-              kind: t(
-                effect().kind === "push"
-                  ? "githubPublication.effectPush"
-                  : "githubPublication.effectPullRequest",
-              ),
-            },
-          )}
-          <Show when={effect().headCommit}>{(commit) => <code>{commit()}</code>}</Show>
-          <Show when={effect().url}>
-            {(url) => (
-              <a
-                ref={(element) => linkRef?.(element)}
-                href={url()}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t("githubPublication.effectLink")}
-              </a>
-            )}
-          </Show>
-        </span>
-      )}
-    </Show>
   );
 }
 
@@ -502,7 +455,7 @@ export function githubPublicationState(publication: GitHubPublicationView) {
   );
 }
 
-// One short status line; server prose, account, and effects stay one click away.
+// One short status line; server prose and account stay one click away.
 function publicationHeadline(publication: GitHubPublicationView) {
   switch (githubPublicationState(publication)) {
     case "unavailable":
@@ -611,18 +564,14 @@ export function GitHubPublicationDetails(props: {
                   <PublicationMore
                     publication={props.publication}
                     busy={busy()}
-                    controls={props.controls}
+                    mobile={props.mobile}
                   />
                 </details>
               )}
             </Show>
           }
         >
-          <PublicationMore
-            publication={props.publication}
-            busy={busy()}
-            controls={props.controls}
-          />
+          <PublicationMore publication={props.publication} busy={busy()} mobile={props.mobile} />
         </Show>
         <Show when={!props.mobile && refresh()}>
           <PublicationRefresh
@@ -667,9 +616,6 @@ export function GitHubPublicationDetails(props: {
                   {t("githubPublication.head")}: <code>{confirmation().sourceHeadCommit}</code>
                 </div>
                 <div>
-                  {t("githubPublication.index")}: <code>{confirmation().sourceIndexTree}</code>
-                </div>
-                <div>
                   {t("githubPublication.workspace")}: <code>{confirmation().workspaceTree}</code>
                 </div>
               </details>
@@ -687,7 +633,7 @@ export function GitHubPublicationDetails(props: {
 function PublicationMore(props: {
   publication: GitHubPublicationView;
   busy: boolean;
-  controls?: MenuControls;
+  mobile?: boolean;
 }) {
   const message = () => {
     const result = props.publication.result;
@@ -700,13 +646,12 @@ function PublicationMore(props: {
   return (
     <Show when={props.publication.result || props.publication.locked || props.publication.error}>
       <div class="chat-pr__publication-more">
-        <PublicationAccount publication={props.publication} />
+        <PublicationAccount publication={props.publication} mobile={props.mobile} />
         <Show when={message()}>{(value) => <span>{value()}</span>}</Show>
         <Show when={props.publication.error}>{(error) => <span>{error()}</span>}</Show>
         <Show when={props.publication.locked && !props.publication.result && !props.busy}>
           <span>{t("githubPublication.unknown")}</span>
         </Show>
-        <PublicationEffect effect={props.publication.result?.effect} controls={props.controls} />
       </div>
     </Show>
   );

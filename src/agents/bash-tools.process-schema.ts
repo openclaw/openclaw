@@ -6,11 +6,8 @@ const sessionProperties = {
   name: Type.Optional(Type.String()),
 };
 const inputProperties = {
-  followUp: Type.Optional(Type.String()),
   stdinWritable: Type.Boolean(),
   waitingForInput: Type.Boolean(),
-  idleMs: Type.Number(),
-  lastOutputAt: Type.Number(),
 };
 const exitProperties = {
   exitCode: Type.Optional(Type.Number()),
@@ -48,6 +45,7 @@ const ProcessListOutputSchema = Type.Union([
               ...sessionListProperties,
               status: Type.Literal("running"),
               pid: Type.Optional(Type.Number()),
+              followUp: Type.Optional(Type.String()),
               ...inputProperties,
             },
             closed,
@@ -67,22 +65,19 @@ const ProcessListOutputSchema = Type.Union([
     closed,
   ),
 ]);
+const pollProperties = { ...sessionProperties, output: Type.String(), aggregated: Type.String() };
 const ProcessPollOutputSchema = Type.Union([
   ProcessFailureSchema,
   Type.Object(
     {
       status: Type.Literal("running"),
-      ...sessionProperties,
+      ...pollProperties,
       ...inputProperties,
-      aggregated: Type.String(),
       retryInMs: Type.Optional(Type.Number()),
     },
     closed,
   ),
-  Type.Object(
-    { status: terminalStatus, ...sessionProperties, ...exitProperties, aggregated: Type.String() },
-    closed,
-  ),
+  Type.Object({ status: terminalStatus, ...pollProperties, ...exitProperties }, closed),
 ]);
 const logProperties = {
   ...sessionProperties,

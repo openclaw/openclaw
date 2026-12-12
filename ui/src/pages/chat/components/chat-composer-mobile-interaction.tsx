@@ -1,6 +1,11 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
-import { composerInputElement, focusComposerInput } from "../../../lib/composer-input.ts";
+import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
+import {
+  composerInputElement,
+  focusComposerInput,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
@@ -180,6 +185,11 @@ export function createComposerMobileInteraction(
       );
     };
     let pointerOrigin: EventTarget | undefined;
+    const retargetedEditorTap = (event: MouseEvent) =>
+      props.mobileComposer &&
+      isEditorTarget(pointerOrigin) &&
+      !isEditorTarget(event.composedPath()[0]) &&
+      event.detail > 0;
     let disposed = false;
     const stops = [
       listen(
@@ -209,8 +219,26 @@ export function createComposerMobileInteraction(
             focusComposerInput(state.composerTextarea, { preventScroll: true });
             changeEditing(true);
           }
-          if (pointerOrigin instanceof Node && !insideComposer(pointerOrigin)) {
-            changeEditing(false);
+          if (origin instanceof Node) {
+            if (!insideComposer(origin)) {
+              changeEditing(false);
+            } else if (event.pointerType === "touch" && isAndroidBrowserPlatform()) {
+              // Android can dismiss the keyboard before the compatibility mousedown.
+              preserveComposerActionTarget(event);
+            }
+          }
+        },
+        true,
+      ),
+      listen(
+        doc,
+        "mousedown",
+        (event) => {
+          // Chrome hit-tests the compatibility mouse events after touchend. The
+          // keyboard can move the entire composer before then; click is too
+          // late to prevent mousedown's default action from blurring the editor.
+          if (retargetedEditorTap(event)) {
+            event.preventDefault();
           }
         },
         true,
@@ -221,12 +249,7 @@ export function createComposerMobileInteraction(
         (event) => {
           // Expansion can move the toolbar under the first textarea tap. That tap
           // belongs to the editor, never to the action now occupying its position.
-          if (
-            props.mobileComposer &&
-            isEditorTarget(pointerOrigin) &&
-            event.composedPath()[0] !== pointerOrigin &&
-            event.detail > 0
-          ) {
+          if (retargetedEditorTap(event)) {
             event.preventDefault();
             event.stopPropagation();
           }

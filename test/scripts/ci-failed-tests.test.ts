@@ -1,6 +1,8 @@
-import type { SpawnSyncOptions } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   collectFailures,
   formatCommand,
@@ -10,7 +12,16 @@ import {
   rerunArgs,
   resolveRun,
 } from "../../scripts/ci-failed-tests.mts";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+  resolveRuntimeWorkerUrl,
+} from "../../src/infra/runtime-worker-url.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
+import { toolingProbeRuntimeEntrypoints } from "./tooling-probe-runtime.test-support.mts";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const run = {
   id: 100,
@@ -65,6 +76,76 @@ function failureApi(
   });
 }
 
+it.each(["modern", "legacy"])(
+  "reads current failures and colored logs through the CLI (%s)",
+  (mode) => {
+    const directory = tempDirs.make("openclaw-ci-failures-");
+    const executable = path.join(directory, "gh");
+    writeFileSync(
+      executable,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const modern = ${JSON.stringify(mode === "modern")};
+if (args[1] === "--help") {
+  console.log(modern ? "--allow-escape-sequences" : "API help");
+  process.exit(0);
+}
+const endpoint = new URL(args[1], "https://api.github.com/");
+const route = endpoint.pathname;
+const fresh = args.includes("Cache-Control: max-age=0");
+const run = id => ({ ...${JSON.stringify(run)}, id, run_number: id,
+  status: id === 200 ? "queued" : "completed" });
+if (route.endsWith("/pulls/42")) {
+  console.log(JSON.stringify({ head: { sha: ${JSON.stringify(run.head_sha)} } }));
+} else if (route.includes("/workflows/")) {
+  console.log(JSON.stringify({ workflow_runs: endpoint.searchParams.get("event") === "pull_request"
+    ? [run(100), ...(fresh ? [run(200)] : [])] : [] }));
+} else if (route.endsWith("/jobs")) {
+  const id = Number(route.match(/\\/runs\\/(\\d+)/)[1]);
+  const jobs = fresh && id === 200 ? [{ id: 300, run_id: id, run_attempt: 1,
+    name: "checks-ui (2/3)", status: "completed", conclusion: "failure", html_url: "job-300" }] : [];
+  console.log(JSON.stringify({ total_count: jobs.length, jobs }));
+} else if (route.endsWith("/logs")) {
+  if (modern !== args.includes("--allow-escape-sequences")) {
+    console.error("Unsupported ANSI output options");
+    process.exit(1);
+  }
+  console.log("\\u001b[31mFAIL chromium src/pages/chat/composer.test.ts > renders the error frame\\u001b[0m");
+} else {
+  console.error("Unexpected API route", route);
+  process.exit(2);
+}
+`,
+    );
+    chmodSync(executable, 0o755);
+    const url = resolveRuntimeWorkerUrl(toolingProbeRuntimeEntrypoints.ciFailedTests);
+    const result = spawnSync(
+      process.execPath,
+      [...resolveRuntimeWorkerArgv(url), "42", "--repo", repo, "--json"],
+      {
+        cwd: fileURLToPath(new URL("../../", import.meta.url)),
+        encoding: "utf8",
+        timeout: 10_000,
+        env: testRunnerFixtureEnv(
+          { PATH: `${directory}${path.delimiter}${process.env.PATH ?? ""}` },
+          resolveRuntimeWorkerEnv(url, process.env),
+        ),
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.run.id).toBe(200);
+    expect(output.failures).toHaveLength(1);
+    expect(output.failures[0].files).toEqual([
+      { file: "ui/src/pages/chat/composer.test.ts", tests: ["renders the error frame"] },
+    ]);
+    expect(output.failures[0].reason).not.toContain("job log unavailable");
+    expect(output.command).toBe(
+      "pnpm test ui/src/pages/chat/composer.test.ts -- -t 'renders the error frame'",
+    );
+  },
+);
+
 it("replays annotated failures when oversized logs are unavailable outside CI", async () => {
   const invoked = Promise.withResolvers<{
     command: string;
@@ -101,6 +182,9 @@ it("replays annotated failures when oversized logs are unavailable outside CI", 
   vi.doMock("../../scripts/lib/plain-gh.mjs", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../scripts/lib/plain-gh.mjs")>()),
     execGhReadAsync: async (args: string[]) => {
+      if (args[1] === "--help") {
+        return "--allow-escape-sequences";
+      }
       if (args[1] === "repos/openclaw/openclaw/actions/runs/100") {
         return JSON.stringify(run);
       }
@@ -147,7 +231,7 @@ it("replays annotated failures when oversized logs are unavailable outside CI", 
   }
 });
 
-it("resolves PR head runs, skipping queued and older heads", async () => {
+it("resolves the latest PR head run even while it is queued", async () => {
   const api = vi.fn(async (route: string) =>
     route.startsWith("/pulls/")
       ? { head: { sha: run.head_sha } }
@@ -160,8 +244,15 @@ it("resolves PR head runs, skipping queued and older heads", async () => {
           ],
         },
   );
-  expect(await resolveRun("169647", repo, api)).toMatchObject({ id: 101 });
+  expect(await resolveRun("169647", repo, api)).toMatchObject({ id: 103, status: "queued" });
   expect(api.mock.calls[1]?.[0]).toContain(`head_sha=${run.head_sha}`);
+});
+
+it("distinguishes unfinished runs without selected failures from completed runs", () => {
+  expect(formatFailures({ ...run, status: "queued" }, [], null)).toContain(
+    "No selected Vitest failures yet; CI is queued.",
+  );
+  expect(formatFailures(run, [], null)).toContain("No selected Vitest failures to rerun.");
 });
 
 it("resolves explicit run URLs and rejects other workflows/repositories", async () => {

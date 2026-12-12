@@ -21,6 +21,7 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
@@ -31,6 +32,7 @@ import {
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
+import { getBlockedNetworkModeReason } from "./network-mode.js";
 import type { DockerPersistentExecTarget } from "./persistent-exec.types.js";
 import {
   assertPodmanSandboxTarget,
@@ -112,6 +114,7 @@ type SandboxContainerAllocation = {
   podmanTarget?: SandboxContainerEngineTarget;
   configHash: string | null;
   mountPlan: SandboxMountPlan;
+  mounts?: readonly InspectedSandboxMount[];
   currentConfig: boolean;
 };
 
@@ -137,21 +140,12 @@ export async function ensureSandboxContainer<T>(
 
   // Independent agent runs can converge on one container resource. Serialize the
   // full lifecycle so followers re-read state after create, start, or replace.
-  const assertCurrent = () => {
-    params.operatorAuthority?.assertCurrent();
-    params.assertCurrent?.();
-  };
   return await withSandboxContainerLifecycle(
     containerName,
     params.cfg.scope === "shared" ? undefined : params.operatorAuthority,
     (source) => {
       phases[Symbol.dispose]();
-      return ensureSandboxContainerLifecycle(
-        { ...params, assertCurrent },
-        containerName,
-        source,
-        prepare,
-      );
+      return ensureSandboxContainerLifecycle(params, containerName, source, prepare);
     },
   );
 }
@@ -292,7 +286,15 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.persistent_custody");
       const persistent = await hasSandboxPersistentExecCustody({ containerName, containerId });
       params.assertCurrent?.();
+      const preserveForNetworkPolicy =
+        getBlockedNetworkModeReason({
+          network: params.cfg.docker.network,
+          backend: engine.id,
+          allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
+          allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+        }) === "podman_host_loopback";
       let isHot =
+        preserveForNetworkPolicy ||
         persistent ||
         (running &&
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
@@ -300,9 +302,15 @@ async function ensureSandboxContainerLifecycle<T>(
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
         const mounts = params.requireCurrentConfig
           ? "match"
-          : await compareSandboxMountPlan({ engine, containerName: containerId, plan: mountPlan });
+          : await compareSandboxMountPlan({
+              engine,
+              containerName: containerId,
+              plan: mountPlan,
+              mounts: state.mounts,
+            });
         if (
           mounts === "protected-mounts-added" &&
+          !preserveForNetworkPolicy &&
           !persistent &&
           readOnlyRoot &&
           typeof lastUsedAtMs === "number" &&
@@ -366,6 +374,8 @@ async function ensureSandboxContainerLifecycle<T>(
       ...(podmanRuntimeInfo ? { podmanTarget: podmanRuntimeInfo.target } : {}),
       configHash,
       mountPlan,
+      // Configured mounts belong to this immutable generation. Replacement must inspect anew.
+      mounts: hasContainer && state.exists ? state.mounts : undefined,
       currentConfig,
     };
     // Backend inspection must finish before releasing the allocation's cleanup boundary.
@@ -389,6 +399,7 @@ async function ensureSandboxContainerLifecycle<T>(
         engine,
         name: containerName,
         cfg: params.cfg.docker,
+        dangerous_network_mode: params.cfg.dangerous_network_mode,
         dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         workspaceDir: params.workspaceDir,
         workspaceAccess: params.cfg.workspaceAccess,

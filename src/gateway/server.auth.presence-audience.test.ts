@@ -272,6 +272,7 @@ describe("gateway presence audience", () => {
         }
         for (const rows of [guest.hello.snapshot.presence, guestPresence.payload]) {
           expect(rows.flatMap((row) => personOnlyViolations(row))).toEqual([]);
+          expect(rows.find((row) => row.user?.id === guestProfile.id)?.user?.isGuest).toBe(true);
         }
         expect(await rpcReq(guest.ws, "sessions.describe", { key: sharedKey })).toMatchObject({
           ok: true,
@@ -365,7 +366,7 @@ describe("gateway presence audience", () => {
         );
         expect(rawWatcher?.watchedSessions).toEqual(watchedKeys);
         const { watchedSessions: _watchedSessions, ...person } = rawWatcher!;
-        expect(person.user?.id).toBe(ensureProfileForEmail("watcher@example.com").id);
+        expect(person.user).toMatchObject({ id: watcherProfile.id, isGuest: false });
         expect(person.ts).toBeGreaterThan(0);
         expect(person).toMatchObject({
           onlineSince: expect.any(Number),

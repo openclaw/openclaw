@@ -5,6 +5,10 @@ import {
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ModelAuthRefreshOutcome } from "../commands/models/auth-refresh.js";
 import type { MessagePresentation } from "../interactive/payload.js";
+import {
+  readProviderAuthFailure,
+  type ProviderAuthFailure,
+} from "../plugins/provider-auth-failure.js";
 import type { ProviderChannelLoginChoice } from "../plugins/provider-login-options.js";
 import { resolveMessageLocale } from "../shared/message-locale.js";
 import {
@@ -31,6 +35,13 @@ export function formatProviderLoginCompletion(
   return sessionSwitchFailed ? `${message} ${sessionFailure}` : message;
 }
 
+/** Chat cannot collect typed input; the chat sign-in prompter throws this for any prompt. */
+export const PROVIDER_LOGIN_NEEDS_APP =
+  "This provider needs input that chat cannot collect. Open Models in the OpenClaw app and choose Sign in.";
+
+const OPEN_APP = "Open Models in the OpenClaw app and choose Sign in.";
+
+/** The chat renderer for a failed `/login`: never a terminal command. */
 export function formatProviderLoginFailure(
   choice: ProviderChannelLoginChoice,
   error: unknown,
@@ -41,12 +52,29 @@ export function formatProviderLoginFailure(
   if (error instanceof ProviderCredentialsSavedError) {
     return `Some ${choice.providerLabel} sign-in details were saved, but setup is incomplete. Open Models to review the saved connection and finish setup.`;
   }
-  return `${choice.providerLabel} login did not complete. Send \`${formatProviderLoginCommand(choice.command)}\` to try again.`;
+  if (error instanceof Error && error.message === PROVIDER_LOGIN_NEEDS_APP) {
+    return PROVIDER_LOGIN_NEEDS_APP;
+  }
+  const retry = `Send \`${formatProviderLoginCommand(choice.command)}\` to try again.`;
+  const failure = readProviderAuthFailure(error);
+  if (!failure) {
+    return `${choice.providerLabel} login did not complete. ${retry}`;
+  }
+  const next = {
+    retry,
+    restart: retry,
+    "fix-paste": OPEN_APP,
+    "open-settings": OPEN_APP,
+    wait: `Wait a few minutes, then ${retry.charAt(0).toLowerCase()}${retry.slice(1)}`,
+    admin: "Ask your administrator to allow this sign-in.",
+  }[failure.recovery];
+  return `${choice.providerLabel}: ${failure.message} ${next}`;
 }
 
 export type ProviderLoginRecoveryEvidence = {
   locale?: string;
   provider?: string;
+  providerAuthFailure?: ProviderAuthFailure;
   oauthReason?: OAuthRefreshFailureReason | null;
   failoverReason?: FailoverReason;
   authMode?: string;
@@ -67,8 +95,11 @@ const AUTH_PROFILE_LOGIN_REASONS = new Set<FailoverReason>([
 export function buildProviderLoginRecovery(
   evidence: ProviderLoginRecoveryEvidence,
 ): ProviderLoginRecovery | undefined {
+  const failureRecovery = evidence.providerAuthFailure?.recovery;
   const needsLogin =
-    evidence.oauthReason != null ||
+    failureRecovery === "restart" ||
+    failureRecovery === "retry" ||
+    (failureRecovery === undefined && evidence.oauthReason != null) ||
     (evidence.authMode === "oauth" &&
       evidence.failoverReason !== undefined &&
       AUTH_PROFILE_LOGIN_REASONS.has(evidence.failoverReason));
@@ -76,18 +107,18 @@ export function buildProviderLoginRecovery(
     return undefined;
   }
   const command = buildOAuthRefreshFailureLoginCommand(evidence.provider, { surface: "chat" });
+  const german = resolveMessageLocale(evidence.locale) === "de";
   return {
-    hint:
-      resolveMessageLocale(evidence.locale) === "de"
-        ? `Dein Modellanbieter benötigt eine neue Anmeldung. Sende \`${command}\` in einem privaten Chat oder in der OpenClaw-App. Falls angezeigt, kannst du auch **Anmelden** wählen.`
-        : `Your model provider needs a new login. Send \`${command}\` from a private chat or the OpenClaw app. Where shown, you can also select **Sign in**.`,
+    hint: german
+      ? `Dein Modellanbieter benötigt eine neue Anmeldung. Sende ${command} in einem privaten Chat oder in der OpenClaw-App.`
+      : `Your model provider needs a new login. Send ${command} from a private chat or the OpenClaw app.`,
     presentation: {
       blocks: [
         {
           type: "buttons",
           buttons: [
             {
-              label: resolveMessageLocale(evidence.locale) === "de" ? "Anmelden" : "Sign in",
+              label: german ? "Anmelden" : "Sign in",
               action: { type: "command", command },
             },
           ],

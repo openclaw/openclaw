@@ -172,6 +172,26 @@ describe("gateway-cli coverage", () => {
     expect(runtimeErrors.join("\n")).not.toContain("GatewayClientRequestError");
   });
 
+  it.each([false, true])("requests administrator scope only with --admin: %s", async (admin) => {
+    const params = { key: "agent:main:cloud", agentId: "main", profileId: "aws" };
+
+    await runGatewayCommand([
+      "call",
+      "sessions.dispatch",
+      "--params",
+      JSON.stringify(params),
+      ...(admin ? ["--admin"] : []),
+      "--json",
+    ]);
+
+    expectGatewayCall({
+      method: "sessions.dispatch",
+      params,
+      scopes: admin ? ["operator.admin"] : undefined,
+    });
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });
+  });
+
   it.each([
     [["usage-cost"], "usage.cost", { days: 30 }],
     [["stability", "--limit", "5"], "diagnostics.stability", { limit: 5 }],

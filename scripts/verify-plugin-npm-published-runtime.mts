@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { listBuiltRuntimeEntryCandidates } from "../src/plugins/package-entrypoints.js";
 import { readPositiveIntEnv } from "./e2e/lib/env-limits.mjs";
 import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
@@ -313,7 +313,7 @@ function listFiles(rootDir: string, prefix = ""): string[] {
 }
 
 function readPackedPackage(tarballPath: string, extractDir: string) {
-  tar.x({ file: tarballPath, cwd: extractDir, sync: true });
+  tar.extractSync({ file: tarballPath, cwd: extractDir });
   const packageDir = path.join(extractDir, "package");
   const packageJson: unknown = JSON.parse(
     fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),

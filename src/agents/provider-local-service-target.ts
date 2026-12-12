@@ -1,5 +1,8 @@
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
-import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
+import type {
+  ModelProviderConfig,
+  ModelProviderLocalServiceConfig,
+} from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 
@@ -8,7 +11,7 @@ export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
-  service?: ModelProviderLocalServiceConfig;
+  service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   /** Reports readiness waits only; reconciliation and request work stay outside. */
   onReadinessWait?: (waiting: boolean) => void;
@@ -19,6 +22,13 @@ export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarg
 
 /** Lease returned for a started or already-running local provider service. */
 export type ProviderLocalServiceLease = { release: () => void };
+
+export function configuredLocalService(
+  provider: Pick<ModelProviderConfig, "localService" | "name">,
+): ProviderLocalServiceTarget["service"] {
+  const service = provider.localService;
+  return service && provider.name ? { ...service, providerName: provider.name } : service;
+}
 
 /** Host-injected acquisition hook that cannot supply process configuration. */
 export type AcquireConfiguredProviderLocalService = (
@@ -37,7 +47,7 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (!isConfiguredProviderBaseUrl(target.baseUrl, readConfiguredProviderBaseUrl(provider))) {
     throw new Error(`Local endpoint must match models.providers.${target.providerId}.baseUrl`);
   }
-  return { ...target, service: provider.localService };
+  return { ...target, service: configuredLocalService(provider) };
 }
 
 function readConfiguredProviderBaseUrl(

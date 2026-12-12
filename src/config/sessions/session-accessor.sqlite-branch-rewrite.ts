@@ -1,6 +1,7 @@
 import type {
   SessionEntry,
   SessionLeafControl,
+  SessionMessageEntry,
 } from "../../agents/sessions/session-manager-types.js";
 import {
   deferOpenClawAgentPostCommitPublication,
@@ -12,6 +13,10 @@ import type {
   SessionTranscriptWriteScope,
 } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
+import {
+  moveCopiedCollectionReceipts,
+  type ReadCopiedReceiptCounts,
+} from "./session-accessor.sqlite-pending-input-receipts.js";
 import { withSessionPendingInputRelocation } from "./session-accessor.sqlite-pending-inputs.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { createTranscriptIdentityReader } from "./session-accessor.sqlite-read.js";
@@ -26,6 +31,7 @@ import {
   sanitizeTranscriptMessageForStorage,
 } from "./session-accessor.sqlite-transcript-store.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
   assertOwnedTranscriptWriteCommit,
   SessionTranscriptWriterClaimReboundError,
@@ -40,6 +46,7 @@ export function prepareTranscriptRewriteSync(
   admit?: (stage: "transaction" | "commit") => void,
   preparation?: {
     messagesAlreadyRedacted: true;
+    readReceiptCounts: ReadCopiedReceiptCounts;
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
   },
@@ -109,6 +116,7 @@ export function prepareTranscriptRewriteSync(
           fresh?.entry?.priorWorkspace &&
           preparePriorWorkspaceRewriteInTransaction(current, resolved);
         const copies: { sourceId: string; copyId: string }[] = [];
+        const userCopies = new Map<string, SessionMessageEntry>();
         // The existing append/relocation owners participate in the same transaction.
         // Interruption rolls back entries, key ownership, and receipt publications together.
         for (const entry of entries) {
@@ -146,10 +154,14 @@ export function prepareTranscriptRewriteSync(
             // The loaded view must match the committed row for later source comparisons.
             entry.supersedesEntryId = source.id;
             copies.push({ sourceId: source.id, copyId: entry.id });
+            if (entry.message.role === "user" && readMessageIdempotencyKey(entry.message)) {
+              userCopies.set(source.id, entry);
+            }
           } else if (!appendTranscriptEventInTransaction(current, resolved, entry, preparation)) {
             throw new Error("Transcript rewrite entry was not appended");
           }
         }
+        moveCopiedCollectionReceipts(current, resolved, userCopies, preparation?.readReceiptCounts);
         if (priorWorkspace) {
           const identity = createTranscriptIdentityReader(current, resolved.sessionId);
           priorWorkspace.commitCopies(

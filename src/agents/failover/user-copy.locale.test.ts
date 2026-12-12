@@ -13,12 +13,24 @@ describe("localized provider failures", () => {
     ["ENOTFOUND", "Die Verbindung zum KI-Dienst ist fehlgeschlagen"],
     ["socket hang up", "Die Verbindung zum KI-Dienst wurde unterbrochen"],
     ["request timed out", "Die Anfrage hat zu lange gedauert"],
+    ["Error: connection reset by peer", "Die Verbindung zum KI-Dienst wurde unterbrochen"],
+    ["504 Gateway Timeout", "Die Anfrage hat zu lange gedauert"],
+    ["Bad Gateway", "Beim KI-Dienst ist ein Fehler aufgetreten"],
+    ["Internal Server Error", "Beim KI-Dienst ist ein Fehler aufgetreten"],
     [
       "An error occurred while processing your request. Contact help.openai.com.",
       "The AI service returned an internal error",
     ],
   ])("preserves the failure cause when rendering German %s", (raw, expected) => {
     expect(renderUserFacingText(raw, { errorContext: true, locale: "de" })).toContain(expected);
+  });
+
+  it.each([
+    "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation.",
+    "Context compaction timed out before a response was generated. Please try again.",
+    "Request timed out before a response was generated: the run reached its 90s limit.",
+  ])("retains a phase-specific timeout notice in German chats: %s", (text) => {
+    expect(renderSanitizedUserFacingText(text, { errorContext: true, locale: "de" })).toBe(text);
   });
 
   it("uses a singular German retry instruction for one recorded attempt", () => {
@@ -52,7 +64,7 @@ describe("localized provider failures", () => {
       nowMs: Date.UTC(2026, 0, 1),
       rateLimitResetAt: Date.UTC(2026, 0, 1, 2),
     });
-    expect(text).toContain("example/test");
+    expect(text).toContain("example (test)");
     expect(text).toContain("in 2 Stunden");
     expect(text).toContain("Laut Anbieter");
     expect(text).not.toContain("The provider says");

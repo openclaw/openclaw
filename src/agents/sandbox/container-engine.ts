@@ -90,19 +90,29 @@ function missingContainerEngineMessage(engine: SandboxContainerEngine): string {
   return 'Sandbox mode requires Podman, but the "podman" command was not found in PATH. Install Podman (and check that "podman" is available), choose another sandbox backend, or set `agents.defaults.sandbox.mode=off` to disable sandboxing.';
 }
 
+export class SandboxContainerEngineNotFoundError extends Error {
+  readonly code = "INVALID_CONFIG";
+  readonly engineId: SandboxContainerEngine["id"];
+
+  constructor(engine: SandboxContainerEngine, cause: unknown) {
+    super(missingContainerEngineMessage(engine), { cause });
+    this.engineId = engine.id;
+  }
+}
+
 export async function execContainerRaw(
   engine: SandboxContainerEngine,
   args: string[],
   opts?: ExecContainerRawOptions,
 ): Promise<ExecDockerRawResult> {
+  const baseEnv = { ...(engine.baseEnv ?? process.env) };
+  stripGatewayAllocatorEnv(baseEnv);
+  if (opts?.assertCurrent) {
+    await (opts.prepareCurrent ?? engine.stateGuard?.prepareHost)?.();
+    opts.assertCurrent();
+  }
   let result;
   try {
-    const baseEnv = { ...(engine.baseEnv ?? process.env) };
-    stripGatewayAllocatorEnv(baseEnv);
-    if (opts?.assertCurrent) {
-      await (opts.prepareCurrent ?? engine.stateGuard?.prepareHost)?.();
-    }
-    opts?.assertCurrent?.();
     result = await spawnCommand(buildSandboxContainerEngineArgv(engine, args), {
       baseEnv,
       cancelSignal: opts?.signal,
@@ -117,10 +127,7 @@ export async function execContainerRaw(
       throw createAbortError("Aborted");
     }
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw Object.assign(new Error(missingContainerEngineMessage(engine)), {
-        code: "INVALID_CONFIG",
-        cause: error,
-      });
+      throw new SandboxContainerEngineNotFoundError(engine, error);
     }
     throw error;
   }
@@ -129,10 +136,7 @@ export async function execContainerRaw(
   }
   if (result.failed && !isPlainCommandExitFailure(result)) {
     if (result.code === "ENOENT") {
-      throw Object.assign(new Error(missingContainerEngineMessage(engine)), {
-        code: "INVALID_CONFIG",
-        cause: result,
-      });
+      throw new SandboxContainerEngineNotFoundError(engine, result);
     }
     throw toErrorObject(result, `${engine.displayName} command execution failed`);
   }

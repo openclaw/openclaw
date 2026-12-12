@@ -1,18 +1,25 @@
 import {
   GATEWAY_CLIENT_CAPS,
+  isNativeAppUiClient,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
-import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
-import { isUserInitiatedAgentRunAbortReason } from "../../agents/run-termination.js";
+import {
+  buildAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
+} from "../../agents/agent-run-terminal-outcome.js";
+import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
+import {
+  createPreparedModelRuntimeSnapshotBorrow,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "../../agents/prepared-model-runtime-generation-scope.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
   resolveReplySourceTurnId,
   setChannelSourceTurnId,
 } from "../../auto-reply/reply/source-turn-id.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
@@ -29,10 +36,13 @@ import {
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
+import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { isOperatorUiClient } from "../../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
+import { errorShapeFromError } from "../error-shape.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
@@ -42,10 +52,12 @@ import { prepareSessionWorkspaceForRun } from "../server-methods/session-create-
 import { reactivateCompletedSubagentSession } from "../session-subagent-reactivation.js";
 import { prepareGatewaySkillAuthoring } from "../skill-library-authoring.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
+import { buildAbortedAgentPayload, setGatewayDedupeEntries } from "./agent-dedupe.js";
 import { yieldAfterAgentAcceptedAck } from "./agent-handler-helpers.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { withAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
+import { projectWithdrawnAgentInput } from "./agent-run-dispatch-outcome.js";
 import { prepareAgentRunExecutionIdentityFacts } from "./agent-run-execution-lineage.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 import { dispatchAgentRunWithMedia } from "./agent-run-media.js";
@@ -53,7 +65,6 @@ import {
   resolveGatewayPluginSubagentToolPolicy,
   settleUnstartedGatewayFollowup,
 } from "./agent-run-subagent.js";
-import { createAgentRunUndispatchedOutcome } from "./agent-run-undispatched-outcome.js";
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
@@ -108,6 +119,9 @@ async function executeAgentRun(
   let dispatched = false;
   let executionSettled = false;
   let runtimeDisposed = false;
+  if (params.io.emitModelOutput) {
+    modelRunOutputObservers.set(prepared.operationalRunInstance, params.io.emitModelOutput);
+  }
   try {
     await using runtimeResources = {
       stack: new AsyncDisposableStack(),
@@ -126,6 +140,7 @@ async function executeAgentRun(
     let replyDispatchRuntime = prepared.replyDispatchRuntime;
     let workspaceOverride = prepared.workspaceOverride;
     let leaseActive = true;
+    let snapshotBorrow: ReturnType<typeof createPreparedModelRuntimeSnapshotBorrow> | undefined;
     const { entry: abortEntry, controller: abortController } = prepared.activeRunAbort;
     const operationalRunInstance = prepared.operationalRunInstance;
     const sessionKey = abortEntry && getRpcSourceIdentity(abortEntry).sessionKey;
@@ -152,8 +167,6 @@ async function executeAgentRun(
     const assertDispatchCurrent = () => {
       params.assertGatewayLifetimeCurrent?.();
       params.executionSource?.();
-      prepared.operatorAuthority?.assertCurrent();
-      prepared.userTurn.assertRequesterCurrent?.();
       abortController.signal.throwIfAborted();
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       if (
@@ -172,14 +185,16 @@ async function executeAgentRun(
       }
     };
     let mediaCleanup: Promise<void> | undefined;
-    const cleanupAdmittedRun = async () => {
+    let executionFailure: unknown;
+    const cleanupAdmittedRun = async (failure = executionFailure) => {
       const refsToDiscard = unpersistedOffloadedRefs;
       unpersistedOffloadedRefs = [];
       try {
         await releasePreparedAgentRunUserTurn(
           prepared.userTurn,
           "cancelled",
-          isUserInitiatedAgentRunAbortReason(abortController.signal.reason) ? true : undefined,
+          abortController.signal,
+          failure,
         );
       } catch (error) {
         diagnostics.warning("failed to settle pending agent input")(error);
@@ -187,6 +202,7 @@ async function executeAgentRun(
       prepared.activeRunAbort.cleanup();
       prepared.activeGatewayWorkAdmission?.release();
       leaseActive = false;
+      snapshotBorrow?.close();
       mediaCleanup ??= discardPreparedInboundMedia(refsToDiscard, params.context.logGateway);
       if (prepared.userTurn.recorder && params.resolvedSessionKey) {
         emitSessionsChanged(
@@ -200,7 +216,10 @@ async function executeAgentRun(
         );
       }
     };
-    const dispatchAdmittedAgentRun = (dispatch: Parameters<typeof dispatchAgentRunWithMedia>[0]) =>
+    const dispatchAdmittedAgentRun = (
+      dispatch: Parameters<typeof dispatchAgentRunWithMedia>[0],
+      borrow: ReturnType<typeof createPreparedModelRuntimeSnapshotBorrow>,
+    ) =>
       withCurrentUserTurnInput(prepared.userTurn.recorder, () =>
         withSessionTurn(
           {
@@ -219,7 +238,7 @@ async function executeAgentRun(
                   dispatched = true;
                   return dispatchAgentRunWithMedia(dispatch, params);
                 },
-                () => (leaseActive ? preparedModelRuntimeLease.snapshot : undefined),
+                borrow.read,
               ),
             ),
         ),
@@ -238,14 +257,67 @@ async function executeAgentRun(
               outcome,
             })
           : undefined;
-      const { finishFailure, finishUndispatchedAbort, publishAfterCleanup } =
-        createAgentRunUndispatchedOutcome({
-          execution: params,
-          diagnostics,
-          captureJobSession,
-          settleUnstartedFollowup,
-          deferFinal,
+      let publishAfterCleanup: (() => void) | undefined;
+      const finishFailure = async (err: unknown, recordCompletion = true) => {
+        const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, err);
+        const renderedErr = error.message;
+        const outcome = buildAgentRunTerminalOutcome({ status: "error", error: renderedErr });
+        if (recordCompletion) {
+          try {
+            await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+          } catch (completionError) {
+            diagnostics.warning("input completion persistence failed")(completionError);
+          }
+        }
+        await settleUnstartedFollowup(outcome);
+        const payload = { runId: params.runId, status: "error" as const, summary: renderedErr };
+        publishAfterCleanup = () => {
+          setGatewayDedupeEntries({
+            dedupe: params.context.dedupe,
+            keys: params.agentDedupeKeys,
+            session: captureJobSession(),
+            entry: diagnostics.forReplay({ ts: Date.now(), ok: false, payload, error }),
+          });
+          deferFinal([false, payload, error], {
+            runId: params.runId,
+            ...diagnostics.errorMeta(renderedErr),
+          });
+        };
+      };
+      const finishUndispatchedAbort = async () => {
+        const stopReason = prepared.activeRunAbort.entry?.adapter.abortStopReason?.trim() || "rpc";
+        const outcome = buildAgentRunTerminalOutcome({
+          status: "timeout",
+          stopReason,
+          timeoutPhase: "queue",
+          providerStarted: false,
         });
+        try {
+          await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+        } catch (error) {
+          // This helper also runs from the outer abort catch. A failed required
+          // write must still publish a final error and release the admitted turn.
+          await finishFailure(error, false);
+          return;
+        }
+        await settleUnstartedFollowup(outcome);
+        publishAfterCleanup = () => {
+          const payload = projectWithdrawnAgentInput(
+            buildAbortedAgentPayload(params.runId, stopReason, {
+              agentId: params.activeSessionAgentId,
+            }),
+            readWithdrawnUserTurnInputId(prepared.userTurn.recorder),
+          );
+          setGatewayDedupeEntries({
+            dedupe: params.context.dedupe,
+            keys: params.agentDedupeKeys,
+            session: captureJobSession(),
+            entry: diagnostics.forReplay({ ts: Date.now(), ok: true, payload }),
+          });
+          deferFinal([true, payload, undefined], { runId: params.runId });
+        };
+      };
+
       try {
         if (prepared.activeRunAbort.controller.signal.aborted) {
           await finishUndispatchedAbort();
@@ -300,6 +372,7 @@ async function executeAgentRun(
         // must leave the paused task's completion lifecycle with its owner.
         if (prepared.reactivateSubagent && params.resolvedSessionKey) {
           await reactivateCompletedSubagentSession({
+            operatorAuthority: prepared.operatorAuthority,
             sessionKey: params.resolvedSessionKey,
             runId: params.runId,
             task: message,
@@ -352,6 +425,13 @@ async function executeAgentRun(
           groupSpace: params.groupSpace,
           currentThreadTs:
             prepared.resolvedThreadId != null ? String(prepared.resolvedThreadId) : undefined,
+          // A WebChat continuation addresses its own session, as chat.send does; keep that source
+          // so session-only delivery does not read as a target-less turn.
+          currentChannelId:
+            params.delivery.originMessageChannel === INTERNAL_MESSAGE_CHANNEL &&
+            params.request.to?.trim() === params.resolvedSessionKey
+              ? params.resolvedSessionKey
+              : undefined,
         };
         setChannelSourceTurnId(
           runContext,
@@ -369,10 +449,11 @@ async function executeAgentRun(
         // Awaited routing can retire this owner before final dispatch.
         params.assertGatewayLifetimeCurrent?.();
         const callerContext = resolveChatSendCallerContext(params.client);
-        const clientCaps = [...callerContext.GatewayClientCaps];
+        const clientCaps = [...(callerContext.GatewayClientCaps ?? [])];
         const gatewayUiCommandTarget = captureGatewayUiCommandTarget(params.client);
         const supportsTaskSuggestions =
-          isOperatorUiClient(params.client?.connect.client) &&
+          (isOperatorUiClient(params.client?.connect.client) ||
+            isNativeAppUiClient(params.client?.connect.client)) &&
           params.client?.connect.scopes?.includes("operator.admin") === true &&
           hasGatewayClientCap(clientCaps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
         const gatewayContext = params.context.resolveGatewayContext?.();
@@ -385,18 +466,12 @@ async function executeAgentRun(
                   sessionMutationCommitGuard: params.assertGatewayLifetimeCurrent,
                 },
                 params.resolvedSessionKey,
-                !params.inputProvenance &&
-                  !params.isOneShotModelRun &&
-                  !params.request.internalEvents &&
-                  !params.request.internalRuntimeHandoffId &&
-                  !params.request.execApprovalFollowupExpectedSessionId &&
-                  params.sessionEffects !== "internal" &&
-                  !params.request.suppressPromptPersistence &&
-                  !params.request.swarmCollector &&
-                  params.request.lane !== "subagent",
+                prepared.operatorAuthority?.grant,
               )
             : undefined;
         finalizePreparedAgentRunUserTurn(prepared.userTurn);
+        const borrow = createPreparedModelRuntimeSnapshotBorrow(preparedModelRuntimeLease.snapshot);
+        snapshotBorrow = borrow;
         await dispatchAdmittedAgentRun(
           withAgentRunDispatchExecutionIdentity(
             {
@@ -410,14 +485,7 @@ async function executeAgentRun(
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
               ingressOpts: {
-                // An owner fact taken from the requester, such as a spawning channel owner,
-                // fences the run like a channel owner's own turn, not only its admission.
-                assertSourceCurrent: prepared.userTurn.assertRequesterCurrent
-                  ? composeSessionSourceAssertion([
-                      params.executionSource,
-                      prepared.userTurn.assertRequesterCurrent,
-                    ])
-                  : params.executionSource,
+                assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
                 message,
                 images: params.images,
@@ -475,6 +543,7 @@ async function executeAgentRun(
                 privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
+                runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
                 senderIsOwner: prepared.userTurn.senderIsOwner,
                 sessionEffects: params.sessionEffects,
                 skipInitialSessionTouch: params.skipAgentInitialSessionTouch,
@@ -534,7 +603,9 @@ async function executeAgentRun(
                 },
                 workspaceDir: workspaceOverride ?? replyDispatchRuntime.workspaceDir,
                 cwd: resolveSessionRuntimeCwd({
-                  requestedCwd: params.request.cwd,
+                  requestedCwd:
+                    params.request.cwd ??
+                    prepared.trustedInternalHandoff?.settleBatch?.requesterCwd,
                   sessionEntry: params.sessionEntry,
                 }),
                 allowGatewaySubagentBinding: true,
@@ -551,8 +622,10 @@ async function executeAgentRun(
             },
             executionIdentitySpawnFacts,
           ),
+          borrow,
         );
       } catch (err) {
+        executionFailure = err;
         if (
           prepared.activeRunAbort.controller.signal.aborted &&
           (!dispatched || isAbortError(err))
@@ -570,7 +643,7 @@ async function executeAgentRun(
           try {
             await mediaCleanup;
           } finally {
-            publishAfterCleanup();
+            publishAfterCleanup?.();
           }
         }
       }
@@ -581,6 +654,9 @@ async function executeAgentRun(
     executionSettled = true;
     deliverFinal?.();
   } finally {
+    if (params.io.emitModelOutput) {
+      modelRunOutputObservers.delete(prepared.operationalRunInstance);
+    }
     // Shutdown joins the execution through asynchronous runtime disposal, not just bookkeeping.
     try {
       prepared.releaseCallerAuthority?.();

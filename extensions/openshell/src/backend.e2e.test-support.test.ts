@@ -172,7 +172,9 @@ it.runIf(process.platform !== "win32").each([
 );
 
 it("rejects raw/missing credentials before launch and carries broker auth, CA, and private pairing to the node", async () => {
-  await withTempHome(async (home) => {
+  await withTempHome(async (tempHome) => {
+    // The worker needs a physical sandbox root even when the temp home is under the macOS /var symlink.
+    const home = await fs.realpath(tempHome);
     const executable = path.join(home, "openclaw-fixture");
     await fs.writeFile(
       executable,

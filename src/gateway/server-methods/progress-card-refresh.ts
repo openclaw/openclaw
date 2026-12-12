@@ -6,9 +6,16 @@ import {
   type ProgressCard,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { PROGRESS_CARD_REFRESH_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { formatForLog } from "../ws-log.js";
 import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
+import type {
+  GatewayRequestHandlerOptions,
+  RespondFn,
+  SessionMutationAuthorization,
+} from "./types.js";
+
+const REFRESH_FAILED = "The agent could not refresh this card. Retry the refresh.";
 
 const REFRESH_MESSAGE = [
   "Refresh this session’s progress card now using progress_card.",
@@ -24,13 +31,15 @@ export async function requestProgressCardRefresh(
   target: { sessionKey: string; agentId: string },
   card: ProgressCard,
   idempotencyKey: string,
-  readCard: () => Promise<ProgressCard | null>,
+  readCard: (requestAuthority?: SessionMutationAuthorization) => Promise<ProgressCard | null>,
 ): Promise<void> {
   // Chat admission takes the request's reference; refresh still checks authority after it returns.
   const releaseAuthorization = invocation.sessionMutationAuthorization?.retain?.();
   using _ = { [Symbol.dispose]: () => releaseAuthorization?.() };
   const runId = `progress-card-refresh:${sha256Hex(JSON.stringify([target.agentId, target.sessionKey, idempotencyKey]))}`;
   const receiptKey = `progressCard.refresh:${runId}`;
+  const { logGateway } = invocation.context;
+  const baseline = card.revision;
   let response: Parameters<RespondFn> | undefined;
   await handleTrustedInternalChatSend(
     {
@@ -56,6 +65,17 @@ export async function requestProgressCardRefresh(
     undefined,
     {
       transcript: { display: false },
+      readCompletionError: async () => {
+        try {
+          const saved = await readCard();
+          if (saved && saved.revision > baseline) {
+            return undefined;
+          }
+        } catch (error) {
+          logGateway.warn(`Failed to confirm progress-card refresh: ${formatForLog(error)}`);
+        }
+        return REFRESH_FAILED;
+      },
       // Active steering inherits the current turn’s tools; a standalone refresh cannot resume work.
       toolsAllow: [
         "progress_card",
@@ -80,7 +100,9 @@ export async function requestProgressCardRefresh(
   const revision = typeof receipt?.revision === "number" ? receipt.revision : card.revision;
   // Completion can overtake this retry's initial card read during chat admission.
   const currentCard =
-    ok && result?.status === "completed" && card.revision <= revision ? await readCard() : card;
+    ok && result?.status === "completed" && card.revision <= revision
+      ? await readCard(invocation.sessionMutationAuthorization)
+      : card;
   readGatewayRequestMutationAuthority(invocation).assertCurrent();
   invocation.sessionMutationAuthorization?.assertCurrent();
   const terminalFailure =
@@ -95,7 +117,7 @@ export async function requestProgressCardRefresh(
       (terminalFailure ? undefined : error) ??
         errorShape(
           ErrorCodes.UNAVAILABLE,
-          "The agent could not refresh this card. Retry the refresh.",
+          REFRESH_FAILED,
           terminalFailure ? { details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" } } : undefined,
         ),
       meta,

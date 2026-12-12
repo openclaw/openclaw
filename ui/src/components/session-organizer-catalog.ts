@@ -24,12 +24,11 @@ export async function rememberSessionGroup(
   name: string,
   scope: SidebarSessionMutationScope,
 ): Promise<SidebarSessionMutationResult> {
-  const groups = deps.knownSessionGroups();
-  if (groups.includes(name)) {
+  if (deps.knownSessionGroups().includes(name)) {
     return "completed";
   }
-  return writeSessionGroup(deps, scope, "sessions.groups.put", () =>
-    scope.sessions.groupsPut([...groups, name]),
+  return writeSessionGroup(deps, scope, "sessions.groups.create", () =>
+    scope.sessions.groupsCreate(name),
   );
 }
 
@@ -105,7 +104,7 @@ export function updateSessionGroupDefaults(
 async function writeSessionGroup(
   deps: SessionActionHost,
   scope: SidebarSessionMutationScope,
-  method: "sessions.groups.put" | "sessions.groups.rename" | "sessions.groups.update",
+  method: "sessions.groups.create" | "sessions.groups.rename" | "sessions.groups.update",
   write: () => Promise<SessionGroupMutationResult>,
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
@@ -135,7 +134,6 @@ export async function reorderSidebarSection(
   targetSectionId: string,
   position: "before" | "after",
   scope: SidebarSessionMutationScope,
-  notify: () => void,
 ): Promise<void> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
@@ -165,10 +163,6 @@ export async function reorderSidebarSection(
     // No capability gate: the gateway serves this UI from its own dist, so a
     // newer UI never talks to an older gateway's closed put schema outside dev.
     await scope.sessions.groupsPut(nextGroups, next);
-    if (deps.sessionData.isSessionMutationScopeCurrent(scope)) {
-      // Publish the row move before completion restores its keyboard focus.
-      notify();
-    }
   } catch (error) {
     deps.sessionData.publishSessionMutationError(scope, error);
   }

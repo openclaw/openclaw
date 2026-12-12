@@ -173,7 +173,8 @@ it("admits session-only artifact readers with current session visibility and pre
         );
       }
     }
-    expect(prepare).not.toHaveBeenCalled();
+    // One committed point read per request, never a wait on the projected roster.
+    expect(prepare).toHaveBeenCalledTimes(3 * rounds);
     const readArtifacts = artifactReads.readSessionArtifacts;
     vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementationOnce(async (...args) => {
       const result = await readArtifacts(...args);

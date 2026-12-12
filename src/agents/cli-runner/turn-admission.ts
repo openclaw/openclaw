@@ -1,3 +1,4 @@
+import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -21,6 +22,7 @@ import {
   markReplyOperationExecutionStarted,
 } from "../../sessions/session-controller.state.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -33,13 +35,14 @@ import {
 import type { RunCliAgentParams } from "./types.js";
 
 /** Prepares and runs one CLI-backed agent turn. */
-export function runWithCliTurn(
+export async function runWithCliTurn(
   paramsInput: RunCliAgentParams,
   run: (
     params: RunCliAgentParams,
     diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
   ) => Promise<EmbeddedAgentRunResult>,
 ): Promise<EmbeddedAgentRunResult> {
+  assertModelFallbackTranscriptContinuable(paramsInput.runId, "CLI");
   const lifecycleGeneration =
     paramsInput.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(paramsInput.runId);
   const suppliedKey = paramsInput.sessionTarget?.sessionKey ?? paramsInput.sessionKey;
@@ -62,7 +65,7 @@ export function runWithCliTurn(
         : suppliedKey,
     lifecycleGeneration,
   };
-  return withSessionTurn(
+  return await withSessionTurn(
     {
       ...params,
       agentId: sessionOwner,
@@ -107,6 +110,8 @@ export function runWithCliTurn(
       }
       const caller = getGatewayToolCallerIdentity();
       try {
+        admittedParams.currentInboundContext =
+          readGoalContinuationContext(params) ?? params.currentInboundContext;
         return await withGatewayToolCallerIdentity(
           caller && { ...caller, watchdogAttempt: diagnosticOwner.watchdogAttempt },
           () =>

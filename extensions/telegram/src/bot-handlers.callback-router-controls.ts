@@ -27,6 +27,7 @@ import {
 } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   getTelegramSpooledReplayDeferredParticipant,
@@ -353,6 +354,8 @@ export async function handleTelegramInteractiveCallback(params: {
   isGroup: boolean;
   isForum: boolean;
   storeAllowFrom: string[];
+  /** The pressing sender, admitted by the router and bound to the turn a submit starts. */
+  channelIngress: TelegramChannelIngressResolver;
   actions: TelegramCallbackMessageActions;
   messageRuntime: TelegramCallbackMessageRuntime;
   authorizeCallback: () => Promise<boolean>;
@@ -371,6 +374,7 @@ export async function handleTelegramInteractiveCallback(params: {
     isGroup,
     isForum,
     storeAllowFrom,
+    channelIngress,
     actions,
     messageRuntime,
     authorizeCallback,
@@ -410,6 +414,7 @@ export async function handleTelegramInteractiveCallback(params: {
           isolateSpooledReplaySettlement: true,
           forceWasMentioned: true,
           messageIdOverride: callback.id,
+          channelIngressResolvers: [channelIngress],
         },
         spooledReplayAbortSignal: participant?.abortSignal,
       });
@@ -559,7 +564,11 @@ export async function handleTelegramInteractiveCallback(params: {
     msg: synthetic.message,
     allMedia: [],
     storeAllowFrom,
-    options: { forceWasMentioned: true, messageIdOverride: callback.id },
+    options: {
+      forceWasMentioned: true,
+      messageIdOverride: callback.id,
+      channelIngressResolvers: [channelIngress],
+    },
   });
   return true;
 }

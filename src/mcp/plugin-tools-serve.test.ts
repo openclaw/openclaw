@@ -43,6 +43,11 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => getRuntimeConfigMock(),
 }));
 
+// mock-isolation: process storage selection belongs to the spawned serve, not this test worker.
+vi.mock("../commands/config-preflight-snapshot.js", () => ({
+  selectStandaloneProcessDatabaseEngine: vi.fn(async () => {}),
+}));
+
 vi.mock("../logging/console.js", async (original) => ({
   ...(await original<typeof import("../logging/console.js")>()),
   routeLogsToStderr: vi.fn(),

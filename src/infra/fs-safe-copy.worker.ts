@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { setImmediate } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { parentPort } from "node:worker_threads";
@@ -20,9 +21,12 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { hasErrnoCode } from "./errno.js";
 import type {
+  FsSafeBundledIdentityCommand,
+  FsSafeCanonicalPathsCommand,
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
+  FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
   ProvisionCopyDetails,
@@ -90,6 +94,19 @@ function failure(error: unknown): FsSafeCopyReply {
   };
 }
 
+function readCloneWriteBytes(): number | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  try {
+    const value = readFileSync("/proc/self/io", "utf8").match(/^write_bytes: (\d+)$/m)?.[1];
+    return value === undefined ? undefined : Number(value);
+  } catch {
+    // IO accounting is optional; missing procfs must not disable native cloning.
+    return undefined;
+  }
+}
+
 function prepareOwnedDirectoryRemoval(directory: string): void {
   const stats = lstatSync(directory);
   if (!stats.isDirectory()) {
@@ -127,11 +144,53 @@ if (parentPort) {
     | WorkspaceFilesystemCommand
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
+    | FsSafeBundledIdentityCommand
+    | FsSafeExecCommand
+    | FsSafeCanonicalPathsCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "bundled-plugin-identity":
+          return await control.runNativeSection(async () => {
+            const { captureBundledPluginRuntimeIdentity } =
+              await import("../plugins/plugin-runtime-artifact-fingerprint.js");
+            return {
+              type: "bundled-plugin-identity",
+              identity: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                captureBundledPluginRuntimeIdentity(command.pluginId, command.rootDir),
+              ),
+            };
+          });
+        case "canonical-path-pair":
+          return await control.runNativeSection(async () => {
+            const { canonicalPathFromExistingAncestor } =
+              await import("@openclaw/fs-safe/advanced");
+            const [root, target] = command.paths;
+            return {
+              type: "canonical-path-pair",
+              paths: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                Promise.all([
+                  command.requireExistingRoot
+                    ? fs.realpath(root)
+                    : canonicalPathFromExistingAncestor(root),
+                  canonicalPathFromExistingAncestor(target),
+                ]),
+              ),
+            };
+          });
+        case "exec-scratch":
+          return await control.runNativeSection(async () => {
+            const { prepareExecScratchDirectory } = await import("./exec-scratch-filesystem.js");
+            const directory = await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+              prepareExecScratchDirectory(command.workspaceDir, {
+                preferredDir: command.preferredDir,
+                stateDir: command.stateDir,
+              }),
+            );
+            return { type: "exec-scratch", directory };
+          });
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
@@ -147,6 +206,28 @@ if (parentPort) {
             walkScratchTree(command, control.throwIfCancelled, async (next) => {
               progress = next;
               checkpoint();
+            }),
+          );
+        }
+        case "publish-guarded-media-buffer": {
+          if (!channel) {
+            throw new Error("Guarded media publication requires its live host channel");
+          }
+          const assertCurrent = workerMutationAssertion(
+            command.decision,
+            () => channel.notify("authority"),
+            control.throwIfCancelled,
+          );
+          return await control.runNativeSection(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, async () => {
+              const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
+              await writeReadScopeMediaBuffer({
+                dir: command.dir,
+                id: command.id,
+                bytes: command.bytes,
+                assertCommitAllowed: assertCurrent,
+              });
+              return { type: "written" as const };
             }),
           );
         }
@@ -294,7 +375,7 @@ if (parentPort) {
   let reply: FsSafeCopyReply = { type: "written" };
   try {
     // SAFETY: This private process receives only the host's typed filesystem commands.
-    const command = JSON.parse(readFileSync(0, "utf8")) as FsSafeCopyWrite;
+    const command = JSON.parse(await text(process.stdin)) as FsSafeCopyWrite;
     switch (command.type) {
       case "reclaim-plugin-captures": {
         const { reclaimPluginCaptureBatch } =
@@ -324,12 +405,19 @@ if (parentPort) {
       case "create":
         await createCloneSource(command.destination, { signal: controller.signal });
         break;
-      case "copy":
+      case "copy": {
+        const before = readCloneWriteBytes();
         await copyTree(command.source, command.destination, {
           clone: "always",
           signal: controller.signal,
         });
+        const after = readCloneWriteBytes();
+        reply = {
+          type: "written",
+          cloneWriteBytes: before === undefined || after === undefined ? undefined : after - before,
+        };
         break;
+      }
       default:
         throw new Error("Unknown native worktree operation");
     }

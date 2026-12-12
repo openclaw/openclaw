@@ -6,7 +6,10 @@ import {
   MENTION_INBOX_MAX_ITEMS,
 } from "../human-mention-limits.js";
 import { closedObject } from "./closed-object.js";
-import { SessionVisibilitySchema } from "./sessions-sharing-values.js";
+import {
+  SessionMemberPermissionLevelSchema,
+  SessionVisibilitySchema,
+} from "./sessions-sharing-values.js";
 
 export {
   MAX_HUMAN_MENTIONS,
@@ -23,6 +26,7 @@ const MentionTimestampSchema = Type.Integer({ minimum: 0, maximum: Number.MAX_SA
 /** Explicit selections bound to UTF-16 offsets in the submitted message text. */
 export const HumanMentionSchema = closedObject({
   profileId: MentionReferenceSchema,
+  access: Type.Optional(SessionMemberPermissionLevelSchema),
   start: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   end: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 });
@@ -48,11 +52,34 @@ export const MentionableUserSchema = closedObject({
   displayName: MentionLabelSchema,
   avatarUrl: Type.Optional(MentionAvatarUrlSchema),
   online: Type.Boolean(),
+  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
+  invitePending: Type.Optional(Type.Literal(true)),
+  /** Present only when mentioning this person will invite a ceiling-role member. */
+  inviteAccessOptions: Type.Optional(
+    Type.Array(SessionMemberPermissionLevelSchema, {
+      minItems: 1,
+      maxItems: 3,
+      uniqueItems: true,
+    }),
+  ),
 });
 export const UsersMentionableResultSchema = closedObject({
   users: Type.Array(MentionableUserSchema, { maxItems: MAX_MENTIONABLE_USERS }),
   truncated: Type.Boolean(),
 });
+
+export const MentionPluginPageSchema = closedObject({
+  pluginId: MentionReferenceSchema,
+  id: MentionReferenceSchema,
+  params: Type.Optional(
+    Type.Record(
+      Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      Type.String({ maxLength: 256 }),
+      { maxProperties: 8, additionalProperties: false },
+    ),
+  ),
+});
+export type MentionPluginPage = Static<typeof MentionPluginPageSchema>;
 
 export const MentionInboxItemSchema = closedObject({
   id: MentionReferenceSchema,
@@ -66,6 +93,7 @@ export const MentionInboxItemSchema = closedObject({
   createdAt: MentionTimestampSchema,
   expiresAt: MentionTimestampSchema,
   excerpt: Type.Optional(Type.String({ maxLength: 280 })),
+  pluginPage: Type.Optional(MentionPluginPageSchema),
 });
 
 export const MentionsListParamsSchema = closedObject({});

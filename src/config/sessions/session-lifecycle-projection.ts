@@ -192,6 +192,9 @@ export function commitSessionLifecycleProjectionInWorker(params: {
           published.prepared,
         );
       }
+      for (const sessionKey of candidate.result.publicShareRevokedKeys ?? []) {
+        emitSessionLifecycleEvent({ agentId: params.input.agentId, sessionKey, reason: "sharing" });
+      }
       await params.afterCommitted?.(context);
       return candidate.result;
     },

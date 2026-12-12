@@ -1486,7 +1486,7 @@ ${channelPluginSource({
     expect(registry.typedHooks).toStrictEqual([]);
     const blockedDiagnostics = registry.diagnostics.filter((diag) =>
       diag.message.includes(
-        "non-bundled plugins must set plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
+        "plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
       ),
     );
     expect(blockedDiagnostics).toHaveLength(9);
@@ -1576,4 +1576,3 @@ ${channelPluginSource({
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

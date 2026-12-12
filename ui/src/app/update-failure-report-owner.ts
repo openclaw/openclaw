@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 import type { SubmittedUpdateReport } from "./update-failure-report.ts";
 
 type ReportResult = SubmittedUpdateReport | { message: string; status: "error" };
@@ -40,7 +41,9 @@ export function createUpdateFailureReportOwner(params: {
       const isCurrent = () => activeRequest === request && params.isCurrent(attemptId, client);
       params.setBusy(true);
       try {
-        const { reportUpdateFailure } = await import("./update-failure-report.ts");
+        const { reportUpdateFailure } = await retryControlUiImport(
+          () => import("./update-failure-report.ts"),
+        );
         const result = await reportUpdateFailure({ attemptId, client, isCurrent });
         if (result && isCurrent()) {
           params.setResult(attemptId, result);
