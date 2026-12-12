@@ -46,12 +46,12 @@ export type StateUpgradeResult =
   | { status: "refused"; reason: string };
 
 const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
-let trialConvergence: { runId: string; buildId: string; env: NodeJS.ProcessEnv } | undefined;
+let trialConvergence: { buildId: string; env: NodeJS.ProcessEnv } | undefined;
 
 /** The launcher committed the trial this process converged, so its receipt is now durable. */
-export async function recordCommittedTrialConvergence(runId: string): Promise<void> {
+export async function recordCommittedTrialConvergence(): Promise<void> {
   const converged = trialConvergence;
-  if (converged?.runId !== runId) {
+  if (!converged) {
     return;
   }
   trialConvergence = undefined;
@@ -795,7 +795,7 @@ export async function upgradeStateDirectory(params: {
             ) {
               // A trial can restore config or another store without restoring this record.
               if (restore) {
-                trialConvergence = { runId: restore.runId, buildId, env };
+                trialConvergence = { buildId, env };
                 return { status: upgraded ? "upgraded" : "current" };
               }
               try {

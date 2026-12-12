@@ -204,10 +204,8 @@ it("retries config repair after trial rollback and records trial convergence at 
       );
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
 
-      await recordCommittedTrialConvergence(pending.runId);
-      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
       await writeTrial({ ...retry, phase: "committed" }, prefix);
-      await recordCommittedTrialConvergence(retry.runId);
+      await recordCommittedTrialConvergence();
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(planning).toHaveBeenCalledTimes(3);
