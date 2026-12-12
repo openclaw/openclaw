@@ -237,6 +237,17 @@ describe("smsPlugin outbound", () => {
     });
   });
 
+  it("reports no thread placement, so core keeps replies in the current conversation", async () => {
+    const result = await smsPlugin.outbound?.sendText?.({
+      cfg: createConfig(),
+      to: TO,
+      text: "hi",
+    });
+
+    expect(result?.receipt?.threadId).toBeUndefined();
+    expect(result?.receipt?.parts.map((part) => part.threadId)).toEqual([undefined]);
+  });
+
   it("hosts and sends outbound media as MMS with an ordered multipart receipt", async () => {
     for (const sid of ["MM-first", "SM-second"]) {
       sendSmsViaTwilio.mockResolvedValueOnce({
