@@ -82,22 +82,19 @@ extension OpenClawChatViewModel {
     }
 
     static func messageContentFingerprint(for message: OpenClawChatMessage) -> String {
-        message.content.map { item in
+        var fingerprint = ""
+        for (index, item) in message.content.enumerated() {
             let type = (item.type ?? "text").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return [
-                type,
-                item.text,
-                item.id,
-                item.name,
-                item.fileName,
-                item.artifactId,
-                item.url,
-                item.openUrl,
-                item.mimeType,
-            ]
-                .map { ($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-                .joined(separator: "\\u{001F}")
-        }.joined(separator: "\\u{001E}")
+            if index > 0 { fingerprint += "\\u{001E}" }
+            fingerprint += type
+            for field in [
+                item.text, item.id, item.name, item.fileName, item.artifactId, item.url, item.openUrl, item.mimeType,
+            ] {
+                fingerprint += "\\u{001F}"
+                if let field { fingerprint += field.trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+        }
+        return fingerprint
     }
 
     static func finalMessageContentFingerprint(for message: OpenClawChatMessage) -> String {
