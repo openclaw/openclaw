@@ -526,6 +526,19 @@ export async function fetchGitUpdateTarget(params: {
     if (cachedTarget.available) {
       return result(true);
     }
+    const shallow = await runGitMetadataStep(
+      step("git-resolve-target", "rev-parse", "--is-shallow-repository"),
+      (inspection, stdout) => {
+        const value = stdout.trim();
+        if (isFailedUpdateStep(inspection) || (value !== "true" && value !== "false")) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "Git could not inspect the checkout's shallow boundary. Check repository access and retry the update.",
+          );
+        }
+        return value === "true";
+      },
+    );
     const source = await readGitReleaseSource({ root, channel: "stable", step });
     const remotes = source
       ? [
@@ -533,43 +546,37 @@ export async function fetchGitUpdateTarget(params: {
           ...source.remotes.filter((remote) => remote !== source.remote),
         ]
       : [];
-    for (const remote of remotes) {
-      const fetchRefs = async (refs: string[]) => {
-        const transferred = await runClassifiedGitStep(
-          {
-            ...createGitStepFactory(source!.root, workStep)(
-              name,
-              ...RELEASE_FETCH_ARGS,
-              "--stdin",
-              ...EXPLICIT_FETCH_ARGS,
-              remote,
-            ),
-            // Configured advertisements can exceed argv limits; Git accepts exact refs per line.
-            input: `${refs.join("\n")}\n`,
-          },
-          (fetch) => {
-            const interrupted =
-              fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
-            const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
-            if (!available && !interrupted) {
-              fetch.advisory = {
-                kind: "recoverable-maintenance",
-                message:
-                  "The selected commit could not be fetched directly; checking configured advertised sources and remaining remotes.",
-              };
-            }
-            return { interrupted, available };
-          },
-        );
-        return transferred.interrupted || !transferred.available ? transferred : inspectTarget();
-      };
-      let fetched = await fetchRefs([devTarget.ref]);
-      if (fetched.interrupted) {
-        return result(false);
-      }
-      if (fetched.available) {
-        return { ...result(true), releaseRoot: source!.root };
-      }
+    const fetchRefs = async (remote: string, refs: string[], depthOne = false) => {
+      const transferred = await runClassifiedGitStep(
+        {
+          ...createGitStepFactory(source!.root, workStep)(
+            name,
+            ...RELEASE_FETCH_ARGS,
+            ...(depthOne ? ["--depth=1"] : []),
+            "--stdin",
+            ...EXPLICIT_FETCH_ARGS,
+            remote,
+          ),
+          // Configured advertisements can exceed argv limits; Git accepts exact refs per line.
+          input: `${refs.join("\n")}\n`,
+        },
+        (fetch) => {
+          const interrupted =
+            fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
+          const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
+          if (!available && !interrupted) {
+            fetch.advisory = {
+              kind: "recoverable-maintenance",
+              message:
+                "The selected commit could not be fetched directly; checking configured advertised sources and remaining remotes.",
+            };
+          }
+          return { interrupted, available };
+        },
+      );
+      return transferred.interrupted || !transferred.available ? transferred : inspectTarget();
+    };
+    const fetchAdvertised = async (remote: string) => {
       let interrupted = false;
       const advertised = await readGitRemoteFetchRefs(async (...args) => {
         const options = createGitStepFactory(source!.root, workStep)("git-resolve-target", ...args);
@@ -590,17 +597,26 @@ export async function fetchGitUpdateTarget(params: {
           return stdout;
         });
       }, remote);
-      if (interrupted) {
-        return result(false);
+      if (interrupted || !advertised?.length) return { interrupted, available: false };
+      return fetchRefs(remote, advertised);
+    };
+    // Preserve connectivity for newer pins before deepening a missing older pin.
+    // All transfers still avoid installed refs and FETCH_HEAD.
+    if (shallow) {
+      for (const remote of remotes) {
+        const fetched = await fetchAdvertised(remote);
+        if (fetched.interrupted) return result(false);
+        if (fetched.available) return { ...result(true), releaseRoot: source!.root };
       }
-      if (advertised?.length) {
-        fetched = await fetchRefs(advertised);
-        if (fetched.interrupted) {
-          return result(false);
-        }
-        if (fetched.available) {
-          return { ...result(true), releaseRoot: source!.root };
-        }
+    }
+    for (const remote of remotes) {
+      let fetched = await fetchRefs(remote, [devTarget.ref], shallow);
+      if (fetched.interrupted) return result(false);
+      if (fetched.available) return { ...result(true), releaseRoot: source!.root };
+      if (!shallow) {
+        fetched = await fetchAdvertised(remote);
+        if (fetched.interrupted) return result(false);
+        if (fetched.available) return { ...result(true), releaseRoot: source!.root };
       }
     }
     throw new UpdatePreMutationError(
