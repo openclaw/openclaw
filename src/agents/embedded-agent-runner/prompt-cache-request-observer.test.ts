@@ -1,7 +1,9 @@
 import { hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { mapResponsesTerminalUsage } from "@openclaw/ai/internal/openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
@@ -379,12 +381,12 @@ describe("prompt cache request observer", () => {
   it.each([
     // Anthropic Messages: an unreadable final iteration keeps cumulative billing totals.
     ["anthropic-messages", {}, false],
-    // OpenAI Responses: exact cached tokens without total or output counts.
-    ["openai-responses", {}, true],
+    // OpenAI Responses without total or output counts carries no explicit cache telemetry.
+    ["openai-responses", {}, false],
     // OpenAI-compatible completions: explicit cache telemetry without total_tokens.
     ["openai-completions", { cacheTelemetry: { state: "available" as const } }, true],
   ] as const)(
-    "with unavailable context totals on %s, keeps a baseline only for exact counts",
+    "with unavailable context totals on %s, keeps a baseline only with explicit cache telemetry",
     async (api, telemetry, keepsBaseline) => {
       const observer = createObserver(scopedKey(`context-unavailable-${api}`));
       const observe = async (usage: Parameters<Observer["onModelUsage"]>[0]) => {
@@ -413,6 +415,88 @@ describe("prompt cache request observer", () => {
       });
     },
   );
+
+  describe("OpenAI Responses usage through the terminal mapper", () => {
+    type Payload = NonNullable<Parameters<typeof mapResponsesTerminalUsage>[0]>;
+    const responses = (input: number, details?: Record<string, unknown> | null): Payload => ({
+      input_tokens: input,
+      output_tokens: 20,
+      ...(details === undefined
+        ? {}
+        : { input_tokens_details: details as Payload["input_tokens_details"] }),
+    });
+    const terminalUsage = (payload: Payload) => ({
+      ...mapResponsesTerminalUsage(payload)!,
+      usageReport: { state: "available" as const },
+    });
+
+    it.each([
+      ["absent input_tokens_details", responses(6_250), false],
+      ["null input_tokens_details", responses(6_250, null), false],
+      ["missing cached_tokens", responses(6_250, {}), false],
+      ["null cached_tokens", responses(6_250, { cached_tokens: null }), false],
+      ["negative cached_tokens", responses(6_250, { cached_tokens: -1 }), false],
+      ["non-numeric cached_tokens", responses(6_250, { cached_tokens: "6000" }), false],
+      ["explicit zero cached_tokens", responses(6_250, { cached_tokens: 0 }), true],
+      ["a write without a read count", responses(6_250, { cache_write_tokens: 6_200 }), false],
+      [
+        "explicit zero read with a positive write",
+        responses(6_250, { cached_tokens: 0, cache_write_tokens: 6_200 }),
+        true,
+      ],
+    ] as const)("after a cold write, %s", async (_label, payload, measured) => {
+      const observer = createObserver(scopedKey(`responses-${_label}`));
+      const observe = async (next: Payload) => {
+        await requestContext(observer);
+        observer.onModelUsage(terminalUsage(next));
+        return observer.getObservation();
+      };
+      await observe(responses(6_050, { cached_tokens: 0, cache_write_tokens: 6_000 }));
+      expect((await observe(payload))?.broke).toBe(measured);
+      if (!measured) {
+        // An unmeasured report keeps the cold-write baseline for the next measured request.
+        expect(await observe(responses(6_250, { cached_tokens: 0 }))).toMatchObject({
+          broke: true,
+          previousReusable: 6_000,
+        });
+      }
+    });
+
+    it("keeps reads with and without writes measured and recovers after an unmeasured report", async () => {
+      const observer = createObserver(scopedKey("responses-read-only"));
+      const observe = async (next: Payload) => {
+        await requestContext(observer);
+        observer.onModelUsage(terminalUsage(next));
+        return observer.getObservation();
+      };
+      await observe(responses(6_050, { cached_tokens: 0, cache_write_tokens: 6_000 }));
+      expect((await observe(responses(6_100, { cached_tokens: 6_000 })))?.broke).toBe(false);
+      expect(
+        (await observe(responses(6_450, { cached_tokens: 6_000, cache_write_tokens: 300 })))?.broke,
+      ).toBe(false);
+      expect((await observe(responses(6_450)))?.broke).toBe(false);
+      expect((await observe(responses(6_450, { cached_tokens: 6_300 })))?.broke).toBe(false);
+      expect(await observe(responses(6_450, { cached_tokens: 0 }))).toMatchObject({
+        broke: true,
+        previousReusable: 6_300,
+      });
+    });
+
+    it("leaves unmeasured reads out of the cache hit rate", () => {
+      const assistant = (payload: Payload) => ({
+        role: "assistant",
+        usage: terminalUsage(payload),
+      });
+      expect(
+        latestRunCacheHitRate([
+          { role: "user" },
+          assistant(responses(1_000, { cached_tokens: 900 })),
+          assistant(responses(1_000, { cache_write_tokens: 1_000 })),
+          assistant(responses(1_000)),
+        ]),
+      ).toBe(0.9);
+    });
+  });
 
   it("attributes a drop after a declared compaction to compaction", async () => {
     const sessionId = scopedKey("compaction");
