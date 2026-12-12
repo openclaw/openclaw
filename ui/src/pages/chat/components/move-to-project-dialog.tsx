@@ -14,7 +14,7 @@ import { registerChatMoveToProjectEnglish } from "../../../i18n/locales/en-chat-
 import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { ProjectIcon } from "../../new-session/project-icon.tsx";
+import { ProjectRowIcon } from "../../new-session/project-icon.tsx";
 
 registerEnglishCatalog(registerChatMoveToProjectEnglish);
 
@@ -178,7 +178,7 @@ function renderMoveToProjectDialog(
                       })),
                       renderLeading: (option) => (
                         <span style={{ display: "inline-flex", width: "16px", height: "16px" }}>
-                          <ProjectIcon context={context} projectId={option.value} />
+                          <ProjectRowIcon context={context} projectId={option.value} />
                         </span>
                       ),
                       onChange: setProjectChoice,
