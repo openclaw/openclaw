@@ -226,7 +226,9 @@ export function buildChatItems(
     }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${fallback.requestedFastMode ?? ""}`;
+      const speed =
+        fallback.phase === "restored" ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
         // Preserve separate command rows without repeating their intervening status.
         items.push(buildActivityBoundary(item));
@@ -245,7 +247,7 @@ export function buildChatItems(
         ),
         description:
           [
-            fallbackSpeedLabel(fallback.requestedFastMode),
+            speed,
             fallback.reason
               ? t("chat.composer.fallbackReason", {
                   reason: fallback.reason.replace(/_/g, " "),

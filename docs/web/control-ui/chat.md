@@ -96,6 +96,11 @@ or conversation. Consecutive eligible actions share a factual summary such as
 outputs, and outcomes. Narration and events with their own placement separate
 activity groups.
 
+Claude CLI activity can appear while a turn is running. If the turn finishes
+silently without delivering a reply, Control UI hides its activity. The saved
+transcript still contains the tool calls and results. Activity for delivered
+replies and errors stays visible.
+
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution
 without representative child actions keeps its descriptive title in the activity
