@@ -4,7 +4,7 @@ import { SCRIBE_ASSESSMENT_LIMITS } from "./limits.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
-import { discoverScribes } from "./scribe-contributions.js";
+import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
   openConfirmDialog,
   openStartDialog,
@@ -234,7 +234,12 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
-  const discovered = await discoverScribes(host);
+  const answer = await host
+    .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
+    .catch(() => undefined);
+  const discovered = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
+    (recipe) => parseScribeRecipe(recipe) ?? [],
+  );
   const { drafts, isRetiredDraft } = await suggestScribes(host, agentId, discovered);
   const supplied = [...discovered, ...drafts];
   const load = () => loadScribes(host, agentId, ui.feature, supplied, isRetiredDraft);
