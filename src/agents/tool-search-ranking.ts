@@ -334,11 +334,11 @@ export function tokenizeQuery(input: string) {
 export function collectionTargets(words: readonly string[], names: LexicalIndex<number>) {
   const lists = names.postings.get("list");
   if (!lists || words.includes("list") || (!words.includes("show") && !words.includes("display"))) {
-    return;
+    return undefined;
   }
   const nouns = words.filter((word) => word.endsWith("s") && stripOneSuffix(word) !== word);
   if (!nouns.length) {
-    return;
+    return undefined;
   }
   const listPositions = new Set<number>();
   for (let i = 0; i < lists.length; i += 2) {
