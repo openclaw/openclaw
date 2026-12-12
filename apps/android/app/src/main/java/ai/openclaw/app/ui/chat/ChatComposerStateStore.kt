@@ -225,7 +225,13 @@ internal class ChatComposerStateStore(
       textDrafts[owner] = text.orEmpty()
       // Rewind replaces the whole prompt, including images staged during the round trip.
       val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
-      recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
+      val notice =
+        if (attachments.all { it.mimeType.startsWith("image/", ignoreCase = true) }) {
+          ChatComposerAttachmentNotice.Image
+        } else {
+          ChatComposerAttachmentNotice.Attachment
+        }
+      recordAttachmentOmissionLocked(owner, omitted, notice)
     }
   }
 
