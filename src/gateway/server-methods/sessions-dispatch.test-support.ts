@@ -13,7 +13,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
@@ -106,7 +106,13 @@ vi.mock("../session-utils.js", async (importOriginal) => {
         prepared = (async () => {
           const storePath = path.join(tempDirs.make("openclaw-dispatch-session-"), "sessions.json");
           for (const [sessionKey, entry] of Object.entries(target.store)) {
-            await replaceSessionEntry({ agentId: target.agentId, storePath, sessionKey }, entry);
+            // Synthetic setup rows must not start reclamation while the real
+            // dispatch worker admits the seeded store for reading.
+            await applySessionEntryOperation(
+              { agentId: target.agentId, storePath, sessionKey },
+              { kind: "fields", patch: entry },
+              { fallbackEntry: entry, replaceEntry: true, skipMaintenance: true },
+            );
           }
           return storePath;
         })();
