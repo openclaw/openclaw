@@ -240,7 +240,7 @@ async function writeSystemdUnit(
     OPENCLAW_SYSTEMD_UNIT: undefined,
   }).slice(1);
   if (installed && legacyNames.some((name) => installed.unitName === `${name}.service`)) {
-    if (env.OPENCLAW_SERVICE_KIND !== "node" && installed.unitName.startsWith("openclaw-node-")) {
+    if (env.OPENCLAW_SERVICE_KIND !== "node") {
       const command = await readSystemdGatewayCommand(env, installed);
       const entrypoint = command
         ? resolveServiceEntrypointIndex(command.programArguments)
