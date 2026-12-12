@@ -78,7 +78,10 @@ support sign-in requests.
 
 OpenClaw opens the requested tab in the Browser panel. If you're using a
 different chat client, open the same conversation in the Control UI and choose
-**Browser**. Sign in on the site, then choose **Hand back to agent**. OpenClaw
+**Browser**. If you have control of a different browser, choose **Release control**
+to switch to the sign-in tab or cancel the request.
+
+Sign in on the site, then choose **Hand back to agent**. OpenClaw
 notifies the agent in that conversation, even if its previous turn ended.
 Choose **Cancel** to stop without handing the tab back. Closing the tab also
 cancels sign-in. If you close it outside OpenClaw, the panel detects that

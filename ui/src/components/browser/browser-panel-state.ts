@@ -29,7 +29,7 @@ export type BrowserPanelState = {
   screenshotUnavailable: boolean;
   /** This panel's connection holds operator control; other browser input is paused. */
   controlling: boolean;
-  login: (BrowserLogin & { sending?: boolean }) | null;
+  login: (BrowserLogin & { sending?: boolean; waitingForRelease?: true }) | null;
   /** The Gateway confirmed this route reaches a browser the panel can take control of. */
   controlAvailable: boolean;
   urlDraft: string;

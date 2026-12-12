@@ -9,6 +9,8 @@ const enBrowser = {
     remoteTab: "Agent browser tab",
     stop: "Stop loading",
     signIn: "Sign in",
+    signInSwitch:
+      "The agent needs you to sign in on another browser. Release control to switch to it or cancel the request.",
     signInAccess: "The agent’s browser tool can’t view or use this tab until you hand it back.",
     handBack: "Hand back to agent",
     loginReturned: "Tab handed back. A message is queued for the agent.",

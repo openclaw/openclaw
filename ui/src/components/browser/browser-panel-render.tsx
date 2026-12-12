@@ -540,15 +540,19 @@ export function BrowserPanelChrome(
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
-      {loginHere() ? (
+      {loginHere() || props.controller.login?.waitingForRelease ? (
         <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
-          <div>
-            <strong>
-              {t("browser.signIn")} ·{" "}
-              {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
-            </strong>
-            <span>{t("browser.signInAccess")}</span>
-          </div>
+          {props.controller.login?.waitingForRelease ? (
+            <div>{t("browser.signInSwitch")}</div>
+          ) : (
+            <div>
+              <strong>
+                {t("browser.signIn")} ·{" "}
+                {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
+              </strong>
+              <span>{t("browser.signInAccess")}</span>
+            </div>
+          )}
           {props.controller.controlling ? (
             <button class="btn" onClick={() => props.controller.toggleControl()}>
               {t("browser.releaseControl")}
@@ -561,13 +565,15 @@ export function BrowserPanelChrome(
           >
             {t("common.cancel")}
           </button>
-          <button
-            class="btn primary"
-            disabled={!props.controller.view || props.controller.login?.sending}
-            onClick={() => void props.controller.finishLogin(false)}
-          >
-            {t("browser.handBack")}
-          </button>
+          {props.controller.login?.waitingForRelease ? null : (
+            <button
+              class="btn primary"
+              disabled={!props.controller.view || props.controller.login?.sending}
+              onClick={() => void props.controller.finishLogin(false)}
+            >
+              {t("browser.handBack")}
+            </button>
+          )}
         </div>
       ) : (
         <BrowserToolbar

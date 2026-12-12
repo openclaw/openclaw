@@ -448,6 +448,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
         const controlledClient = panel.controlling ? operations.captureClient() : null;
+        if (controlledClient && options?.focusBrowserTab === false) {
+          return;
+        }
         if (controlledClient) {
           // Control belongs to the browser being left; hand it back to the agent there.
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
@@ -603,7 +606,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     async showLogin(login?: BrowserLogin): Promise<void> {
-      if (panel.login?.id === login?.id || !host.sessionKey || host.dashboardTarget) {
+      const resume = panel.login?.waitingForRelease && !panel.controlling;
+      if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
         return;
       }
       if (login) {
@@ -631,6 +635,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
         }
         const current = holdingDefault ? listed() : undefined;
+        if (
+          panel.controlling &&
+          !current &&
+          browserRouteKey(operations.route) !== browserRouteKey(login.tab)
+        ) {
+          panel.setState("login", { ...login, waitingForRelease: true });
+          return;
+        }
         void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
           focusBrowserTab: false,
         });
@@ -681,6 +693,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("controlling", status.byYou);
         if (status.byYou) {
           control.watch();
+        } else if (panel.login?.waitingForRelease) {
+          panel.checkLogin();
         }
       }, false);
     },

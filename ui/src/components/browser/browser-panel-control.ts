@@ -96,6 +96,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             if (live() && !control.byYou) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
+              if (host.operations.captureClient() === client) {
+                await host.showLogin(control.login);
+              }
             }
           } catch {
             // A transient read failure keeps the current state; the next check retries.
