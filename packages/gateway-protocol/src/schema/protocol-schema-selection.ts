@@ -30,6 +30,7 @@ type SchemaExportName = Extract<keyof typeof schemaSources, `${string}Schema`>;
 // Exported helpers stay outside the generated protocol. Placement and migration
 // schemas retain their existing owner registries, including private schema members.
 const EXCLUDED_SCHEMA_EXPORTS = [
+  "AgentMentionsSchema",
   "AgentOwnershipSchema",
   "ApprovalChannelReviewerSchema",
   "BoardChatDockSchema",

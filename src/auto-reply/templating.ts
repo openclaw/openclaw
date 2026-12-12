@@ -363,6 +363,11 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   /** Platform bot username when command mentions should be normalized. */
   BotUsername?: string;
   WasMentioned?: boolean;
+  /**
+   * Gateway-validated agents the user addressed with `@agentId` in this turn.
+   * Routing happens through the policy-gated agent-to-agent tool, never directly.
+   */
+  AgentMentions?: readonly { agentId: string; name?: string }[];
   /** Effective channel-owned mention policy before any plugin-binding bypass. */
   GroupRequireMention?: boolean;
   /** True when this turn explicitly mentioned the current bot target. */

@@ -1,4 +1,4 @@
-import type { HumanMention } from "@openclaw/gateway-protocol";
+import type { AgentMention, HumanMention } from "@openclaw/gateway-protocol";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatAppContextAttachment } from "../../packages/gateway-protocol/src/chat-app-context.js";
@@ -37,6 +37,8 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
   provenance?: InputProvenance;
   __openclaw?: Record<string, unknown> & {
     humanMentions?: readonly HumanMention[];
+    /** Explicit `@agent` selections; kept apart from human mentions and the mention inbox. */
+    agentMentions?: readonly AgentMention[];
     /** Addressed to the selected people: no agent turn, and transparent to an active turn. */
     humanAddressed?: true;
     /** Input text originated from an agent-authored widget prompt; command interpretation stays off. */
@@ -68,6 +70,8 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   workContext?: AttachedChatWorkContext;
   /** Explicit human selections bound to UTF-16 offsets in text. */
   mentions?: readonly HumanMention[];
+  /** Explicit agent selections bound to UTF-16 offsets in text. */
+  agentMentions?: readonly AgentMention[];
   /** The selected people are the recipients; no agent turn runs for this input. */
   humanAddressed?: true;
   /** Display-only credit for the author of an approved suggestion; never model text. */

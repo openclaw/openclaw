@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
+import { readAgentMentionSpans } from "./agent-references.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -72,6 +73,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     JSON.stringify(left.workContext) === JSON.stringify(right.workContext) &&
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
+    JSON.stringify(left.agentMentions ?? []) === JSON.stringify(right.agentMentions ?? []) &&
     left.sendRunId === right.sendRunId &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
@@ -157,6 +159,10 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const mentions = readHumanMentions(text, entry.mentions);
   if (mentions) {
     item.mentions = mentions;
+  }
+  const agentMentions = readAgentMentionSpans(text.trim(), entry.agentMentions);
+  if (agentMentions) {
+    item.agentMentions = agentMentions;
   }
   if (entry.attachmentPayload !== undefined) {
     const payload = entry.attachmentPayload;

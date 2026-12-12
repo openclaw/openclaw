@@ -3,6 +3,7 @@ export * from "./schema/sessions-goal.js";
 export * from "./schema/session-processes.js";
 export * from "./schema/sessions-provider-review.js";
 export * from "./schema/human-mentions.js";
+export * from "./schema/agent-mentions.js";
 export * from "./schema/presence.js";
 export * from "./schema/templates.js";
 export * from "./schema/template-drafts.js";

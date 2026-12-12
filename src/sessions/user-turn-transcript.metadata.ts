@@ -96,6 +96,9 @@ export function buildPersistedUserTurnMetadata(
     ...(input.mentions?.length
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
+    ...(input.agentMentions?.length
+      ? { agentMentions: input.agentMentions.map((mention) => ({ ...mention })) }
+      : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
@@ -209,6 +212,10 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (preparedMeta?.humanMentions !== undefined && contentUnchanged) {
     runtimeMeta.humanMentions = preparedMeta.humanMentions;
   }
+  delete runtimeMeta.agentMentions;
+  if (preparedMeta?.agentMentions !== undefined && contentUnchanged) {
+    runtimeMeta.agentMentions = preparedMeta.agentMentions;
+  }
   delete runtimeMeta.humanAddressed;
   if (preparedMeta?.humanAddressed === true) {
     runtimeMeta.humanAddressed = true;
@@ -266,6 +273,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     : undefined;
   const originalContent =
     originalMeta?.humanMentions === undefined &&
+    originalMeta?.agentMentions === undefined &&
     originalMeta?.workContext === undefined &&
     originalMeta?.appContext === undefined
       ? undefined
@@ -273,6 +281,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const workContext = structuredClone(originalMeta?.workContext);
   const appContext = structuredClone(originalMeta?.appContext);
   const humanMentions = structuredClone(originalMeta?.humanMentions);
+  const agentMentions = structuredClone(originalMeta?.agentMentions);
   const display = message.display;
   const intent = structuredClone(originalMeta?.intent);
   const senderIsOwner = originalMeta?.senderIsOwner;
@@ -343,6 +352,10 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   delete protectedMeta.humanMentions;
   if (humanMentions !== undefined && contentUnchanged) {
     protectedMeta.humanMentions = humanMentions;
+  }
+  delete protectedMeta.agentMentions;
+  if (agentMentions !== undefined && contentUnchanged) {
+    protectedMeta.agentMentions = agentMentions;
   }
   delete protectedMeta.steerTargetRunId;
   if (steerTargetRunId) {

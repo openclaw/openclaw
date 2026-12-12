@@ -2,6 +2,7 @@ import type { HumanMention } from "@openclaw/gateway-protocol";
 import type { MarkdownIt, Token } from "markdown-it";
 import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
+import { readAgentMentionSpans, type AgentReference } from "../lib/chat/agent-references.ts";
 import { readHumanMentions } from "../lib/chat/human-mentions.ts";
 import type { MarkdownHumanMentionToken, MarkdownRenderEnv } from "./markdown-render-options.ts";
 
@@ -10,10 +11,20 @@ export function prepareMarkdownHumanMentions(
   source: string,
   value: readonly HumanMention[],
   normalizeReference: (label: string) => string,
+  agents: readonly AgentReference[] = [],
 ) {
-  const mentions = readHumanMentions(source, value);
+  const people = readHumanMentions(source, value) ?? [];
+  // An explicit person selection owns its text; an agent span overlapping one is dropped.
+  const mentions: Array<{ start: number; end: number; profileId: string; agentId?: string }> = [
+    ...people,
+    ...(readAgentMentionSpans(source, agents) ?? [])
+      .filter(
+        (agent) => !people.some((person) => agent.start < person.end && agent.end > person.start),
+      )
+      .map(({ start, end, agentId }) => ({ start, end, profileId: "", agentId })),
+  ].toSorted((left, right) => left.start - right.start);
   const tokens: MarkdownHumanMentionToken[] = [];
-  if (!mentions) {
+  if (!mentions.length) {
     return { source, tokens };
   }
   const code = findMarkdownCodeSpans(source);
@@ -41,6 +52,7 @@ export function prepareMarkdownHumanMentions(
     tokens.push({
       marker,
       profileId: mention.profileId,
+      ...(mention.agentId ? { agentId: mention.agentId } : {}),
       label: source.slice(mention.start, mention.end),
     });
     masked += source.slice(cursor, mention.start) + marker;
@@ -141,7 +153,11 @@ export function installMarkdownHumanMentions(parser: MarkdownIt): void {
           leading.content = token.content.slice(cursor, mention.index);
           const reference = new state.Token("human_mention", "", 0);
           reference.content = mention.label;
-          reference.attrSet("profile-id", mention.profileId);
+          if (mention.agentId) {
+            reference.attrSet("agent-id", mention.agentId);
+          } else {
+            reference.attrSet("profile-id", mention.profileId);
+          }
           replacements.push(leading, reference);
           cursor = mention.index + mention.marker.length;
         }
@@ -154,6 +170,10 @@ export function installMarkdownHumanMentions(parser: MarkdownIt): void {
   });
   parser.renderer.rules.human_mention = (tokens, index) => {
     const token = tokens[index];
+    const agentId = token?.attrGet("agent-id");
+    if (token && typeof agentId === "string" && agentId) {
+      return `<openclaw-agent-reference agent-id="${escapeHtml(agentId)}" label="${escapeHtml(token.content)}">${escapeHtml(token.content)}</openclaw-agent-reference>`;
+    }
     const profileId = token?.attrGet("profile-id");
     return token && typeof profileId === "string" && profileId
       ? `<openclaw-person-reference profile-id="${escapeHtml(profileId)}" label="${escapeHtml(token.content)}">${escapeHtml(token.content)}</openclaw-person-reference>`

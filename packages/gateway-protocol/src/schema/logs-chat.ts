@@ -4,6 +4,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
+import { AgentMentionsSchema } from "./agent-mentions.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -15,8 +16,12 @@ import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
 import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import { withSince } from "./since.js";
 // Gateway Protocol schema module defines protocol validation shapes.
 import { stringLiteralUnion } from "./string-literal-union.js";
+
+// chat.send owns agent mention selections; the owner module re-exports them.
+export * from "./agent-mentions.js";
 
 /** Cursor-based request for the gateway log tail endpoint. */
 export const LogsTailParamsSchema = closedObject({
@@ -462,6 +467,8 @@ export const ChatSendParamsSchema = closedObject({
   expectedSessionId: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
+  // Agents addressed with `@agentId`; routed via agent-to-agent, never the human mention inbox.
+  agentMentions: Type.Optional(withSince("2026.12", AgentMentionsSchema)),
   appContext: Type.Optional(
     Type.Array(
       closedObject({

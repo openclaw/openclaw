@@ -511,6 +511,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
               ...this.sessionMentionInvitationProps(),
             }
           : undefined,
+      // Agent suggestions need no profile or people lookup, only the visible roster.
+      mentionAgentSource:
+        state.connected &&
+        nativeConversation &&
+        !sessionParticipationBlocked &&
+        !selectedSession?.incognito &&
+        !isIncognitoSessionKey(state.sessionKey) &&
+        this.context.agents.state.agentsList?.agents.length
+          ? {
+              ownerKey: JSON.stringify([this.context.gateway.connectionRevision, currentAgentId]),
+              agents: this.context.agents.state.agentsList.agents,
+              selfAgentId: currentAgentId ?? undefined,
+            }
+          : undefined,
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,

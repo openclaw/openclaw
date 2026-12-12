@@ -1,6 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
 import { stripThinkingTags } from "../strip-thinking-tags.ts";
+import { readAgentMentionSpans } from "./agent-references.ts";
 import type { NormalizedMessage } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { normalizeMessage } from "./message-normalizer.ts";
@@ -36,25 +37,31 @@ export function prepareChatMessageRender(message: unknown) {
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);
   let humanMentions: ReturnType<typeof readHumanMentions>;
+  let agentMentions: ReturnType<typeof readAgentMentionSpans>;
+  const submittedText = () =>
+    typeof record?.content === "string"
+      ? record.content
+      : Array.isArray(record?.content)
+        ? record.content
+            .flatMap((block: unknown) => {
+              const item = asNullableRecord(block);
+              return item?.type === "text" && typeof item.text === "string" ? [item.text] : [];
+            })
+            .join("\n")
+        : null;
   // Gateway-authored assistant rows may carry the same selections as human input.
   if ((record?.role === "user" || record?.role === "assistant") && metadata?.humanMentions) {
-    const source =
-      typeof record.content === "string"
-        ? record.content
-        : Array.isArray(record.content)
-          ? record.content
-              .flatMap((block: unknown) => {
-                const item = asNullableRecord(block);
-                return item?.type === "text" && typeof item.text === "string" ? [item.text] : [];
-              })
-              .join("\n")
-          : null;
     // Selections belong to submitted bytes, not a stripped envelope or display cap.
-    if (source === displayMarkdown) {
+    if (submittedText() === displayMarkdown) {
       humanMentions = readHumanMentions(displayMarkdown, metadata.humanMentions);
     }
   }
-  return { message, normalizedMessage, displayMarkdown, humanMentions };
+  // Agent pills come only from the gateway-persisted spans of a user turn. Text that merely
+  // looks like `@id`, including history sent before agent mentions existed, stays plain.
+  if (record?.role === "user" && metadata?.agentMentions && submittedText() === displayMarkdown) {
+    agentMentions = readAgentMentionSpans(displayMarkdown, metadata.agentMentions);
+  }
+  return { message, normalizedMessage, displayMarkdown, humanMentions, agentMentions };
 }
 
 export type ChatMessageRenderPreparation = ReturnType<typeof prepareChatMessageRender>;

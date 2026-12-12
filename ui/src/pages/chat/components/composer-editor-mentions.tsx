@@ -190,7 +190,7 @@ const rememberMentionHistory = invertedEffects.of((transaction) => {
     : [];
 });
 /** Mapped through every change so atomic boundaries never lag the document. */
-const mentionDecorations = StateField.define<DecorationSet>({
+export const mentionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
     // Restore identity in the same transaction as the document. Waiting for

@@ -621,6 +621,9 @@ export async function handleChatSendWithStorage(
       status: "started" as const,
       ...(receipt ? { messageSeq: receipt.activeMessagePosition + 1 } : {}),
       ...(interruptedActiveRun ? { interruptedActiveRun: true } : {}),
+      ...(request.agentMentionsDelivery
+        ? { agentMentionsDelivery: request.agentMentionsDelivery }
+        : {}),
       ...(serverTiming ? { serverTiming } : {}),
     };
     emitDiagnosticsTimelineEvent(ackReadyEvent(ackPayload.status), { config: cfg });

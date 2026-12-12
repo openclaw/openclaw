@@ -51,6 +51,7 @@ export function renderComposerTextarea(
   const editorRef = createReferenceComposerBinding(
     () => composer.getMentions?.() ?? composer.mentions ?? [],
     ownerState.mentionMenu.selectedAvatarUrls,
+    () => context().mentionAgentSource,
   );
   const textareaRef = elementRef<HTMLTextAreaElement>((node) => {
     element = node;

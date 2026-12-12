@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HumanMention } from "@openclaw/gateway-protocol";
+import type { AgentMention, HumanMention } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
@@ -138,9 +138,10 @@ export function collectQueuedPromptMedia(
 export function buildCollectTranscriptInput(
   items: FollowupRun[],
   messages?: (PersistedUserTurnMessage | undefined)[],
-): { text: string; mentions: HumanMention[] } {
+): { text: string; mentions: HumanMention[]; agentMentions: AgentMention[] } {
   const title = "[Queued messages while agent was busy]";
   const mentions: HumanMention[] = [];
+  const agentMentions: AgentMention[] = [];
   let offset = title.length;
   const text = buildCollectPrompt({
     title,
@@ -162,11 +163,21 @@ export function buildCollectTranscriptInput(
           });
         }
       }
+      // Agent selections shift with their source, separately from people.
+      for (const mention of message?.["__openclaw"]?.agentMentions ?? []) {
+        if (mention.end <= sourceEnd) {
+          agentMentions.push({
+            ...mention,
+            start: sourceOffset + mention.start,
+            end: sourceOffset + mention.end,
+          });
+        }
+      }
       offset += 2 + block.length;
       return block;
     },
   });
-  return { text, mentions };
+  return { text, mentions, agentMentions };
 }
 
 async function resolveFollowupTranscriptTarget(source: FollowupRun) {

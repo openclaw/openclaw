@@ -1,4 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  buildAgentMentionInstruction,
+  isSessionsSendAvailableForRun,
+} from "../../agents/agent-mention-instructions.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
@@ -435,6 +439,26 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       })
     : undefined;
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
+  // Gateway-validated `@agent` selections become a trusted, model-only routing hint.
+  const agentMentionTargets = isInternalEvent
+    ? []
+    : (ctx.AgentMentions ?? sessionCtx.AgentMentions ?? []);
+  const agentMentionInstruction =
+    agentMentionTargets.length > 0
+      ? buildAgentMentionInstruction({
+          cfg,
+          requesterAgentId: agentId,
+          targets: agentMentionTargets,
+          sessionsSendAvailable: isSessionsSendAvailableForRun({
+            cfg,
+            agentId,
+            disableTools: opts?.disableTools,
+            toolsAllow: opts?.toolsAllow,
+            modelProvider: provider,
+            modelId: model,
+          }),
+        })
+      : undefined;
   const inboundUserContextSessionCtx = isNewSession
     ? {
         ...sessionCtx,
@@ -634,6 +658,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },
+      ]);
+    }
+    if (agentMentionInstruction) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        agentMentionInstruction,
       ]);
     }
 

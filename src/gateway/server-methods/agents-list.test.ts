@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { agentListHandlers } from "./agents-list.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
+import { authorizeChatAgentMentions } from "./chat-agent-mentions.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 const roster = vi.hoisted(() => ({
@@ -139,3 +140,28 @@ test.each([
   );
   expect(roster.agents[0]).not.toHaveProperty("newSessionPermissionMode");
 });
+
+test.each([
+  { agents: ["research"] as string[], accepted: ["research"] },
+  { agents: "*" as const, accepted: ["ops", "research"] },
+  { agents: [] as string[], accepted: [] },
+])(
+  "agent mention authorization accepts exactly the agents.list roster for agents=$agents",
+  async ({ agents, accepted }) => {
+    const cfg = roleConfig(agents);
+    await listAgents(() => cfg, accepted, readerClient());
+    for (const { id } of roster.agents) {
+      const error = authorizeChatAgentMentions({
+        cfg,
+        client: readerClient(),
+        sessionKey: "agent:other:main",
+        sessionAgentId: "other",
+        agentMentions: [{ agentId: id, start: 0, end: id.length + 1 }],
+      });
+      expect(error === undefined).toBe(accepted.includes(id));
+      if (error) {
+        expect(error.code).toBe("FORBIDDEN");
+      }
+    }
+  },
+);

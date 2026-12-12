@@ -587,7 +587,12 @@ function ChatQueueItem(rowProps: {
         />
       ) : (
         <span class="chat-queue__copy">
-          <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
+          <QueueMessageText
+            raw={item().text}
+            text={text()}
+            mentions={item().mentions}
+            agentMentions={item().agentMentions}
+          />
           {steered() && !canSteer() ? (
             <span class="chat-queue__badge chat-queue__badge--steered">
               {t("chat.queue.steer")}

@@ -13,6 +13,8 @@ import {
 import {
   formatValidationErrors,
   validateChatSendParams,
+  type AgentMention,
+  type AgentMentionsDelivery,
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
@@ -51,6 +53,7 @@ import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
+import { normalizeChatAgentMentions } from "./chat-agent-mentions.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
@@ -114,6 +117,10 @@ export type NormalizedChatSendRequest = {
   mentions?: HumanMention[];
   /** Selected people are the recipients; the agent records the message without a turn. */
   humanAddressed?: true;
+  /** Agents addressed with `@agentId`; never recipients of the human mention inbox. */
+  agentMentions?: AgentMention[];
+  /** Whether agent-to-agent policy lets this session reach every addressed agent. */
+  agentMentionsDelivery?: AgentMentionsDelivery;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
@@ -397,6 +404,29 @@ export function normalizeChatSendRequest(params: {
       "Human mentions require a signed-in chat in the OpenClaw app. Remove the selected mentions to use this mode.",
     );
   }
+  const agentMentions = normalizeChatAgentMentions({
+    text: p.message,
+    agentMentions: p.agentMentions,
+    sanitizedText: sanitizedMessageResult.message,
+    // Both span sets are compared in the normalized message's coordinates.
+    humanMentions: mentions.value,
+  });
+  if (!agentMentions.ok) {
+    return agentMentions;
+  }
+  if (
+    agentMentions.value &&
+    (client?.internal?.syntheticClient ||
+      systemInputProvenance ||
+      systemProvenanceReceipt ||
+      explicitOriginResult.value ||
+      suppressCommandInterpretation ||
+      !ordinaryChat)
+  ) {
+    return reject(
+      "Agent mentions are only supported for ordinary chat messages. Remove the selected agents to use this mode.",
+    );
+  }
   const talkSettings = ordinaryChat && p.useTalkSettings ? params.talkSettings : undefined;
   const thinking = p.thinking ?? talkSettings?.consultThinkingLevel;
   const fastMode = p.fastMode ?? talkSettings?.consultFastMode;
@@ -422,6 +452,10 @@ export function normalizeChatSendRequest(params: {
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
     p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+    // Absent agent mentions keep pre-existing request identities stable.
+    ...(p.agentMentions?.length
+      ? [{ agentMentions: p.agentMentions.map(({ agentId, start, end }) => [agentId, start, end]) }]
+      : []),
     ...(p.toolBindings?.knowledge_scribe
       ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
       : []),
@@ -474,6 +508,7 @@ export function normalizeChatSendRequest(params: {
     normalizedAttachments,
     rawMessage: modelMessage,
     ...(mentions.value ? { mentions: mentions.value } : {}),
+    ...(agentMentions.value ? { agentMentions: agentMentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
   };
   if (recoveredInput?.operatorAuthority?.participationCeiling) {

@@ -42,6 +42,52 @@ export function isHumanAddressedChatMessage(params: {
   return !matchesMentionPatterns(remaining, buildMentionRegexes(params.cfg, params.agentId));
 }
 
+/**
+ * Map ordered, non-overlapping `@` spans selected in the raw submitted text onto
+ * the trimmed, sanitized message the Gateway stores. Returns undefined when any
+ * span no longer names an `@` token at a stable boundary.
+ */
+export function normalizeChatMentionSpans(
+  text: string,
+  spans: readonly { start: number; end: number }[],
+  sanitizedText: string,
+): { start: number; end: number }[] | undefined {
+  const leadingSpace = sanitizedText.length - sanitizedText.trimStart().length;
+  const trimmed = sanitizedText.trim();
+  const normalized: { start: number; end: number }[] = [];
+  let previousEnd = 0;
+  for (const span of spans) {
+    const token = text.slice(span.start, span.end);
+    if (
+      span.start < previousEnd ||
+      span.end > text.length ||
+      span.end <= span.start + 1 ||
+      token.length > 257 ||
+      token[0] !== "@" ||
+      !token.slice(1).trim() ||
+      containsAsciiControlCharacter(token) ||
+      splitsSurrogate(text, span.start) ||
+      splitsSurrogate(text, span.end)
+    ) {
+      return undefined;
+    }
+    const prefix = sanitizeChatSendMessageInput(text.slice(0, span.start));
+    const throughToken = sanitizeChatSendMessageInput(text.slice(0, span.end));
+    if (!prefix.ok || !throughToken.ok || !sanitizedText.startsWith(throughToken.message)) {
+      // A boundary inside a combining sequence cannot survive NFC as the selected token.
+      return undefined;
+    }
+    const start = prefix.message.length - leadingSpace;
+    const end = throughToken.message.length - leadingSpace;
+    if (start < 0 || end > trimmed.length || trimmed[start] !== "@") {
+      return undefined;
+    }
+    normalized.push({ start, end });
+    previousEnd = span.end;
+  }
+  return normalized;
+}
+
 /** Normalize raw selected spans against the request boundary's sanitized message. */
 export function normalizeChatHumanMentions(
   text: string,
@@ -51,43 +97,16 @@ export function normalizeChatHumanMentions(
   if (!mentions?.length) {
     return { ok: true, value: undefined };
   }
-  const leadingSpace = sanitizedText.length - sanitizedText.trimStart().length;
-  const trimmed = sanitizedText.trim();
-  const normalized: HumanMention[] = [];
-  let previousEnd = 0;
-  for (const mention of mentions) {
-    const token = text.slice(mention.start, mention.end);
-    if (
-      mention.start < previousEnd ||
-      mention.end > text.length ||
-      mention.end <= mention.start + 1 ||
-      token.length > 257 ||
-      token[0] !== "@" ||
-      !token.slice(1).trim() ||
-      containsAsciiControlCharacter(token) ||
-      splitsSurrogate(text, mention.start) ||
-      splitsSurrogate(text, mention.end)
-    ) {
-      return { ok: false, error: INVALID_MENTIONS };
-    }
-    const prefix = sanitizeChatSendMessageInput(text.slice(0, mention.start));
-    const throughToken = sanitizeChatSendMessageInput(text.slice(0, mention.end));
-    if (!prefix.ok || !throughToken.ok || !sanitizedText.startsWith(throughToken.message)) {
-      // A boundary inside a combining sequence cannot survive NFC as the selected token.
-      return { ok: false, error: INVALID_MENTIONS };
-    }
-    const start = prefix.message.length - leadingSpace;
-    const end = throughToken.message.length - leadingSpace;
-    if (start < 0 || end > trimmed.length || trimmed[start] !== "@") {
-      return { ok: false, error: INVALID_MENTIONS };
-    }
-    normalized.push({
-      profileId: mention.profileId,
-      start,
-      end,
-      ...(mention.access ? { access: mention.access } : {}),
-    });
-    previousEnd = mention.end;
+  const spans = normalizeChatMentionSpans(text, mentions, sanitizedText);
+  if (!spans) {
+    return { ok: false, error: INVALID_MENTIONS };
   }
-  return { ok: true, value: normalized };
+  return {
+    ok: true,
+    value: mentions.map((mention, index) => ({
+      profileId: mention.profileId,
+      ...spans[index]!,
+      ...(mention.access ? { access: mention.access } : {}),
+    })),
+  };
 }
