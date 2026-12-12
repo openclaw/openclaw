@@ -456,9 +456,11 @@ describe("google video generation provider", () => {
     expect(firstGoogleClientHttpOptions().apiVersion).toBe(apiVersion);
   });
 
-  it("downloads MLDev direct video uri responses without routing through the Files API", async () => {
+  it("preserves a signed direct video URI without adding a Google key", async () => {
     mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
+    const uri =
+      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&X-Goog-Signature=signed%20value";
+    generateVideosMock.mockResolvedValue(completedVideo({ uri }));
     const fetchMock = vi.fn(async () => {
       return videoDownloadResponse("direct-mp4");
     });
@@ -468,10 +470,7 @@ describe("google video generation provider", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [[downloadUrl]] = fetchMock.mock.calls as unknown as [[string, RequestInit?]];
-    expect(downloadUrl).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&key=google-key",
-    );
+    expect(fetchInputUrl(fetchMock, 0)).toBe(uri);
     expect(downloadMock).not.toHaveBeenCalled();
     expect(result.videos[0]?.buffer).toEqual(Buffer.from("direct-mp4"));
     expect(result.videos[0]?.mimeType).toBe("video/mp4");
@@ -577,7 +576,7 @@ describe("google video generation provider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("downloads SDK file handles through the bounded REST media endpoint", async () => {
+  it("downloads unsigned SDK file handles with the effective Google key", async () => {
     mockGoogleApiKeyAuth();
     generateVideosMock.mockResolvedValue(
       completedVideo({
@@ -589,12 +588,15 @@ describe("google video generation provider", () => {
       return videoDownloadResponse("sdk-video");
     });
     vi.stubGlobal("fetch", fetchMock);
-    const result = await generateVideo({
-      durationSeconds: 3,
-    });
+    const google = {
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      models: [],
+      headers: { "X-Goog-Api-Key": "configured-key" },
+    };
+    const result = await generateVideo({ cfg: { models: { providers: { google } } } });
 
     expect(fetchInputUrl(fetchMock, 0)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&key=google-key",
+      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&key=configured-key",
     );
     expect(downloadMock).not.toHaveBeenCalled();
     expect(result.videos[0]?.buffer).toEqual(Buffer.from("sdk-video"));

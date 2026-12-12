@@ -381,10 +381,18 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           if (!sameOrigin && url.origin !== GOOGLE_VIDEO_ORIGIN) {
             return undefined;
           }
-          const useProviderHeaders =
-            sameOrigin && (!http.useNativeAuth || url.origin !== GOOGLE_VIDEO_ORIGIN);
-          if (sameOrigin && !useProviderHeaders && !url.searchParams.has("key")) {
-            url.searchParams.set("key", apiKey);
+          const nativeKey =
+            sameOrigin && url.origin === GOOGLE_VIDEO_ORIGIN && http.useNativeAuth
+              ? authHeaders.get("x-goog-api-key")
+              : null;
+          const useProviderHeaders = sameOrigin && !nativeKey;
+          if (
+            nativeKey &&
+            !Array.from(url.searchParams.keys()).some((name) =>
+              /^(?:key|signature|x-goog-signature)$/i.test(name),
+            )
+          ) {
+            url.searchParams.set("key", nativeKey);
           }
           const downloadUrl = url.toString();
           return await executeProviderOperationWithRetry({
