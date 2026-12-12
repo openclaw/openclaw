@@ -6,7 +6,12 @@ import { normalizeFastMode } from "../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenAIServiceTier } from "../llm/providers/openai-fast-mode.js";
-import { type FastModeSource, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  type FastModeSource,
+  formatFastModeDeclined,
+  resolveFastModeModelAutoOnSeconds,
+} from "../shared/fast-mode.js";
 import { sameModelRoute } from "../shared/model-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
@@ -122,4 +127,31 @@ export function resolveFastModeState(params: {
     source: mode === undefined ? "default" : source,
     fastAutoOnSeconds,
   };
+}
+
+const fastModeLog = createSubsystemLogger("fast-mode");
+
+/** Turns a CLI-reported Fast refusal into the session record, logging it once per turn. */
+export function recordFastModeDeclined(params: {
+  agentMeta:
+    | { fastModeDeclined?: { runtime: string; reason: string }; requestedFastMode?: FastMode }
+    | undefined;
+  provider: string | undefined;
+  model: string | undefined;
+  session: string | undefined;
+}): NonNullable<SessionEntry["fastModeDeclined"]> | undefined {
+  const declined = params.agentMeta?.fastModeDeclined;
+  const requested = params.agentMeta?.requestedFastMode;
+  // Only a turn that asked for Fast can have it refused.
+  if (!declined || requested === undefined || requested === false) {
+    return undefined;
+  }
+  if (!params.provider || !params.model) {
+    return undefined;
+  }
+  const { reason, runtime } = declined;
+  fastModeLog.warn(
+    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime}; session ${params.session ?? "unknown"} stops requesting Fast there until its speed or model changes.`,
+  );
+  return { provider: params.provider, model: params.model, runtime, reason };
 }

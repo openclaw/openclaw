@@ -24,6 +24,7 @@ import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
+import { recordFastModeDeclined } from "../fast-mode.js";
 import { prepareSessionAccessProgramRepair } from "../session-access-program.js";
 import { deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
 
@@ -146,6 +147,15 @@ export async function updateSessionStoreAfterAgentRun(params: {
     }
     if (!preserveRuntimeModel) {
       next.contextBudgetStatus = contextBudgetStatus;
+    }
+    const fastModeDeclined = recordFastModeDeclined({
+      agentMeta: result.meta.agentMeta,
+      provider: providerUsed,
+      model: modelUsed,
+      session: sessionKey,
+    });
+    if (fastModeDeclined) {
+      next.fastModeDeclined = fastModeDeclined;
     }
   }
   const hasUsage = hasNonzeroUsage(usage);

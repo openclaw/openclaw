@@ -382,6 +382,32 @@ describe("updateSessionStoreAfterAgentRun", () => {
     }
   });
 
+  it("records a Fast refusal from a direct agent turn that asked for Fast", async ({ s }) => {
+    await s.seed({ fastMode: true });
+    const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
+    await s.update({
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        requestedFastMode: false,
+        fastModeDeclined: declined,
+      }),
+    });
+    expect(s.read()?.fastModeDeclined).toBeUndefined();
+    await s.update({
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        requestedFastMode: true,
+        fastModeDeclined: declined,
+      }),
+    });
+    s.check({
+      fastMode: true,
+      fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
+    });
+  });
+
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {
     await s.seed({ totalTokens: 0, totalTokensFresh: true });
     await s.update({

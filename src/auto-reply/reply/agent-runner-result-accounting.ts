@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
-import { formatFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
+import { recordFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -36,7 +36,6 @@ import { incrementCompactionCount } from "./session-updates.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
 
 const modelFallbackLog = createSubsystemLogger("model-fallback");
-const fastModeLog = createSubsystemLogger("fast-mode");
 
 type AgentTurnAccountingContext = Pick<
   FinalizeReplyAgentRunInput,
@@ -387,28 +386,16 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       { kind: "activity", updatedAt: Date.now() },
     ]);
   }
-  const fastModeDeclined = runResult.meta?.agentMeta?.fastModeDeclined;
-  const requestedFastMode = runResult.meta?.agentMeta?.requestedFastMode;
-  // Only a turn that asked for Fast can have it refused.
-  if (
-    fastModeDeclined &&
-    requestedFastMode !== undefined &&
-    requestedFastMode !== false &&
-    providerUsed &&
-    modelUsed
-  ) {
-    const { reason, runtime } = fastModeDeclined;
-    fastModeLog.warn(
-      `${formatFastModeDeclined({ provider: providerUsed, reason })} (${reason}). ${providerUsed}/${modelUsed} ran at standard speed on ${runtime}; session ${sessionKey ?? followupRun.run.sessionId} stops requesting Fast there until its speed or model changes.`,
-    );
-    if (!preserveUserFacingSessionState) {
-      activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
-        {
-          kind: "fast-mode-declined",
-          declined: { provider: providerUsed, model: modelUsed, runtime, reason },
-        },
-      ]);
-    }
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: runResult.meta?.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey ?? followupRun.run.sessionId,
+  });
+  if (fastModeDeclined && !preserveUserFacingSessionState) {
+    activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
+      { kind: "fast-mode-declined", declined: fastModeDeclined },
+    ]);
   }
   const runtimeContextTokens =
     ctxTokens !== undefined && Number.isFinite(ctxTokens) && ctxTokens > 0
