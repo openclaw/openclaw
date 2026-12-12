@@ -344,6 +344,62 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       info: denialInfo,
       denied: false,
     },
+    {
+      name: "local codex owner authorization refusal (plain)",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/PRIVATE-TOKEN/backend-api/codex/responses",
+      info: denialInfo,
+      denied: true,
+    },
+    {
+      name: "local codex owner authorization refusal (retry exhausted)",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/PRIVATE-TOKEN/backend-api/codex/responses",
+      info: { responseTooManyFailedAttempts: { httpStatusCode: 403 } },
+      denied: true,
+    },
+    {
+      name: "local codex model authorization refusal (plain)",
+      message:
+        "unexpected status 403 Forbidden: Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy., url: http://127.0.0.1:43210/PRIVATE-TOKEN/responses",
+      info: { responseStreamConnectionFailed: { httpStatusCode: 403 } },
+      denied: true,
+    },
+    {
+      name: "local codex owner authorization refusal (json envelope)",
+      message:
+        'unexpected status 403 Forbidden: {"type":"error","status":403,"error":{"type":"invalid_request_error","code":"model_permission_denied","message":"Codex cannot verify the owner of this model request. Start a fresh request before retrying."}}, url: http://[::1]:43210/PRIVATE-TOKEN/responses',
+      info: denialInfo,
+      denied: true,
+    },
+    {
+      name: "upstream non-loopback spoofed owner refusal",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: https://chatgpt.com/backend-api/codex/responses",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "upstream cf-ray spoofed owner refusal",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/responses, cf-ray: 8abc123-IAD",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "owner refusal without loopback url",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying.",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "local codex owner refusal wrong status 401",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/responses",
+      info: { httpConnectionFailed: { httpStatusCode: 401 } },
+      denied: false,
+    },
   ])("recognizes only a complete native denial: $name", async ({ message, info, denied }) => {
     for (const completed of [false, true]) {
       const projector = await createProjector();

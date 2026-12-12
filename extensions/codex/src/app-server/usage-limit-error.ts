@@ -10,6 +10,11 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
+import {
+  CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
+  CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+} from "./inference-dispatch.js";
+import { hasCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   readCodexRateLimitsRevision,
@@ -33,15 +38,28 @@ export type CodexRuntimeUpdateFacts = {
   command?: string;
 };
 
+const runtimeUpdateFactsClients = new WeakMap<CodexRuntimeUpdateFacts, CodexAppServerClient>();
+
+function attachRuntimeClient(
+  facts: CodexRuntimeUpdateFacts,
+  client: CodexAppServerClient,
+): CodexRuntimeUpdateFacts {
+  runtimeUpdateFactsClients.set(facts, client);
+  return facts;
+}
+
 export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): CodexRuntimeUpdateFacts {
   const start = getSharedCodexAppServerClientState().startMetadata.get(client)?.startOptions;
   const serverVersion = client.getServerVersion();
   if (start && start.transport !== "stdio") {
-    return { serverVersion, source: "remote" };
+    return attachRuntimeClient({ serverVersion, source: "remote" }, client);
   }
   // Configured commands win over PATH Codex, so updating global Codex would not help.
   if (start?.commandSource === "config" || start?.commandSource === "env") {
-    return { serverVersion, source: start.commandSource, command: start.command };
+    return attachRuntimeClient(
+      { serverVersion, source: start.commandSource, command: start.command },
+      client,
+    );
   }
   // Desktop-first selection never consults PATH Codex while the desktop app is present.
   const desktopApp =
@@ -51,9 +69,12 @@ export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): Codex
         )
       : undefined;
   if (desktopApp) {
-    return { serverVersion, source: "desktop", command: desktopApp.appName.replace(/\.app$/, "") };
+    return attachRuntimeClient(
+      { serverVersion, source: "desktop", command: desktopApp.appName.replace(/\.app$/, "") },
+      client,
+    );
   }
-  return { serverVersion, source: "global" };
+  return attachRuntimeClient({ serverVersion, source: "global" }, client);
 }
 
 function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
@@ -100,9 +121,35 @@ export class CodexUsageLimitPromptError extends Error {
   }
 }
 
+export function buildCodexPromptErrorRuntime(
+  client: CodexAppServerClient,
+  params: { model: string; threadId?: string; turnId?: string },
+) {
+  const codexRuntime = readCodexRuntimeUpdateFacts(client);
+  return {
+    model: params.model,
+    ...codexRuntime,
+    codexRuntime,
+    ...(params.threadId ? { threadId: params.threadId } : {}),
+    ...(params.turnId ? { turnId: params.turnId } : {}),
+    hasLocalAuthorizationRefusal: (message: string) =>
+      hasCodexLocalAuthorizationRefusal(client, {
+        message,
+        ...(params.threadId ? { threadId: params.threadId } : {}),
+        ...(params.turnId ? { turnId: params.turnId } : {}),
+      }),
+  };
+}
+
 export function resolveCodexPromptError(
   source: Pick<CodexUsageLimitErrorSource, "message" | "codexErrorInfo" | "rateLimits">,
-  runtime: { model: string } & CodexRuntimeUpdateFacts,
+  runtime: {
+    model: string;
+    codexRuntime?: CodexRuntimeUpdateFacts;
+    threadId?: string;
+    turnId?: string;
+    hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean;
+  } & CodexRuntimeUpdateFacts,
 ): string | Error | undefined {
   const usageLimitMessage = formatCodexUsageLimitErrorMessage(source);
   if (usageLimitMessage) {
@@ -137,12 +184,30 @@ export function resolveCodexPromptError(
       }
     }
   }
+  const singleHttp403Variant =
+    isJsonObject(info) && Object.keys(info).length === 1 && status === 403;
   if (
-    isJsonObject(info) &&
-    Object.keys(info).length === 1 &&
-    isJsonObject(info.httpConnectionFailed) &&
-    info.httpConnectionFailed.httpStatusCode === 403 &&
-    isRequestPolicyDenial(source.message)
+    singleHttp403Variant &&
+    ((isJsonObject(info.httpConnectionFailed) && isRequestPolicyDenial(source.message)) ||
+      isLocalCodexAuthorizationDenial(
+        source.message,
+        runtime.hasLocalAuthorizationRefusal ??
+          (() => {
+            const client =
+              runtimeUpdateFactsClients.get(runtime) ??
+              (runtime.codexRuntime
+                ? runtimeUpdateFactsClients.get(runtime.codexRuntime)
+                : undefined);
+            return client
+              ? (expectedMessage: string) =>
+                  hasCodexLocalAuthorizationRefusal(client, {
+                    message: expectedMessage,
+                    threadId: runtime.threadId,
+                    turnId: runtime.turnId,
+                  })
+              : undefined;
+          })(),
+      ))
   ) {
     return new AgentHarnessModelRequestPolicyError();
   }
@@ -229,6 +294,135 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
   return false;
 }
 
+const LOCAL_CODEX_AUTHORIZATION_MESSAGES = new Set([
+  CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
+  CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+]);
+
+function isLoopbackProxyMetadata(suffix: string): boolean {
+  if (!suffix.startsWith(", ") || /[\r\n]/.test(suffix)) {
+    return false;
+  }
+  const fields = suffix.slice(2).split(", ");
+  let sawLoopbackUrl = false;
+  for (const field of fields) {
+    if (field.startsWith("url: ")) {
+      if (sawLoopbackUrl) {
+        return false;
+      }
+      try {
+        const parsed = new URL(field.slice("url: ".length));
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "ws:") ||
+          (parsed.hostname !== "127.0.0.1" &&
+            parsed.hostname !== "[::1]" &&
+            parsed.hostname !== "::1") ||
+          !parsed.port ||
+          parsed.username !== "" ||
+          parsed.password !== ""
+        ) {
+          return false;
+        }
+        sawLoopbackUrl = true;
+      } catch {
+        return false;
+      }
+      continue;
+    }
+    if (field.startsWith("request id: ") && field.length > "request id: ".length) {
+      continue;
+    }
+    return false;
+  }
+  return sawLoopbackUrl;
+}
+
+function isUrlFreeLocalProxyMetadata(suffix: string): boolean {
+  if (!suffix) {
+    return true;
+  }
+  if (!suffix.startsWith(", ") || /[\r\n]/.test(suffix)) {
+    return false;
+  }
+  for (const field of suffix.slice(2).split(", ")) {
+    if (field.startsWith("request id: ") && field.length > "request id: ".length) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isConfirmedLocalAuthorizationSuffix(
+  suffix: string,
+  expectedMessage: string,
+  hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean,
+): boolean {
+  const loopback = isLoopbackProxyMetadata(suffix);
+  if (!loopback && !isUrlFreeLocalProxyMetadata(suffix)) {
+    return false;
+  }
+  // When the caller supplies host-owned refusal state, require it even for loopback URLs
+  // so proxied upstream 403s without edge headers cannot spoof a local refusal, while
+  // established WebSocket error frames (which native Codex formats with url: None) still match.
+  if (hasLocalAuthorizationRefusal) {
+    return hasLocalAuthorizationRefusal(expectedMessage) === true;
+  }
+  return loopback;
+}
+
+function isLocalCodexAuthorizationDenial(
+  message: string | null | undefined,
+  hasLocalAuthorizationRefusal?: (expectedMessage: string) => boolean,
+): boolean {
+  const prefix = "unexpected status 403 Forbidden: ";
+  if (!message || message.length > 8_192 || !message.startsWith(prefix)) {
+    return false;
+  }
+  const body = message.slice(prefix.length);
+  for (const expected of LOCAL_CODEX_AUTHORIZATION_MESSAGES) {
+    if (
+      body.startsWith(expected) &&
+      isConfirmedLocalAuthorizationSuffix(
+        body.slice(expected.length),
+        expected,
+        hasLocalAuthorizationRefusal,
+      )
+    ) {
+      return true;
+    }
+  }
+  for (let end = body.indexOf("}"); end !== -1; end = body.indexOf("}", end + 1)) {
+    const suffix = body.slice(end + 1);
+    if (!isLoopbackProxyMetadata(suffix) && !isUrlFreeLocalProxyMetadata(suffix)) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(body.slice(0, end + 1));
+      if (
+        isJsonObject(parsed) &&
+        parsed.type === "error" &&
+        parsed.status === 403 &&
+        isJsonObject(parsed.error) &&
+        parsed.error.type === "invalid_request_error" &&
+        parsed.error.code === "model_permission_denied" &&
+        typeof parsed.error.message === "string" &&
+        LOCAL_CODEX_AUTHORIZATION_MESSAGES.has(parsed.error.message) &&
+        isConfirmedLocalAuthorizationSuffix(
+          suffix,
+          parsed.error.message,
+          hasLocalAuthorizationRefusal,
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // A closing brace in a string or nested object is not the end of the envelope.
+    }
+  }
+  return false;
+}
+
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   params: CodexRunAttemptParams;
   authProfileId?: string;
@@ -281,10 +475,10 @@ export async function resolveCodexTurnStartError(params: {
   }
   // Startup RPC errors carry the same provider facts as terminal notifications.
   // Normalize them before the generic runner loses the native error envelope.
-  const promptError = resolveCodexPromptError(source, {
-    model: params.model,
-    ...readCodexRuntimeUpdateFacts(params.client),
-  });
+  const promptError = resolveCodexPromptError(
+    source,
+    buildCodexPromptErrorRuntime(params.client, { model: params.model }),
+  );
   return promptError instanceof Error ? { message: promptError.message, promptError } : undefined;
 }
 

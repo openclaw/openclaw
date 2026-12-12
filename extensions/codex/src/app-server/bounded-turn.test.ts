@@ -10,6 +10,8 @@ import {
   createClientFactory,
   threadStartResult,
 } from "./bounded-turn.test-harness.js";
+import { CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE } from "./inference-dispatch.js";
+import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import type { JsonValue } from "./protocol.js";
 import * as shared from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
@@ -188,6 +190,59 @@ it.each([
       denied
         ? { code: "model_request_policy_denied", status: 403 }
         : { message: "ordinary refusal", status: 401 },
+    );
+  },
+);
+
+it.each([
+  {
+    name: "url-free websocket refusal backed by client record",
+    message: `unexpected status 403 Forbidden: ${CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE}`,
+    recordForClient: true,
+    denied: true,
+  },
+  {
+    name: "proxied upstream 403 with loopback url but no host refusal record",
+    message: `unexpected status 403 Forbidden: ${CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE}, url: http://127.0.0.1:43210/secret/responses`,
+    recordForClient: false,
+    denied: false,
+  },
+])(
+  "preserves host-owned refusal lookup identity in bounded turns: $name",
+  async ({ message, recordForClient, denied }) => {
+    const fake = createClientFactory({
+      errorBeforeCompletion: {
+        message,
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
+        willRetry: false,
+      },
+      terminalStatus: "failed",
+      terminalError: {
+        message,
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
+      },
+    });
+    const wrappedFactory: typeof fake.factory = async (options) => {
+      const created = await fake.factory(options);
+      if (recordForClient) {
+        recordCodexLocalAuthorizationRefusal(created, {
+          reason: "owner",
+          message: CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+          transport: "websocket",
+          ...threadIdentity,
+        });
+      }
+      return created;
+    };
+    const error = await runRestricted({ ...fake, factory: wrappedFactory }).then(
+      () => {
+        throw new Error("Expected failed bounded turn");
+      },
+      (failure: unknown) => failure,
+    );
+    expect(error instanceof AgentHarnessModelRequestPolicyError).toBe(denied);
+    expect(error).toMatchObject(
+      denied ? { code: "model_request_policy_denied", status: 403 } : { status: 403 },
     );
   },
 );
