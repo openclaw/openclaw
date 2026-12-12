@@ -25,12 +25,12 @@ export function timeoutErrorMessage(execution?: CronAgentExecutionStarted): stri
   return formatCronTimeoutMessage(CRON_JOB_EXECUTION_TIMEOUT_ERROR, execution);
 }
 
-/** Formats timeout text for runs that stalled before the isolated runner started. */
+/** Formats timeout text for runs that stalled before their runner started. */
 export function setupTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
   return formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution);
 }
 
-/** Returns true for the setup-timeout class that fires before the isolated runner starts. */
+/** Returns true for a setup timeout raised before runner entry. */
 export function isSetupTimeoutErrorText(error: string): boolean {
   return error === CRON_SETUP_TIMEOUT_ERROR || error.startsWith(CRON_SETUP_TIMEOUT_ERROR + " ");
 }
