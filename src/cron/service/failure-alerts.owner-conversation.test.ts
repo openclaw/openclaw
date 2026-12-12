@@ -6,12 +6,16 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { sendGatewayCronFailureAlert } from "../../gateway/server-cron-notifications.js";
+import {
+  dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronFailureAlert,
+} from "../../gateway/server-cron-notifications.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
 } from "../../plugins/runtime.js";
+import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -400,5 +404,80 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
     await expect(sent).rejects.toThrow("Channel is required");
     expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
     expect(await transcript()).not.toContain("Automation");
+  });
+});
+
+it.each([
+  { name: "default policy", failureAlert: undefined, notice: true },
+  { name: "failure notices turned off", failureAlert: { enabled: false }, notice: false },
+])("follows the $name for an owned job's unstarted run", async ({ failureAlert, notice }) => {
+  await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
+    const cronConfig = failureAlert ? { failureAlert } : {};
+    let finished = false;
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: true,
+      log: createNoopLogger(),
+      cronConfig,
+      enqueueSystemEvent: vi.fn(),
+      enqueueSessionEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(async () => ({
+        status: "error" as const,
+        executionStarted: false,
+        error:
+          'Agent harness runtime "codex" is unavailable. Run "openclaw doctor --fix". Restart the Gateway, then retry.',
+      })),
+      sendCronFailureAlert: vi.fn(async () => {}),
+      onEvent: (evt, eventContext) => {
+        if (evt.action !== "finished") {
+          return;
+        }
+        dispatchGatewayCronFinishedNotifications({
+          evt,
+          job: evt.job,
+          ...eventContext,
+          resolveCronAgent: () => ({ agentId: "main", cfg: { ...cfg, cron: cronConfig } }),
+          logger: createNoopLogger(),
+        });
+        finished = true;
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        name: "daily brief",
+        enabled: true,
+        schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 0 },
+        sessionTarget: "isolated",
+        owner: { agentId: "main", sessionKey },
+        agentId: "main",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "brief" },
+        delivery: { mode: "none" },
+      });
+      const before = await transcript();
+      await expect(cron.run(job.id, "force")).resolves.toMatchObject({ ran: true });
+      // The notice is detached root work; wait until it has settled.
+      await vi.waitFor(() => {
+        expect(finished).toBe(true);
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      });
+      // History keeps the failed run and its full diagnostic either way.
+      const stored = (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id);
+      expect(stored?.state).toMatchObject({
+        lastRunStatus: "error",
+        lastError: expect.stringContaining('Agent harness runtime "codex" is unavailable'),
+      });
+      const text = await transcript();
+      if (notice) {
+        expect(text).toContain('Automation \\"daily brief\\" did not start');
+      } else {
+        expect(text).toBe(before);
+      }
+    } finally {
+      cron.stop();
+    }
   });
 });
