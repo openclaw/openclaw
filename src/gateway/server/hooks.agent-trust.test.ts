@@ -12,6 +12,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import * as gatewayWorkAdmission from "../../process/gateway-work-admission.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import { useSpawnBrokerTestFixture } from "../../process/spawn-broker/host.test-support.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -674,6 +675,113 @@ describe("dispatchAgentHook trust handling", () => {
     releaseFirstRun.resolve();
     await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
     expect(runCronIsolatedAgentTurnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start queued hook work after the caller disconnects", async () => {
+    const rootReleases: Promise<"settled" | "reset">[] = [];
+    const continueDetached = gatewayWorkAdmission.runWithGatewayDetachedWorkContinuation;
+    vi.spyOn(gatewayWorkAdmission, "runWithGatewayDetachedWorkContinuation").mockImplementation(
+      <T>(run: () => Promise<T>, origin?: string): Promise<T> =>
+        continueDetached(() => {
+          const released = createDeferred<"settled" | "reset">();
+          const observeRelease = captureGatewayRootWorkReleaseObserver();
+          assert(observeRelease, "hook dispatch must own root admission");
+          rootReleases.push(released.promise);
+          observeRelease((reason) => released.resolve(reason));
+          return run();
+        }, origin),
+    );
+    const firstRunStarted = createDeferred();
+    const releaseFirstRun = createDeferred();
+    runCronIsolatedAgentTurnMock.mockImplementationOnce(
+      async (params: { onExecutionStarted?: () => void }) => {
+        params.onExecutionStarted?.();
+        firstRunStarted.resolve();
+        await releaseFirstRun.promise;
+        return { status: "ok", summary: "first done", delivered: false };
+      },
+    );
+    const firstAdmission = dispatchAgentHook({
+      ...buildAgentPayload("First"),
+      message: "first",
+      sessionKey: "shared-session",
+    });
+    await firstRunStarted.promise;
+
+    let disconnectedRunStarted = false;
+    runCronIsolatedAgentTurnMock.mockImplementation(
+      async (params: { onExecutionStarted?: () => void }) => {
+        if (runCronIsolatedAgentTurnMock.mock.calls.length > 1) {
+          disconnectedRunStarted = true;
+          params.onExecutionStarted?.();
+          return { status: "ok", summary: "should not start", delivered: false };
+        }
+        params.onExecutionStarted?.();
+        firstRunStarted.resolve();
+        await releaseFirstRun.promise;
+        return { status: "ok", summary: "first done", delivered: false };
+      },
+    );
+    const disconnect = new AbortController();
+    const disconnectedAdmission = resolveDispatchAgentHook()(
+      {
+        ...buildAgentPayload("Second"),
+        message: "second",
+        sessionKey: "shared-session",
+      },
+      { abortSignal: disconnect.signal },
+    );
+    disconnect.abort();
+    releaseFirstRun.resolve();
+
+    try {
+      await expect(disconnectedAdmission).resolves.toMatchObject({
+        ok: false,
+        statusCode: 503,
+        error: "hook request disconnected before agent run started",
+      });
+      await firstAdmission;
+      expect(rootReleases).toHaveLength(2);
+      expect(await Promise.all(rootReleases)).toEqual(["settled", "settled"]);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+      expect(runCronIsolatedAgentTurnMock).toHaveBeenCalledTimes(1);
+      expect(disconnectedRunStarted).toBe(false);
+    } finally {
+      releaseFirstRun.resolve();
+      runCronIsolatedAgentTurnMock.mockReset();
+    }
+  });
+
+  it("keeps an accepted hook run alive after the caller disconnects", async () => {
+    const disconnect = new AbortController();
+    const releaseRun = createDeferred();
+    const rootReleased = createDeferred<"settled" | "reset">();
+    runCronIsolatedAgentTurnMock.mockImplementationOnce(
+      async (params: { abortSignal?: AbortSignal; onExecutionStarted?: () => void }) => {
+        const observeRelease = captureGatewayRootWorkReleaseObserver();
+        assert(observeRelease, "hook execution must own root admission");
+        observeRelease((reason) => rootReleased.resolve(reason));
+        params.onExecutionStarted?.();
+        disconnect.abort();
+        await releaseRun.promise;
+        return { status: "ok", summary: "accepted", delivered: false };
+      },
+    );
+
+    try {
+      const admission = resolveDispatchAgentHook()(buildAgentPayload("Accepted"), {
+        abortSignal: disconnect.signal,
+      });
+      await expect(admission).resolves.toMatchObject({ ok: true });
+      const runnerParams = runCronIsolatedAgentTurnMock.mock.calls[0]?.[0] as
+        | { abortSignal?: AbortSignal }
+        | undefined;
+      expect(runnerParams?.abortSignal?.aborted).toBe(false);
+    } finally {
+      releaseRun.resolve();
+    }
+    expect(await rootReleased.promise).toBe("settled");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
   it("prefers cron diagnostics for returned hook errors", async () => {
