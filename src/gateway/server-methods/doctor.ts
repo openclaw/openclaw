@@ -4,9 +4,11 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   DoctorMemoryDreamingConfig,
+  DoctorMemoryDreamingPayload,
   DoctorMemoryEmbeddingRuntimePayload,
   DoctorMemoryStatusPayload,
 } from "../../../packages/gateway-protocol/src/doctor-memory.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronJob } from "../../cron/types.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
@@ -303,6 +305,41 @@ async function resolveManagedDreamingCronStatus(
   }
 }
 
+// Resolves the flat dreaming section shared by both status paths. The provider-runtime
+// slot owns the search index but not the dreaming store, so its workspaces come from the
+// agent scope instead of a search manager.
+async function resolveDreamingStatusPayload(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  requestedAgentId?: string;
+  primaryWorkspaceDir?: string;
+  context: GatewayRequestContext;
+}): Promise<DoctorMemoryDreamingPayload> {
+  const nowMs = Date.now();
+  const dreamingConfig = resolveDreamingConfig(params.cfg);
+  const primaryWorkspaceDir = normalizeOptionalString(params.primaryWorkspaceDir);
+  const workspaces = params.requestedAgentId
+    ? primaryWorkspaceDir
+      ? [primaryWorkspaceDir]
+      : []
+    : resolveMemoryDreamingWorkspaces(params.cfg, {
+        primaryWorkspaceDir,
+        primaryAgentId: params.agentId,
+      }).map((entry) => entry.workspaceDir);
+  const storeStats = mergeDreamingStoreStats(
+    workspaces.length === 0
+      ? []
+      : await Promise.all(
+          workspaces.map((entry) => loadDreamingStoreStats(entry, nowMs, dreamingConfig.timezone)),
+        ),
+  );
+  const cronStatus = await resolveManagedDreamingCronStatus(params.context);
+  for (const phase of Object.values(dreamingConfig.phases)) {
+    Object.assign(phase, cronStatus);
+  }
+  return { ...dreamingConfig, ...storeStats };
+}
+
 export const createDoctorHandlers = (): GatewayRequestHandlers => ({
   "doctor.memory.status": async ({
     respond,
@@ -328,6 +365,15 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
         client,
         signal,
         hasCurrentClientAuthority,
+        // Provider-runtime slots report health but own no search manager, so the short-term
+        // section resolves against the agent's own workspace instead.
+        dreaming: await resolveDreamingStatusPayload({
+          cfg,
+          agentId,
+          requestedAgentId,
+          primaryWorkspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+          context,
+        }),
       });
       return;
     }
@@ -361,32 +407,6 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
       if (!embedding.ok && !embedding.error) {
         embedding = { ok: false, error: "memory embeddings unavailable" };
       }
-      const nowMs = Date.now();
-      const dreamingConfig = resolveDreamingConfig(cfg);
-      const workspaceDir = normalizeOptionalString(
-        (status as Record<string, unknown>).workspaceDir,
-      );
-      const allWorkspaces = requestedAgentId
-        ? workspaceDir
-          ? [workspaceDir]
-          : []
-        : resolveMemoryDreamingWorkspaces(cfg, {
-            primaryWorkspaceDir: workspaceDir,
-            primaryAgentId: agentId,
-          }).map((entry) => entry.workspaceDir);
-      const storeStats = mergeDreamingStoreStats(
-        allWorkspaces.length === 0
-          ? []
-          : await Promise.all(
-              allWorkspaces.map((entry) =>
-                loadDreamingStoreStats(entry, nowMs, dreamingConfig.timezone),
-              ),
-            ),
-      );
-      const cronStatus = await resolveManagedDreamingCronStatus(context);
-      for (const phase of Object.values(dreamingConfig.phases)) {
-        Object.assign(phase, cronStatus);
-      }
       const payload: DoctorMemoryStatusPayload = {
         agentId,
         provider: status.provider,
@@ -397,10 +417,15 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
             ? (runtime as DoctorMemoryEmbeddingRuntimePayload)
             : undefined;
         })(),
-        dreaming: {
-          ...dreamingConfig,
-          ...storeStats,
-        },
+        dreaming: await resolveDreamingStatusPayload({
+          cfg,
+          agentId,
+          requestedAgentId,
+          primaryWorkspaceDir: normalizeOptionalString(
+            (status as Record<string, unknown>).workspaceDir,
+          ),
+          context,
+        }),
       };
       respond(true, payload, undefined);
     } catch (err) {
