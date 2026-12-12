@@ -91,7 +91,6 @@ it("does not transfer exact-command provenance to a replacement model proposal",
   const operation = { kind: "config-set" as const, path: "gateway.port", value: "19002" };
   const engine = createChatEngine(
     {
-      classifyApproval: async () => "other",
       runAgentTurn: async ({ session }) => {
         session.proposalRef.operation = operation;
         session.proposalRef.current = hashSystemAgentOperation(operation);

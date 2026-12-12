@@ -323,7 +323,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/secrets/runtime.auth-migration-isolation.test.ts",
   "src/secrets/runtime.fast-path.test.ts",
   "src/sessions/auth-profile-preservation.test.ts",
-  "src/system-agent/approval-intent.resources.test.ts",
   "src/test-utils/openclaw-test-state.auth.test.ts",
   "src/test-utils/openclaw-test-state.test.ts",
   "test/test-env.test.ts",

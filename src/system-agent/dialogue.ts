@@ -1,5 +1,6 @@
 import type { SystemAgentChatParams } from "../../packages/gateway-protocol/src/index.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentTurnDirective } from "./agent-turn.js";
 import type { SystemAgentAssistantPlan } from "./assistant.js";
 import type { SystemAgentChatReply } from "./chat-wizard-host.js";
@@ -26,8 +27,29 @@ type SystemAgentDialogueOptions = {
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-export function approvalQuestion(operation: SystemAgentOperation): string {
-  return `Apply this operation: ${describeSystemAgentPersistentOperation(operation)}?`;
+/** Both card and text clients receive the complete host-owned approval. */
+export function createSystemAgentApprovalReply(
+  operation: SystemAgentOperation,
+  notice?: string,
+  description?: string,
+): SystemAgentChatReply {
+  const question = `Apply this operation: ${
+    description || describeSystemAgentPersistentOperation(operation)
+  }?`;
+  return {
+    text: [notice ?? "", question].filter(Boolean).map(escapeMarkdownText).join("\n\n"),
+    action: "none",
+    question: {
+      id: "operation-approval",
+      header: "Apply change",
+      question,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    },
+  };
 }
 
 export async function resolveSystemAgentOperation(
@@ -130,18 +152,17 @@ export async function applyTurnDirective(params: {
   loopReply: {
     text: string;
     directive?: SystemAgentTurnDirective;
-    stagedProposal?: SystemAgentOperation;
   };
+  approvalPending: boolean;
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
 }): Promise<SystemAgentChatReply> {
   const { loopReply, runOperation, applyApproved } = params;
   const directive = loopReply.directive;
   if (!directive) {
-    // The user answers a newly staged proposal against the host description, not the model's.
-    const staged = loopReply.stagedProposal;
+    // A pending host question must remain visible after untrusted model prose.
     return {
-      text: staged ? `${loopReply.text}\n\n${approvalQuestion(staged)}` : loopReply.text,
+      text: params.approvalPending ? escapeMarkdownText(loopReply.text) : loopReply.text,
       action: "none",
     };
   }

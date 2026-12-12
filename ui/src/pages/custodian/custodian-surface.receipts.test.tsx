@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
-import type { SystemAgentChatParams } from "@openclaw/gateway-protocol";
+import type { SystemAgentChatParams, SystemAgentChatQuestion } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { i18n, t } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -13,8 +15,8 @@ import { CustodianSurface, type CustodianSurfaceProps } from "./custodian-surfac
 
 type Inputs = Pick<CustodianSurfaceProps, "store" | "onboarding" | "newAgentIntent">;
 
-function session(reply: string) {
-  const response = { sessionId: "custodian-session", reply, action: "none" };
+function session(reply: string, question?: SystemAgentChatQuestion) {
+  const response = { sessionId: "custodian-session", reply, action: "none", question };
   const request = vi.fn(async (_method: string, _params: SystemAgentChatParams) => response);
   return {
     request,
@@ -24,8 +26,8 @@ function session(reply: string) {
   };
 }
 
-function mountSurface(reply: string, onboarding = false) {
-  const fixture = session(reply);
+function mountSurface(reply: string, onboarding = false, question?: SystemAgentChatQuestion) {
+  const fixture = session(reply, question);
   const { context, store } = fixture;
   const provider = createApplicationContextProvider(context);
   const surface = document.createElement("openclaw-custodian-surface");
@@ -43,6 +45,80 @@ afterEach(() => {
   document.body.replaceChildren();
   localStorage.clear();
   vi.restoreAllMocks();
+});
+
+it("renders complete operation questions outside message Markdown and sends ordinary consent", async () => {
+  const text = `Apply this operation: set config messages.responsePrefix to ${"A".repeat(17_000)}<details>TAIL?`;
+  const question: SystemAgentChatQuestion = {
+    id: "operation-approval",
+    header: "Apply change",
+    question: text,
+    options: [
+      { label: "Yes", reply: "yes" },
+      { label: "No", reply: "no" },
+    ],
+    isOther: true,
+  };
+  const { store, request, surface } = mountSurface(
+    "<details><summary>Model explanation</summary>Hidden model text",
+    false,
+    question,
+  );
+  await waitForSolid(() => expect(store.canSend).toBe(true));
+  await waitForSolid(() =>
+    expect(surface.querySelector(".option-card__question")?.textContent).toBe(text),
+  );
+  const card = surface.querySelector(".custodian__option-card");
+  expect(card?.closest("details")).toBeNull();
+  expect(card?.querySelector("details")).toBeNull();
+  surface.querySelector<HTMLButtonElement>('[data-option-value="No"]')?.click();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      "openclaw.chat",
+      expect.objectContaining({ message: "no" }),
+      expect.any(Object),
+    ),
+  );
+});
+
+it("declines an operation when its localized approval card is skipped", async () => {
+  const restoreLocale = captureI18nStateForTesting();
+  try {
+    await i18n.setLocale("de");
+    const skipLabel = t("optionCard.skip");
+    expect(skipLabel).not.toMatch(/^(?:no|skip|cancel|stop|abort|later|decline)\b/i);
+    const question: SystemAgentChatQuestion = {
+      id: "operation-approval",
+      header: "Apply change",
+      question: "Apply this operation: set config agents.defaults.userTimezone to UTC?",
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    };
+    const { store, request, surface } = mountSurface("Review the operation.", false, question);
+    await waitForSolid(() => expect(store.canSend).toBe(true));
+    request.mockResolvedValue({
+      sessionId: "custodian-session",
+      reply: "Cancelled.",
+      action: "none",
+      question: undefined,
+    });
+    const skip = surface.querySelector<HTMLButtonElement>(".option-card__skip");
+    expect(skip?.textContent).toContain(skipLabel);
+    skip?.click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenLastCalledWith(
+        "openclaw.chat",
+        expect.objectContaining({ message: "no" }),
+        expect.any(Object),
+      ),
+    );
+  } finally {
+    document.body.replaceChildren();
+    await restoreLocale();
+  }
 });
 
 it("connects native initial properties and coalesces route intent changes", async () => {
