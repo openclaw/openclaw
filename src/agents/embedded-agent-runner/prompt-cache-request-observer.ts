@@ -34,6 +34,8 @@ export type PromptCacheRequestObservation = {
   cacheWrite?: number;
   previousCacheRead?: number;
   previousCacheWrite?: number;
+  /** Prefix the previous measured request made reusable; the baseline of a flagged drop. */
+  previousReusable?: number;
   requestGapMs?: number;
   providerPrefix?: string;
   systemPromptSeries?: SystemPromptSeriesStatus;
@@ -135,6 +137,7 @@ export function createPromptCacheRequestObserver(
         broke: Boolean(cacheBreak),
         previousCacheRead: request.previousCacheRead ?? undefined,
         previousCacheWrite: request.previousCacheWrite || undefined,
+        previousReusable: cacheBreak?.previousReusable,
         requestGapMs: request.requestGapMs,
         providerPrefix,
         systemPromptSeries: request.systemPromptSeries,

@@ -67,6 +67,8 @@ type PromptCacheTracker = {
   lastCacheRead: number | null;
   /** Prefix the last measured request stored; the next request can reuse it with its read. */
   lastCacheWrite: number;
+  /** Final-iteration prompt size of the last measured request; bounds cumulative cache totals. */
+  lastPromptTokens?: number;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
@@ -399,6 +401,7 @@ export function beginPromptCacheObservation(
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheWrite: previous?.lastCacheWrite ?? 0,
+    lastPromptTokens: previous?.lastPromptTokens,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
@@ -579,15 +582,24 @@ export function completePromptCacheObservation(
   tracker.unmeasuredChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
   const previousCacheWrite = tracker.lastCacheWrite;
+  const previousPromptTokens = tracker.lastPromptTokens;
   const previousSnapshot = tracker.lastCacheReadSnapshot;
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
   tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
+  tracker.lastPromptTokens =
+    params.usage?.contextUsage?.state === "available"
+      ? params.usage.contextUsage.promptTokens
+      : undefined;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
 
   // A cold write is reusable by the next request even though its own read was zero.
-  const previousReusable = (previousCacheRead ?? 0) + previousCacheWrite;
+  // Multi-iteration responses report cumulative cache totals; no prefix exceeds the prompt.
+  const previousReusable = Math.min(
+    (previousCacheRead ?? 0) + previousCacheWrite,
+    previousPromptTokens ?? Number.POSITIVE_INFINITY,
+  );
   if (previousCacheRead == null || previousReusable <= 0) {
     return null;
   }
@@ -604,6 +616,7 @@ export function completePromptCacheObservation(
   return hasMeaningfulDrop || completeMiss
     ? {
         previousCacheRead,
+        previousReusable,
         cacheRead,
         changes: describeDropFacts(changes, previousSnapshot, tracker.snapshot),
         ...(previousProviderPrompt?.wire || params.providerPrompt?.wire

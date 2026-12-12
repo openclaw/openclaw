@@ -246,10 +246,30 @@ describe("prompt cache request observer", () => {
     expect(observed[1]).toMatchObject({
       previousCacheRead: 0,
       previousCacheWrite: 6_000,
+      previousReusable: 6_000,
       cacheRead: 0,
       providerPrefix: "prefix-match",
       dropCause: "provider-cache-reuse-lost:unchanged-prefix",
     });
+  });
+
+  it("bounds cumulative multi-iteration cache totals by the final prompt", async () => {
+    const observer = createObserver(scopedKey("iterations"));
+    const usage = (cacheRead: number, cacheWrite: number, promptTokens: number) => ({
+      input: 50,
+      cacheRead,
+      cacheWrite,
+      contextUsage: { state: "available" as const, promptTokens, totalTokens: promptTokens + 10 },
+    });
+    await requestContext(observer);
+    // Iterations wrote 6,000, then read 6,000 and wrote 2,000: an 8,050-token final prompt.
+    observer.onModelUsage(usage(6_000, 8_000, 8_050));
+    await requestContext(observer);
+    observer.onModelUsage(usage(8_000, 100, 8_150));
+    expect(observer.getObservation()?.broke).toBe(false);
+    await requestContext(observer);
+    observer.onModelUsage(usage(2_000, 6_200, 8_250));
+    expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 8_100 });
   });
 
   it("attributes a drop after a declared compaction to compaction", async () => {
