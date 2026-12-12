@@ -590,6 +590,9 @@ describe("cron trigger evaluation", () => {
       });
       const schedule = { kind: "cron", expr: "15 * * * *", ...timing } as const;
       await pending.h.cron.update(pending.jobId, { schedule });
+      if ("staggerMs" in timing) {
+        await pending.h.cron.update(pending.jobId, { displayName: "Renamed watcher" });
+      }
       await finishWatcherRun({ ...pending, recover: false });
       const job = pending.h.cron.getJob(pending.jobId);
       expect(job).toMatchObject({ schedule, enabled: false });
@@ -597,21 +600,28 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it.each([{ tz: "Europe/Paris" }, { staggerMs: 500 }])(
-    "preserves a replacement cron schedule after a run (%j)",
-    async (change) => {
-      const original = { kind: "cron", expr: "* * * * * *", tz: "UTC", staggerMs: 0 } as const;
-      const pending = await pendingWatcher({ schedule: original });
-      const schedule = { ...original, expr: "*/2 * * * * *", ...change };
-      await pending.h.cron.update(pending.jobId, { schedule });
-      await finishWatcherRun({ ...pending, recover: false });
-      expect(pending.h.cron.getJob(pending.jobId)).toMatchObject({
-        schedule,
-        enabled: true,
-        state: { nextRunAtMs: expect.any(Number) },
-      });
-    },
-  );
+  const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
+  const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
+  it.each([
+    { first: { schedule: { ...editedCron, tz: "Europe/Paris" } } },
+    { first: { schedule: { ...editedCron, staggerMs: 500 } } },
+    { first: { schedule: editedCron }, second: messageEdit },
+    { first: messageEdit, second: { schedule: editedCron } },
+  ])("preserves a replacement cron schedule after a run (%j)", async ({ first, second }) => {
+    const pending = await pendingWatcher({ schedule: { ...editedCron, expr: "* * * * * *" } });
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, first);
+    if (second) {
+      await h.cron.update(jobId, second);
+    }
+    await finishWatcherRun({ ...pending, recover: false });
+    expect(h.cron.getJob(jobId)).toMatchObject({
+      ...first,
+      ...second,
+      enabled: true,
+      state: { nextRunAtMs: expect.any(Number) },
+    });
+  });
 
   it.each([
     { once: false, recover: false },

@@ -15,10 +15,7 @@ import {
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
-import {
-  cronJobMessageActionAuthorityInputsEqual,
-  resolveCronJobRunRevision,
-} from "./jobs-tool-policy.js";
+import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -135,9 +132,7 @@ export async function persistUpdatedJob(params: {
               newSource?.kind === "gateway"
                 ? { ...newSource, sourceRunId: oldSource.sourceRunId }
                 : newSource,
-            )) &&
-          resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
-            resolveCronJobRunRevision(previousJob);
+            ));
         noteActiveCronJobScheduleMutation(
           nextJob.id,
           cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
