@@ -8,11 +8,13 @@ import {
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { noteSlackDraftConversationMessage } from "../../draft-message-boundaries.js";
 import type { SlackAppMentionEvent, SlackMessageEvent } from "../../types.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import { normalizeSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
+import { buildSlackMessageDispatchReplayKey } from "../message-dispatch-dedupe.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
@@ -206,6 +208,31 @@ export function registerSlackMessageEvents(params: {
               });
               if (!ingressContext) {
                 return;
+              }
+              if (
+                event.type === "message" &&
+                event.subtype === "message_changed" &&
+                ctx.queuedMessages
+              ) {
+                const key = buildSlackMessageDispatchReplayKey({
+                  accountId: ctx.accountId,
+                  teamId: eventScope?.teamId,
+                  channelId: message.channel,
+                  ts: event.message?.ts,
+                });
+                const pending = key ? ctx.queuedMessages.get(key) : undefined;
+                const updated = event.message;
+                if (pending?.user && "user" in updated && pending.user === updated.user) {
+                  const revision = "edited" in updated ? updated.edited?.ts : undefined;
+                  const editedAt = Number(revision ?? event.event_ts);
+                  if (editedAt > pending.editedAt) {
+                    pending.text =
+                      resolveSlackMessageText(updated, {
+                        preserveMessageTextWhitespace: true,
+                      }) ?? "";
+                    pending.editedAt = editedAt;
+                  }
+                }
               }
               enqueueRoutedSystemEvent(
                 subtypeHandler.describe(ingressContext.channelLabel),

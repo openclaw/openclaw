@@ -15,7 +15,7 @@ import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
-import type { SlackMonitorContext } from "./context.js";
+import type { QueuedSlackMessage, SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
 import {
@@ -65,6 +65,78 @@ function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonito
     hasMedia:
       Boolean(message.files && message.files.length > 0) || hasSlackMessageTableBlock(message),
   });
+}
+
+function slackQueuedMessage(
+  ctx: SlackMonitorContext,
+  prepared: PreparedSlackMessage,
+  entries: readonly { message: SlackMessageEvent; opts: SlackMessageSourceOptions }[],
+  keys: ReadonlyMap<string, number>,
+) {
+  const { agentText, rawText } = prepared.ctxPayload;
+  const primary = prepared.renderedPrimaryText?.replace(/\r\n?/g, "\n") ?? "";
+  if (!rawText || !rawText.startsWith(primary) || !agentText?.endsWith(rawText)) {
+    return undefined;
+  }
+  const rows: QueuedSlackMessage[] = [];
+  return {
+    onDeferred() {
+      const pending = (ctx.queuedMessages ??= new Map());
+      for (const { message } of entries) {
+        rows.push({
+          user: message.user,
+          editedAt: Number(message.edited?.ts ?? message.ts ?? 0),
+          text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
+        });
+      }
+      for (const [key, index] of keys) {
+        pending.set(key, rows[index]!);
+      }
+    },
+    onSettled: () => {
+      for (const [key, index] of keys) {
+        if (rows[index] && ctx.queuedMessages?.get(key) === rows[index]) {
+          ctx.queuedMessages?.delete(key);
+        }
+      }
+    },
+    original: agentText,
+    async read(signal: AbortSignal) {
+      const { readSlackMessages } = await import("../actions.js");
+      const parts: string[] = [];
+      for (const [i, { message, opts }] of entries.entries()) {
+        signal.throwIfAborted();
+        const current = message.ts
+          ? await readSlackMessages(message.channel, {
+              messageId: message.ts,
+              threadId: message.thread_ts !== message.ts ? message.thread_ts : undefined,
+              client: opts.eventScope?.client,
+              accountId: ctx.accountId,
+              token: prepared.ctx.botToken,
+            })
+              .then((result) => result.messages[0])
+              .catch(() => undefined)
+          : undefined;
+        parts.push(
+          current && current.user === message.user
+            ? (resolveSlackMessageText(current, { preserveMessageTextWhitespace: true }) ?? "")
+            : rows[i]!.text,
+        );
+      }
+      const latest = parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
+      if (latest === primary) {
+        return undefined;
+      }
+      const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
+      signal.throwIfAborted();
+      const { render } = await resolveSlackUserMentions([latest], (id) =>
+        prepared.ctx.resolveUserName(id, prepared.eventScope),
+      );
+      const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
+      const body = [render(latest), supplemental].filter(Boolean).join("\n");
+      return agentText.slice(0, -rawText.length) + body;
+    },
+  };
 }
 
 export function createSlackMessageHandler(params: {
@@ -343,6 +415,13 @@ export function createSlackMessageHandler(params: {
                 );
                 // Commit at adoption (durable turn ownership), release on abandonment;
                 // deferred turns hand settlement to the reply lane with the claim held.
+                const queuedMessage =
+                  prepared.isDirectMessage &&
+                  lastOpts.source === "message" &&
+                  claimedKeys.size > 0 &&
+                  !stripSlackMentionsForCommandDetection(combinedText).startsWith("/")
+                    ? slackQueuedMessage(ctx, prepared, surviving, claimedKeys)
+                    : undefined;
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
@@ -359,6 +438,7 @@ export function createSlackMessageHandler(params: {
                     if (admissionAccepted === false) {
                       return false;
                     }
+                    queuedMessage?.onDeferred();
                     settlementHandedOff = true;
                     return undefined;
                   },
@@ -399,6 +479,14 @@ export function createSlackMessageHandler(params: {
                       }
                     : undefined,
                 };
+                if (queuedMessage) {
+                  const { onSettled } = prepared.turnAdoptionLifecycle;
+                  prepared.turnAdoptionLifecycle.queuedMessage = queuedMessage;
+                  prepared.turnAdoptionLifecycle.onSettled = () => {
+                    queuedMessage.onSettled();
+                    return onSettled?.();
+                  };
+                }
                 onPrepared?.(prepared);
                 if (surviving.length > 1 && sourceMessageIds.length > 0) {
                   prepared.ctxPayload.MessageSids = sourceMessageIds;

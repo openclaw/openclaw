@@ -129,7 +129,8 @@ export async function resolveSlackMessageContent(params: {
   );
   const commandSourceText = commandSource.text;
 
-  const body = [...textParts.map(render), mediaPlaceholder].filter(Boolean).join("\n");
+  const renderedParts = textParts.map(render);
+  const body = [...renderedParts, mediaPlaceholder].filter(Boolean).join("\n");
   const rawBody = formatSlackUnavailableMedia({
     body,
     files: attachmentContent?.files,
@@ -139,7 +140,14 @@ export async function resolveSlackMessageContent(params: {
     rendered ? [rendered] : [],
   );
   return rawBody
-    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
+    ? {
+        rawBody,
+        renderedPrimaryText: renderedParts[0],
+        effectiveDirectMedia,
+        commandSourceText,
+        commandSource,
+        mentionStripPatterns,
+      }
     : null;
 }
 

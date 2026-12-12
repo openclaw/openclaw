@@ -730,7 +730,10 @@ function createSlackMonitorContextFields(
 
 type SlackMonitorContextFields = ReturnType<typeof createSlackMonitorContextFields>["fields"];
 
+export type QueuedSlackMessage = { user?: string; text: string; editedAt: number };
+
 export type SlackMonitorContext = SlackMonitorContextFields & {
+  queuedMessages?: Map<string, QueuedSlackMessage>;
   readRuntimeContext: () => Promise<SlackMonitorContext>;
   isRuntimePolicyCurrent: () => boolean;
 };

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -8,6 +9,7 @@ import { captureRuntimeConfig } from "../../config/runtime-source-projection.js"
 import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
@@ -37,7 +39,10 @@ import {
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  prepareFollowupRunOperatorAuthority,
+} from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -347,6 +352,50 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
+      const queuedSource = sources.length === 1 ? sources[0] : undefined;
+      const lifecycle = queuedSource?.turnAdoptionLifecycle;
+      const message = lifecycle?.queuedMessage;
+      const sourceBody = queuedSource?.summaryLine ?? message?.original;
+      const recorder = queuedSource?.userTurnTranscriptRecorder;
+      if (
+        kind === "queued_followup" &&
+        queuedSource &&
+        lifecycle?.admission === "exclusive" &&
+        message?.original &&
+        sourceBody?.startsWith(message.original) &&
+        queuedSource.prompt.endsWith(sourceBody) &&
+        (queuedSource.transcriptPrompt ?? queuedSource.prompt).endsWith(sourceBody) &&
+        !recorder?.hasPersisted() &&
+        !recorder?.getPendingInputMessage?.()
+      ) {
+        const signal = operation.abortSignal;
+        const latest = await racePromiseWithAbortSignal(() => message.read(signal), signal).catch(
+          () => undefined,
+        );
+        if (signal.aborted) {
+          const cause = readAgentRunAbortCause(signal.reason);
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
+            await admitFollowupRunLifecycle(queuedSource);
+          }
+        }
+        assertAdmissionCurrent();
+        if (latest && latest !== message.original && !isFollowupRunAborted(queuedSource)) {
+          const summaryLine = latest + sourceBody.slice(message.original.length);
+          const update = (body: string) => body.slice(0, -sourceBody.length) + summaryLine;
+          const edited = {
+            summaryLine,
+            prompt: update(queuedSource.prompt),
+            transcriptPrompt:
+              queuedSource.transcriptPrompt === undefined
+                ? undefined
+                : update(queuedSource.transcriptPrompt),
+          };
+          recorder?.replaceTextBeforePersistence?.(edited.transcriptPrompt ?? edited.prompt);
+          Object.assign(queuedSource, edited);
+          Object.assign(queued, edited);
+        }
+        lifecycle.queuedMessage = undefined;
+      }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
