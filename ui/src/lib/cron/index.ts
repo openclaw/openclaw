@@ -151,6 +151,7 @@ function clearCronEditState(state: CronState) {
   state.cronNotice = null;
   state.cronEditingJob = null;
   state.cronCloningJob = null;
+  state.cronFormEdited = false;
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
@@ -453,7 +454,12 @@ async function updateCronJobDefinition(
     );
     if (ownsEditor()) {
       if (operation === "toggle") {
-        setCronEditState(state, updatedJob, { ...form, enabled: updatedJob.enabled });
+        setCronEditState(
+          state,
+          updatedJob,
+          { ...form, enabled: updatedJob.enabled },
+          state.cronFormEdited,
+        );
       } else {
         startCronEdit(state, updatedJob);
       }
@@ -642,7 +648,7 @@ export function invalidateCronMutation(state: CronState) {
   state.cronActionFeedback.clear();
 }
 
-function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
+function setCronEditState(state: CronState, job: CronJob, form: CronFormState, edited = false) {
   retireCronSelectedJobRead(state);
   if (!state.cronMutations.size && state.cronEditingJob?.id !== job.id) {
     state.cronActionFeedback.clear();
@@ -653,6 +659,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
+  state.cronFormEdited = edited;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 

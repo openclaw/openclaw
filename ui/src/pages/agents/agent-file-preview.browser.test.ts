@@ -86,6 +86,7 @@ function renderPreview(
     presentationRetired: createAgentViewTestProps().presentationRetired,
     agentId: "main",
     listRead: null,
+    listLoading: false,
     agentFilesList: {
       agentId: "main",
       workspace: "/synthetic/workspace",
