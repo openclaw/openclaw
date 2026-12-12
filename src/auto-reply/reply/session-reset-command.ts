@@ -5,7 +5,9 @@ import { isResetAuthorizedForContext } from "../command-auth.js";
 import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import type { MsgContext } from "../templating.js";
+import { normalizeCommandForDispatch } from "./commands-context.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
+import { parseGoalCommand } from "./commands-slash-parse.js";
 import {
   CURRENT_MESSAGE_MARKER,
   HISTORY_CONTEXT_MARKER,
@@ -193,10 +195,39 @@ function resolveCommandTextForSession(
 ): string {
   // commandText is the authoritative sender projection. Unwrap raw transport
   // envelopes only when extracting the payload of an already admitted reset.
-  const withoutMentions = params.isGroup
+  return params.isGroup
     ? stripMentions(params.commandText, params.ctx, params.cfg, params.agentId)
     : params.commandText;
-  return withoutMentions.replace(/\\n/g, " ").trim();
+}
+
+function preserveGoalArgument(
+  commandText: string,
+  flattened: string,
+  params: SessionResetCommandContext,
+): string | undefined {
+  // Keep offsets into the original string while the existing grammar treats escaped
+  // separators as whitespace. Normalizing an admitted /goal leaves its payload as a suffix.
+  const masked = commandText.replace(/\\n/g, "  ").trimEnd();
+  const goal = parseGoalCommand(normalizeCommandForDispatch(masked, params));
+  if (!goal) {
+    return undefined;
+  }
+  // Only consume the separator that ends the header. A literal escape after
+  // that separator can be the first (or only) part of the objective.
+  const headerEnd = masked.slice(0, masked.length - goal.text.length).trimEnd().length;
+  const start = headerEnd + (commandText.startsWith("\\n", headerEnd) ? 2 : 0);
+  const restored = (
+    commandText.slice(0, start).replace(/\\n/g, " ") + commandText.slice(start)
+  ).trim();
+  // Mention removal can change the argument boundary. An explicit start and
+  // a shorthand objective both parse as "start", so check the argument too.
+  const admitted = parseGoalCommand(normalizeCommandForDispatch(flattened, params));
+  const candidate = parseGoalCommand(normalizeCommandForDispatch(restored, params));
+  return admitted &&
+    candidate?.action === admitted.action &&
+    candidate.text.replace(/\\n/g, " ").trim() === admitted.text
+    ? restored
+    : undefined;
 }
 
 export function resolveSessionResetCommand(
@@ -207,14 +238,16 @@ export function resolveSessionResetCommand(
     resetAuthorized: boolean;
   },
 ): ResolvedSessionResetCommand {
-  const triggerBodyNormalized = resolveCommandTextForSession(params);
-  const normalizedResetBody = normalizeCommandBody(triggerBodyNormalized, {
-    botUsername: params.ctx.BotUsername,
-  });
+  const commandText = resolveCommandTextForSession(params);
+  const flattenedCommandText = commandText.replace(/\\n/g, " ").trim();
+  const options = { botUsername: params.ctx.BotUsername };
+  const normalizedResetBody = normalizeCommandBody(flattenedCommandText, options);
   const softResetMatched = parseSoftResetCommand(normalizedResetBody).matched;
   const result = {
     softResetMatched,
-    triggerBodyNormalized,
+    triggerBodyNormalized: commandText.includes("\\n")
+      ? (preserveGoalArgument(commandText, flattenedCommandText, params) ?? flattenedCommandText)
+      : flattenedCommandText,
   } satisfies ResolvedSessionResetCommand;
 
   if (

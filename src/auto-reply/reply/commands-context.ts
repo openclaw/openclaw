@@ -73,6 +73,16 @@ export function buildPluginCommandContext(params: HandleCommandsParams) {
   };
 }
 
+export function normalizeCommandForDispatch(
+  body: string,
+  params: { ctx: MsgContext; cfg: OpenClawConfig; agentId?: string; isGroup: boolean },
+): string {
+  const { ctx, cfg, agentId, isGroup } = params;
+  return normalizeCommandBody(isGroup ? stripMentions(body, ctx, cfg, agentId) : body, {
+    botUsername: ctx.BotUsername,
+  });
+}
+
 export function buildCommandContext(
   params: {
     ctx: MsgContext;
@@ -84,7 +94,7 @@ export function buildCommandContext(
   },
   auth: CommandAuthorization,
 ): CommandContext {
-  const { ctx, cfg, agentId, sessionKey, isGroup, triggerBodyNormalized } = params;
+  const { ctx, sessionKey, triggerBodyNormalized } = params;
   const surface = normalizeLowercaseStringOrEmpty(ctx.Surface ?? ctx.Provider);
   const channel = resolveCommandChannel(ctx);
   const from = auth.from ?? normalizeOptionalString(ctx.SenderId);
@@ -94,10 +104,7 @@ export function buildCommandContext(
     normalizeAnyChannelId(channel) ??
     (channel ? (channel as CommandContext["channelId"]) : undefined);
   const rawBodyNormalized = triggerBodyNormalized;
-  const commandBodyNormalized = normalizeCommandBody(
-    isGroup ? stripMentions(rawBodyNormalized, ctx, cfg, agentId) : rawBodyNormalized,
-    { botUsername: ctx.BotUsername },
-  );
+  const commandBodyNormalized = normalizeCommandForDispatch(rawBodyNormalized, params);
 
   return {
     surface,

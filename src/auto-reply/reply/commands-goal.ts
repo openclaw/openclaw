@@ -12,44 +12,17 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { applyCommandTextToParams } from "./command-context-rewrite.js";
 import { commandReply as goalReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
-import { matchSlashCommandToken, splitCommandAction } from "./commands-slash-parse.js";
+import { parseGoalCommand } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 import { recordGoalStarter } from "./goal-continuation-return.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 
-const GOAL_COMMAND_PREFIX = "/goal";
+export { parseGoalCommand };
+
 const GOAL_CONTINUATION_PROMPT_PREFIX =
   "Pursue this goal exactly as written from this JSON string:";
 const GOAL_RESUME_NOTE_PROMPT_PREFIX =
   "Continue pursuing the current goal. Interpret this JSON string as the resume note:";
-const GOAL_ACTIONS = new Set([
-  "block",
-  "blocked",
-  "clear",
-  "complete",
-  "create",
-  "done",
-  "edit",
-  "pause",
-  "resume",
-  "set",
-  "start",
-  "status",
-]);
-
-/** Parses /goal action text, defaulting unknown actions to goal creation. */
-export function parseGoalCommand(raw: string): { action: string; text: string } | null {
-  const argText = matchSlashCommandToken(raw, GOAL_COMMAND_PREFIX);
-  if (argText === null) {
-    return null;
-  }
-  const { action, args } = splitCommandAction(argText, "status");
-  if (!GOAL_ACTIONS.has(action)) {
-    return { action: "start", text: argText };
-  }
-  return { action, text: args };
-}
-
 async function refreshGoalSessionEntry(params: HandleCommandsParams): Promise<void> {
   if (!params.sessionStore || !params.sessionKey) {
     return;
@@ -65,8 +38,8 @@ async function refreshGoalSessionEntry(params: HandleCommandsParams): Promise<vo
   params.sessionEntry = entry;
 }
 
-function hasCommandLikeGoalText(trimmed: string): boolean {
-  return /(?:^|\s)\//.test(trimmed) || trimmed.startsWith("!");
+function needsEncodedGoalText(trimmed: string): boolean {
+  return trimmed.includes("\\n") || /(?:^|\s)\//.test(trimmed) || trimmed.startsWith("!");
 }
 
 function encodeGoalJsonString(trimmed: string): string {
@@ -75,7 +48,7 @@ function encodeGoalJsonString(trimmed: string): string {
 
 function formatGoalContinuationPrompt(objective: string): string {
   const trimmed = objective.trim();
-  return hasCommandLikeGoalText(trimmed)
+  return needsEncodedGoalText(trimmed)
     ? `${GOAL_CONTINUATION_PROMPT_PREFIX} ${encodeGoalJsonString(trimmed)}`
     : trimmed;
 }
@@ -85,7 +58,7 @@ function formatGoalResumeContinuationPrompt(note: string): string {
   if (!trimmed) {
     return "Continue pursuing the current goal.";
   }
-  return hasCommandLikeGoalText(trimmed)
+  return needsEncodedGoalText(trimmed)
     ? `${GOAL_RESUME_NOTE_PROMPT_PREFIX} ${encodeGoalJsonString(trimmed)}`
     : `Continue pursuing the current goal. Note: ${trimmed}`;
 }
