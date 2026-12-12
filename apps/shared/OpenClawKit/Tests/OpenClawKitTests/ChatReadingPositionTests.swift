@@ -65,6 +65,20 @@ struct ChatReadingPositionTests {
         }
     }
 
+    @Test func `a second answer does not take the reader away from the first`() {
+        var policy = ChatReadingPolicy()
+        let id = UUID()
+        var paragraph = Self.row(.answerBlock(run: "run", block: "opening"), y: 1100)
+        paragraph.answerMessageID = id
+        paragraph.answerTop = 900
+        let geometry = Self.geometry(offset: 1000, content: 3000)
+        policy.readerSettled(geometry, topRow: paragraph)
+        let original = Self.row(.cell(.row(id)), y: 920)
+        let next = Self.row(.answer("run"), y: 1300)
+        #expect(Self.layout(&policy, geometry, rows: [original, next]) == ChatReadingWrite(y: 1020, reason: .anchor))
+        #expect(policy.anchor?.key == original.key)
+    }
+
     @Test func `following never fights the reader's finger or fling`() {
         var policy = ChatReadingPolicy()
         #expect(Self.layout(&policy, Self.geometry(offset: 100, content: 1100), interacting: true) == nil)

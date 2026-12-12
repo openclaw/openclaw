@@ -464,6 +464,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         check { model.switchSession(to: "another-session") }
     }
 
+    func testOnlyTheLatestAnswerAcrossSeparateSegmentsHoldsTheReadingPosition() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        func row(_ role: String, _ text: String, run: String? = "run", phase: String? = nil) -> ChatTranscriptRow {
+            .message(.init(
+                role: role,
+                content: [.init(type: "text", text: text)],
+                timestamp: nil,
+                transcriptRunID: run,
+                phase: phase))
+        }
+        func keys(_ rows: [ChatTranscriptRow], live: Bool) -> [ChatReadingRowKey] {
+            history.project(rows: rows, model: model, liveRunID: live ? "run" : nil, hasLive: live, search: false)
+                .map(ChatReadingRowKey.init)
+        }
+        let question = row("user", "Where do I turn?")
+        let earlier = row("assistant", "Take the left fork.", phase: "final_answer")
+        let update = row("assistant", "Road update", run: nil)
+        let prefix = [question, earlier, update]
+        let final = row("assistant", "Then follow the river.", phase: "final_answer")
+        let prefixKeys = prefix.map { ChatReadingRowKey.cell(.row($0.id)) }
+        let expected = prefixKeys + [.answer("run")]
+        XCTAssertEqual(keys(prefix, live: true), expected)
+        XCTAssertEqual(keys(prefix + [final], live: false), expected)
+
+        let step = row("assistant", "Checking the trail.", phase: "commentary")
+        let partial = prefix + [step]
+        XCTAssertEqual(keys(partial, live: true), prefixKeys + [.cell(.row(step.id)), .answer("run")])
+        XCTAssertEqual(keys(partial, live: false), [
+            .cell(.row(question.id)), .answer("run"), .cell(.row(update.id)), .cell(.row(step.id)),
+        ])
+    }
+
     func testTerminalCellProjectionMatchesFullGroupingIncludingLateRunsAndCorrections() {
         let model = self.model()
         defer { model.detachTransport() }

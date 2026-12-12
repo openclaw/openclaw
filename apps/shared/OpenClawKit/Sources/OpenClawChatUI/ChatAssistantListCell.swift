@@ -14,6 +14,7 @@ struct ChatAssistantListCell: Identifiable {
     let part: ChatAssistantRunGroup.Part?
     let joinsAbove: Bool
     let joinsBelow: Bool
+    private(set) var hasLaterAnswer = false
 
     /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
     /// an activity run is named by its first call, and a tool result merges into its call's row.
@@ -143,6 +144,7 @@ struct ChatAssistantListCell: Identifiable {
                     guard part.runID == group.runID else { return nil }
                     group.parts.append(part)
                 }
+                if case let .run(_, _, segment) = group.id, segment > 0, group.answerID == nil { return nil }
             }
             var cells = previous.cells
             cells.removeLast(live.group.parts.count + 1)
@@ -152,7 +154,11 @@ struct ChatAssistantListCell: Identifiable {
     }
 
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
-        groups.flatMap { group in
+        var lastAnswers: [String: Int] = [:]
+        var cells = groups.flatMap { group in
+            if case let .run(run, _, segment) = group.id, segment > 0, group.includesLive || group.answerID != nil {
+                lastAnswers[run] = segment
+            }
             let count = group.parts.count + (group.includesLive ? 1 : 0)
             var cells = group.parts.enumerated().map { index, part in
                 let id: ID = switch part {
@@ -176,5 +182,13 @@ struct ChatAssistantListCell: Identifiable {
             }
             return cells
         }
+        if !lastAnswers.isEmpty {
+            for index in cells.indices {
+                if case let .run(run, _, segment) = cells[index].group.id, segment < lastAnswers[run, default: 0] {
+                    cells[index].hasLaterAnswer = true
+                }
+            }
+        }
+        return cells
     }
 }
