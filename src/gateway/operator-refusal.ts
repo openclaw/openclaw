@@ -41,8 +41,8 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent responding directly to its owner can start a session as that person.",
-    nextStep: "Ask for a session with this chat's limits instead.",
+    why: "Only a trusted agent can do that when its owner asks directly.",
+    nextStep: "Ask for a child session using normal delegation rules.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",

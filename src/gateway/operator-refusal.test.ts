@@ -18,7 +18,7 @@ const SENTENCES = {
   "owner-only":
     "I did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
   "session-owner-required":
-    "I did not start this request. Only a trusted agent responding directly to its owner can start a session as that person. Ask for a session with this chat's limits instead.",
+    "I did not start this request. Only a trusted agent can do that when its owner asks directly. Ask for a child session using normal delegation rules.",
   "channel-unverified":
     "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":

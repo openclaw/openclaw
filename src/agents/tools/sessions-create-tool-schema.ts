@@ -39,7 +39,7 @@ export const OrchestratorSessionsCreateToolSchema = Type.Object(
     asUser: Type.Optional(
       Type.Boolean({
         description:
-          "Dangerous. Require a top-level session as the owner. Defaults on for direct owner requests in their own chat without a user selector. Set false to inherit this chat's limits.",
+          "Dangerous. Set true to require a top-level session as the owner. This is the default when the owner asks directly in their own top-level chat and user is omitted. Set false to create a child session using normal delegation rules.",
       }),
     ),
   },

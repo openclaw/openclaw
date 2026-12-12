@@ -63,7 +63,9 @@ it("keeps only contained creation available after steering", async ({ signal }) 
   assert(isRecord(ordinary) && typeof ordinary.sessionKey === "string", JSON.stringify(ordinary));
   const child = loadSessionEntry({ agentId: "research", sessionKey: ordinary.sessionKey });
   expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
-  expect(JSON.stringify(required)).toContain("Ask for a session with this chat's limits");
+  expect(JSON.stringify(required)).toContain(
+    "Ask for a child session using normal delegation rules",
+  );
 }, 60_000);
 
 it.each([true, false])(
@@ -217,7 +219,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {
     const refusal = results.get(step);
     expect(refusal, step).toMatchObject({
-      error: expect.stringContaining("Ask for a session with this chat's limits"),
+      error: expect.stringContaining("Ask for a child session using normal delegation rules"),
     });
     expect(refusal).not.toHaveProperty("sessionKey");
   }

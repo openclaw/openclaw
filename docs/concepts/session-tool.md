@@ -161,7 +161,9 @@ the child chat can remain empty.
 If your coordinator plugin relies on a parent link for follow-ups or restart
 recovery, leave the startup option off until the plugin can track workers by
 the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
-for calls that still need a parent link.
+to create a child session using normal delegation rules. The child keeps a
+parent link. A named worker can still use tools the coordinator lacks if
+the host grants them.
 
 Use `asUser: true` to require this permission and receive an error when it is
 unavailable. Omit `user` when acting as the owner. If someone steers the agent
