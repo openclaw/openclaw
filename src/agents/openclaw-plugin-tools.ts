@@ -167,8 +167,12 @@ function createPluginToolDelivery(params: {
     sessionKey: policySessionKey,
     sessionId,
   };
-  const messageActionAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
-  if (messageActionAuthorization?.scheduled || messageActionAuthorization?.deliveryAttempt) {
+  const bindingAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
+  const bindingConfig = params.bindingConfig;
+  if (!bindingAuthorization || !bindingConfig) {
+    return undefined;
+  }
+  if (bindingAuthorization.scheduled || bindingAuthorization.deliveryAttempt) {
     // Cron capabilities are consumed by individual message actions. They do not
     // delegate the source conversation's plugin delivery capability.
     return undefined;
@@ -201,11 +205,6 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const bindingAuthorization = resolveAuthorization();
-  const bindingConfig = params.bindingConfig;
-  if (!bindingConfig) {
-    return undefined;
-  }
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
     cfg: bindingConfig,
     agentId,

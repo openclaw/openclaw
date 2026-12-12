@@ -99,6 +99,9 @@ export async function prepareCliMcpToolProjection(
   const { tools } = await resolveTools({
     ...options.scope,
     ...(grantAudience.memoryAudience ? { memoryAudience: grantAudience.memoryAudience } : {}),
+    ...(admittedParams.messageActionTurnCapability
+      ? { messageActionTurnCapability: admittedParams.messageActionTurnCapability }
+      : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
     signal: admittedParams.abortSignal,
     context,
