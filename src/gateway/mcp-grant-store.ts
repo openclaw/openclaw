@@ -226,19 +226,6 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   toolAuth?: McpLoopbackToolAuth;
 };
 
-type McpLoopbackClientGrantRevocation = {
-  token: string;
-  runtimeOwnerToken: string;
-};
-
-const clientGrantRevocationListeners = new Set<(event: McpLoopbackClientGrantRevocation) => void>();
-
-function notifyMcpLoopbackClientGrantRevoked(event: McpLoopbackClientGrantRevocation): void {
-  for (const listener of clientGrantRevocationListeners) {
-    listener(event);
-  }
-}
-
 const DEFAULT_TTL_MS = 60 * 60 * 1000; // 1h
 const MAX_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -375,11 +362,6 @@ export function mintMcpLoopbackClientGrant(
 
 function replaceMcpLoopbackClientGrant(grant: StoredMcpLoopbackClientGrant): void {
   clientGrantsByToken.set(grant.token, grant);
-  // Cached tools capture a row's authority even when token and capture strings stay unchanged.
-  notifyMcpLoopbackClientGrantRevoked({
-    token: grant.token,
-    runtimeOwnerToken: grant.runtimeOwnerToken,
-  });
 }
 
 function isMcpLoopbackClientGrantCurrent(
@@ -542,17 +524,6 @@ export function transferMcpLoopbackClientGrant(params: {
   });
   clientGrantsByToken.delete(params.sourceToken);
   source.owner.bearerToken = params.targetToken;
-  // Both tokens may own cached server projections. Evict them only after the
-  // map swap so a request can observe either the old grant or the new grant,
-  // never a partially updated authority.
-  notifyMcpLoopbackClientGrantRevoked({
-    token: params.targetToken,
-    runtimeOwnerToken: params.runtimeOwnerToken,
-  });
-  notifyMcpLoopbackClientGrantRevoked({
-    token: params.sourceToken,
-    runtimeOwnerToken: params.runtimeOwnerToken,
-  });
   return true;
 }
 
@@ -584,6 +555,8 @@ export function resolveMcpLoopbackClientGrant(params: {
       bundledTools?: readonly AnyAgentTool[];
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
+      /** Identity of the exact grant row; any bind, capture change, or transfer replaces it. */
+      row: object;
     }
   | undefined {
   const { token, runtimeOwnerToken, captureKey } = params;
@@ -658,17 +631,9 @@ export function resolveMcpLoopbackClientGrant(params: {
     skillsSnapshot: grant.skillsSnapshot,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
-
     ...(grant.toolAuth ? { toolAuth: grant.toolAuth } : {}),
+    row: grant,
   };
-}
-
-/** Registers cleanup tied to the exact lifetime of loopback client grants. */
-export function registerMcpLoopbackClientGrantRevocationListener(
-  listener: (event: McpLoopbackClientGrantRevocation) => void,
-): () => void {
-  clientGrantRevocationListeners.add(listener);
-  return () => clientGrantRevocationListeners.delete(listener);
 }
 
 /** Revoke only this minted turn, including after transfer to a warm process. */
@@ -682,14 +647,7 @@ export function revokeMintedMcpLoopbackClientGrant(grant: McpLoopbackClientGrant
 }
 
 export function revokeMcpLoopbackClientGrant(token: string): boolean {
-  const grant = clientGrantsByToken.get(token);
-  if (!grant || !clientGrantsByToken.delete(token)) {
-    return false;
-  }
-  // Revocation must also release server-owned projections whose closures retain
-  // this grant's prepared credentials.
-  notifyMcpLoopbackClientGrantRevoked({ token, runtimeOwnerToken: grant.runtimeOwnerToken });
-  return true;
+  return clientGrantsByToken.delete(token);
 }
 
 export function revokeMcpLoopbackClientGrantsForRuntime(runtimeOwnerToken: string): number {
