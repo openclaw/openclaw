@@ -24,6 +24,7 @@ import {
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
+import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
@@ -47,15 +48,6 @@ function isProbablySyncedPath(p: string): boolean {
     s.includes("googledrive") ||
     s.includes("onedrive")
   );
-}
-
-function isGatewayRemotelyExposed(cfg: OpenClawConfig): boolean {
-  const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
-  if (bind !== "loopback") {
-    return true;
-  }
-  const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  return tailscaleMode === "serve" || tailscaleMode === "funnel";
 }
 
 function findHooksTokenGatewayAuthReuse(params: {
@@ -411,25 +403,13 @@ export function collectHooksHardeningFindings(
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;
-  const defaultSessionKey = normalizeOptionalString(cfg.hooks?.defaultSessionKey) ?? "";
   const allowedAgentIds = resolveAllowedAgentIds(cfg.hooks?.allowedAgentIds);
   const allowedPrefixes = Array.isArray(cfg.hooks?.allowedSessionKeyPrefixes)
     ? cfg.hooks.allowedSessionKeyPrefixes
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
-
-  if (!defaultSessionKey) {
-    findings.push({
-      checkId: "hooks.default_session_key_unset",
-      severity: "warn",
-      title: "hooks.defaultSessionKey is not configured",
-      detail:
-        "Hook agent runs without explicit sessionKey use generated per-request keys. Set hooks.defaultSessionKey to keep hook ingress scoped to a known session.",
-      remediation: 'Set hooks.defaultSessionKey (for example, "hook:ingress").',
-    });
-  }
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
 
   if (allowedAgentIds === undefined) {
     findings.push({
@@ -524,7 +504,7 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
   findings.push({
     checkId: "gateway.http.no_auth",
     severity: remoteExposure ? "critical" : "warn",
@@ -804,7 +784,7 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isGatewayRemotelyExposed(cfg) ? "critical" : "warn",
+    severity: isAuditGatewayRemotelyExposed(cfg.gateway) ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +

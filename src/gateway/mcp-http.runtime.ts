@@ -9,6 +9,7 @@ import {
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -23,6 +24,7 @@ import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import {
   isCoreCodingSurfaceToolName,
@@ -90,6 +92,7 @@ type McpLoopbackScopeParams = {
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
   defaultMediatedToolNames?: readonly string[];
+  preparedSandbox?: SandboxContext;
   messageActionTurnCapability?: string;
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
@@ -388,6 +391,7 @@ async function constructMcpLoopbackTools(
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
+    preparedSandbox: params.preparedSandbox,
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,
@@ -407,15 +411,14 @@ async function constructMcpLoopbackTools(
           }
           // An unavailable tool can still run part of its work (a scoped read split), so only
           // an inert refusal keeps its own message; anything else outside the grant is refused.
-          return readToolExecutionRefusal(tool.execute)?.pureGate === true
-            ? tool
-            : markAgentToolExecutionUnavailable(
-                gateAgentToolExecution(
+          const refused =
+            readToolExecutionRefusal(tool.execute)?.pureGate === true
+              ? copyAgentToolMetadata(tool, { ...tool })
+              : gateAgentToolExecution(
                   tool,
                   `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                ),
-                true,
-              );
+                );
+          return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);

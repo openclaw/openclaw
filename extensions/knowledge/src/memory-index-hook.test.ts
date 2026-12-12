@@ -159,12 +159,12 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       return operation();
     },
     admit: (admit: () => unknown, operation: (access: unknown) => unknown) => operation(admit()),
-    client: { call: async () => ({ text: `index of ${vaultId}` }) },
   };
   // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",

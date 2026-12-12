@@ -3,8 +3,7 @@
 - Blacksmith and hybrid compact bins with multiple ordinary groups request the
   existing 32-vCPU class and two child slots with an initial 360s aggregate budget.
   Final compaction can combine already-admitted parallel bins within 500s;
-  it does not promote serial jobs or change worker limits. Preserve the separate
-  300s ordered two-slot queue bound and runtime preparation charge.
+  keep serial admission and worker limits.
   Gateway-exclusive serial bins and native numbered tooling bins use a 300s test
   budget; hourly hybrid main validation packs its tooling rows within 420s plus
   60s setup to keep headroom under its 77-row cap. Native tooling rows containing
@@ -23,13 +22,13 @@
   Complete ordinary hybrid bins containing only non-build CLI groups may use
   250s and co-locate split siblings, provided each original child still fits
   150s. Keep file splits, workers, process isolation and other profiles unchanged.
-  Initial packing separates runtime consumers from ordinary groups. Complete
+- Initial packing separates runtime consumers from ordinary groups. Complete
   hybrid main and PR runtime-placement observations apply only after file splitting;
   precise changed-file templates retain their original capacity and floors.
   Typed observations preserve configs, environment, complete files and build mode.
   Prefer an exact measurement; otherwise use the maximum compatible contained
   workload as an advisory floor, never sum overlaps or treat globs as whole files.
-  Whole pinned runtime groups may move to existing compatible ordinary jobs under
+- Whole pinned runtime groups may move to existing compatible ordinary jobs under
   a 360s budget including the 60s build reserve. Keep runner anchors,
   test partitions, invocation counts and worker limits. An ordinary recipient
   becomes serial, explicitly retaining its old parallel groups' two-worker budget
@@ -43,14 +42,14 @@
   An unfit optimization retains the runnable plan and its truthful estimate.
   Compare recipients with the donor job's fixed anchor, not only its group class.
   Exclusive, private-QA, dist and hosted policies stay unchanged.
-  Affordable generated CLI runtime children may share one preparation in an
+- Affordable generated CLI runtime children may share one preparation in an
   exclusive serial bin within the same 150s budget; fixed stripe families remain
   separate. Other hybrid exclusive/dist sharing is unchanged. Complete inventories
   remain intact.
-  The canonical shard executor admits two CI children only with at least eight
+- The canonical shard executor admits two CI children only with at least eight
   available CPUs and 24 GiB actual memory; otherwise it admits one. Inner project
   parallelism stays one during outer overlap and each overlapping child keeps two Vitest workers.
-  A serial changed-extension envelope may overlap two source-only Telegram database-worker
+- A serial changed-extension envelope may overlap two source-only Telegram database-worker
   singleton processes, retaining two workers per process, only with scheduler-owned caches,
   at least two actual CPUs and 7.5 GiB effective memory (the smaller of physical memory and
   a positive finite process constraint). Require self-hosted Linux, an explicit current-target
@@ -59,17 +58,17 @@
   unknown/insufficient capacity retain one inner process. Use the actual inner-cap receipt
   in timing identity; parallel envelopes never supply serial singleton or wrapper-overhead
   prices. Keep conservative serial placement until qualified exact parallel measurements exist.
-  Gateway methods use four workers in serial, non-frozen self-hosted jobs with
+- Gateway methods use four workers in serial, non-frozen self-hosted jobs with
   at least eight actual CPUs and 28 GiB memory, with the existing two-worker
   fallback elsewhere. Keep its worker-specific timing identity and require
   three original-shard replays plus sampled memory evidence when changing it.
-  The Gateway server-isolated/database-worker family keeps two workers, including
+- The Gateway server-isolated/database-worker family keeps two workers, including
   roomy serial self-hosted jobs, to leave cold-startup headroom within its existing
   test deadlines. Preserve host admission and fallback rules, other groups' pins,
   hosted planning, complete inventory, cleanup, and old timing generations until
   refit. The historical eight-worker qualification does not establish headroom
   for the current fixture cohort.
-  The primary GitHub profile remains serial at 210s. Failed-job-only hybrid
+- The primary GitHub profile remains serial at 210s. Failed-job-only hybrid
   retries retain the original wider matrix on hosted Ubuntu, clamp to one child,
   and keep two workers per child; they can exceed the eight-minute normal-run
   objective without changing existing deadlines. Fewer jobs must retain native
@@ -87,11 +86,7 @@
   The exact singleton `gateway-core` selection of
   `src/gateway/mcp-app-extension-runtime.test.ts` and `agents-core` selection of
   `src/agents/cli-runner.helpers.test.ts` also qualify under these guards.
-  Their five-file serial replay passed 56 tests on each of Bun
-  and Node, using four CPUs and 15.42 GiB RAM. Whole-machine peaks were 5.00 and
-  5.22 GiB, with zero OOM kills and at most 268 KiB swap use. Other files in those
-  configs and unbounded or parallel infra selections retain planned capacity.
-  Native billed savings remain unverified.
+  Five-file Bun/Node replay: 56 tests each, four CPUs, 15.42 GiB, peaks 5.00/5.22 GiB, no OOM, ≤268 KiB swap. Other files and unbounded or parallel infra stay at planned capacity. Native billed savings remain unverified.
   The isolated LLM-boundary cache-stability file also qualifies when it is the
   group's only file, under the same serial, worker, and preparation guards.
   Its complete current-source replay passed all 19 tests with four CPUs,

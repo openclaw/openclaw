@@ -203,6 +203,31 @@ export function createStoreOperations(stores: Stores) {
       issues: [...(failure ? [failure] : []), ...membership.issues].slice(0, 50),
     };
   }
+  async function currentSnapshot(
+    context: FeatureInvocationContext,
+  ): Promise<{ snapshot?: StoresSnapshot }> {
+    const current = () => {
+      try {
+        assertCallerCurrent(context);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!current()) {
+      return {};
+    }
+    try {
+      const value = await snapshot(context);
+      return current() ? { snapshot: value } : {};
+    } catch (error) {
+      if (!current()) {
+        return {};
+      }
+      throw error;
+    }
+  }
+
   // Private-partition counts for running stores, read through their lanes
   // with this operator's live authority. Stores not running stay unknown.
   async function countRecords(
@@ -485,7 +510,7 @@ export function createStoreOperations(stores: Stores) {
     if (outcome === "unknown") {
       return status({ requestId: input.requestId }, context);
     }
-    return { outcome, message, snapshot: await snapshot(context) };
+    return { outcome, message, ...(await currentSnapshot(context)) };
   }
 
   async function grant(
@@ -509,7 +534,7 @@ export function createStoreOperations(stores: Stores) {
       outcome: "conflict",
       message:
         "Conversation access changed since you opened it. Review the current access and save again.",
-      snapshot: await snapshot(context),
+      ...(await currentSnapshot(context)),
     });
     const current = stores.grants();
     if (current.revision !== input.expectedRevision) {
@@ -578,7 +603,7 @@ export function createStoreOperations(stores: Stores) {
         (stopped.status === "unconfirmed"
           ? " Stopping previously started work is unconfirmed."
           : ""),
-      snapshot: await snapshot(context),
+      ...(await currentSnapshot(context)),
     };
   }
 
@@ -601,7 +626,7 @@ export function createStoreOperations(stores: Stores) {
     return {
       outcome,
       message: op.message,
-      ...(outcome === "pending" ? {} : { snapshot: await snapshot(context) }),
+      ...(outcome === "pending" ? {} : await currentSnapshot(context)),
     };
   }
 

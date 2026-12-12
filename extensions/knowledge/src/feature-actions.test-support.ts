@@ -3,9 +3,11 @@ import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { explainToolAvailability } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { contract } from "./contract.js";
+import { RegistryClient } from "./registry-client.js";
 import { createKnowledgeService } from "./service.js";
 import { readStoresSection } from "./stores-config.js";
 import {
+  afterTest,
   hostApi,
   operatorContext,
   toolContext,
@@ -22,6 +24,9 @@ export function createFeatureActionFixture() {
     });
     const service = createKnowledgeService(host.api);
     const reader = createKnowledgeService(host.api);
+    const durable = new RegistryClient(() => host.stateRoot);
+    afterTest(() => durable.dispose());
+    const admin = operatorContext(host.api, ["operator.admin"]);
     return {
       get config() {
         return host.api.runtime.config.current({ clone: true });
@@ -38,6 +43,7 @@ export function createFeatureActionFixture() {
             operations: {
               status: contract.operations.status,
               stores_snapshot: contract.operations.stores_snapshot,
+              stores_grant: contract.operations.stores_grant,
               stores_change: contract.operations.stores_change,
               stores_change_status: contract.operations.stores_change_status,
               maintenance_status: contract.operations.maintenance_status,
@@ -53,6 +59,7 @@ export function createFeatureActionFixture() {
           setup: () => ({
             status: service.status,
             stores_snapshot: service.stores_snapshot,
+            stores_grant: service.stores_grant,
             stores_change: service.stores_change,
             stores_change_status: service.stores_change_status,
             maintenance_status: service.maintenance_status,
@@ -82,6 +89,34 @@ export function createFeatureActionFixture() {
             ).revision,
         ),
       assignments: () => structuredClone(readStoresSection(host.api.runtime.config.current())),
+      grant: (sessionKey: string, access: "read" | "read-write" | "none") =>
+        host.workAccess.run(async () =>
+          service.stores_grant(
+            {
+              expectedRevision: (await service.stores_snapshot({}, admin)).grants.revision,
+              sessionKey,
+              access,
+            },
+            admin,
+          ),
+        ),
+      grants: async () => (await durable.load()).grants,
+      grantRevision: () =>
+        host.workAccess.run(async () => (await service.stores_snapshot({}, admin)).grants.revision),
+      assignmentReceipt: (requestId: string) => durable.call("operation", requestId),
+      retainConversationWork: (sessionKey: string, settlement: Promise<void>) =>
+        host.workAccess.run(async () => {
+          await service.records_detail(
+            {},
+            toolContext(host.api, "main", {
+              kind: "conversation",
+              agentId: "main",
+              sessionKey,
+              sessionId: randomUUID(),
+            }),
+          );
+          return host.workAccess.retainIndependentProcess(settlement);
+        }),
       titles: () =>
         host.workAccess.run(async () =>
           (await reader.records_detail({}, toolContext(host.api))).records
