@@ -248,8 +248,8 @@ describe("buildAgentSystemPrompt — continuation section branching", () => {
       "- continue_delegate: Queue a bounded branch after this turn or later; `silent-wake` wakes you on return.";
     const toolLines = (toolNames: string[], promptMode?: "minimal") =>
       buildAgentSystemPrompt({ ...baseParams, continuationEnabled: true, toolNames, promptMode })
-        .split("Tools policy-filtered. Names case-sensitive; call exact.\n")[1]
-        ?.split("\nThe AGENTS.md Tools section guides usage")[0]
+        .split("Tools allowed by policy. Call each by its exact name.\n")[1]
+        ?.split("\nA Tools section in AGENTS.md guides usage")[0]
         ?.split("\n");
 
     it.each([undefined, "minimal"] as const)(

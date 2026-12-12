@@ -43,8 +43,8 @@ function buildSurface(tools: OpenClawConfig["tools"], continuation = true) {
       toolNames: names,
       toolSchemaDirectoryPrompt: directory,
     })
-      .split("Tools policy-filtered. Names case-sensitive; call exact.\n")[1]
-      ?.split("The AGENTS.md Tools section guides usage")[0]
+      .split("Tools allowed by policy. Call each by its exact name.\n")[1]
+      ?.split("A Tools section in AGENTS.md guides usage")[0]
       ?.split("### Deferred Tool Schemas");
   return { surface, names, catalog, tooling, requestContinuation };
 }
