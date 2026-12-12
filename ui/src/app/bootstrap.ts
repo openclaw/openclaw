@@ -22,7 +22,7 @@ import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capa
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
-import { parseAgentSessionKey } from "../lib/sessions/session-key.ts";
+import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -37,6 +37,7 @@ import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
+  isPersistedSessionLanding,
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
@@ -112,6 +113,8 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  let initialLandingPending =
+    startsApplicationRouter && isPersistedSessionLanding(applicationLocation, basePath);
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
@@ -122,7 +125,11 @@ export function bootstrapApplication(
       ownsWarmBoot,
       resourceBasePath,
       getModelCatalogTarget: (gatewayUrl) =>
-        resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
+        resolveBootstrapModelCatalogTarget(
+          initialLandingPending ? applicationLocation : history.location(),
+          basePath,
+          gatewayUrl,
+        ),
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
@@ -162,7 +169,13 @@ export function bootstrapApplication(
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
-  const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
+  const startsFromImplicitHome =
+    initialLandingPending &&
+    (!parsedInitialSession ||
+      parsedInitialSession.rest.toLowerCase() ===
+        resolveUiConfiguredMainKey({ agentsList: bootRecord?.agents }).toLowerCase());
+  const deferInitialLocationUntilGateway =
+    firstRunDefaultLanding && (!parsedInitialSession || startsFromImplicitHome);
   let resolveInitialFirstRunDecision: (() => void) | null = null;
   const initialFirstRunDecision = deferInitialLocationUntilGateway
     ? new Promise<void>((resolve) => {
@@ -184,6 +197,8 @@ export function bootstrapApplication(
             ensureAgentsList: () => agents.ensureList(),
             selectedAgentId: settings.selectedAgentId,
             signal: startupLifecycle.signal,
+          }).finally(() => {
+            initialLandingPending = false;
           }),
   });
   const initialRoutingLocation =
@@ -198,6 +213,10 @@ export function bootstrapApplication(
   const initialRoutingLocationReady = firstRunDefaultLanding
     ? Promise.resolve(initialRoutingLocation)
     : resolveInitialLocation();
+  const shouldInstallInitialLocation = () =>
+    parsedInitialSession
+      ? sameRouteLocation(history.location(), initialRoutingLocation)
+      : isDefaultChatLanding(history.location(), basePath);
   const config = createApplicationConfigCapability({
     resourceBasePath,
     getAuth: getGatewayAuth,
@@ -644,6 +663,17 @@ export function bootstrapApplication(
           steps.push(() => initialFirstRunDecision);
         }
         steps.push(async () => {
+          if (
+            startsFromImplicitHome &&
+            gateway.snapshot.phase === "connected" &&
+            shouldInstallInitialLocation() &&
+            !pendingRouterStartNavigation
+          ) {
+            const landing = await resolveInitialLocation().catch(() => null);
+            if (landing && shouldInstallInitialLocation() && !pendingRouterStartNavigation) {
+              history.replace(landing);
+            }
+          }
           const pendingNavigation = pendingRouterStartNavigation;
           pendingRouterStartNavigation = null;
           routerStarted = true;
@@ -672,10 +702,7 @@ export function bootstrapApplication(
                   history.replace(location);
                 }
               },
-              shouldInstallLocation: () =>
-                parsedInitialSession
-                  ? sameRouteLocation(history.location(), initialRoutingLocation)
-                  : isDefaultChatLanding(history.location(), basePath),
+              shouldInstallLocation: shouldInstallInitialLocation,
             }),
             (error) => {
               console.error("[openclaw] initial session location failed", error);
