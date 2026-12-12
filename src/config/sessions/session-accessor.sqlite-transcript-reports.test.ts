@@ -54,6 +54,7 @@ import {
   createTranscriptPayloadUpdater,
   prepareTranscriptPayload,
 } from "./transcript-payload.js";
+import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
 
@@ -249,6 +250,16 @@ describe("SQLite report payload selection", () => {
       ok: false,
       error: { code: "session-rebound" },
     });
+    const storePath = agentDatabase().path;
+    await withSessionTranscriptWriteAssertion(
+      { ...scope, storePath, expectedOwner: { lifecycleRevision: "replacement" } },
+      () => {},
+      async () => {
+        await expect(
+          readLatestSessionTranscriptReport({ ...target, storePath }, ["status"]),
+        ).rejects.toThrow("writer claim changed");
+      },
+    );
     expect(transcriptSnapshot(db)).toEqual(before);
   });
 
@@ -316,10 +327,12 @@ describe("SQLite report payload selection", () => {
     const rejected = expect(report).rejects.toThrow(/target changed|identity|physical file/i);
     try {
       await awaitGateBeforeSettlement(queued.promise, report, "Report settled before queueing");
+      const lookup = readLatestSessionTranscriptReport(scope, ["status"]);
+      const staleRead = expect(lookup).rejects.toThrow(/target changed|identity|physical file/i);
       renameSync(databasePath, retired);
       renameSync(replacement, databasePath);
       release.resolve();
-      await Promise.all([blocker, rejected]);
+      await Promise.all([blocker, rejected, staleRead]);
       expect(selectReport).not.toHaveBeenCalled();
       expectBytesEqual(readFileSync(databasePath), readFileSync(retired), "replacement database");
     } finally {

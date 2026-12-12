@@ -58,7 +58,10 @@ import {
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
-import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import {
+  withSessionHistoryWorkerDatabase,
+  type SessionHistoryWorkerDatabase,
+} from "./session-transcript-worker-runtime.js";
 import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
@@ -116,6 +119,10 @@ async function withReportWorker<T>(
     requireColdRestore: () => never,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
   sessionEntryCurrent?: SessionEntryCurrentCheck,
+  read?: (
+    reader: SessionHistoryWorkerDatabase,
+    target: Pick<TranscriptReportWorkerTarget, "resolved" | "fence"> & { env: NodeJS.ProcessEnv },
+  ) => Promise<Result<T, TranscriptAppendRefusal>>,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
   let coldSelection: SessionTranscriptColdError | undefined;
   const sessionId = scope.sessionId;
@@ -126,18 +133,38 @@ async function withReportWorker<T>(
   const assertCaller = captureOwnedTranscriptWriteAssertion(scope);
   const authority = { assertCurrent: assertCaller, authorize: assertCaller };
   const namespace = captureSessionActorStorageOwner(scope, authority);
+  const inherited = withOwnedSessionTranscriptWriterFence(scope);
+  if (
+    (scope.expectedOwner &&
+      (scope.expectedOwner.lifecycleRevision !== inherited.expectedOwner?.lifecycleRevision ||
+        scope.expectedOwner.activeWriterRunId !== inherited.expectedOwner?.activeWriterRunId)) ||
+    (scope.expectedWriterRunId !== undefined &&
+      scope.expectedWriterRunId !== inherited.expectedWriterRunId) ||
+    (scope.expectedLifecycleRevision !== undefined &&
+      inherited.expectedLifecycleRevision !== undefined &&
+      scope.expectedLifecycleRevision !== inherited.expectedLifecycleRevision)
+  ) {
+    throw new SessionTranscriptWriterClaimReboundError();
+  }
+  const fence = {
+    expectedWriterRunId: inherited.expectedWriterRunId,
+    expectedOwner: inherited.expectedOwner && { ...inherited.expectedOwner },
+    expectedLifecycleRevision:
+      scope.expectedLifecycleRevision ?? inherited.expectedLifecycleRevision,
+  };
   if (namespace) {
+    const target = { ...scope, ...fence };
     if (sessionEntryCurrent) {
       throw new Error("A file session source cannot authorize a memory transcript report");
     }
     const result = await withSessionActorStorage(
-      scope,
+      target,
       {
         authority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
       (memory) =>
-        withMemoryReportWorker(scope, memory, (...args) => run(...args, requireColdRestore)),
+        withMemoryReportWorker(target, memory, (...args) => run(...args, requireColdRestore)),
     );
     if (result) {
       return result;
@@ -150,27 +177,23 @@ async function withReportWorker<T>(
         sessionKey: scope.sessionKey ?? "",
         sessionId: scope.sessionId ?? "",
       },
-      scope,
+      target,
     )!;
-    if (scope.expectedWriterRunId !== undefined) {
+    if (target.expectedWriterRunId !== undefined) {
       throw new SessionTranscriptWriterClaimReboundError(refusal);
     }
     return err(refusal);
   }
   // Preserve the logical target for live authority and pin the physical owner before yielding.
-  const fenced = withOwnedSessionTranscriptWriterFence({
+  const fenced = {
     ...scope,
+    ...fence,
     ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  });
+  };
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
-  const fence = {
-    expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-    expectedWriterRunId: fenced.expectedWriterRunId,
-    expectedOwner: fenced.expectedOwner && { ...fenced.expectedOwner },
-  };
   const source = sessionEntryCurrent?.source;
   const storePath =
     fenced.storePath ??
@@ -190,7 +213,7 @@ async function withReportWorker<T>(
   };
   assertSourceCurrent();
   const targetScope = { ...fenced, storePath };
-  const admission = resolveSqliteWriteAdmissionScope(targetScope);
+  const admission = read ? undefined : resolveSqliteWriteAdmissionScope(targetScope);
   const prepare = async () => {
     const resolved = captureLifecycleDatabaseScope({
       ...(await prepareSqliteScope(targetScope)),
@@ -223,6 +246,26 @@ async function withReportWorker<T>(
       assertOwned();
     };
     assertTargetCurrent();
+    const { env: _env, ...workerResolved } = resolved;
+    if (read) {
+      const result = await withSessionHistoryWorkerDatabase(
+        {
+          ...options,
+          readIdentity: identity,
+          readCustody: [{ sourcePath: options.path, candidates }],
+        },
+        async (reader) => {
+          const value = await read(reader, { env: fenced.env, resolved: workerResolved, fence });
+          reader.assertCurrent();
+          return value;
+        },
+      );
+      assertTargetCurrent();
+      if (!result.ok && fenced.expectedWriterRunId !== undefined) {
+        throw new SessionTranscriptWriterClaimReboundError(result.error);
+      }
+      return result;
+    }
     const operate = async () => {
       assertTargetCurrent();
       const execution = captureOpenClawAgentDatabaseExecution(
@@ -233,7 +276,6 @@ async function withReportWorker<T>(
         execution.assertCurrent();
         assertTargetCurrent();
       };
-      const { env: _env, ...workerResolved } = resolved;
       const target: TranscriptReportWorkerTarget = {
         resolved: workerResolved,
         sessionEntryCurrentSource: sessionEntryCurrent?.source,
@@ -416,89 +458,25 @@ export async function readLatestSessionTranscriptReport(
   customTypes: readonly string[],
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  const assertCaller = captureOwnedTranscriptWriteAssertion(scope);
-  const authority = { assertCurrent: assertCaller, authorize: assertCaller };
-  const namespace = captureSessionActorStorageOwner(scope, authority);
-  const selected = namespace
-    ? { ...scope, agentId: namespace.agentId, storePath: namespace.path }
-    : scope;
-  const inherited = withOwnedSessionTranscriptWriterFence(selected);
-  const target = {
-    ...inherited,
-    env: captureSessionTranscriptStorageEnvironment(inherited.env ?? process.env),
-    ...(scope.expectedOwner ? { expectedOwner: { ...scope.expectedOwner } } : {}),
-    ...(scope.expectedWriterRunId !== undefined
-      ? { expectedWriterRunId: scope.expectedWriterRunId }
-      : {}),
-    ...(scope.expectedLifecycleRevision !== undefined
-      ? { expectedLifecycleRevision: scope.expectedLifecycleRevision }
-      : {}),
-  };
-  assertSqliteTranscriptWriteIdentity(target);
-  const assertCurrent = captureOwnedTranscriptWriteAssertion(target);
-  assertCurrent();
-  let result: Result<CustomMessageReport | undefined, TranscriptAppendRefusal>;
-  if (namespace) {
-    const readAuthority = { assertCurrent, authorize: assertCurrent };
-    const read = await withSessionActorStorage(
-      target,
-      { authority: readAuthority, lifetime: { assertCurrent, assertReadable: assertCurrent } },
-      async (
-        binding,
-      ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> => {
-        const prepared = await binding.actor.storage.read(
-          {
-            type: "session.report.prepare",
-            input: {
-              scope: { ...target, agentId: binding.agentId, storePath: binding.path },
-              selection: { kind: "custom", customTypes: selectedTypes },
-            },
-          },
-          binding.authority,
-        );
-        return prepared.ok ? ok(prepared.value.facts.latest) : prepared;
-      },
-    );
-    result =
-      read ??
-      err(
-        resolveTranscriptAppendRefusal(
-          undefined,
-          {
-            agentId: namespace.agentId,
-            sessionId: target.sessionId,
-            sessionKey: target.sessionKey ?? "",
-          },
-          target,
-        )!,
-      );
-  } else {
-    const resolved = captureLifecycleDatabaseScope({
-      ...(await prepareSqliteScope(target)),
-      sessionId: target.sessionId,
-    });
-    assertCurrent();
-    const { env: _env, ...workerResolved } = resolved;
-    result = await withSessionHistoryWorkerDatabase(toDatabaseOptions(resolved), async (reader) => {
-      const read = await reader.readLatestReport({
-        env: target.env,
-        resolved: workerResolved,
-        fence: {
-          expectedLifecycleRevision: target.expectedLifecycleRevision,
-          expectedWriterRunId: target.expectedWriterRunId,
-          expectedOwner: target.expectedOwner,
-        },
-        customTypes: selectedTypes,
+  return withReportWorker(
+    scope,
+    async (operation, assertCurrent, _publish, requireColdRestore) => {
+      const prepared = await operation.execute({
+        type: "prepare",
+        input: { kind: "custom", customTypes: selectedTypes },
       });
-      reader.assertCurrent();
-      return read;
-    });
-  }
-  assertCurrent();
-  if (!result.ok && target.expectedWriterRunId !== undefined) {
-    throw new SessionTranscriptWriterClaimReboundError(result.error);
-  }
-  return result;
+      assertCurrent();
+      if (!prepared.ok) {
+        return prepared;
+      }
+      if (prepared.value === "cold") {
+        return requireColdRestore();
+      }
+      return ok(prepared.value.latest);
+    },
+    undefined,
+    (reader, target) => reader.readLatestReport({ ...target, customTypes: selectedTypes }),
+  );
 }
 
 /** Selects and appends one report against the same authoritative branch revision. */
