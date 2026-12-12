@@ -1,4 +1,4 @@
-import { resolveGoogleDisabledThinkingBudgetLevel } from "@openclaw/ai/internal/google";
+import { resolveGoogleDisabledThinkingBudgetLevel } from "@openclaw/ai/internal/google-model-family";
 import { supportsOpenAITemperature } from "@openclaw/ai/internal/openai";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import type { ThinkLevel } from "../auto-reply/thinking.js";

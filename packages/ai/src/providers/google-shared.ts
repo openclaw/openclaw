@@ -7,7 +7,10 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
+import {
+  isGoogleGemini3ThinkingLevelModel,
+  resolveGoogleDisabledThinkingLevel,
+} from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import { googleFlashSupportsMinimalThinking } from "../transports/google-thinking-level.js";
@@ -322,43 +325,14 @@ export function buildGoogleInteractionsSimpleThinking<T extends GoogleApiType>(
   return buildGoogleThinking(model, options, true);
 }
 
-const GOOGLE_DISABLED_THINKING_APIS = new Set<string>([
-  "google-generative-ai",
-  "google-vertex",
-  "google-interactions",
-  "google-gemini-cli",
-]);
-
-/**
- * Returns the mandatory thinking budget level when a Google thinkingLevel model
- * (Gemini 3/4) cannot disable thinking on `off`, or `undefined` when thinking can
- * be disabled or is already bounded via `thinkingBudget` (for example Gemini 2.5 Pro).
- */
-export function resolveGoogleDisabledThinkingBudgetLevel(
-  model?: Pick<Model, "api" | "id" | "reasoning" | "thinkingLevelMap">,
-): AgentThinkingLevel | undefined {
-  if (!model?.reasoning || !GOOGLE_DISABLED_THINKING_APIS.has(model.api)) {
-    return undefined;
-  }
-  const level = getDisabledGoogleThinkingConfig(model).thinkingLevel;
-  if (level === ThinkingLevel.MINIMAL) {
-    return model.thinkingLevelMap?.minimal === null ? "low" : "minimal";
-  }
-  if (level === ThinkingLevel.LOW) {
-    return "low";
-  }
-  return undefined;
-}
-
 function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConfig {
   // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
   // do not support full thinking-off either. For Gemini 3 and 4, use the lowest supported
   // thinkingLevel without includeThoughts so hidden thinking remains invisible to OpenClaw.
-  if (isGoogleGemini3ThinkingLevelModel(model.id)) {
+  const disabledLevel = resolveGoogleDisabledThinkingLevel(model.id);
+  if (disabledLevel) {
     return {
-      thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
-        ? ThinkingLevel.MINIMAL
-        : ThinkingLevel.LOW,
+      thinkingLevel: disabledLevel === "minimal" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
     };
   }
   if (isGemma4Model(model) || model.id.toLowerCase().includes("gemini-2.5-pro")) {

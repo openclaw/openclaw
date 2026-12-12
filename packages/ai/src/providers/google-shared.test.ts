@@ -1,6 +1,7 @@
 import { FinishReason, GenerateContentResponse, type Part } from "@google/genai";
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { resolveGoogleDisabledThinkingBudgetLevel } from "../internal/google-model-family.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, AssistantMessageEvent, Context, UserMessage } from "../types.js";
@@ -9,7 +10,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
-  resolveGoogleDisabledThinkingBudgetLevel,
+  buildGoogleInteractionsSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -692,22 +693,31 @@ it.each([
   }
 });
 
-it.each([
-  { api: "google-interactions", id: "gemini-4-hydrogen", reasoning: true, expected: "low" },
-  { api: "google-generative-ai", id: "gemini-3.1-pro-preview", reasoning: true, expected: "low" },
-  { api: "google-interactions", id: "gemini-3.7-flash", reasoning: true, expected: "low" },
-  { api: "google-interactions", id: "gemini-3.5-flash", reasoning: true, expected: "minimal" },
-  {
-    api: "google-interactions",
-    id: "gemini-3.5-flash",
+it("resolves mandatory disabled Google thinking floors and matches the wire thinking level", () => {
+  const cases = [
+    ["google-interactions", "gemini-4-hydrogen", true, "low"],
+    ["google-generative-ai", "gemini-3.1-pro-preview", true, "low"],
+    ["google-vertex", "gemini-3.1-pro-preview", true, "low"],
+    ["google-interactions", "gemini-3.7-flash", true, "low"],
+    ["google-interactions", "gemini-3.5-flash", true, "minimal"],
+    ["google-generative-ai", "gemini-2.5-pro", true, undefined],
+    ["google-generative-ai", "gemini-2.5-flash", true, undefined],
+    ["google-gemini-cli", "gemini-4-hydrogen", true, undefined],
+    ["google-interactions", "gemini-4-hydrogen", false, undefined],
+    ["openai-responses", "gemini-4-hydrogen", true, undefined],
+  ] as const;
+  for (const [api, id, reasoning, expected] of cases) {
+    expect(resolveGoogleDisabledThinkingBudgetLevel({ api, id, reasoning })).toBe(expected);
+  }
+  const flash = {
+    ...makeModel("gemini-3.5-flash"),
+    api: "google-interactions" as const,
     reasoning: true,
     thinkingLevelMap: { minimal: null },
-    expected: "low",
-  },
-  { api: "google-generative-ai", id: "gemini-2.5-pro", reasoning: true, expected: undefined },
-  { api: "google-generative-ai", id: "gemini-2.5-flash", reasoning: true, expected: undefined },
-  { api: "google-interactions", id: "gemini-4-hydrogen", reasoning: false, expected: undefined },
-  { api: "openai-responses", id: "gemini-4-hydrogen", reasoning: true, expected: undefined },
-] as const)("resolves mandatory disabled Google thinking floor: %j", ({ expected, ...spec }) => {
-  expect(resolveGoogleDisabledThinkingBudgetLevel(spec)).toBe(expected);
+  };
+  expect(resolveGoogleDisabledThinkingBudgetLevel(flash)).toBe("minimal");
+  const simpleOff = buildGoogleInteractionsSimpleThinking(flash, { reasoning: "off" });
+  expect(simpleOff).toEqual({ enabled: false, level: "MINIMAL" });
+  const gc = buildParams(flash, { messages: [user("hi")] }, { thinking: { enabled: false } });
+  expect(gc.config?.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
 });
