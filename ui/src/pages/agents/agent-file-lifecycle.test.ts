@@ -39,11 +39,13 @@ function createFilePage(
   );
 }
 
+const agentFile = { name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false };
+
 function fileList(): AgentsFilesListResult {
   return {
     agentId: "main",
     workspace: "/tmp/workspace",
-    files: [{ name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false }],
+    files: [agentFile],
   };
 }
 
@@ -52,7 +54,7 @@ function fileResult(content: string, missing = false) {
   return {
     agentId: "main",
     workspace: list.workspace,
-    file: { ...list.files[0], missing, content },
+    file: { ...agentFile, missing, content },
   };
 }
 
