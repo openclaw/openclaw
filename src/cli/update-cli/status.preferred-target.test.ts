@@ -227,7 +227,18 @@ it.each(["checkout", "linked", "bare"] as const)(
     expect(await fs.readFile(marker)).toEqual(markerBefore);
     await fs.writeFile(marker, `${launcher}.foreign\n`);
     const foreign = await read({ update: { channel: "stable" } });
-    expect(foreign).toMatchObject({ availability: { available: false } });
+    expect(foreign).toMatchObject({
+      update: {
+        git: {
+          root: serving,
+          sha,
+          branch: "serving-attached",
+          dirty: true,
+          error: expect.stringContaining("forwarding marker"),
+        },
+      },
+      availability: { available: false },
+    });
     expect(foreign).not.toHaveProperty("update.git.preferredTarget");
     await fs.writeFile(marker, `${launcher}\n`);
     await git(serving, "add", ".openclaw-launcher");
@@ -340,6 +351,42 @@ it.each(["checkout", "linked", "bare"] as const)(
     } finally {
       retry.mockRestore();
     }
+    for (const probe of ["remote", "preferred"] as const) {
+      const inspectCommand = processExec.runCommandWithTimeout;
+      let reached = false;
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation((argv, options) => {
+          if (
+            probe === "remote"
+              ? argv.at(-1) === "remote"
+              : argv.includes("--get") && argv.at(-1) === "branch.main.remote"
+          ) {
+            reached = true;
+            return Promise.resolve(
+              createCommandResult({ code: 128, stderr: "fixture source read failed" }),
+            );
+          }
+          return inspectCommand(argv, options);
+        });
+      try {
+        const failed = await read({ update: { channel: "stable" } });
+        expect(reached).toBe(true);
+        expect(failed).toMatchObject({
+          update: { git: { root: serving, sha, dirty: false } },
+          availability: { available: false },
+          inspectionErrors: expect.arrayContaining([
+            {
+              section: "Git target",
+              message: expect.stringContaining("source could not be inspected"),
+            },
+          ]),
+        });
+        expect(failed).not.toHaveProperty("update.git.preferredTarget");
+      } finally {
+        command.mockRestore();
+      }
+    }
     await git(root, "remote", "set-url", "upstream", path.join(base, "missing-remote"));
     const failedRelease = await read({ update: { channel: "stable" } });
     expect(failedRelease).toMatchObject({
@@ -357,7 +404,7 @@ it.each(["checkout", "linked", "bare"] as const)(
     await git(root, "remote", "set-url", "upstream", source);
     for (const phase of ["snapshot", "fetch"] as const) {
       let entered = false;
-      const actual = processExec.runCommandWithTimeout;
+      const inspectCommand = processExec.runCommandWithTimeout;
       const command = vi
         .spyOn(processExec, "runCommandWithTimeout")
         .mockImplementation(async (argv, options) => {
@@ -367,7 +414,7 @@ it.each(["checkout", "linked", "bare"] as const)(
             entered = true;
             throw new Error(`fixture ${phase} launch failed`);
           }
-          return actual(argv, options);
+          return inspectCommand(argv, options);
         });
       try {
         const failed = await read({ update: { channel: "dev" } });

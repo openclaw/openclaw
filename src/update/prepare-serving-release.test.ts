@@ -42,7 +42,6 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { createCommandResult } from "../test-utils/process-result.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
 import * as installationIdentity from "./installation-identity.js";
@@ -50,6 +49,7 @@ import { writeLauncher } from "./launcher.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
+import * as servingReleaseModule from "./serving-release.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
@@ -775,8 +775,18 @@ it.each([false, true])(
   async (missingGit) => {
     const fixture = await selectedRelease();
     const missingMessage = "Fixture Git requires developer tools; run xcode-select --install.";
+    let captured = false;
     if (missingGit) {
-      vi.spyOn(macosGit, "describeUnavailableMacosSystemGit").mockResolvedValue(missingMessage);
+      const capture = servingReleaseModule.captureServingRelease;
+      vi.spyOn(servingReleaseModule, "captureServingRelease").mockImplementation(async (params) => {
+        const result = await capture(params);
+        captured = true;
+        return result;
+      });
+      // Only the late prerequisite disappears; earlier slot/serving identity stays valid.
+      vi.spyOn(macosGit, "describeUnavailableMacosSystemGit").mockImplementation(async () =>
+        captured ? missingMessage : null,
+      );
     }
     vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
       root: fixture.serving,
@@ -804,6 +814,7 @@ it.each([false, true])(
       reason: missingGit ? "git-version-unsupported" : "git-target-lookup-failed",
     });
     if (missingGit) {
+      expect(captured).toBe(true);
       expect(outcome).toMatchObject({ message: missingMessage });
       expect(macosGit.describeUnavailableMacosSystemGit).toHaveBeenCalled();
       expect(source).not.toHaveBeenCalled();

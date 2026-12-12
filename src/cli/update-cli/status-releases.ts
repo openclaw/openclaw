@@ -20,7 +20,9 @@ import { confirmGatewayReachable } from "../daemon-cli/restart-health-probe.js";
 export async function readSelectedUpdateRelease() {
   return readPackageReleaseIdentity(path.join(resolvePrefix(), "openclaw")).catch(
     (error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) return undefined;
+      if (hasErrnoCode(error, "ENOENT")) {
+        return undefined;
+      }
       throw error;
     },
   );

@@ -471,7 +471,9 @@ it.each([1000, 30_000])(
     const service = ServiceModule.resolveGatewayService();
     let expired = false;
     const remainingMs = () => {
-      if (expired) throw new Error("Update installation inspection timed out.");
+      if (expired) {
+        throw new Error("Update installation inspection timed out.");
+      }
       return budget;
     };
     const readCommand = vi.fn(async () => {
@@ -497,7 +499,9 @@ it.each([1000, 30_000])(
     facts.liveRoot = facts.root;
     let expired = false;
     const remainingMs = () => {
-      if (expired) throw new Error("Update installation inspection timed out.");
+      if (expired) {
+        throw new Error("Update installation inspection timed out.");
+      }
       return budget;
     };
     const probe = vi.spyOn(gatewayProbe, "confirmGatewayReachable").mockImplementation(async () => {

@@ -288,11 +288,9 @@ async function inspectUpdateStatus(
   }
   const inspectionError =
     updateInspectionError ??
-    (resolvedChannel === "dev"
-      ? (update.git?.error ??
-        (update.git?.fetchOk === false
-          ? "The Git update source could not be fetched. Check repository access and retry update status."
-          : undefined))
+    update.git?.error ??
+    (resolvedChannel === "dev" && update.git?.fetchOk === false
+      ? "The Git update source could not be fetched. Check repository access and retry update status."
       : undefined);
   if (inspectionError) {
     update = { ...update, error: { status: "failed", message: inspectionError } };

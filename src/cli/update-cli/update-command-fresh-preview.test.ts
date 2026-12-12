@@ -87,11 +87,13 @@ describe("update command admission with fresh state", () => {
       await expect(updateCommand({ dryRun: true, json, restart: false })).rejects.toMatchObject({
         code: 1,
       });
-      if (json) expectJson({ status: "error", reason });
-      else
+      if (json) {
+        expectJson({ status: "error", reason });
+      } else {
         expect(log.mock.calls.flat().join("\n")).toContain(
           reason === "installation-mismatch" ? "installation changed" : "Git metadata unavailable",
         );
+      }
       expect(git("rev-parse", "HEAD")).toBe(before);
       expect(fs.existsSync(fixture.databasePath)).toBe(false);
     },

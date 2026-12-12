@@ -4,7 +4,6 @@ import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   hasCommandProcessCleanupError,
-  ignoreNonCleanupCommandError,
   readCommandProcessFailure,
 } from "../process/exec-result.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
@@ -973,7 +972,13 @@ export async function readPreferredGitChannelTarget(params: {
       totalSteps: 0,
     })),
   });
-  if (!source?.remote) {
+  if (source === null) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The Git release source could not be inspected. Check repository access and retry update status.",
+    );
+  }
+  if (!source.remote) {
     return undefined;
   }
   let cleanupFailed = false;

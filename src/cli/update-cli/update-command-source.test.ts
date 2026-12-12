@@ -176,8 +176,9 @@ it.each([
         .spyOn(processExec, "runCommandWithTimeout")
         .mockImplementation(async (argv, options) => {
           if (argv.includes("--git-common-dir") && argv.includes(servingRoot)) {
-            if ("failCommon" in scenario && scenario.failCommon === "reject")
+            if ("failCommon" in scenario && scenario.failCommon === "reject") {
               throw Object.assign(new Error("common checkout could not start"), { code: "ENOENT" });
+            }
             return createCommandResult({ code: 1, stderr: "common checkout unavailable" });
           }
           return run(argv, options);

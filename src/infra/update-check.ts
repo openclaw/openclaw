@@ -467,17 +467,34 @@ async function checkGitUpdateStatus(params: {
     }
     const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
     const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
-    const dirty =
-      dirtyRes && dirtyRes.code === 0
-        ? (
+    let dirty = dirtyRes?.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
+    // A later marker/source refusal must retain the already observed serving facts.
+    Object.assign(base, { sha, commitAtMs, dirty });
+    if (dirtyRes?.code === 0) {
+      try {
+        dirty =
+          (
             await filterOwnedForwardingMarker(
               dirtyRes.stdout.trim().split("\n").filter(Boolean),
               root,
             )
-          ).length > 0
-        : null;
-    // These are serving-worktree facts even when selecting the source checkout fails.
-    Object.assign(base, { sha, commitAtMs, dirty });
+          ).length > 0;
+        base.dirty = dirty;
+      } catch (error) {
+        if (hasCommandProcessCleanupError(error)) {
+          throw error;
+        }
+        params.signal?.throwIfAborted();
+        if (isAbortError(error) || readCommandProcessFailure(error)?.termination === "signal") {
+          throw error;
+        }
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+    }
     const selectedChannel = params.sourceChannel ? await params.sourceChannel : undefined;
     const preparationSource = selectedChannel === "dev";
     // Release-channel availability belongs to release selection, not an unrelated

@@ -292,13 +292,15 @@ it.each([
       gateway: { mode: "remote" },
       ...(configured ? { update: { channel: configured } } : {}),
     });
-    if (outcome === "throw") mocks.check.mockRejectedValue(new Error("inspection unavailable"));
-    else
+    if (outcome === "throw") {
+      mocks.check.mockRejectedValue(new Error("inspection unavailable"));
+    } else {
       mocks.check.mockResolvedValue({
         root: "/fixture/serving",
         installKind: outcome === "package" ? "package" : "git",
         packageManager: "unknown",
       });
+    }
     mocks.run.mockResolvedValue({ lastRun });
     await updateStatusCommand({ json: true });
     expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
@@ -325,7 +327,9 @@ it.each(["package", "unknown", "missing Git"] as const)(
     mocks.check.mockImplementationOnce(async ({ resolveRegistryChannel }) => {
       const installKind = kind === "missing Git" ? "git" : kind;
       const channel = resolveRegistryChannel({ installKind });
-      if (channel !== null) queryRegistry(channel);
+      if (channel !== null) {
+        queryRegistry(channel);
+      }
       return {
         root: "/fixture/serving",
         installKind,

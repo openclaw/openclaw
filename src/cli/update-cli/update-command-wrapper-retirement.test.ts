@@ -82,10 +82,10 @@ it("keeps a successful core update when optional command attachment cannot find 
     steps: [],
     durationMs: 0,
   });
-  using _lookup = vi
+  using lookup = vi
     .spyOn(gitMetadata, "resolveGitReleaseCheckout")
     .mockRejectedValue(new Error("common directory unavailable"));
-  using _warning = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+  using warning = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   try {
     const result = await updateGitInstall({
       root: slot,
@@ -100,6 +100,7 @@ it("keeps a successful core update when optional command attachment cannot find 
       inspectGitTarget: async () => {},
     });
     expect(result.status).toBe("ok");
+    expect(lookup).toHaveBeenCalledOnce();
     expect(result.steps).toContainEqual(
       expect.objectContaining({
         advisory: {
@@ -108,9 +109,7 @@ it("keeps a successful core update when optional command attachment cannot find 
         },
       }),
     );
-    expect(defaultRuntime.error).toHaveBeenCalledWith(
-      expect.stringContaining("common directory unavailable"),
-    );
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("common directory unavailable"));
     expect(await fs.readFile(wrapper, "utf8")).toBe(original);
   } finally {
     vi.unstubAllEnvs();

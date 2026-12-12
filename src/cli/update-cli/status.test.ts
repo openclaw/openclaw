@@ -157,6 +157,43 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
+it.each(["stable", "beta"] as const)(
+  "shows retained Git diagnostics for %s in JSON and human status",
+  async (channel) => {
+    mockStatusConfig({ update: { channel } });
+    vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      root: "/fixture/openclaw",
+      installKind: "git",
+      currentVersion: "2026.9.1",
+      installation: undefined,
+    });
+    const git = {
+      root: "/fixture/openclaw",
+      sha: null,
+      tag: "v2026.9.1",
+      branch: "main",
+      identityKnown: true as const,
+      error: "fixture metadata unavailable",
+      dirty: false,
+      upstream: null,
+      upstreamSha: null,
+      ahead: null,
+      behind: null,
+      fetchOk: null,
+    };
+    vi.spyOn(updateCheck, "checkUpdateStatus").mockImplementation(async (options) => {
+      options.resolveRegistryChannel?.({ installKind: "git", git });
+      return { root: git.root, installKind: "git", packageManager: "pnpm", git };
+    });
+    expect(await jsonStatus()).toMatchObject({
+      channel: { value: channel },
+      update: { git: { error: git.error }, error: { status: "failed", message: git.error } },
+      availability: { available: false },
+    });
+    expect(await textStatus()).toContain(git.error);
+  },
+);
+
 it("names the service-account write refusal and the selected root update command", async () => {
   mockStatusConfig({
     update: { channel: "beta", auto: { enabled: true } },
