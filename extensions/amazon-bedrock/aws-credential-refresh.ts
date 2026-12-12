@@ -340,7 +340,7 @@ async function resolveEc2CacheKey(init: DefaultProviderInit): Promise<string> {
     .update(
       JSON.stringify([
         CACHE_KEY_ENV_NAMES.map((key) => process.env[key] ?? null),
-        init.profile ?? null,
+        init.profile || process.env.AWS_PROFILE || null,
         credentialsPath,
         configPath,
         init.ssoStartUrl ?? null,
