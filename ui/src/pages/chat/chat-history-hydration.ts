@@ -97,12 +97,6 @@ export async function hydrateChatHistory(
     requests.windowReset?.isCurrent()
   ) {
     state.resetChatInputHistoryNavigation?.();
-  } else if (
-    state.chatInputRecall?.pending &&
-    requests.acceptedHistory &&
-    requests.acceptedHistory.connectionEpoch !== connectionEpoch
-  ) {
-    state.chatInputRecall.pending = undefined;
   }
   state.chatLoading = true;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
