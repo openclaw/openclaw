@@ -1,4 +1,3 @@
-import type { AwsCredentialIdentityProvider } from "@smithy/types";
 import {
   resolveBedrockEmbeddingSpec,
   stripInferenceProfilePrefix,
@@ -19,7 +18,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
+import {
+  bedrockCredentialDefaultProvider,
+  createSharedBedrockCredentialProvider,
+} from "./aws-credential-refresh.js";
 
 type BedrockEmbeddingClient = {
   region: string;
@@ -94,17 +96,14 @@ export async function createBedrockEmbeddingProvider(
     family,
   });
 
-  let credentialProvider: AwsCredentialIdentityProvider | undefined;
-  const credentialDefaultProvider: typeof bedrockCredentialDefaultProvider = (init) => {
-    const shared = (credentialProvider ??= bedrockCredentialDefaultProvider(init));
-    // SDK force-refresh calls share an in-flight resolution, but reread rotated
-    // profiles on the next request even when the previous role is not expired.
-    return (credentialOptions) => shared({ ...credentialOptions, forceRefresh: true });
-  };
+  let credentialProvider: ReturnType<typeof createSharedBedrockCredentialProvider> | undefined;
 
   const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
     const sdk = new BedrockRuntimeClient({
-      credentialDefaultProvider,
+      credentialDefaultProvider: (init) => {
+        const shared = (credentialProvider ??= createSharedBedrockCredentialProvider(init));
+        return (credentialOptions) => shared({ ...credentialOptions, forceRefresh: true }, signal);
+      },
       region: client.region,
       endpoint: client.endpoint,
       useFipsEndpoint: client.useFipsEndpoint,

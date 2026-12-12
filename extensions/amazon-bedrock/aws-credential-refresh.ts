@@ -18,7 +18,8 @@ const TRANSIENT_IMDS_ERROR_CODES = new Set([
   "ETIMEDOUT",
   "EAI_AGAIN",
 ]);
-const TRANSIENT_IMDS_ERROR_MESSAGE = /socket hang up|econnreset|etimedout/i;
+const TRANSIENT_IMDS_ERROR_MESSAGE =
+  /socket hang up|econnreset|etimedout|timed out|timeout|aborted/i;
 
 const TRANSIENT_CREDENTIAL_ERROR =
   /imds|metadata (?:token|credentials|service)|econnreset|etimedout|timed out|timeout/i;
@@ -44,12 +45,16 @@ type SdkLogger = NonNullable<DefaultProviderInit["logger"]>;
 type ImdsRequestOutcome = {
   path: string;
   statusCode?: number;
+  completed?: boolean;
+  aborted?: boolean;
   errorCode?: string;
   errorMessage?: string;
   timedOut?: boolean;
 };
 
 type ImdsAttemptObservation = {
+  inRemoteProvider: boolean;
+  earlierProviderFailed: boolean;
   inInstanceMetadata: boolean;
   outcomes: ImdsRequestOutcome[];
   signal?: AbortSignal;
@@ -80,13 +85,18 @@ function isTransientHttpStatus(statusCode: number): boolean {
   return statusCode === 408 || statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
 }
 
-function isTransientImdsOutcome(outcome: ImdsRequestOutcome): boolean {
-  if (outcome.statusCode !== undefined) {
-    return isTransientHttpStatus(outcome.statusCode);
+function recordOutcomeError(outcome: ImdsRequestOutcome, error: unknown) {
+  if (isRecord(error) && error.name === "TimeoutError") {
+    outcome.timedOut = true;
   }
-  if (outcome.timedOut) {
-    return true;
+  if (isRecord(error) && typeof error.code === "string") {
+    outcome.errorCode = error.code;
+  } else if (error instanceof Error) {
+    outcome.errorMessage = error.message;
   }
+}
+
+function hasTransientImdsError(outcome: ImdsRequestOutcome): boolean {
   if (outcome.errorCode !== undefined) {
     return TRANSIENT_IMDS_ERROR_CODES.has(outcome.errorCode);
   }
@@ -94,6 +104,19 @@ function isTransientImdsOutcome(outcome: ImdsRequestOutcome): boolean {
     return TRANSIENT_IMDS_ERROR_MESSAGE.test(outcome.errorMessage);
   }
   return false;
+}
+
+function isTransientImdsOutcome(outcome: ImdsRequestOutcome): boolean {
+  if (outcome.statusCode !== undefined) {
+    if (isTransientHttpStatus(outcome.statusCode)) {
+      return true;
+    }
+    if (outcome.statusCode >= 200 && outcome.statusCode < 300) {
+      return Boolean(outcome.timedOut || outcome.aborted || hasTransientImdsError(outcome));
+    }
+    return false;
+  }
+  return Boolean(outcome.timedOut || outcome.aborted || hasTransientImdsError(outcome));
 }
 
 function hasRetryableImdsFailure(outcomes: readonly ImdsRequestOutcome[]): boolean {
@@ -140,6 +163,15 @@ function onHttpClientRequestCreated(message: unknown) {
   trackedImdsRequests.set(request, outcome);
   request.once("response", (response) => {
     outcome.statusCode = response.statusCode;
+    response.once("end", () => {
+      outcome.completed = true;
+    });
+    response.once("aborted", () => {
+      outcome.aborted = true;
+    });
+    response.once("error", (error) => {
+      recordOutcomeError(outcome, error);
+    });
   });
   request.once("timeout", () => {
     outcome.timedOut = true;
@@ -168,12 +200,7 @@ function onHttpClientRequestError(message: unknown) {
   if (!outcome) {
     return;
   }
-  const error = message.error;
-  if (isRecord(error) && typeof error.code === "string") {
-    outcome.errorCode = error.code;
-  } else if (error instanceof Error) {
-    outcome.errorMessage = error.message;
-  }
+  recordOutcomeError(outcome, message.error);
 }
 
 async function withImdsAttemptObservation<T>(
@@ -196,32 +223,38 @@ async function withImdsAttemptObservation<T>(
   }
 }
 
-function createCredentialChainObserver(baseLogger?: SdkLogger, signal?: AbortSignal) {
-  let inRemoteProvider = false;
-  let earlierProviderFailed = false;
-  const observation: ImdsAttemptObservation = {
+function createImdsAttemptObservation(signal?: AbortSignal): ImdsAttemptObservation {
+  return {
+    inRemoteProvider: false,
+    earlierProviderFailed: false,
     inInstanceMetadata: false,
     outcomes: [],
     signal,
   };
+}
 
+function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
   const observeDebug = (content: unknown[]) => {
+    const observation = imdsObservationStorage.getStore();
+    if (!observation) {
+      return;
+    }
     const first = content[0];
     if (first === "@aws-sdk/credential-provider-node - defaultProvider::remoteProvider") {
-      inRemoteProvider = true;
+      observation.inRemoteProvider = true;
       return;
     }
     if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
       observation.inInstanceMetadata = true;
       return;
     }
-    if (!inRemoteProvider && typeof first === "string") {
+    if (!observation.inRemoteProvider && typeof first === "string") {
       const detail = /^@smithy\/property-provider (?:->|\(!\)) (.*)$/s.exec(first)?.[1];
       if (
         detail !== undefined &&
         !UNCONFIGURED_PROVIDER_ERRORS.some((pattern) => pattern.test(detail))
       ) {
-        earlierProviderFailed = true;
+        observation.earlierProviderFailed = true;
       }
     }
   };
@@ -254,20 +287,7 @@ function createCredentialChainObserver(baseLogger?: SdkLogger, signal?: AbortSig
       Object.setPrototypeOf(logger, proto);
     }
   }
-
-  return {
-    logger,
-    observation,
-    reset() {
-      inRemoteProvider = false;
-      earlierProviderFailed = false;
-      observation.inInstanceMetadata = false;
-      observation.outcomes.length = 0;
-    },
-    shouldRetryExhaustedChain() {
-      return !earlierProviderFailed && hasRetryableImdsFailure(observation.outcomes);
-    },
-  };
+  return logger;
 }
 
 export function isTransientCredentialError(error: unknown): boolean {
@@ -345,39 +365,128 @@ export async function resolveBedrockCredentialsWithRetry(
   }
 }
 
-/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
-export function bedrockCredentialDefaultProvider(init: DefaultProviderInit, signal?: AbortSignal) {
-  // Load credentials lazily so discovery/registration and bearer-token requests do
-  // not resolve AWS credentials. Each SDK client retains its own normal chain cache.
+type ActiveCredentialResolution = {
+  promise: Promise<AwsCredentials>;
+  controller: AbortController;
+  activeWaiters: number;
+};
+
+export function createSharedBedrockCredentialProvider(
+  init: DefaultProviderInit,
+  baseSignal?: AbortSignal,
+) {
   let provider: AwsCredentialProvider | undefined;
-  let observer: ReturnType<typeof createCredentialChainObserver> | undefined;
-  let pending: Promise<AwsCredentials> | undefined;
-  return async (...args: Parameters<AwsCredentialProvider>): Promise<AwsCredentials> => {
+  let active: ActiveCredentialResolution | undefined;
+
+  return async (
+    options?: Parameters<AwsCredentialProvider>[0],
+    callerSignal?: AbortSignal,
+  ): Promise<AwsCredentials> => {
+    const signal =
+      baseSignal && callerSignal
+        ? AbortSignal.any([baseSignal, callerSignal])
+        : (callerSignal ?? baseSignal);
     if (signal?.aborted) {
       throw createAbortError(signal);
     }
-    const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
-    if (!provider || !observer) {
-      observer = createCredentialChainObserver(init.logger, signal);
-      provider = defaultProvider({ ...init, ignoreCache: true, logger: observer.logger });
+    if (!active) {
+      const controller = new AbortController();
+      const promise = (async () => {
+        const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
+        if (!provider) {
+          provider = defaultProvider({
+            ...init,
+            ignoreCache: true,
+            logger: createCredentialChainLogger(init.logger),
+          });
+        }
+        const activeProvider = provider;
+        let attemptObservation = createImdsAttemptObservation(controller.signal);
+        return await resolveBedrockCredentialsWithRetry(
+          (...callArgs) =>
+            withImdsAttemptObservation(attemptObservation, () => activeProvider(...callArgs)),
+          [options],
+          CREDENTIAL_RETRY_DELAYS_MS,
+          {
+            signal: controller.signal,
+            beginAttempt: () => {
+              attemptObservation = createImdsAttemptObservation(controller.signal);
+            },
+            shouldRetryExhaustedChain: () =>
+              !attemptObservation.earlierProviderFailed &&
+              hasRetryableImdsFailure(attemptObservation.outcomes),
+          },
+        );
+      })();
+      const resolution: ActiveCredentialResolution = {
+        promise,
+        controller,
+        activeWaiters: 0,
+      };
+      active = resolution;
+      const clearActive = () => {
+        if (active === resolution) {
+          active = undefined;
+        }
+      };
+      promise.then(clearActive, clearActive);
     }
-    const attemptObserver = observer;
-    const activeProvider = provider;
-    pending ??= resolveBedrockCredentialsWithRetry(
-      (...callArgs) =>
-        withImdsAttemptObservation(attemptObserver.observation, () => activeProvider(...callArgs)),
-      args,
-      CREDENTIAL_RETRY_DELAYS_MS,
-      {
-        signal,
-        beginAttempt: attemptObserver.reset,
-        shouldRetryExhaustedChain: attemptObserver.shouldRetryExhaustedChain,
-      },
-    ).finally(() => {
-      pending = undefined;
+    const resolution = active;
+    resolution.activeWaiters += 1;
+    let released = false;
+    const releaseWaiter = (abortReason?: unknown) => {
+      if (released) {
+        return;
+      }
+      released = true;
+      resolution.activeWaiters -= 1;
+      if (resolution.activeWaiters === 0) {
+        if (active === resolution) {
+          active = undefined;
+        }
+        if (abortReason !== undefined) {
+          resolution.controller.abort(abortReason);
+        }
+      }
+    };
+    if (!signal) {
+      try {
+        return await resolution.promise;
+      } finally {
+        releaseWaiter();
+      }
+    }
+    return await new Promise<AwsCredentials>((resolve, reject) => {
+      const onAbort = () => {
+        const abortError = createAbortError(signal);
+        releaseWaiter(abortError);
+        reject(abortError);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      resolution.promise.then(
+        (credentials) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          resolve(credentials);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          reject(error);
+        },
+      );
     });
-    return await pending;
   };
+}
+
+/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
+export function bedrockCredentialDefaultProvider(init: DefaultProviderInit, signal?: AbortSignal) {
+  const shared = createSharedBedrockCredentialProvider(init, signal);
+  return (options?: Parameters<AwsCredentialProvider>[0]) => shared(options);
 }
 
 /** Preserve explicit proxy and bearer authentication ahead of the default AWS chain. */

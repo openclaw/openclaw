@@ -419,22 +419,96 @@ function withDroppedTokenImds(run: (state: { tokenRequests: number }) => Promise
 
 type SignedRequest = { url: string; authorization?: string; amzDate?: string };
 
+const CRC32_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let crc = index;
+  for (let bit = 0; bit < 8; bit += 1) {
+    crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return crc >>> 0;
+});
+
+function crc32(buffer: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function encodeEventStreamMessage(eventType: string, payload: unknown): Buffer {
+  const encodeHeader = (name: string, value: string): Buffer => {
+    const nameBytes = Buffer.from(name, "utf8");
+    const valueBytes = Buffer.from(value, "utf8");
+    const buf = Buffer.alloc(1 + nameBytes.length + 1 + 2 + valueBytes.length);
+    let offset = 0;
+    buf.writeUInt8(nameBytes.length, offset);
+    offset += 1;
+    nameBytes.copy(buf, offset);
+    offset += nameBytes.length;
+    buf.writeUInt8(7, offset);
+    offset += 1;
+    buf.writeUInt16BE(valueBytes.length, offset);
+    offset += 2;
+    valueBytes.copy(buf, offset);
+    return buf;
+  };
+  const headers = Buffer.concat([
+    encodeHeader(":message-type", "event"),
+    encodeHeader(":event-type", eventType),
+    encodeHeader(":content-type", "application/json"),
+  ]);
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const totalLength = 12 + headers.length + body.length + 4;
+  const frame = Buffer.alloc(totalLength);
+  frame.writeUInt32BE(totalLength, 0);
+  frame.writeUInt32BE(headers.length, 4);
+  frame.writeUInt32BE(crc32(frame.subarray(0, 8)), 8);
+  headers.copy(frame, 12);
+  body.copy(frame, 12 + headers.length);
+  frame.writeUInt32BE(crc32(frame.subarray(0, totalLength - 4)), totalLength - 4);
+  return frame;
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 async function withHttp2Bedrock(run: (url: string, signed: SignedRequest[]) => Promise<void>) {
   const signed: SignedRequest[] = [];
   const server = createHttp2Server();
   server.on("stream", (stream, headers) => {
     stream.setEncoding("utf8");
-    let body = "";
-    stream.on("data", (chunk) => {
-      body += chunk;
-    });
+    stream.on("data", () => {});
     stream.on("end", () => {
       const requestPath = String(headers[":path"] ?? "");
       signed.push({
         url: requestPath,
-        authorization: headers.authorization as string | undefined,
-        amzDate: headers["x-amz-date"] as string | undefined,
+        authorization: headerValue(headers.authorization),
+        amzDate: headerValue(headers["x-amz-date"]),
       });
+      // SAFETY: a server-side session only emits ServerHttp2Stream for the "stream" event.
+      const serverStream = stream as ServerHttp2Stream;
+      if (requestPath.includes("/converse-stream")) {
+        serverStream.respond({
+          ":status": 200,
+          "content-type": "application/vnd.amazon.eventstream",
+        });
+        serverStream.end(
+          Buffer.concat([
+            encodeEventStreamMessage("messageStart", { role: "assistant" }),
+            encodeEventStreamMessage("contentBlockDelta", {
+              contentBlockIndex: 0,
+              delta: { text: "ok" },
+            }),
+            encodeEventStreamMessage("messageStop", { stopReason: "end_turn" }),
+            encodeEventStreamMessage("metadata", {
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              metrics: { latencyMs: 1 },
+            }),
+          ]),
+        );
+        return;
+      }
       const payload = requestPath.includes("/converse")
         ? {
             output: { message: { role: "assistant", content: [{ text: "ok" }] } },
@@ -443,8 +517,6 @@ async function withHttp2Bedrock(run: (url: string, signed: SignedRequest[]) => P
             metrics: { latencyMs: 1 },
           }
         : { embedding: [0.1, 0.2, 0.3] };
-      // SAFETY: a server-side session only emits ServerHttp2Stream for the "stream" event.
-      const serverStream = stream as ServerHttp2Stream;
       serverStream.respond({ ":status": 200, "content-type": "application/json" });
       serverStream.end(JSON.stringify(payload));
     });
@@ -483,7 +555,7 @@ it("recovers a dropped IMDSv2 token and signs a cold chat request", async () => 
         expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
         expect(signed).toHaveLength(1);
         expect(signed[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
-        expect(signed[0]?.amzDate).toBeTruthy();
+        expect(signed[0]?.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
       } finally {
         client.destroy();
       }
@@ -513,7 +585,7 @@ it("sets up memory embeddings and signs a cold embedding request after a dropped
       expect(signed.some((request) => request.url.includes("/invoke"))).toBe(true);
       for (const request of signed) {
         expect(request.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
-        expect(request.amzDate).toBeTruthy();
+        expect(request.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
       }
     });
   });
@@ -783,5 +855,179 @@ credential_process = "${process.execPath}" "${helper}"
     const helperProvider = bedrockCredentialDefaultProvider({ profile: "helper" });
     await expect(helperProvider()).rejects.toThrow("Could not load credentials");
     expect(await readFile(counter, "utf8")).toBe(directInvocations + directInvocations);
+  });
+});
+
+it("retries an IMDS HTTP 200 role response whose body times out and signs ConverseStream", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-200-stall-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let roleRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      if (roleRequests === 1) {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.flushHeaders();
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_SIGNED",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const result = await streamSimpleBedrock(
+        bedrockModel({ id: "amazon.nova-lite-v1:0", baseUrl: url }),
+        userContext(),
+        {},
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(roleRequests).toBeGreaterThanOrEqual(2);
+      expect(signed).toHaveLength(1);
+      expect(signed[0]?.url).toContain("/converse-stream");
+      expect(signed[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+      expect(signed[0]?.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
+    });
+  });
+});
+
+it("stops embedding metadata retries when the only caller cancels during backoff", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-embed-cancel-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const controller = new AbortController();
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  let failToken = false;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (failToken && tokenRequests === 2) {
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      if (failToken && roleRequests === 2) {
+        res.statusCode = 401;
+        res.end("token required");
+        setTimeout(() => controller.abort(new Error("batch canceled")), 20);
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_SIGNED",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const created = await bedrockMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        agentDir: "/tmp/bedrock-proof-agent",
+        model: "amazon.titan-embed-text-v1",
+        remote: { baseUrl: url },
+      });
+      if (!created.provider) {
+        throw new Error("bedrock memory embedding adapter did not create a provider");
+      }
+      failToken = true;
+      await expect(
+        created.provider.embedBatch(["hello"], { signal: controller.signal }),
+      ).rejects.toThrow("batch canceled");
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+      expect(tokenRequests).toBe(2);
+      expect(roleRequests).toBe(2);
+      expect(signed).toHaveLength(0);
+    });
+  });
+});
+
+it("keeps shared embedding credential recovery alive for another concurrent caller after one cancels", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-embed-shared-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const firstController = new AbortController();
+  const secondController = new AbortController();
+  let tokenRequests = 0;
+  let failToken = false;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (failToken && tokenRequests === 2) {
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      if (failToken && req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
+        res.statusCode = 401;
+        res.end("token required");
+        setTimeout(() => firstController.abort(new Error("first batch canceled")), 20);
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_SIGNED",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const created = await bedrockMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        agentDir: "/tmp/bedrock-proof-agent",
+        model: "amazon.titan-embed-text-v1",
+        remote: { baseUrl: url },
+      });
+      if (!created.provider) {
+        throw new Error("bedrock memory embedding adapter did not create a provider");
+      }
+      failToken = true;
+      const first = created.provider.embedBatch(["first"], { signal: firstController.signal });
+      const second = created.provider.embedBatch(["second"], { signal: secondController.signal });
+      await expect(first).rejects.toThrow("first batch canceled");
+      const vectors = await second;
+      expect(vectors).toHaveLength(1);
+      expect(vectors[0]).toHaveLength(3);
+      expect(signed).toHaveLength(1);
+      expect(signed[0]?.url).toContain("/invoke");
+      expect(signed[0]?.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
+    });
   });
 });
