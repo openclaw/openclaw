@@ -36,7 +36,7 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+export function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
   const prefixes = ["telegram", "tg"];
   const from = stripPrefixes(before, prefixes);
   const to = stripPrefixes(after, prefixes);
