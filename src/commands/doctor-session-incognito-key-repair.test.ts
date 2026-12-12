@@ -289,4 +289,26 @@ describe("doctor reserved incognito session key repair", () => {
       expect(readEntry(sql, sessionKey)).toMatchObject({ parentSessionKey: newKey, payload });
     }
   });
+
+  it("skips a malformed saved TUI session value and still repairs valid keys", async () => {
+    const { env } = createState("openclaw-doctor-incognito-malformed-tui-");
+    const database = openAgentDatabase({ agentId: "main", env });
+    const sql = sessionSqlFixture(database.db);
+    const stateDatabase = openStateDatabase({ env });
+    const stateSql = sessionSqlFixture(stateDatabase.db);
+    const oldKey = "agent:main:dashboard:incognito-malformed-tui";
+    const newKey = "agent:main:dashboard:legacy-incognito-malformed-tui";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'malformed-tui-session', ${JSON.stringify({ sessionId: "malformed-tui-session", updatedAt: 1 })}, 1)`.run();
+    sql`UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ${oldKey}`.run();
+    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('malformed-tui-session', ${oldKey}, 'conversation', 1, 1)`.run();
+    stateSql`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('tui.lastSession.main', 'not json', 1)`.run();
+    writeConfigMachineState("tui.lastSession.work", oldKey, { env });
+
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(listEntries({ agentId: "main", env, clone: false })[0]?.sessionKey).toBe(newKey);
+    expect(readConfigMachineState<string>("tui.lastSession.work", { env })).toBe(newKey);
+    expect(
+      stateSql`SELECT value_json FROM config_machine_state WHERE state_key = 'tui.lastSession.main'`.get(),
+    ).toEqual({ value_json: "not json" });
+  });
 });
