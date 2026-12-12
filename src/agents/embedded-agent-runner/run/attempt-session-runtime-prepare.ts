@@ -245,12 +245,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     return usageRanking;
   };
   await prepareUsageRanking();
-  const systemPrompt = await input.prepareSystemPrompt(
-    () => usageRanking,
-    transcriptPolicy.supportsTurnInstructionReferences,
-  );
-  const { systemPromptReport } = systemPrompt;
-  let systemPromptText = systemPrompt.systemPromptText;
   // Retire old overrides before new carriers without checkpointing unadmitted notices.
   const retireSystemPromptUpdates = () =>
     sessionLock.withOwnedTranscriptWrite(() =>
@@ -272,7 +266,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     attempt.toolBindings,
   );
   if (usesSystemPromptSeries) {
-    const changed = await input.toolCatalog.installToolListingPin(
+    await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
           state: sessionPromptState,
@@ -295,15 +289,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
     );
-    if (changed) {
-      const prepare = systemPrompt.prepareToolPrompt;
-      if (!prepare) {
-        throw new Error("Restoring a session tool listing requires prompt preparation support.");
-      }
-      const refresh = await prepare(effectiveTools);
-      systemPromptText = refresh(systemPromptText);
-    }
   }
+  const systemPrompt = await input.prepareSystemPrompt(
+    () => usageRanking,
+    transcriptPolicy.supportsTurnInstructionReferences,
+  );
+  const { systemPromptReport } = systemPrompt;
+  const systemPromptText = systemPrompt.systemPromptText;
   const effectiveToolCount = effectiveTools.length;
   let freshSystemPrompt = systemPromptText;
   let projectedSystemPrompt: string | undefined;
