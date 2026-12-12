@@ -45,6 +45,7 @@ describe("linkSourcePluginDependencies", () => {
     );
     expect(fs.realpathSync(path.join(destination, ".bin"))).toBe(path.join(root, "launchers"));
   });
+
   it.each(["optionalDependencies", "peerDependenciesMeta"])(
     "warns for an unavailable declared optional dependency (%s), preserving usable siblings",
     (field) => {
@@ -72,14 +73,57 @@ describe("linkSourcePluginDependencies", () => {
       } finally {
         warn.mockRestore();
       }
-      // The same missing payload is not optional without a manifest declaration.
       fs.rmSync(destination, { recursive: true, force: true });
-      fs.writeFileSync(path.join(plugin, "package.json"), "{}");
+      fs.writeFileSync(
+        path.join(plugin, "package.json"),
+        JSON.stringify({ dependencies: { missing: "1.0.0" } }),
+      );
       expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);
     },
   );
 
-  it("does not hide unknown filesystem corruption for optional dependencies", () => {
+  it("warns and skips stale undeclared dangling symlinks while keeping required dependencies strict", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-stale-dependency-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    const destination = path.join(root, "dist/extensions/x/node_modules");
+    fs.mkdirSync(path.join(modules, "@scope"), { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ dependencies: { usable: "1.0.0" } }),
+    );
+    fs.symlinkSync(path.join(root, "absent-ws"), path.join(modules, "ws"), "junction");
+    fs.symlinkSync(
+      path.join(root, "absent-scoped"),
+      path.join(modules, "@scope", "stale"),
+      "junction",
+    );
+    fs.mkdirSync(path.join(modules, "usable"));
+    fs.writeFileSync(path.join(modules, "usable/index.js"), "module.exports = 'usable';");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      linkSourcePluginDependencies(plugin, destination);
+      expect(createRequire(path.join(destination, "..", "probe.cjs"))("usable")).toBe("usable");
+      expect(fs.existsSync(path.join(destination, "ws"))).toBe(false);
+      expect(fs.existsSync(path.join(destination, "@scope", "stale"))).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("skipping stale undeclared dependency link ws"),
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("skipping stale undeclared dependency link @scope/stale"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ peerDependencies: { ws: "^8.0.0" } }),
+    );
+    expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);
+  });
+
+  it("does not hide unknown filesystem corruption for optional or undeclared dependencies", () => {
     const root = fs.realpathSync(createTempDir("openclaw-invalid-dependency-link-"));
     const plugin = path.join(root, "extensions/x");
     const modules = path.join(plugin, "node_modules");
@@ -89,6 +133,10 @@ describe("linkSourcePluginDependencies", () => {
       JSON.stringify({ optionalDependencies: { cycle: "1" } }),
     );
     fs.symlinkSync("cycle", path.join(modules, "cycle"));
+    expect(() =>
+      linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
+    ).toThrow(/ELOOP/);
+    fs.writeFileSync(path.join(plugin, "package.json"), "{}");
     expect(() =>
       linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
     ).toThrow(/ELOOP/);

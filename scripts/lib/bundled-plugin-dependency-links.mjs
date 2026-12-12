@@ -29,6 +29,11 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
     return;
   }
   const packageJson = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"));
+  const declared = new Set([
+    ...Object.keys(packageJson.dependencies ?? {}),
+    ...Object.keys(packageJson.optionalDependencies ?? {}),
+    ...Object.keys(packageJson.peerDependencies ?? {}),
+  ]);
   const optional = new Set([
     ...Object.keys(packageJson.optionalDependencies ?? {}),
     ...Object.entries(packageJson.peerDependenciesMeta ?? {})
@@ -49,16 +54,25 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
   const hostAlias = path.resolve(distNodeModules, "../../node_modules/openclaw");
   const checkoutRoot = fs.realpathSync(path.resolve(pluginDir, "../.."));
   for (const name of packages) {
+    const packageName = name.replaceAll("\\", "/");
     const target = path.join(distNodeModules, name);
     let source;
     try {
       source = fs.realpathSync(path.join(sourceModules, name));
     } catch (error) {
-      if (optional.has(name) && error?.code === "ENOENT") {
-        console.warn(
-          `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: optional dependency ${name} is unavailable; continuing without its link`,
-        );
-        continue;
+      if (error?.code === "ENOENT") {
+        if (optional.has(packageName)) {
+          console.warn(
+            `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: optional dependency ${packageName} is unavailable; continuing without its link`,
+          );
+          continue;
+        }
+        if (!declared.has(packageName)) {
+          console.warn(
+            `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: skipping stale undeclared dependency link ${packageName}`,
+          );
+          continue;
+        }
       }
       throw error;
     }
