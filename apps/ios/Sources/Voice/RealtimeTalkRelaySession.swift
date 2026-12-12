@@ -27,16 +27,18 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private static let bufferSize: AVAudioFrameCount = 2048
     /// With voice processing the reply player renders on this engine too: echo cancellation only
     /// removes output from its own I/O unit, so a separate playback engine would leave it uncancelled.
-    let audioEngine = AVAudioEngine()
+    private(set) var audioEngine: AVAudioEngine
+    private let makeEngine: () -> AVAudioEngine
     private let voiceProcessing: Bool
     private var tappedInputNode: AVAudioInputNode?
     private var voiceProcessingActive = false
     private var configurationObserver: NSObjectProtocol?
-    private var onFailure: (@MainActor (String) -> Void)?
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
 
-    init(voiceProcessing: Bool) {
+    init(voiceProcessing: Bool, makeEngine: @escaping () -> AVAudioEngine = { AVAudioEngine() }) {
+        self.makeEngine = makeEngine
+        self.audioEngine = makeEngine()
         self.voiceProcessing = voiceProcessing
     }
 
@@ -53,7 +55,7 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         onAudio: @escaping @Sendable (RealtimeTalkAudioFrame) -> Void,
         onFailure: @escaping @MainActor (String) -> Void) throws
     {
-        self.stop()
+        if self.tappedInputNode != nil { self.stop() }
         let input = self.audioEngine.inputNode
         // Must precede engine start; failure keeps the half-duplex speaker behavior.
         self.voiceProcessingActive = false
@@ -82,18 +84,31 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
                 targetSampleRate: targetSampleRate,
                 onAudio: onAudio))
         self.tappedInputNode = input
-        self.onFailure = onFailure
-        // Enabling voice processing reconfigures the I/O unit shortly after start and leaves the
-        // engine stopped until someone starts it again. Engines without it keep their stop.
-        if self.voiceProcessingActive {
-            self.configurationObserver = NotificationCenter.default.addObserver(
-                forName: .AVAudioEngineConfigurationChange,
-                object: self.audioEngine,
-                queue: .main)
-            { [weak self] _ in
-                MainActor.assumeIsolated { self?.restartAfterConfigurationChange() }
+        self.configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: self.audioEngine,
+            queue: nil)
+        { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
+                do {
+                    if self.voiceProcessing {
+                        try self.runEngine()
+                    } else {
+                        self.stop()
+                        self.audioEngine = self.makeEngine()
+                        try self.start(targetSampleRate: targetSampleRate, onAudio: onAudio, onFailure: onFailure)
+                    }
+                    self.onEngineRestarted?()
+                } catch {
+                    onFailure(error.localizedDescription)
+                }
             }
         }
+        try self.runEngine()
+    }
+
+    private func runEngine() throws {
         self.audioEngine.prepare()
         try self.audioEngine.start()
     }
@@ -103,24 +118,11 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
-        self.onFailure = nil
         // Reading inputNode creates RemoteIO even when capture never started.
         // Cold relay cancellation must only tear down an already installed tap.
         self.tappedInputNode?.removeTap(onBus: 0)
         self.tappedInputNode = nil
         self.audioEngine.stop()
-    }
-
-    private func restartAfterConfigurationChange() {
-        guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
-        do {
-            self.audioEngine.prepare()
-            try self.audioEngine.start()
-            self.onEngineRestarted?()
-        } catch {
-            // The relay presents this inside its localized "Realtime audio failed" issue.
-            self.onFailure?(error.localizedDescription)
-        }
     }
 }
 
