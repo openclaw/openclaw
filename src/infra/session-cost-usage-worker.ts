@@ -11,6 +11,7 @@ import {
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
+import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   readSessionCostUsageRollupPageInDatabase,
@@ -698,6 +699,16 @@ export async function executeUsageCostWorker(
               checkProgress,
             });
     } catch (error) {
+      if (
+        file.kind === "jsonl" &&
+        error instanceof Error &&
+        "path" in error &&
+        error.path === sourcePath &&
+        hasErrnoCode(error, "ENOENT")
+      ) {
+        await flush();
+        return { kind: "missing-transcripts", sessionFiles: [sourcePath] };
+      }
       // Rescanning bytes that cannot be decoded cannot succeed; the rest of the batch commits.
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;

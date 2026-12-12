@@ -480,6 +480,7 @@ async function runPreparedUsageCostWorker(
       );
       assertCurrent();
       if (result.kind === "missing-transcripts") {
+        uncommittedSessionFiles.clear();
         throw new MissingUsageTranscriptsError(result.sessionFiles);
       }
       return result;
