@@ -203,6 +203,11 @@ export async function dispatchSessionsSendFollowup(
             );
           }
         } else {
+          const priorRun = getLatestLiveSubagentRunByChildSessionKey(
+            childSessionKey,
+            undefined,
+            params.sessionStoreTarget.agentId,
+          );
           await registerSubagentRun(
             {
               runId: start.runId,
@@ -219,7 +224,7 @@ export async function dispatchSessionsSendFollowup(
               // The completion receipt names the child as its session does.
               label: options.targetSession?.label,
               cleanup: "keep",
-              spawnMode: "session",
+              spawnMode: priorRun?.spawnMode ?? "run",
               expectsCompletionMessage: Boolean(completionTurn),
               completionTarget: completionTurn ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,

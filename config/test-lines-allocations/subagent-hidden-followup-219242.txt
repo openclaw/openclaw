@@ -1,0 +1,4 @@
+# Issue #219242: a hidden subagent follow-up must inherit the child's existing spawn mode.
+# Folded a parameterized registration regression (prior run / prior session / no prior row)
+# into the existing sessions-send-followup suite; no new test file.
+100
