@@ -51,6 +51,7 @@ import {
   resolveSessionReadToolContext,
   SESSION_LIST_KINDS,
   SessionListRowSchema,
+  sessionToolActivity,
   type GatewaySessionListRow,
   type SessionListRow,
 } from "./sessions-helpers.js";
@@ -527,6 +528,10 @@ export function createSessionsListTool(opts?: {
           ...(contextTokens !== undefined ? { contextTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(status ? { status } : {}),
+          ...(entry.subagentRunState === "paused"
+            ? { subagentRunState: entry.subagentRunState }
+            : {}),
+          ...sessionToolActivity(entry),
           ...(abortedLastRun !== undefined ? { abortedLastRun } : {}),
           ...(childSessions ? { childSessions } : {}),
         };
