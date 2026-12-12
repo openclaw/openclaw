@@ -311,27 +311,33 @@ export function prepareDelegatedToolDenyFloor(
 ): DelegatedToolDenyFloor | undefined {
   const policy = profile.policy;
   const continuation = policy.delegatedToolPolicy;
-  const withoutOwnAllowlist = continuation
+  const localAllow = hasRestrictiveAllowPolicy(policy.agentPolicy);
+  const delegateAllow = continuation
     ? continuation.allow !== undefined
-    : policy.delegateToolsWithoutOwnAllowlist && hasRestrictiveAllowPolicy(policy.agentPolicy);
-  if (!policy.agentId || policy.inheritedToolPolicySource === "sender") {
-    return undefined;
-  }
-  if (!continuation && !policy.agentPolicy?.deny?.length && !withoutOwnAllowlist) {
-    return policy.delegateToolsWithoutOwnAllowlist ? null : undefined;
-  }
+    : policy.hasToolDelegationTargets && localAllow;
   if (
-    (!withoutOwnAllowlist && policy.runtimeToolPolicyForInheritance?.allow.length === 0) ||
-    (!continuation &&
-      !withoutOwnAllowlist &&
-      policy.inheritancePolicies.some(hasRestrictiveAllowPolicy))
+    !policy.agentId ||
+    policy.inheritedToolPolicySource === "sender" ||
+    policy.runtimeToolPolicyForInheritance?.allow.length === 0
   ) {
     return undefined;
+  }
+  if (!continuation && !localAllow && !policy.agentPolicy?.deny?.length) {
+    return null;
   }
   const completionPolicy =
     !continuation &&
     policy.requesterPolicySource === "completion-handoff" &&
     policy.inheritedToolPolicyForSpawn;
+  if (
+    !continuation &&
+    !(delegateAllow && completionPolicy) &&
+    policy.inheritancePolicies.some(
+      (limit) => limit !== policy.agentPolicy && hasRestrictiveAllowPolicy(limit),
+    )
+  ) {
+    return undefined;
+  }
   const retainedPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
@@ -346,7 +352,7 @@ export function prepareDelegatedToolDenyFloor(
   ];
   return {
     policyAgentId: policy.agentId,
-    ...(withoutOwnAllowlist
+    ...(delegateAllow
       ? {
           ...(continuation ? { requesterAllow: [] } : {}),
           allow: [
@@ -369,7 +375,7 @@ export function prepareDelegatedToolDenyFloor(
       : {}),
     ...(completionPolicy && {
       completionBlocksGrant:
-        withoutOwnAllowlist ||
+        delegateAllow ||
         !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy)),
     }),
     deny: normalizeInheritedToolDenylist([

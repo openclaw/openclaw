@@ -91,32 +91,23 @@ target on the requesting agent:
 }
 ```
 
-`delegateToolsTo` is an operator-owned permission, not a `sessions_spawn`
-argument. By default it names exact configured target agents; it does not replace
-`allowAgents` or permit arbitrary targets. Without this grant, the existing
-caller tool ceiling is unchanged. The intake agent remains locally restricted.
+`allowAgents` controls which agents the requester can start. A worker listed in
+`delegateToolsTo` can use its own tools outside the requester’s local `tools.allow`
+and `tools.deny`. This applies to native `sessions_create` and `sessions_spawn`.
+The requester keeps its own limits. With no grant, workers inherit those limits.
 
-The grant applies to native cross-agent handoffs and relaxes only the requesting
-agent's own `tools.deny` layer. Global, provider, sender, conversation, sandbox,
-and inherited restrictions are not delegation grants. Duplicate denials at
-those layers remain denied, and the target still applies its own current tool
-policy and the hard sub-agent restrictions. A restrictive inherited allowlist
-cannot be discarded to make a handoff work. An explicit grant that cannot be
-projected safely fails before creation instead of starting an unusable child.
-ACP retains its original inheritance and admission checks.
+Use `delegateToolsTo: ["*"]` for every other configured worker the requester can
+start. With wildcards in both lists, this includes future workers. A wildcard
+leaves ordinary inheritance in place when there are no local restrictions to waive.
 
-To let a listed worker use tools outside the requester’s own allowed list, set
-`agents.entries.<requester>.subagents.delegateToolsWithoutOwnAllowlist: true` in the
-configuration file. The worker keeps its own limits and all independent restrictions.
-Both native tools use this rule: `sessions_create` for an independent session and
-`sessions_spawn` for a supervised worker. A requester with no local tool list uses
-ordinary inheritance with this option enabled. A deny-only requester under a
-restrictive profile still cannot start a granted worker.
+A restrictive profile or an independent allowlist prevents a granted handoff
+for either kind of local list. Global, provider, sender, conversation, sandbox,
+runtime, inherited, and worker restrictions still apply. ACP keeps its own rules.
 
-With the option enabled, `delegateToolsTo: ["*"]` includes every other configured
-worker the requester may start, including workers added later. Leave the option
-unset or set it to `false` to keep the original named-grant behavior. Disabling it
-also withdraws existing workers’ access to tools that required it.
+**Check named grants when upgrading.** A requester with a local allowlist can
+start a listed worker that the same configuration previously refused. Remove
+the grant to keep ordinary inheritance. Replace wildcards with names before
+returning to a version that only accepts named targets.
 
 The initial handoff requires a Gateway-side native tool surface and local
 placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or

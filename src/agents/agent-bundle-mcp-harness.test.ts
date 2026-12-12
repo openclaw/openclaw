@@ -388,7 +388,7 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       policyContext,
       requestInteractiveCodexApproval: async () => {
         const revoked = structuredClone(cfg);
-        revoked.agents.entries.front.subagents.delegateToolsWithoutOwnAllowlist = false;
+        revoked.agents.entries.front.subagents.delegateToolsTo = [];
         setRuntimeConfigSnapshot(revoked);
       },
     });

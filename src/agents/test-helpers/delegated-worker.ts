@@ -6,7 +6,6 @@ export function delegatedWorker(requesterAllow: string[], workerAllow?: string[]
   const subagents = {
     allowAgents: ["worker"],
     delegateToolsTo: ["worker"],
-    delegateToolsWithoutOwnAllowlist: true,
   };
   const config = {
     agents: {

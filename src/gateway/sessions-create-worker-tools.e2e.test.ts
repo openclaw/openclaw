@@ -14,7 +14,7 @@ import {
 } from "./gateway.sessions-send-provenance.provider-test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it.each(["existing grant", "named", "ordinary", "wildcard", "unrestricted"])(
+it.each(["independent profile", "named", "ordinary", "wildcard", "unrestricted"])(
   "enforces independent worker tool limits with %s",
   { timeout: 90_000 },
   async (mode) =>
@@ -52,14 +52,19 @@ it.each(["existing grant", "named", "ordinary", "wildcard", "unrestricted"])(
                   subagents: {
                     allowAgents: ["worker"],
                     delegateToolsTo:
-                      mode === "ordinary" ? [] : [mode === "wildcard" ? "*" : "worker"],
-                    delegateToolsWithoutOwnAllowlist: mode === "existing grant" ? undefined : true,
+                      mode === "ordinary"
+                        ? []
+                        : [mode === "wildcard" || mode === "unrestricted" ? "*" : "worker"],
                   },
                 },
                 worker: { workspace: workspaceDir, tools: { allow: ["read", "ls"] } },
               },
             },
-            tools: { profile: "coding", toolSearch: false, codeMode: false },
+            tools: {
+              profile: mode === "independent profile" ? "coding" : "full",
+              toolSearch: false,
+              codeMode: false,
+            },
             plugins: { slots: { memory: "none" } },
           }),
           respond: async (raw, _session, response) => {
@@ -95,7 +100,7 @@ it.each(["existing grant", "named", "ordinary", "wildcard", "unrestricted"])(
             await fixture.start();
             await fixture.client.request("sessions.create", { agentId: "main", key: parent });
             await sendChatAndWait(fixture.client, parent, request);
-            if (mode === "existing grant") {
+            if (mode === "independent profile") {
               expect(JSON.stringify(creationOutput)).toMatch(/host-prepared deny-only policy/);
               expect(workerResults).toEqual([]);
               return;

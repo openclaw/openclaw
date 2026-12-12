@@ -183,10 +183,11 @@ export function createSessionsSpawnTool(
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
           independent: opts?.independent,
-          delegateToolsWithoutOwnAllowlist: requesterAgentId
-            ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
-                ?.delegateToolsWithoutOwnAllowlist
-            : undefined,
+          hasToolDelegationTargets: Boolean(
+            requesterAgentId &&
+            resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents?.delegateToolsTo
+              ?.length,
+          ),
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
