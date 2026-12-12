@@ -37,6 +37,7 @@ import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
+import { SlackFileDownloadCapError } from "./limits.js";
 import * as slackResults from "./send-results.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
@@ -653,12 +654,20 @@ export async function handleSlackAction(
           ? account.config.mediaMaxMb * 1024 * 1024
           : 20 * 1024 * 1024;
         const readOpts = buildActionOpts("read", target.teamId);
-        const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
-          ...readOpts,
-          maxBytes,
-          channelId,
-          threadId,
-        });
+        let downloaded;
+        try {
+          downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
+            ...readOpts,
+            maxBytes,
+            channelId,
+            threadId,
+          });
+        } catch (err) {
+          if (err instanceof SlackFileDownloadCapError) {
+            return jsonResult({ ok: false, error: err.message });
+          }
+          throw err;
+        }
         if (!downloaded) {
           return jsonResult({
             ok: false,

@@ -7,6 +7,7 @@ import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { slackActionRuntime } from "./action-runtime.js";
 import { createSlackActions } from "./channel-actions.js";
+import { SlackFileDownloadCapError } from "./limits.js";
 
 const handleAction = createSlackActions("slack").handleAction;
 if (!handleAction) {
@@ -61,4 +62,43 @@ describe("Slack downloaded image results", () => {
       media: { outbound: false },
     });
   }, 20_000);
+
+  it("returns ok:false with the size-cap error when downloadSlackFile rejects an oversized file", async () => {
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          mediaMaxMb: 40,
+          accounts: {
+            work: {
+              botToken: "test-token",
+              mediaMaxMb: 20,
+              channels: { C123: { enabled: true } },
+            },
+          },
+        },
+      },
+    };
+    vi.spyOn(slackActionRuntime, "resolveSlackConversationInfo").mockResolvedValue({
+      type: "channel",
+    });
+    vi.spyOn(slackActionRuntime, "downloadSlackFile").mockRejectedValue(
+      new SlackFileDownloadCapError(
+        "Slack file F99 is 30.0 MB, above the 20.0 MB download cap for this Slack account (raise channels.slack.accounts.work.mediaMaxMb to allow it).",
+      ),
+    );
+
+    const result = await handleAction({
+      action: "download-file",
+      channel: "slack",
+      accountId: "work",
+      cfg,
+      params: { fileId: "F99", channelId: "C123" },
+    });
+    expect(result.details).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(
+        /30\.0 MB.*20\.0 MB.*channels\.slack\.accounts\.work\.mediaMaxMb/,
+      ),
+    });
+  });
 });
