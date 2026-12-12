@@ -488,6 +488,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     model: selectedLookupModel,
     agentId: args.agentId,
     sessionEntry: args.sessionEntry,
+    agentRuntimeId: args.resolvedHarness,
   });
   const reasoningLevel =
     args.resolvedReasoning ??

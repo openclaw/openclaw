@@ -252,6 +252,7 @@ export async function handleDirectiveOnly(
     agentId: activeAgentId,
     sessionEntry: directives.clearFastMode ? undefined : sessionEntry,
     sessionModel: speedModel,
+    agentRuntimeId: thinkingRuntime,
   });
   const effectiveFastMode =
     directives.fastMode ??

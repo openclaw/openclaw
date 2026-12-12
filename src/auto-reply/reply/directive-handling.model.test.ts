@@ -1117,11 +1117,19 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       fastModeDeclined: {
         provider: "anthropic",
         model: "claude-opus-4-6",
+        runtime: "claude-cli",
         reason: "extra_usage_disabled",
       },
     });
     const run = (command: string) =>
       runHandleCommand(command, {
+        cfg: {
+          agents: {
+            defaults: {
+              models: { "anthropic/claude-opus-4-6": { agentRuntime: { id: "claude-cli" } } },
+            },
+          },
+        },
         provider: "anthropic",
         model: "claude-opus-4-6",
         sessionEntry,

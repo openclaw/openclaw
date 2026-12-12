@@ -11,6 +11,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { formatFastModeCurrentStatus, resolveFastModeState } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
   setChannelConversationBindingMaxAgeBySessionKeyAsync,
@@ -272,6 +273,14 @@ export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
         model: params.model,
         agentId: params.agentId,
         sessionEntry: targetSessionEntry,
+        agentRuntimeId: resolveEffectiveAgentRuntime({
+          cfg: params.cfg,
+          provider: params.provider,
+          modelId: params.model,
+          agentId: params.agentId,
+          sessionKey: params.runtimePolicySessionKey,
+          sessionEntry: targetSessionEntry,
+        }),
       });
       return sessionCommandReply(
         formatFastModeCurrentStatus({

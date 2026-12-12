@@ -756,7 +756,12 @@ export function buildCliRunResult(params: {
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
         ...(output.fastModeDeclinedReason
-          ? { fastModeDeclinedReason: output.fastModeDeclinedReason }
+          ? {
+              fastModeDeclined: {
+                runtime: context.backendResolved.id,
+                reason: output.fastModeDeclinedReason,
+              },
+            }
           : {}),
         ...output.nativeCompaction,
         ...(cliSessionBinding ? { cliSessionBinding } : {}),

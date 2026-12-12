@@ -387,16 +387,25 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       { kind: "activity", updatedAt: Date.now() },
     ]);
   }
-  const fastModeDeclinedReason = runResult.meta?.agentMeta?.fastModeDeclinedReason;
-  if (fastModeDeclinedReason && providerUsed && modelUsed) {
+  const fastModeDeclined = runResult.meta?.agentMeta?.fastModeDeclined;
+  const requestedFastMode = runResult.meta?.agentMeta?.requestedFastMode;
+  // Only a turn that asked for Fast can have it refused.
+  if (
+    fastModeDeclined &&
+    requestedFastMode !== undefined &&
+    requestedFastMode !== false &&
+    providerUsed &&
+    modelUsed
+  ) {
+    const { reason, runtime } = fastModeDeclined;
     fastModeLog.warn(
-      `${formatFastModeDeclined({ provider: providerUsed, reason: fastModeDeclinedReason })} (${fastModeDeclinedReason}). ${providerUsed}/${modelUsed} ran at standard speed; session ${sessionKey ?? followupRun.run.sessionId} stops requesting Fast for this model until its speed or model changes.`,
+      `${formatFastModeDeclined({ provider: providerUsed, reason })} (${reason}). ${providerUsed}/${modelUsed} ran at standard speed on ${runtime}; session ${sessionKey ?? followupRun.run.sessionId} stops requesting Fast there until its speed or model changes.`,
     );
     if (!preserveUserFacingSessionState) {
       activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
         {
           kind: "fast-mode-declined",
-          declined: { provider: providerUsed, model: modelUsed, reason: fastModeDeclinedReason },
+          declined: { provider: providerUsed, model: modelUsed, runtime, reason },
         },
       ]);
     }

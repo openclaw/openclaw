@@ -257,7 +257,14 @@ export function readSessionRowInputs(params: {
       // Fast mode is a model property; a session without a model has none.
       fastModeState:
         provider && model
-          ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
+          ? resolveFastModeState({
+              cfg,
+              provider,
+              model,
+              agentId,
+              sessionEntry: entry,
+              agentRuntimeId: thinkingProjection.agentRuntime?.id,
+            })
           : undefined,
       hasAutomation: sessionHasAutomation(key, cfg, agentId) ? true : undefined,
       rowModelIdentity,

@@ -549,13 +549,22 @@ export function parseCliJson(
 }
 
 // Claude Code answers a refused Fast request by resending it at standard speed and reports why.
-// `sdk_opt_in_required` only means this turn did not ask for Fast.
+// Only account, organization and environment refusals hold until something changes; `pending`,
+// `network_error` and `unknown` describe an unfinished availability check, and
+// `sdk_opt_in_required` means the turn did not ask for Fast.
+const CLAUDE_FAST_MODE_REFUSALS = new Set([
+  "free",
+  "preference",
+  "extra_usage_disabled",
+  "model_not_allowed",
+  "not_first_party",
+  "disabled_by_env",
+]);
 function readClaudeFastModeDeclinedReason(parsed: Record<string, unknown>): string | undefined {
   const reason = parsed.fast_mode_disabled_reason;
   return parsed.fast_mode_state === "off" &&
     typeof reason === "string" &&
-    /^[a-z0-9_]{1,64}$/u.test(reason) &&
-    reason !== "sdk_opt_in_required"
+    CLAUDE_FAST_MODE_REFUSALS.has(reason)
     ? reason
     : undefined;
 }

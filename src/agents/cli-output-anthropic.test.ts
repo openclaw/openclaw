@@ -201,8 +201,10 @@ it("keeps Claude Code's reason when a requested Fast turn ran at standard speed"
     text: "one\ntwo\nthree",
     fastModeDeclinedReason: "extra_usage_disabled",
   });
-  // The same run without `--fast-mode on` reports only that Fast was not requested.
-  expect(
-    parse({ ...declined, fast_mode_disabled_reason: "sdk_opt_in_required" }),
-  ).not.toHaveProperty("fastModeDeclinedReason");
+  // Not requesting Fast, or an availability check that has not settled, is no refusal.
+  for (const reason of ["sdk_opt_in_required", "pending", "network_error", "unknown"]) {
+    expect(parse({ ...declined, fast_mode_disabled_reason: reason })).not.toHaveProperty(
+      "fastModeDeclinedReason",
+    );
+  }
 });

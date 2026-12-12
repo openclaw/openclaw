@@ -140,7 +140,12 @@ export function formatFastModeSourceSuffix(source: FastModeSource | undefined): 
 
 // Reasons Claude Code reports in `fast_mode_disabled_reason`; unknown codes stay verbatim.
 const FAST_MODE_DECLINED_REASON_TEXT: Readonly<Record<string, string>> = {
+  free: "this account has no plan or usage credits that include Fast",
+  preference: "the organization has turned Fast off",
   extra_usage_disabled: "usage credits are turned off for this account",
+  model_not_allowed: "Fast isn't allowed for this model",
+  not_first_party: "this provider doesn't offer Fast",
+  disabled_by_env: "Fast is disabled in this environment",
 };
 
 /** Plain-language reason a provider ran a requested Fast turn at standard speed. */

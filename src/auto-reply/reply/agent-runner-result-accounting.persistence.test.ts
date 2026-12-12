@@ -708,7 +708,8 @@ it("records a declined Fast turn on the session so later turns run at standard s
   fixture.setMeta({
     provider: "anthropic",
     model: "claude-opus-5-5",
-    fastModeDeclinedReason: "extra_usage_disabled",
+    requestedFastMode: true,
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
   });
 
   await finalizeReplyAgentRun(fixture.context);
@@ -718,6 +719,7 @@ it("records a declined Fast turn on the session so later turns run at standard s
     fastModeDeclined: {
       provider: "anthropic",
       model: "claude-opus-5-5",
+      runtime: "claude-cli",
       reason: "extra_usage_disabled",
     },
   });
