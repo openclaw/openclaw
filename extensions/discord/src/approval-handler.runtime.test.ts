@@ -89,30 +89,44 @@ async function buildPluginApprovalPayloadText(params?: {
 }
 
 describe("discordApprovalNativeRuntime", () => {
-  it("cleans up the confirmed overflow group after resolution", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(null, { status: 204 }));
-    try {
-      await discordApprovalNativeRuntime.transport.updateEntry?.({
-        ...handlerContext,
-        context: { token: "discord-token", config: { cleanupAfterResolve: true } },
-        request: request("approval-1", { command: "hostname" }),
-        approvalKind: "exec",
-        entry: { discordChannelId: "123", discordMessageId: "3", detailMessageIds: ["1", "2"] },
-        payload: { type: 17, components: [{ type: 10, content: "Approved" }] },
-        phase: "resolved",
+  it.each([
+    { phase: "resolved", decisionStatus: 204, detailStatus: 204 },
+    { phase: "expired", decisionStatus: 204, detailStatus: 204 },
+    { phase: "resolved", decisionStatus: 404, detailStatus: 204 },
+    { phase: "expired", decisionStatus: 404, detailStatus: 403 },
+  ] as const)(
+    "cleans up $phase overflow after decision DELETE=$decisionStatus",
+    async ({ phase, decisionStatus, detailStatus }) => {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+        const status = String(url).endsWith("/3") ? decisionStatus : detailStatus;
+        return status === 204
+          ? new Response(null, { status })
+          : Response.json({ message: "Unavailable" }, { status });
       });
-      expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(
-        ["3", "1", "2"].map((id) => [
-          `https://discord.com/api/v10/channels/123/messages/${id}`,
-          "DELETE",
-        ]),
-      );
-    } finally {
-      fetch.mockRestore();
-    }
-  });
+      try {
+        await discordApprovalNativeRuntime.transport.updateEntry?.({
+          ...handlerContext,
+          context: { token: "discord-token", config: { cleanupAfterResolve: true } },
+          request: request("approval-1", { command: "hostname" }),
+          approvalKind: "exec",
+          entry: { discordChannelId: "123", discordMessageId: "3", detailMessageIds: ["1", "2"] },
+          payload: { type: 17, components: [{ type: 10, content: "Approved" }] },
+          phase,
+        });
+        expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(
+          ["3", "1", "2"]
+            .map((id) => [`https://discord.com/api/v10/channels/123/messages/${id}`, "DELETE"])
+            .concat(
+              decisionStatus === 404
+                ? [["https://discord.com/api/v10/channels/123/messages/3", "PATCH"]]
+                : [],
+            ),
+        );
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
 
   it.each([
     { phase: "detail", failure: "rejected", cleanup: true, deleteFails: false },
@@ -199,7 +213,7 @@ describe("discordApprovalNativeRuntime", () => {
       editStatus: 200,
       methods: ["DELETE", "PATCH"],
     },
-    { phase: "expired", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["PATCH"] },
+    { phase: "expired", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     { phase: "resolved", cleanup: false, deleteStatus: 204, editStatus: 403, methods: ["PATCH"] },
   ] as const)(
     "finalizes $phase approvals with cleanup=$cleanup and DELETE=$deleteStatus/PATCH=$editStatus",

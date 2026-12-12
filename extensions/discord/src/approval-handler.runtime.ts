@@ -456,7 +456,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         ...(detailMessageIds.length > 1 ? { detailMessageIds: detailMessageIds.slice(0, -1) } : {}),
       };
     },
-    updateEntry: async ({ cfg, accountId, context, entry, payload, phase }) => {
+    updateEntry: async ({ cfg, accountId, context, entry, payload }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return;
@@ -464,10 +464,9 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       const container = payload as APIContainerComponent;
       const { token } = resolved.context;
       const { discordChannelId, discordMessageId } = entry;
-      const operations =
-        phase === "resolved" && resolved.context.config.cleanupAfterResolve
-          ? ["delete", "update"]
-          : ["update"];
+      const operations = resolved.context.config.cleanupAfterResolve
+        ? ["delete", "update"]
+        : ["update"];
       for (const operation of operations) {
         try {
           const { rest, request: discordRequest } = createDiscordClient({
@@ -485,15 +484,18 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
                 body: stripUndefinedFields(serializePayload(messagePayload)),
               });
           }
-          await discordApprovalMessageUpdates.enqueue(discordMessageId, () =>
-            discordRequest(request, `${operation}-approval`),
-          );
-          if (operation === "delete") {
-            await deleteApprovalDetailMessages(
-              { rest, request: discordRequest },
-              discordChannelId,
-              entry.detailMessageIds ?? [],
+          try {
+            await discordApprovalMessageUpdates.enqueue(discordMessageId, () =>
+              discordRequest(request, `${operation}-approval`),
             );
+          } finally {
+            if (operation === "delete") {
+              await deleteApprovalDetailMessages(
+                { rest, request: discordRequest },
+                discordChannelId,
+                entry.detailMessageIds ?? [],
+              );
+            }
           }
           return;
         } catch (err) {
