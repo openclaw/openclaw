@@ -6,7 +6,6 @@ import { formatLine } from "./output.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type {
   GatewayServiceControlArgs,
-  GatewayServiceEnv,
   GatewayServiceManageArgs,
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
