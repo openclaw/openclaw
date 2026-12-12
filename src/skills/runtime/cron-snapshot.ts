@@ -15,6 +15,7 @@ export async function resolveCronSkillsSnapshot(params: {
   existingSnapshot?: SkillSnapshot;
   librarySelections?: SkillSnapshot["librarySelections"];
   isFastTestEnv: boolean;
+  isExternalHook?: boolean;
 }): Promise<SkillSnapshot> {
   if (params.isFastTestEnv) {
     // Fast unit-test mode skips filesystem scans and snapshot refresh writes.
@@ -44,7 +45,7 @@ export async function resolveCronSkillsSnapshot(params: {
         }),
       }),
       watch: false,
-      hydrateExisting: false,
+      hydrateExisting: params.isExternalHook === true,
     })
   ).snapshot;
 }

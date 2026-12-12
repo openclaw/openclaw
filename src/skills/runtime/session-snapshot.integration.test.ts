@@ -23,6 +23,7 @@ import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import type { SkillSnapshot } from "../types.js";
+import { resolveCronSkillsSnapshot } from "./cron-snapshot.js";
 import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "./refresh-state.js";
 import * as skillsRefresh from "./refresh.js";
 import {
@@ -114,6 +115,24 @@ let params: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   params = await fixture();
 });
+it("restores the eligible skill catalog for a hook reusing a saved snapshot", async () => {
+  const { workspaceDir, config, catalog } = params;
+  const options = { workspaceDir, config, agentId: "main", isFastTestEnv: false };
+  const fresh = await resolveCronSkillsSnapshot(options);
+  expect(names(catalog(fresh))).toEqual(["visible"]);
+  const existingSnapshot = expectDefined(persist(fresh), "saved snapshot");
+  expect(catalog(existingSnapshot)).toEqual([]);
+  expect(await resolveCronSkillsSnapshot({ ...options, existingSnapshot })).toBe(existingSnapshot);
+
+  const hook = await resolveCronSkillsSnapshot({
+    ...options,
+    existingSnapshot,
+    isExternalHook: true,
+  });
+  expect(names(catalog(hook))).toEqual(["visible"]);
+  expect(params.source(hook, "visible")).toBe(params.visibleFile);
+});
+
 it.each([
   { name: "deploy", savedName: "deploy", reservedName: undefined },
   { name: "probe", savedName: "snapshot-node-probe", reservedName: undefined },
