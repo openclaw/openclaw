@@ -52,12 +52,26 @@ export function sessionCatalogRequestError(error: unknown): NonNullable<SessionC
   };
 }
 
+function appendCatalogSessionRows(
+  sessions: SessionCatalogSession[],
+  page: readonly SessionCatalogSession[],
+  earlierIds: ReadonlySet<string>,
+): void {
+  for (const session of page) {
+    if (!earlierIds.has(session.threadId)) {
+      sessions.push(session);
+    }
+  }
+}
+
 export function mergeCatalogSessionRows(
   first: readonly SessionCatalogSession[],
   second: readonly SessionCatalogSession[],
 ): SessionCatalogSession[] {
   const seen = new Set(first.map((session) => session.threadId));
-  return [...first, ...second.filter((session) => !seen.has(session.threadId))];
+  const sessions = [...first];
+  appendCatalogSessionRows(sessions, second, seen);
+  return sessions;
 }
 
 export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">): boolean {
@@ -149,6 +163,8 @@ export async function refetchExpandedSessionCatalogPages(params: {
             return host;
           }
           let sessions = host.sessions;
+          let earlierIds: Set<string> | undefined;
+          let indexedRows = 0;
           let nextCursor = host.nextCursor;
           let pageError = host.error;
           const preserveOnError = (error: NonNullable<SessionCatalog["error"]>) =>
@@ -210,7 +226,14 @@ export async function refetchExpandedSessionCatalogPages(params: {
                 catalog.requiresFreshList,
               );
             }
-            sessions = mergeCatalogSessionRows(sessions, pageHost.sessions);
+            if (!earlierIds) {
+              sessions = host.sessions.slice();
+              earlierIds = new Set<string>();
+            }
+            for (; indexedRows < sessions.length; indexedRows += 1) {
+              earlierIds.add(sessions[indexedRows]!.threadId);
+            }
+            appendCatalogSessionRows(sessions, pageHost.sessions, earlierIds);
             nextCursor = pageHost.nextCursor;
             pageError = pageHost.error ?? page?.error;
             if (nextCursor && requestedCursors.has(nextCursor)) {
