@@ -233,3 +233,15 @@ it("reports and clears a failed JavaScript mock through its TypeScript path", as
   vi.doUnmock("/test/helpers/promise.ts");
   await mocker.resolveMocks();
 });
+
+it("rejects a computed import of a failed aliased mock", async () => {
+  const specifier = "zod";
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("zod registration failed"));
+  vi.doMock("zod");
+  try {
+    await expect(import(specifier)).rejects.toThrow("zod registration failed");
+  } finally {
+    vi.doUnmock("zod");
+  }
+});
