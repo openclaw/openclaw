@@ -458,22 +458,22 @@ export function redactJsonRecord(
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
             const firstIndex = firstIntersectingToken(tokens, capture.start);
-            // A serialized URL or form capture can include JSON syntax past its value.
-            // Only the scalar where that capture starts may receive its edit.
             const limit = group.scalarOnly
               ? Math.min(firstIndex + 1, tokens.length)
               : tokens.length;
             for (let index = firstIndex; index < limit; index += 1) {
               const token = expectDefined(tokens[index], "serialized capture token");
-              if (token.currentStart >= capture.end || (group.scalarOnly && token.isKey)) {
+              if (token.currentStart >= capture.end) {
                 break;
               }
               const unquoted = token.raw || token.deferEncoding;
               const padding = unquoted ? 0 : 1;
-              const captureInsideToken =
-                capture.start >= token.currentStart + padding &&
-                capture.end <= token.currentEnd - padding;
-              if (batch && token.isKey && !captureInsideToken) {
+              const startsInToken = capture.start >= token.currentStart + padding;
+              const captureInsideToken = startsInToken && capture.end <= token.currentEnd - padding;
+              if (
+                token.isKey &&
+                (group.scalarOnly ? !startsInToken : batch && !captureInsideToken)
+              ) {
                 continue;
               }
               const value = token.currentValue;

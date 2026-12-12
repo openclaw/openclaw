@@ -831,6 +831,20 @@ describe("redactSensitiveLines", () => {
       ).toStrictEqual(expected);
     }
   });
+
+  it.each(["", "&safe=1"])("masks credentials inside URL-shaped keys (suffix %j)", (suffix) => {
+    const url = "https://gw.example.test/?client%5Fsecret=";
+    const record = {
+      upstreams: { [`${url}fixture-value${suffix}`]: 503 },
+      _meta: { logLevelName: "ERROR" },
+    };
+    const expected = { upstreams: { [`${url}***${suffix}`]: 503 }, _meta: record._meta };
+    expect(redactLogRecordForTransport(record)).toEqual(expected);
+    expect(
+      redactSensitiveLines([JSON.stringify(record)], resolveRedactOptions({ mode: "tools" })),
+    ).toEqual([JSON.stringify(expected)]);
+  });
+
   it("returns lines unmodified when redaction is off", () => {
     const resolved = resolveRedactOptions({ mode: "off", patterns: defaults });
     const secret = "opaque-registry-value-1234567890";

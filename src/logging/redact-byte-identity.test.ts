@@ -12,8 +12,6 @@ import {
 // Recorded outputs from the pre-fix implementation (git HEAD before the boundary-leak fix)
 // over a deterministic corpus. Whole-text matching must keep every text under the old
 // 32,768-character slicing threshold byte-identical through each entry point.
-// Two log-record expectations restore a sibling level field that a form capture had
-// overwritten. Their masked message bytes are unchanged.
 type Fixture = {
   samples: string[];
   outputs: [string, string, string][];
