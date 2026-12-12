@@ -24,11 +24,11 @@ without OCE or Kubernetes and does not change this sandbox-only backend.
 
 ## Prerequisites
 
-- `openshell` CLI installed and on the OpenClaw Gateway process's `PATH` (or a
-  custom absolute path via
-  `plugins.entries.openshell.config.command`)
+- OpenShell **v0.1.5 or newer** on the OpenClaw Gateway process's `PATH` (or a
+  custom absolute path via `plugins.entries.openshell.config.command`). Sandbox
+  creation requires `openshell sandbox create --annotation` to record the admitted
+  creation source. OpenShell v0.1.11 is the verified version.
 - OpenSSH client available on the Gateway host
-- OpenShell `v0.0.88` or newer when configuring an OpenShell workspace
 - An active, reachable OpenShell gateway with permission to create sandboxes.
   Local gateways do not require a cloud account
 - A supported compute runtime on the OpenShell gateway host when using local
