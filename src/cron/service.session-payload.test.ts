@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -88,6 +89,90 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
 describe("ordinary session agent turns", () => {
+  it("binds a transferred job's parent without accepting it for the recipient", async () => {
+    const profiles = await createOpenClawTestState({
+      scenario: "minimal",
+      prepareProfileCatalog: true,
+    });
+    cleanups.push(() => profiles.cleanup());
+    const alice = ensureProfileForEmail("bind-owner@example.test").id;
+    const bob = ensureProfileForEmail("bind-recipient@example.test").id;
+    const parent = "agent:main:project:handoff";
+    const { cron, run } = await service();
+    await cron.start();
+    const job = await cron.add(
+      jobInput({
+        enabled: false,
+        sessionTarget: "isolated",
+        owner: { agentId: "main", sessionKey: parent, accountId: "default" },
+      }),
+      {
+        createdActor: { type: "human", source: "profile", id: alice },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: parent,
+          ownerAccountId: "default",
+        },
+      },
+    );
+    await cron.update(job.id, { ownerProfileId: bob });
+    const held = expectDefined(await cron.readJob(job.id), "transferred job");
+    const template = createTestCronOperatorSource(parent).source;
+    const source = { ...template, snapshot: { ...template.snapshot, profileId: alice } };
+    const sourceConversation = {
+      sessionKey: parent,
+      sessionId: "parent-session",
+      lifecycleRevision: "rev-1",
+    };
+    await cron.update(
+      job.id,
+      {},
+      {
+        bindSourceConversation: sourceConversation,
+        operatorSource: source,
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...held,
+          sourceConversation,
+        }),
+      },
+    );
+    const bound = expectDefined(await cron.readJob(job.id), "bound transferred job");
+    expect(bound).toMatchObject({
+      ownerProfileId: bob,
+      enabled: false,
+      ownerTransferPending: true,
+      sourceConversation,
+    });
+    await cron.run(job.id, "force");
+    expect(run).not.toHaveBeenCalled();
+    const recipient = {
+      version: 1 as const,
+      kind: "gateway" as const,
+      agentId: "main",
+      sourceRunId: "recipient-reauthorizes",
+      snapshot: { ...template.snapshot, profileId: bob },
+    };
+    await cron.update(
+      job.id,
+      { enabled: true },
+      {
+        operatorSource: recipient,
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
+          expectDefined(await cron.readJob(job.id), "held job"),
+        ),
+      },
+    );
+    expect(await cron.readJob(job.id)).toMatchObject({
+      ownerProfileId: bob,
+      enabled: true,
+      operatorSource: { source: recipient },
+    });
+    expect((await cron.readJob(job.id))?.ownerTransferPending).toBeUndefined();
+  });
+
   it("keeps the original due time without an offer when the receiver already authorized this job", async () => {
     const profiles = await createOpenClawTestState({
       scenario: "minimal",
@@ -167,7 +252,11 @@ describe("ordinary session agent turns", () => {
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
       // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
-      const { source } = createTestCronOperatorSource("agent:main:main");
+      const originalSource = createTestCronOperatorSource("agent:main:main").source;
+      const source = {
+        ...originalSource,
+        snapshot: { ...originalSource.snapshot, profileId: alice.id },
+      };
       await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
