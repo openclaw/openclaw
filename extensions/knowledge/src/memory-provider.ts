@@ -94,6 +94,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
+        useLane = true,
       ): Promise<T> => {
         lease();
         // Content access is decided by the lease, before any store resolution.
@@ -114,16 +115,20 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         }
         const guarded: VaultAccess = {
           ...opened.access,
+          signal: context.signal,
           assertCurrent: () => {
             lease();
             opened.access.assertCurrent();
           },
         };
-        return opened.runtime.enqueue(guarded.assertCurrent, async () => {
+        const execute = async () => {
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
-        });
+        };
+        return useLane
+          ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
+          : execute();
       };
       return {
         provider: {
@@ -370,6 +375,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 coverage: "complete" as const,
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
+              true,
+              false,
             ),
           health: async () => {
             const healthOnly = pinned.principal.healthOnly;
