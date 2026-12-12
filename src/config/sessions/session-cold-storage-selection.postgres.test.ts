@@ -120,6 +120,13 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       maxTranscripts: 1,
       maxBytes: 64 * 1024 * 1024,
     };
+    const protectionRead = expect.objectContaining({
+      engine: "postgres",
+      outcome: "ok",
+      sql: expect.stringMatching(
+        /select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/,
+      ),
+    });
     for (const { maxTranscripts, beforeMs, needsProtection } of [
       { maxTranscripts: 1, beforeMs: 100, needsProtection: false },
       { maxTranscripts: 2, beforeMs: 1, needsProtection: false },
@@ -132,13 +139,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
         coldId,
       ]);
       expect(selected.value.plans).toEqual([]);
-      const protectionRead = expect.objectContaining({
-        engine: "postgres",
-        outcome: "ok",
-        sql: expect.stringMatching(
-          /select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/,
-        ),
-      });
       if (!needsProtection) {
         expect(observation.events).not.toEqual(expect.arrayContaining([protectionRead]));
       } else {
@@ -170,6 +170,14 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
             .set({ storage: "file", archive_blob: null })
             .where("session_id", "=", coldId),
         );
+        // Keep only the file-backed window below the selection cutoff.
+        executeSqliteQuerySync(
+          writer.db,
+          db
+            .updateTable("session_windows")
+            .set({ updated_at: input.beforeMs })
+            .where("session_id", "!=", coldId),
+        );
         const header = JSON.stringify({ type: "session", id: coldId, version: 3 });
         executeSqliteQuerySync(
           writer.db,
@@ -195,5 +203,16 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
         event.sql.includes('from "transcript_events"'),
     );
     expect(eventReads).toHaveLength(1);
+
+    const beforeOldWindow = observation.events.length;
+    const oldArchive = admit(() => selectSessionColdBatch(input));
+    assert(oldArchive.found);
+    expect(oldArchive.value).toMatchObject({
+      plans: [],
+      externalizations: [],
+      cleanupSessionIds: [],
+      freePages: 0,
+    });
+    expect(observation.events.slice(beforeOldWindow)).not.toContainEqual(protectionRead);
   });
 });
