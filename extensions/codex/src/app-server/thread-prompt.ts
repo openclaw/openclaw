@@ -387,6 +387,9 @@ export function buildDeveloperInstructions(
           .join(", ")}.`
       : undefined,
     deferredToolDiscoveryGuidance,
+    toolNames.has("gateway_exec")
+      ? `Codex's native shell does not receive OpenClaw Secret Store values or protected egress sentinels. Run a command that needs a stored credential with \`${toolNames.get("gateway_exec")}\`. If native shell reports a missing credential or environment variable, retry there only if the command is safe to repeat or you confirm it had no side effects. Otherwise check what already happened and complete only the remaining work.`
+      : undefined,
     policyInDeveloperCarrier ? listToolPromptGuidance(toolNames.keys()).join("\n\n") : undefined,
     delegationGuidanceAvailable
       ? buildDelegationGuidanceSection({
