@@ -135,7 +135,7 @@ export function describeEndedTaskCommands(
   scopeKeys: ReadonlySet<string>,
   endedAt: number,
 ): string | undefined {
-  const sessions = listExecSessionsForCancellation()
+  const sessions = listExecSessionsForCancellation(false)
     .filter(
       (session) =>
         session.scopeKey !== undefined &&

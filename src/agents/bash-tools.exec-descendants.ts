@@ -5,7 +5,11 @@ import type { ManagedRun } from "../process/supervisor/index.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
 import { adoptExecSurvivors } from "./bash-process-adopted.js";
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
-import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
+import {
+  buildExecRuntimeErrorOutcome,
+  joinExecFailureOutput,
+  type ExecProcessOutcome,
+} from "./bash-tools.exec-output.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
 const UNCONFIRMED_DESCENDANT_CLEANUP_NOTE =
@@ -51,6 +55,43 @@ export async function settleHostExecDescendants(
   let finalOutcome = outcome;
   let extinction: ProcessExtinctionResult | undefined;
   try {
+    if (handsOff && managedRun.waitForSurvivors) {
+      const survivors = await managedRun.waitForSurvivors();
+      if (survivors) {
+        const lines = adoptExecSurvivors(session, survivors, managedRun);
+        if (lines.length > 0) {
+          finalOutcome = withNote(session, finalOutcome, warnings, lines.join("\n"));
+        }
+        if (!session.requestCancelled) {
+          return finalOutcome;
+        }
+        managedRun.cancel();
+      }
+    }
+    if (managedRun.waitForSurvivors && managedRun.waitForStop) {
+      if (!session.requestCleanup) {
+        adoptExecSurvivors(session, [], managedRun);
+      }
+      const stopped = await session.requestCleanup!.stop();
+      if (stopped.status === "uncertain") {
+        recordAgentCleanupFailure();
+        const detail = `Command descendant cleanup could not be confirmed: ${redactToolPayloadText(stopped.reason)}`;
+        const aggregated = session.aggregated.trim();
+        return finalOutcome.status === "completed"
+          ? buildExecRuntimeErrorOutcome({
+              error: detail,
+              aggregated,
+              durationMs: finalOutcome.durationMs,
+            })
+          : {
+              ...finalOutcome,
+              aggregated,
+              message: joinExecFailureOutput(finalOutcome.message, detail),
+              reason: joinExecFailureOutput(finalOutcome.reason, detail),
+            };
+      }
+      return finalOutcome;
+    }
     extinction = await managedRun.waitForExtinction?.();
   } catch (error) {
     if (outcome.status !== "completed" || session.requestCancelled) {

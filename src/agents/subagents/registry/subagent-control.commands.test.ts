@@ -359,7 +359,8 @@ it.each([
       expect(ordinaryCommand.exited).toBe(shouldCancel);
       if (shouldCancel) {
         expect(ordinaryCommand.exitReason).toBe("manual-cancel");
-        expect(ordinaryCommand.finalizationFailed === true).toBe(alternate);
+        expect(ordinaryCommand.cleanupUncertain === true).toBe(alternate);
+        expect(ordinaryCommand.finalizationFailed).not.toBe(true);
       }
       expectServiceSurvives(independentService);
       if (nestedReceipt) {
@@ -598,10 +599,8 @@ it.each(["confirmed", "uncertain", "late-revoked-evicted", "late-owner-evicted"]
       const ordinary = expectDefined(commands[late ? 2 : 0], "ordinary child command");
       const service = expectDefined(commands[1], "independent child service");
       expect(ordinary).toMatchObject({ exited: true, exitReason: "manual-cancel" });
-      expect(ordinary.finalizationFailed === true).toBe(cleanup !== "confirmed");
-      if (cleanup === "uncertain") {
-        expect(ordinary.cleanupUncertain).toBe(true);
-      }
+      expect(ordinary.cleanupUncertain === true).toBe(cleanup !== "confirmed");
+      expect(ordinary.finalizationFailed).not.toBe(true);
       if (late || lateOwner) {
         expect(recordEvicted).toBe(true);
         expectEvicted(ordinary);

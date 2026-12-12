@@ -49,6 +49,7 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   windowsShellCommand?: string;
   /** Hand off descendants after root exit; ignored where custody cannot be handed off. */
   releaseOnRootExit?: true;
+  retainOwnerOnRootExit?: true;
   retainNativeCustody?: true;
 } & (
     | {
@@ -273,8 +274,12 @@ export function createServiceChildStart(
   generation: string,
   acknowledgeClosing: boolean,
 ): ServiceChildStart {
+  const retainOwnerOnRootExit = preparation.releaseOnRootExit && params.retainOwnerOnRootExit;
   return {
-    type: params.initiateSpawn || params.prepareTargetSpawn ? "prepare" : "start",
+    type:
+      params.initiateSpawn || params.prepareTargetSpawn || retainOwnerOnRootExit
+        ? "prepare"
+        : "start",
     executionIntent: params.executionIntent,
     executionScopeKey: params.executionScopeKey,
     generation,
@@ -293,6 +298,7 @@ export function createServiceChildStart(
     nativeProcessOwner: preparation.nativeProcessOwner,
     ...(acknowledgeClosing ? { acknowledgeClosing: true as const } : {}),
     ...(preparation.releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+    ...(retainOwnerOnRootExit ? { retainOwnerOnRootExit: true as const } : {}),
     windowsShellCommand: params.windowsShellCommand,
   };
 }

@@ -4,6 +4,15 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { adoptExecSurvivors } from "../../agents/bash-process-adopted.js";
+import { drainAgentExecProcesses } from "../../agents/bash-process-control.js";
+import {
+  addSession,
+  deleteSession,
+  getFinishedSession,
+  markExited,
+} from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
@@ -82,6 +91,20 @@ function clock(now = 10_000) {
   return vi.spyOn(performance, "now").mockReturnValue(now);
 }
 const rootResult = { code: 0, signal: null };
+
+async function startRetainedRelay(platform: "darwin" | "linux") {
+  const stub = mockWritableRelay(platform);
+  stub.child.unref = vi.fn();
+  const writes = vi.spyOn(stub.control, "write");
+  const frames = () => writes.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+  const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+  const { emit } = relayPeer(stub);
+  emit({ type: "prepared", retainOwnerOnRootExit: true, targetStop: true });
+  await nextTurn();
+  expect(frames().map((frame) => frame.type)).toEqual(["launch"]);
+  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+  return { stub, frames, emit, adapter: await starting };
+}
 
 it("cannot replace strict Linux custody with an inner anchor receipt", async () => {
   const stub = mockWritableRelay("linux");
@@ -1111,3 +1134,335 @@ it.each(["waiting", "native receipt", "group receipt"] as const)(
     expect(await result).toMatchObject({ cleanup: mode === "waiting" ? "forced" : "cooperative" });
   },
 );
+
+it.each([
+  ["darwin", "retired"],
+  ["darwin", "lost"],
+  ["linux", "retired"],
+  ["linux", "lost"],
+  ["linux", "explicit-release"],
+  ["linux", "unsolicited-release"],
+  ["linux", "uncertified-close"],
+] as const)("preserves retained %s custody through %s", async (platform, mode) => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay(platform);
+  let replacementAlive = false;
+  let replacementSignals = 0;
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (signal !== 0 && signal !== undefined) {
+      replacementSignals += 1;
+      replacementAlive = false;
+    }
+    if (pid === 0 || replacementAlive) {
+      return true;
+    }
+    throw Object.assign(new Error("original group absent"), { code: "ESRCH" });
+  });
+  const nativeKill = vi.spyOn(stub.child, "kill");
+  const survivors = [{ pid: 1236, ownedBySupervisor: true }];
+  const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors });
+  stub.stdout.end();
+  stub.stderr.end();
+  await expect(adapter.wait()).resolves.toEqual(rootResult);
+  await expect(adapter.waitForSurvivors!()).resolves.toEqual(survivors);
+  expect(settled).not.toHaveBeenCalled();
+  const release = mode === "explicit-release" ? adapter.release!() : undefined;
+  if (release) {
+    await nextTurn();
+    expect(frames().map((frame) => frame.type)).toContain("release");
+  }
+  if (mode === "retired" || mode === "uncertified-close") {
+    emit({
+      type: "closing",
+      reason: "lineage-closed",
+      ...(mode === "uncertified-close" ? { descendantsReaped: undefined } : {}),
+    });
+    stub.lineage.end();
+    await nextTurn();
+  } else if (mode !== "lost") {
+    emit({ type: "released", survivors });
+  }
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  if (release) {
+    await expect(release).resolves.toEqual(survivors);
+    await expect(extinction).resolves.toEqual({ status: "released", survivors });
+  } else if (mode === "retired") {
+    await expect(extinction).resolves.toBeUndefined();
+  } else {
+    await expect(extinction).rejects.toThrow(
+      mode === "uncertified-close"
+        ? "native owner closed without kernel descendant extinction"
+        : mode === "unsolicited-release"
+          ? "released without a hand-off request"
+          : "cleanup identity lost",
+    );
+  }
+  await expect(adapter.waitForStop!()).resolves.toMatchObject({
+    status: mode === "retired" ? "stopped" : "uncertain",
+  });
+  replacementAlive = true;
+  adapter.kill("SIGTERM");
+  adapter.kill("SIGKILL");
+  await nextTurn();
+  expect(replacementSignals).toBe(0);
+  expect(nativeKill).not.toHaveBeenCalled();
+  expect(frames().map((frame) => frame.type)).not.toContain("cancel");
+  adapter.dispose();
+});
+
+it.each([
+  ["linux", undefined],
+  ["linux", true],
+  ["darwin", undefined],
+  ["darwin", true],
+] as const)(
+  "refuses an unsupported retained target owner before launching its payload on %s (retained=%s)",
+  async (platform, retained) => {
+    const stub = mockWritableRelay(platform);
+    const writes = vi.spyOn(stub.control, "write");
+    const starting = startRelay({ releaseOnRootExit: true, retainOwnerOnRootExit: true });
+    void starting.catch(() => {});
+    const { start, emit } = relayPeer(stub);
+    expect(start.type).toBe("prepare");
+    emit({ type: "prepared", retainOwnerOnRootExit: retained });
+    await nextTurn();
+    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).toEqual(["cancel"]);
+    emit({
+      type: "startup-error",
+      anchorPid: 1235,
+      error: "command startup cancelled before spawn",
+    });
+    emit({ type: "closing", reason: "lineage-lost" });
+    stub.stdout.end();
+    stub.stderr.end();
+    stub.lineage.end();
+    await nextTurn();
+    stub.control.destroy();
+    stub.disconnectMock();
+    stub.emitExit(0);
+    await expect(starting).rejects.toThrow("The command did not start.");
+    expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)).type)).not.toContain(
+      "launch",
+    );
+  },
+);
+
+it.each(["manual-first", "stop-first", "control-lost"] as const)(
+  "separates the retained %s Stop attempt from live custody",
+  async (order) => {
+    const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
+    const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({ type: "survivors", survivors: [target] });
+    stub.stdout.end();
+    stub.stderr.end();
+    await adapter.wait();
+    await adapter.waitForSurvivors!();
+    const [extinction, settled] = observeSettlement(adapter.waitForExtinction());
+    if (order === "stop-first") {
+      adapter.kill("SIGTERM");
+    }
+    const first = adapter.stopTarget!(target);
+    const concurrent = adapter.stopTarget!(target);
+    expect(first).toBe(concurrent);
+    if (order === "manual-first") {
+      adapter.kill("SIGTERM");
+    }
+    await nextTurn();
+    expect(frames().filter((frame) => frame.type === "target-stop")).toHaveLength(
+      order === "stop-first" ? 0 : 1,
+    );
+    const uncertain = {
+      status: "uncertain" as const,
+      reason: "synthetic target observation unavailable",
+    };
+    if (order === "control-lost") {
+      closeStub(stub);
+      await expect(first).resolves.toMatchObject({ status: "uncertain" });
+      await expect(extinction).rejects.toThrow("cleanup identity lost");
+      await expect(adapter.stopTarget!(target)).resolves.toMatchObject({ status: "uncertain" });
+    } else {
+      emit({ type: "stop-result", outcome: uncertain });
+      await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+      await expect(first).resolves.toEqual(uncertain);
+      expect(settled).not.toHaveBeenCalled();
+      await expect(adapter.release!()).resolves.toBeUndefined();
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      closeStub(stub);
+      await expect(extinction).rejects.toThrow("cleanup identity lost");
+      await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+    }
+    adapter.dispose();
+  },
+);
+
+it("retries an uncertain retained Stop without releasing custody", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("linux");
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors: [{ pid: 1236, startTime: 100, ownedBySupervisor: true }] });
+  stub.stdout.end();
+  stub.stderr.end();
+  await adapter.wait();
+  adapter.kill("SIGTERM");
+  emit({ type: "stop-result", outcome: { status: "uncertain", reason: "SIGTERM failed (EPERM)" } });
+  await expect(adapter.waitForStop!()).resolves.toMatchObject({ status: "uncertain" });
+  adapter.kill("SIGTERM");
+  const retry = adapter.waitForStop!();
+  await nextTurn();
+  expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(2);
+  emit({ type: "stop-result", outcome: { status: "stopped" } });
+  await expect(retry).resolves.toEqual({ status: "stopped" });
+  closeStub(stub);
+  await adapter.waitForExtinction().catch(() => {});
+  adapter.dispose();
+});
+
+it("forwards only an accepted uncertain target retry after whole Stop begins", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
+  const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+  const sibling = { pid: 1237, startTime: 101, ownedBySupervisor: true };
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors: [target, sibling] });
+  stub.stdout.end();
+  stub.stderr.end();
+  await adapter.wait();
+  await adapter.waitForSurvivors!();
+  const first = adapter.stopTarget!(target);
+  adapter.kill("SIGTERM");
+  const uncertain = { status: "uncertain" as const, reason: "target KILL denied" };
+  emit({ type: "stop-result", outcome: uncertain });
+  await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+  await expect(first).resolves.toEqual(uncertain);
+  const retry = adapter.stopTarget!(target);
+  expect(adapter.stopTarget!(target)).toBe(retry);
+  await expect(adapter.stopTarget!(sibling)).resolves.toEqual(uncertain);
+  await nextTurn();
+  const requests = frames().filter((frame) => frame.type === "target-stop");
+  expect(requests).toHaveLength(2);
+  expect(requests.map((request) => request.target)).toEqual([target, target]);
+  expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(1);
+  emit({
+    type: "target-stop-result",
+    requestSequence: requests[1].sequence,
+    outcome: { status: "stopped" },
+  });
+  await expect(retry).resolves.toEqual({ status: "stopped" });
+  closeStub(stub);
+  await adapter.waitForExtinction().catch(() => {});
+  adapter.dispose();
+});
+
+it.each(["stopped", "uncertain"] as const)(
+  "keeps accepted target cleanup across a %s one-shot handoff",
+  async (status) => {
+    const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
+    const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({ type: "survivors", survivors: [target] });
+    stub.stdout.end();
+    stub.stderr.end();
+    await adapter.wait();
+    await adapter.waitForSurvivors!();
+    const stopped = adapter.stopTarget!(target);
+    const released = adapter.release!();
+    const [extinction, extinct] = observeSettlement(adapter.waitForExtinction());
+    await nextTurn();
+    expect(frames().some((frame) => frame.type === "release")).toBe(false);
+    const request = frames().find((frame) => frame.type === "target-stop");
+    expect(request).toBeDefined();
+    emit({
+      type: "target-stop-result",
+      requestSequence: request.sequence,
+      outcome: status === "stopped" ? { status } : { status, reason: "target remains" },
+    });
+    await expect(stopped).resolves.toMatchObject({ status });
+    await nextTurn();
+    if (status === "stopped") {
+      expect(frames().some((frame) => frame.type === "release")).toBe(true);
+      emit({ type: "released", survivors: [{ pid: 1237 }] });
+      await expect(released).resolves.toEqual([{ pid: 1237 }]);
+      await expect(extinction).resolves.toMatchObject({ status: "released" });
+    } else {
+      await expect(released).resolves.toBeUndefined();
+      expect(extinct).not.toHaveBeenCalled();
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      const retry = adapter.stopTarget!(target);
+      expect(adapter.stopTarget!(target)).toBe(retry);
+      const handoff = adapter.release!();
+      await nextTurn();
+      const requests = frames().filter((frame) => frame.type === "target-stop");
+      expect(requests).toHaveLength(2);
+      expect(frames().some((frame) => frame.type === "release")).toBe(false);
+      emit({
+        type: "target-stop-result",
+        requestSequence: requests[1].sequence,
+        outcome: { status: "stopped" },
+      });
+      await expect(retry).resolves.toEqual({ status: "stopped" });
+      await nextTurn();
+      expect(frames().some((frame) => frame.type === "release")).toBe(true);
+      emit({ type: "released", survivors: [{ pid: 1237 }] });
+      await expect(handoff).resolves.toEqual([{ pid: 1237 }]);
+      await expect(extinction).resolves.toMatchObject({ status: "released" });
+    }
+    adapter.dispose();
+  },
+);
+
+it("refreshes future Stop receipts after extinction before draining a finished agent record", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("linux");
+  vi.spyOn(childAdapter, "createChildAdapter").mockResolvedValue({
+    adapter,
+    ready: Promise.resolve(),
+  });
+  const supervisor = createProcessSupervisor();
+  const session = createProcessSessionFixture({ id: "confirmed-receipt", backgrounded: true });
+  session.agentId = "confirmed-receipt-agent";
+  addSession(session);
+  const run = await supervisor.spawn({
+    runId: session.id,
+    mode: "child",
+    argv: ["synthetic-command"],
+    releaseOnRootExit: true,
+    retainOwnerOnRootExit: true,
+  });
+  try {
+    emit({ type: "root-result", code: 0, signal: null });
+    emit({
+      type: "survivors",
+      survivors: [{ pid: 1236, startTime: 100, ownedBySupervisor: true }],
+    });
+    stub.stdout.end();
+    stub.stderr.end();
+    await run.wait();
+    adoptExecSurvivors(session, [], run);
+    markExited(session, 0, null, "completed");
+    const first = run.waitForStop!();
+    const attempt = session.requestCleanup!.stop();
+    const uncertain = { status: "uncertain" as const, reason: "target still unconfirmed" };
+    emit({ type: "stop-result", outcome: uncertain });
+    await expect(first).resolves.toEqual(uncertain);
+    await expect(attempt).resolves.toEqual(uncertain);
+    emit({ type: "closing", reason: "lineage-closed" });
+    stub.lineage.end();
+    await nextTurn();
+    closeStub(stub);
+    await run.waitForExtinction!();
+    await nextTurn();
+    expect(session.requestCleanup!.active).toBe(false);
+    expect(getFinishedSession(session.id)).toBe(session);
+    await expect.soft(first).resolves.toEqual(uncertain);
+    await expect.soft(run.waitForStop!()).resolves.toEqual({ status: "stopped" });
+    await expect(drainAgentExecProcesses(session.agentId, () => {})).resolves.toBeUndefined();
+    expect(session.cleanupUncertain).toBe(false);
+    expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(1);
+  } finally {
+    closeStub(stub);
+    await supervisor.shutdown();
+    deleteSession(session.id);
+    adapter.dispose();
+  }
+});

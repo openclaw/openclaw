@@ -63,7 +63,8 @@ export type ExecRequestOwner = {
   readonly signal: AbortSignal;
   /** Physical settlement for Stop, with an optional earlier restart handoff. */
   readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
-  cleanupUncertain: boolean;
+  readonly cleanupUncertain: boolean;
+  cleanupFailures?: Set<object>;
 };
 
 type ExecRequestTurn = {
@@ -146,8 +147,27 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     controller,
     signal: controller.signal,
     pendingProcesses: new Map(),
-    cleanupUncertain: false,
+    get cleanupUncertain() {
+      return (this.cleanupFailures?.size ?? 0) > 0;
+    },
   };
+}
+
+export function setExecRequestCleanupUncertain(
+  owners: readonly ExecRequestOwner[] | undefined,
+  cleanup: object,
+  uncertain: boolean,
+): void {
+  for (const owner of owners ?? []) {
+    if (uncertain) {
+      (owner.cleanupFailures ??= new Set()).add(cleanup);
+    } else {
+      owner.cleanupFailures?.delete(cleanup);
+      if (owner.cleanupFailures?.size === 0) {
+        delete owner.cleanupFailures;
+      }
+    }
+  }
 }
 
 /** Explicit services retain their requester with a lifetime independent of ordinary Stop. */

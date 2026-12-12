@@ -4509,6 +4509,21 @@ describe("ci workflow guards", () => {
       }
       expect(job.strategy["max-parallel"]).toBe(3);
       expect(runStep.env.OPENCLAW_VITEST_MAX_WORKERS).toBe(2);
+      const scripts: Record<string, string> = JSON.parse(
+        readFileSync("package.json", "utf8"),
+      ).scripts;
+      const targets = Object.entries(scripts)
+        .filter(([name]) => /^test:macos:ci:\d+$/u.test(name))
+        .flatMap(([, command]) => command.split(/\s+/u));
+      for (const file of [
+        "src/process/supervisor/service-child-group-anchor.target-stop.test.ts",
+        "src/process/supervisor/supervisor.anchored-shell.real.test.ts",
+      ]) {
+        expect(
+          targets.filter((target) => target === file),
+          file,
+        ).toEqual([file]);
+      }
     },
   );
 

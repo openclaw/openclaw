@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as identity from "../../shared/pid-alive.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import type { ProcessSignalReservation } from "./process-signals.js";
 
 const SELF = process.pid;
 
@@ -176,3 +178,92 @@ it("still fails when the owner's own stat read reports ESRCH", () => {
   });
   expect(() => acquireLinuxChildSubreaper()).toThrow("no such process");
 });
+
+function nativeReservationFixture() {
+  const state: { children: number[]; birth: number | null } = { children: [], birth: 10 };
+  const reservations = new Map<number, ProcessSignalReservation>();
+  vi.spyOn(identity, "getProcessInstanceStartTime").mockImplementation(() => state.birth);
+  fs.readdir.mockReturnValue(["1"]);
+  fs.readFile.mockImplementation(() => state.children.join(" "));
+  native.inspectChildWaitState.mockImplementation((pid) =>
+    (pid === undefined ? state.children.length > 0 : state.children.includes(pid))
+      ? { kind: "running" }
+      : { kind: "none" },
+  );
+  const delivered: string[] = [];
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    delivered.push(`${pid}:${signal}`);
+    return true;
+  });
+  return { state, reservations, delivered, owner: acquireLinuxChildSubreaper(reservations) };
+}
+
+it.each(["target-first", "drain-first"] as const)(
+  "shares native signal reservations when cleanup is %s and retires them before PID reuse",
+  (order) => {
+    const { state, reservations, delivered, owner } = nativeReservationFixture();
+    state.children = [1234];
+    const target = { startTime: 10 };
+    reservations.set(1234, target);
+    if (order === "target-first") {
+      expect(owner.signalTarget(1234, target, "SIGTERM")).toEqual({ result: "sent" });
+    }
+    owner.drain("SIGTERM");
+    owner.signalTarget(1234, target, "SIGTERM");
+    owner.drain("SIGTERM");
+    owner.drain("SIGKILL");
+    owner.signalTarget(1234, target, "SIGKILL");
+    expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL"]);
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "exited" }));
+    owner.drain();
+    expect(reservations.has(1234)).toBe(false);
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+    expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
+    state.birth = 20;
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "running" }));
+    owner.drain("SIGTERM");
+    expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL", "1234:SIGTERM"]);
+    expect(owner.signalTarget(1234, target, "SIGKILL")).toEqual({ result: "gone" });
+    state.children = [];
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+    expect(owner.drain()).toBe(true);
+  },
+);
+
+it.each([10, 20, null])(
+  "refuses a nested target until it becomes native-owned (birth %s)",
+  (observedBirth) => {
+    const { state, reservations, delivered, owner } = nativeReservationFixture();
+    const target: ProcessSignalReservation = { startTime: 10 };
+    reservations.set(1234, target);
+    expect(owner.signalTarget(1234, target, "SIGTERM")).toEqual({
+      failed: "Original process owner does not yet have kernel custody of this target",
+    });
+    expect(delivered).toEqual([]);
+    state.children = [1234];
+    state.birth = observedBirth;
+    expect(owner.drain("SIGTERM")).toBe(false);
+    if (observedBirth === 20) {
+      expect(delivered).toEqual(["1234:SIGTERM"]);
+      expect(reservations.get(1234)?.startTime).toBe(20);
+    } else {
+      expect.soft(delivered).toEqual(observedBirth === null ? [] : ["1234:SIGTERM"]);
+      expect.soft(reservations.get(1234)).toBe(target);
+      if (observedBirth === null) {
+        expect.soft(target.native).toBeUndefined();
+        expect.soft(owner.signalTarget(1234, target, "SIGKILL")).toEqual({
+          failed: "process identity unavailable",
+        });
+        expect(owner.drain("SIGKILL")).toBe(false);
+        expect.soft(delivered).toEqual([]);
+        state.birth = 10;
+        expect(owner.drain("SIGTERM")).toBe(false);
+      }
+      expect(reservations.get(1234)).toBe(target);
+      owner.drain("SIGKILL");
+      expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGKILL"]);
+    }
+    native.inspectChildWaitState.mockImplementation(() => ({ kind: "none" }));
+    expect(owner.drain()).toBe(true);
+  },
+);

@@ -500,7 +500,8 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
           );
         }
         expect(ordinaryCommand).toMatchObject({ exited: true, exitReason: "manual-cancel" });
-        expect(ordinaryCommand.finalizationFailed === true).toBe(phase === "cleanup-error");
+        expect(ordinaryCommand.cleanupUncertain === true).toBe(phase === "cleanup-error");
+        expect(ordinaryCommand.finalizationFailed).not.toBe(true);
         expect(independentService.exited).toBe(false);
         expect(independentService.cancellationRequested).not.toBe(true);
         expect(operation.result).toMatchObject({

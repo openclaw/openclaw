@@ -10,10 +10,16 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type { ExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  readExecRequestOwners,
+  withExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
+  ProcessExtinctionResult,
+  ReleasedProcess,
   TerminationReason,
 } from "../process/supervisor/types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -156,6 +162,16 @@ export interface ProcessSession {
   independentService?: true;
   /** An explicit service outlives ordinary Stop, but not its initiating person's access. */
   accessLossOwners?: readonly ExecRequestOwner[];
+  requestCleanup?: {
+    readonly active: boolean;
+    readonly uncertain?: boolean;
+    readonly extinction: Promise<ProcessExtinctionResult>;
+    stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
+    release: () => Promise<ReleasedProcess[] | undefined>;
+    stopTarget: (
+      target: ReleasedProcess,
+    ) => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
+  };
   /** A process a completed command left running, tracked by identity instead of a run. */
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
@@ -193,9 +209,33 @@ let nextProcessSessionStartOrder = 0;
 // The digest can match a terminal reader, but cannot be used as the notification destination.
 const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
 // Promotion stays live when process removal clears its presentation state.
+export type ExecSessionForCancellation = Pick<
+  ProcessSession,
+  | "id"
+  | "scopeKey"
+  | "sessionKey"
+  | "agentId"
+  | "startedAt"
+  | "sandboxContainerName"
+  | "exited"
+  | "finalizing"
+  | "finalizationFailed"
+  | "cleanupUncertain"
+  | "requestCancelled"
+  | "requestCleanup"
+  | "adopted"
+  | "durable"
+  | "independentService"
+  | "accessLossOwners"
+  | "notifyOnExitRemoval"
+  | "backgrounded"
+  | "processActivity"
+  | "cancellationRequested"
+  | "terminalPollObserved"
+>;
 const activeExecSessions = new Map<
   string,
-  { session: ProcessSession; promoted: boolean; settled?: Deferred }
+  { session: ProcessSession | ExecSessionForCancellation; promoted: boolean; settled?: Deferred }
 >();
 let finishedSessionOutputChars = 0;
 
@@ -281,7 +321,7 @@ export function onBackgroundProcessesChanged(listener: (target: ProcessChange) =
   };
 }
 
-function queueProcessChange(session: ProcessSession) {
+function queueProcessChange(session: Pick<ProcessSession, "scopeKey" | "sessionKey" | "agentId">) {
   const sessionKey = session.scopeKey ?? session.sessionKey;
   if (!sessionKey || changeListeners.size === 0) {
     return;
@@ -607,13 +647,35 @@ export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
-    activeExecSessions.delete(session.id);
+    if (!session.requestCleanup?.active || session.adopted) {
+      activeExecSessions.delete(session.id);
+    } else {
+      const { id, scopeKey, agentId, startedAt, requestCleanup, finalizationFailed } = session;
+      const cleanup = {
+        ...withExecRequestOwners(
+          { id, scopeKey, agentId, startedAt, requestCleanup, finalizationFailed },
+          readExecRequestOwners(session),
+        ),
+        exited: true,
+        backgrounded: false,
+        get cleanupUncertain() {
+          return requestCleanup.uncertain;
+        },
+      };
+      active.session = cleanup;
+      const retire = () => {
+        if (activeExecSessions.get(id)?.session === cleanup) {
+          activeExecSessions.delete(id);
+        }
+      };
+      void requestCleanup.extinction.then(retire, retire);
+    }
     active.settled?.resolve();
   }
 }
 
 /** Publish accepted Stop while cleanup still owns the terminal transition. */
-export function markCancellationRequested(session: ProcessSession) {
+export function markCancellationRequested(session: ExecSessionForCancellation) {
   if (session.cancellationRequested) {
     return;
   }
@@ -678,7 +740,7 @@ export function removeNotifyOnExit(record: { notifyOnExitRemoval?: NotifyOnExitR
 export function getActiveBackgroundExecSessionCount(): number {
   let count = 0;
   for (const { promoted, session } of activeExecSessions.values()) {
-    if (promoted && !session.durable) {
+    if (promoted && !session.durable && (!session.exited || session.finalizing)) {
       count += 1;
     }
   }
@@ -686,7 +748,7 @@ export function getActiveBackgroundExecSessionCount(): number {
 }
 
 // Handed off to keep running without OpenClaw; no cleanup remains to join.
-const releasedSessions = new WeakSet<ProcessSession>();
+const releasedSessions = new WeakSet<ExecSessionForCancellation>();
 
 export function markExecSessionReleased(session: ProcessSession): void {
   releasedSessions.add(session);
@@ -698,7 +760,10 @@ export async function waitForExecScope(scopeKey: string): Promise<void> {
     const pending = Array.from(activeExecSessions.values())
       .filter(
         ({ session }) =>
-          session.scopeKey === scopeKey && !session.adopted && !releasedSessions.has(session),
+          session.scopeKey === scopeKey &&
+          !session.adopted &&
+          (!session.exited || session.finalizing) &&
+          !releasedSessions.has(session),
       )
       .map((active) => (active.settled ??= createDeferredCore()).promise);
     if (pending.length === 0) {
@@ -709,19 +774,31 @@ export async function waitForExecScope(scopeKey: string): Promise<void> {
 }
 
 /** Cancellation captures exact records, including startup, hidden work and queued completions. */
-export function listExecSessionsForCancellation(): ProcessSession[] {
-  return [
-    ...new Set(
-      [...activeExecSessions.values()]
-        .map(({ session }) => session)
-        .concat([...finishedSessions.values()]),
-    ),
-  ];
+export function listExecSessionsForCancellation(includeRetainedCleanup: false): ProcessSession[];
+export function listExecSessionsForCancellation(
+  includeRetainedCleanup?: true,
+): ExecSessionForCancellation[];
+export function listExecSessionsForCancellation(
+  includeRetainedCleanup = true,
+): ExecSessionForCancellation[] {
+  const sessions: ExecSessionForCancellation[] = [];
+  for (const [id, { session }] of activeExecSessions) {
+    const current = finishedSessions.get(id) ?? session;
+    if (includeRetainedCleanup || "output" in current) {
+      sessions.push(current);
+    }
+  }
+  for (const [id, session] of finishedSessions) {
+    if (!activeExecSessions.has(id)) {
+      sessions.push(session);
+    }
+  }
+  return sessions;
 }
 
-export async function waitForExecSession(session: ProcessSession): Promise<void> {
+export async function waitForExecSession(session: ExecSessionForCancellation): Promise<void> {
   const active = activeExecSessions.get(session.id);
-  if (active?.session === session) {
+  if (active?.session === session && (!session.exited || session.finalizing)) {
     await (active.settled ??= createDeferredCore()).promise;
   }
 }

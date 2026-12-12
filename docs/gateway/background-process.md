@@ -31,9 +31,9 @@ Behavior:
 - Set `awaitResults: true` when a command result is needed to finish the task. It stays an owned tool call through process settlement and terminal collection instead of returning an uncollected background handle. This works with `notifyOnExit=false`; no completion notification is enabled. `awaitResults: true` cannot be combined with `background: true`, which explicitly selects an independently running service. Run, tool, and process deadlines still apply. In OpenClaw Code Mode, the cell retains required calls and resumes on their settlement without model polling.
 - When backgrounded (explicit or via `yieldMs` timeout), the tool returns `status: "running"` + `sessionId` and a short output tail. On the Gateway and in its sandbox, a yielded handle does not make an ordinary command independent: the browser's **Stop** button and typed `/stop` cancel the selected request's commands. Stop waits for process cleanup and reports when cleanup could not be confirmed. Completed output remains available, and canceled commands do not emit a new completion notification. Managed workers retain the separate behavior described below.
 - One session can run at most 16 services, and the Gateway at most 64. Services are `background: true` sessions. At the limit, a new `background: true` start fails. Processes that a foreground command leaves running are always tracked, but they do not count toward the limit and OpenClaw never stops one for capacity. OpenClaw never stops an older process to make room. A `background: true` start holds its slot from admission until it is running, so concurrent starts cannot pass the limit. A process whose stop OpenClaw cannot confirm (for example, a signal is denied) stays tracked, and the result says so. Use `process list` and `process kill` to free a slot.
-- Use `background: true` only for a deliberately independent service. Request Stop leaves that service running; use its process handle to stop it separately. Resetting, starting a new, deleting or archiving the session stops it, because nothing would manage it afterwards. A hidden subagent's services and leftover processes stop when the subagent finishes, fails or is stopped; start the service from the parent session to keep it. Normal turn completion also preserves ordinary commands that are still running. When a one-shot `openclaw agent --local` run ends, it hands its `background: true` services off without stopping them, and stops only work that is still in flight.
+- Use `background: true` only for a deliberately independent service. Request Stop leaves that service running; use its process handle to stop it separately. Resetting, starting a new, deleting or archiving the session stops it, because nothing would manage it afterwards. A hidden subagent's services and leftover processes stop when the subagent finishes, fails or is stopped; start the service from the parent session to keep it. Normal turn completion also preserves ordinary commands that are still running. Request Stop cancels ordinary commands and the processes already tracked for that request; only explicitly independent `background: true` services keep running. When a one-shot `openclaw agent --local` run ends, it hands its `background: true` services off without stopping them, and stops only work that is still in flight.
 - Launch failures return the operating-system error and release worker cleanup even when no process starts.
-- Ordinary non-PTY Gateway-hosted exec on Linux and macOS completes when its root command exits, after up to 250 ms to drain output. Later descendant output is discarded. Completion does not terminate processes that the command deliberately left running (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon that forks itself away, such as `nginx` or `sshd`). Each one, and each of its descendants, becomes a background session: the tool result names its process ID and session ID as a warning ahead of the command output (`warningText` for Code Mode callers), `process list` shows it, and `process kill` stops it by process identity. OpenClaw drops a session when its process exits (checked every 5 seconds), stops these processes when the session is reset, deleted or archived, or when the hidden subagent that started them ends, and stops them when the Gateway stops. Only a one-shot `openclaw agent --local` run leaves them running when it exits, and it prints them. OpenClaw discards their later output to the command's stdout and stderr, so send it to a file to keep it. While they keep those pipes open, one small OpenClaw process stays alive to drain them, and it exits when they close them. On macOS, a process that leaves the command's process group (`setsid`, double fork) is not visible to OpenClaw: it is not tracked, and it keeps running after session reset, subagent end and Gateway stop, as in other agent harnesses. Keep long-running work in the foreground of the shell when you need its eventual output.
+- Ordinary non-PTY Gateway-hosted exec on Linux and macOS completes when its root command exits, after up to 250 ms to drain output. Later descendant output is discarded. Completion does not terminate processes that the command deliberately left running (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon that forks itself away, such as `nginx` or `sshd`). Each one, and each of its descendants, becomes a background session: the tool result names its process ID and session ID as a warning ahead of the command output (`warningText` for Code Mode callers), `process list` shows it, and `process kill` stops it by process identity. OpenClaw drops a session when its process exits (checked every 5 seconds), stops these processes when the session is reset, deleted or archived, or when the hidden subagent that started them ends, and stops them when the Gateway stops. Only a one-shot `openclaw agent --local` run leaves them running when it exits, and it prints them. OpenClaw discards their later output to the command's stdout and stderr, so send it to a file to keep it. The original command owner remains while it owns live descendants, even after their output pipes close. See [Child process bridging](/gateway/background-process#child-process-bridging) for Stop and single-process kill behavior. On macOS, a process that leaves the command's process group (`setsid`, double fork) is not visible to OpenClaw: it is not tracked, and it keeps running after session reset, subagent end and Gateway stop, as in other agent harnesses. Keep long-running work in the foreground of the shell when you need its eventual output.
 - Native Windows command shells retain `SystemRoot` when launched with a replacement environment, including on ARM64. Other omitted variables stay absent, and an explicitly supplied `SystemRoot` takes precedence.
 - Managed sandbox workspace finalization bounds each container inspection, pause, and resume command to 30 seconds. A failed or timed-out operation preserves its recovery receipt rather than treating an uncertain pause or resume as successful.
 - `yieldMs` runs inherit `tools.exec.timeoutSeconds` as their kill deadline. An explicit `timeoutSeconds` below it returns the handle earlier and leaves that deadline in place; a larger value extends it. `background: true` services have no built-in timeout; an explicit `timeoutSeconds` (the service lifetime) or a configured `tools.exec.timeoutSeconds` still applies. In a subagent or cron run that can wait for the command with `sessions_yield`, the default still bounds that wait.
@@ -316,14 +316,33 @@ An unreadable previously recorded process identity does not prove exit. OpenClaw
 that process tracked and reports its stop as unconfirmed instead of signaling an
 unverified PID. Retry `process kill` when process inspection is available again.
 
-After a host exec command exits normally, OpenClaw releases its process owner
-before it reports completion. The owner exits without signalling the processes
-that the command left running (shell backgrounding with `&`, `nohup`, `setsid`,
-or a daemon), and the tool result lists them. Stopping the active request also
-stops tracked children of its ordinary commands, even after the launcher exits.
-Normal turn completion leaves them running. Timeout, cancellation, `process kill`
-and a failed launch still stop the whole process tree. Scopes that
-require full cleanup (the local TUI shell and managed workers) also still stop
+A completed ordinary host exec reports its result and observed survivors without
+ending their original owner. Stopping the active request uses that owner, including
+children reported while the launcher finishes. A later Stop can retry unfinished
+cleanup; healthy survivors do not reopen a completed request. Normal turn completion
+leaves them running. Linux native custody
+signals and reaps direct/adopted children, including escaped children. Adoption
+after TERM grace can receive KILL directly. On macOS it signals the original
+group, including forks during grace, not escaped processes. Tracking observed
+escapees remains separate. A listed survivor's `process kill` stops only that
+process. On Linux, a target still owned by its living parent cannot be signaled
+individually through kernel custody. OpenClaw reports that attempt as unconfirmed
+and leaves its parent and siblings running. Retry after the parent exits, or stop
+the active request to end the whole command. A target already confirmed gone reports
+stopped. Lost owner/control means unconfirmed cleanup, never PID-based recovery.
+Manual kill and request Stop share the original owner's signal reservation. On
+macOS, Stop waits for an already accepted manual kill to confirm that its target
+is gone before signaling the remaining group, which then receives its full normal
+TERM grace. This can add the remaining manual-cleanup time to Stop. If the target's
+exit cannot be confirmed, Stop reports cleanup unconfirmed and keeps custody;
+it does not send another TERM to that target or hard-kill siblings that have not
+received TERM. The owner preserves this uncertainty even if its control channel
+is lost. Explicit force, memory protection, and hard shutdown budgets remain
+separate authorities.
+A one-shot CLI deliberately releases survivors, but cannot discard an accepted
+manual cleanup whose result is still unconfirmed. Timeout, pre-completion
+cancellation, and failed launch keep their existing tree cleanup.
+Scopes that require full cleanup (the local TUI shell and managed workers) also still stop
 everything when the command exits. To continue ordinary work across turns, let the
 long-running command yield a handle with `yieldMs` and use `process` to collect its
 result. Request Stop still cancels it on the Gateway or in its sandbox. Reserve

@@ -35,6 +35,7 @@ it.skipIf(process.platform !== "linux" || !["x64", "arm64"].includes(process.arc
       },
       { label: "realtime-signal", signalNumber: 35, extinct: true },
       { label: "active-root-orphan", code: 37, signal: null, extinct: true },
+      { label: "denied-sibling-retry", extinct: true },
       {
         label: "startup-failed",
         code: null,

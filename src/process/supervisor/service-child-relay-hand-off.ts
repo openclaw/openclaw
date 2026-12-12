@@ -22,7 +22,11 @@ export function createServiceChildHandOff(
   },
 ) {
   let receipt: ProcessRelease | undefined;
+  let requested = false;
   return {
+    get requested() {
+      return requested;
+    },
     get receipt() {
       return receipt;
     },
@@ -63,6 +67,7 @@ export function createServiceChildHandOff(
     /** Ask a running owner to hand off; undefined means cancellation must stop it instead. */
     async request(active: boolean, settled: Promise<unknown>) {
       if (active) {
+        requested = true;
         await raceWithTimeout(
           () =>
             sendControlMessage({ type: "release" }).then(

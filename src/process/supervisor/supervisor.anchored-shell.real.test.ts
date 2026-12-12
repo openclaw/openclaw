@@ -8,7 +8,7 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import { isProcessAlive } from "../../../test/helpers/process-wait.js";
+import { isProcessAlive, waitForDead } from "../../../test/helpers/process-wait.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -169,6 +169,222 @@ async function expectPending<T>(promise: Promise<T>) {
 }
 
 describe("supervisor anchored shell real process ownership", () => {
+  it.skipIf(process.platform !== "linux").for(["nested", "naturally-reaped"] as const)(
+    "preserves sibling custody when an isolated target is %s",
+    { timeout: 20_000 },
+    async (mode, { signal }) => {
+      const cwd = tempDirs.make("openclaw-retained-target-");
+      const worker = path.join(cwd, "worker.mjs");
+      const root = path.join(cwd, "root.cjs");
+      await writeFile(
+        worker,
+        `import { spawn } from "node:child_process";
+         ${fixtureReceiptClientSource(receipts.endpoint)}
+         const role = process.argv[2];
+         let nestedPid;
+         if (role === "parent") {
+           const nested = spawn(process.execPath, [process.argv[1], "nested"], {
+             stdio: ["ignore", "ignore", "ignore", 3, "ipc"],
+           });
+           nestedPid = await new Promise(resolve => nested.once("message", message => resolve(message.pid)));
+           nested.disconnect();
+           nested.unref();
+         }
+         sendReceipt(${JSON.stringify(cwd)} + "/" + role, "ready");
+         process.send({ pid: process.pid, nestedPid });
+         await awaitRelease(${JSON.stringify(cwd)} + "/" + role, "release");
+         process.exit(0);`,
+      );
+      await writeFile(
+        root,
+        `const { spawn } = require("node:child_process");
+         Promise.all(["parent", "natural", "sibling"].map(role => new Promise(resolve => {
+           const child = spawn(process.execPath, [${JSON.stringify(worker)}, role], {
+             stdio: ["ignore", "ignore", "ignore", 3, "ipc"],
+           });
+           child.once("message", message => {
+             child.disconnect();
+             child.unref();
+             resolve([role, message]);
+           });
+         }))).then(rows => process.stdout.write(JSON.stringify(Object.fromEntries(rows))));`,
+      );
+      const supervisor = trackedSupervisor();
+      const scopeKey = `retained-target:${cwd}`;
+      supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
+      const run = await supervisor.spawn({
+        mode: "child",
+        executionIntent: "agent-tool",
+        argv: [process.execPath, root],
+        scopeKey,
+        cwd,
+        stdinMode: "pipe-closed",
+        releaseOnRootExit: true,
+        retainOwnerOnRootExit: true,
+      });
+      const result = await withinTest(run.wait(), signal);
+      expect(result).toMatchObject({ exitCode: 0, exitSignal: null });
+      const ids = JSON.parse(result.stdout) as Record<string, { pid: number; nestedPid?: number }>;
+      const parent = ids.parent!.pid;
+      const nested = ids.parent!.nestedPid!;
+      const natural = ids.natural!.pid;
+      const sibling = ids.sibling!.pid;
+      for (const pid of [parent, nested, natural, sibling]) {
+        expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+        activePids.add(pid);
+      }
+      const survivors = await withinTest(run.waitForSurvivors!(), signal);
+      const target = survivors!.find(({ pid }) => pid === (mode === "nested" ? nested : natural))!;
+      expect(target).toMatchObject({ startTime: expect.any(Number), ownedBySupervisor: true });
+      if (mode === "nested") {
+        await expect(withinTest(run.stopTarget!(target), signal)).resolves.toMatchObject({
+          status: "uncertain",
+        });
+        expect([parent, nested, natural, sibling].every(isProcessAlive)).toBe(true);
+        receipts.release(path.join(cwd, "parent"), "release");
+        await withinTest(receipts.waitForExit(path.join(cwd, "parent")), signal);
+        await waitForDead(parent, signal);
+      } else {
+        receipts.release(path.join(cwd, "natural"), "release");
+        await withinTest(receipts.waitForExit(path.join(cwd, "natural")), signal);
+        await withinTest(
+          vi.waitFor(
+            async () => {
+              signal.throwIfAborted();
+              await expect(readFile(`/proc/${natural}/stat`, "utf8")).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+            },
+            { timeout: 20_000 },
+          ),
+          signal,
+        );
+      }
+      await expect(withinTest(run.stopTarget!(target), signal)).resolves.toEqual({
+        status: "stopped",
+      });
+      expect(isProcessAlive(sibling)).toBe(true);
+      expect(isProcessAlive(mode === "nested" ? natural : parent)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "retires an empty original group while escaped lineage remains unknown",
+    async ({ signal }) => {
+      const cwd = tempDirs.make("openclaw-escaped-lineage-retirement-");
+      const identityPath = path.join(cwd, "identity.json");
+      const daemonPath = path.join(cwd, "daemon.mjs");
+      const rootPath = path.join(cwd, "root.cjs");
+      await writeFile(
+        daemonPath,
+        `
+          import { closeSync, fstatSync } from "node:fs";
+          ${fixtureReceiptClientSource(receipts.endpoint)}
+          closeSync(1);
+          closeSync(2);
+          const lineageOpen = fstatSync(3).isSocket();
+          process.send({ pid: process.pid, lineageOpen });
+          const lifetime = setTimeout(() => process.exit(0), 30_000);
+          await awaitRelease(${JSON.stringify(daemonPath)}, "release");
+          clearTimeout(lifetime);
+          process.exit(0);
+        `,
+      );
+      await writeFile(
+        rootPath,
+        `
+          const { spawn, execFileSync } = require("node:child_process");
+          const { writeFileSync } = require("node:fs");
+          const field = (pid, name) => Number(execFileSync("/bin/ps", ["-o", name + "=", "-p", String(pid)], { encoding: "utf8" }).trim());
+          const anchorPid = field(process.pid, "pgid");
+          const relayPid = field(anchorPid, "ppid");
+          const child = spawn(process.execPath, [${JSON.stringify(daemonPath)}], {
+            detached: true,
+            stdio: ["ignore", 1, 2, 3, "ipc"],
+          });
+          child.once("message", (daemon) => {
+            writeFileSync(${JSON.stringify(identityPath)}, JSON.stringify({
+              rootPid: process.pid,
+              anchorPid,
+              relayPid,
+              daemonPid: daemon.pid,
+              daemonPgid: field(daemon.pid, "pgid"),
+              lineageOpen: daemon.lineageOpen,
+            }));
+            child.disconnect();
+            child.unref();
+            process.stdout.write("root stdout tail");
+            process.stderr.write("root stderr tail");
+          });
+        `,
+      );
+      const supervisor = trackedSupervisor();
+      const scopeKey = `retained-lineage:${cwd}`;
+      const closeScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
+      const run = await supervisor.spawn({
+        mode: "child",
+        argv: [process.execPath, rootPath],
+        stdinMode: "pipe-closed",
+        scopeKey,
+        cwd,
+        releaseOnRootExit: true,
+        retainOwnerOnRootExit: true,
+      });
+      let identity:
+        | {
+            rootPid: number;
+            anchorPid: number;
+            relayPid: number;
+            daemonPid: number;
+            daemonPgid: number;
+            lineageOpen: boolean;
+          }
+        | undefined;
+      try {
+        await expect(withinTest(run.wait(), signal)).resolves.toMatchObject({
+          reason: "exit",
+          exitCode: 0,
+          stdout: "root stdout tail",
+          stderr: "root stderr tail",
+        });
+        expect(run.releasesOnRootExit).toBe(true);
+        await withinTest(run.waitForSurvivors!(), signal);
+        identity = JSON.parse(await readFile(identityPath, "utf8"));
+        expect(identity!.lineageOpen).toBe(true);
+        expect(identity!.daemonPgid).toBe(identity!.daemonPid);
+        expect(identity!.daemonPgid).not.toBe(identity!.anchorPid);
+        activePids.add(identity!.daemonPid);
+        const retirement = AbortSignal.any([signal, AbortSignal.timeout(7_500)]);
+        await Promise.all([
+          waitForDead(identity!.anchorPid, retirement),
+          waitForDead(identity!.relayPid, retirement),
+        ]);
+        expect(isProcessAlive(identity!.daemonPid)).toBe(true);
+        await expect(withinTest(run.waitForExtinction!(), signal)).rejects.toThrow(/lineage/i);
+        await expect(run.wait()).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
+      } finally {
+        if (!identity) {
+          identity = JSON.parse(await readFile(identityPath, "utf8").catch(() => "null"));
+        }
+        receipts.release(daemonPath, "release");
+        if (identity) {
+          killPidIfAlive(identity.daemonPid);
+          await waitForDead(identity.daemonPid, AbortSignal.timeout(5_000));
+        }
+        await closeScope().catch(() => {});
+        await supervisor.shutdown().catch(() => {});
+        if (identity) {
+          await Promise.all(
+            [identity.rootPid, identity.anchorPid, identity.relayPid].map((pid) =>
+              waitForDead(pid, AbortSignal.timeout(5_000)),
+            ),
+          );
+        }
+      }
+    },
+    20_000,
+  );
+
   it.skipIf(process.platform !== "linux")(
     "reaps descendants with an inherited instrumentation import without stripping command hooks",
     async () => {

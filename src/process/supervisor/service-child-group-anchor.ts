@@ -20,6 +20,13 @@ import {
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { sendReservedProcessSignal, type ProcessSignalReservation } from "./process-signals.js";
+import {
+  isSameLiveProcess,
+  terminateProcessTarget,
+  KILL_CONFIRM_TIMEOUT_MS,
+  type StopOutcome,
+} from "./process-target-stop.js";
 import {
   closeFds,
   commandStdio,
@@ -40,6 +47,7 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
+import type { ReleasedProcess } from "./types.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
@@ -49,6 +57,13 @@ export function runServiceChildGroupAnchor(): void {
   let start: ServiceChildStart | undefined;
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
+  let retainedOwner = false;
+  const reservations = new Map<number, ProcessSignalReservation>();
+  let stopAttempt: ReturnType<typeof createDeferredCore<StopOutcome>> | undefined;
+  let cleanupFailed = false;
+  let unconfirmedStop: Extract<StopOutcome, { status: "uncertain" }> | undefined;
+  let waitingTargets: ReleasedProcess[] | undefined;
+  let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
   let lastHostSequence = 0;
@@ -78,6 +93,7 @@ export function runServiceChildGroupAnchor(): void {
   const rootSettledDone = createDeferredCore();
   const startupErrorAcknowledged = createDeferredCore();
   const retirementReady = createDeferredCore<boolean>();
+  let wakeRetirement: (() => void) | undefined;
   let closingSequence: number | undefined;
   let inputEndRequested = false;
   let finishInput: (() => void) | undefined;
@@ -96,6 +112,12 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
+  const closeParentLineage = () => {
+    if (!parentLineageClosed) {
+      parentLineageClosed = true;
+      closeFds(start?.parentLineageFds);
+    }
+  };
   // A group signal misses descendants that left the group (setsid, GNU timeout).
   // Signal only those, while the tree still links them to the command; group
   // members keep their single group signal. A double fork that reparented away
@@ -129,9 +151,7 @@ export function runServiceChildGroupAnchor(): void {
         throw new Error("native owner cannot close before descendant extinction");
       }
       state = "closed";
-      for (const fd of new Set(start.parentLineageFds ?? [])) {
-        closeSync(fd);
-      }
+      closeParentLineage();
       closingSequence = sequence + 1;
       await send({
         type: "closing",
@@ -143,6 +163,11 @@ export function runServiceChildGroupAnchor(): void {
         retirementReady.promise,
         delay(Math.max(0, deadline - monotonicNow())).then(() => false),
       ]);
+      stopAttempt?.resolve(
+        acknowledged
+          ? { status: "stopped" }
+          : { status: "uncertain", reason: "Command cleanup acknowledgement unavailable" },
+      );
       finish(acknowledged ? 0 : 1);
       return;
     }
@@ -209,6 +234,54 @@ export function runServiceChildGroupAnchor(): void {
     await closeAuthority("lineage-lost", hardKill);
   };
 
+  const stopTarget = (target: ReleasedProcess): Promise<StopOutcome> => {
+    const retryingTarget =
+      state === "closing" &&
+      waitingTargets?.some(
+        (waiting) => waiting.pid === target.pid && waiting.startTime === target.startTime,
+      );
+    if (state === "closing" && !retryingTarget) {
+      return (stopAttempt ??= createDeferredCore<StopOutcome>()).promise;
+    }
+    const reservation = reservations.get(target.pid);
+    if (
+      !retainedOwner ||
+      (state !== "active" && !retryingTarget) ||
+      target.startTime === undefined
+    ) {
+      return Promise.resolve({
+        status: "uncertain",
+        reason: "Original process owner or identity unavailable",
+      });
+    }
+    if (!reservation || reservation.startTime !== target.startTime) {
+      return isSameLiveProcess(target).then((live): StopOutcome =>
+        live === false
+          ? { status: "stopped" }
+          : { status: "uncertain", reason: "Original process owner or identity unavailable" },
+      );
+    }
+    if (reservation.stopUncertain) {
+      reservation.stopping = undefined;
+      reservation.stopUncertain = false;
+    }
+    return (reservation.stopping ??= terminateProcessTarget(target, (signal) =>
+      subreaper
+        ? subreaper.signalTarget(target.pid, reservation, signal)
+        : sendReservedProcessSignal(target.pid, reservation, signal),
+    ).then((outcome) => {
+      reservation.stopUncertain = outcome.status === "uncertain";
+      return outcome;
+    }));
+  };
+
+  const reportUnconfirmedStop = async (reason: string) => {
+    const outcome: StopOutcome = { status: "uncertain", reason };
+    unconfirmedStop = outcome;
+    stopAttempt?.resolve(outcome);
+    await send({ type: "stop-result", outcome });
+  };
+
   const requestCleanup = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
@@ -228,10 +301,18 @@ export function runServiceChildGroupAnchor(): void {
         groupStop?.force();
         forceCleanupRequested.resolve();
       }
-      return;
+      if (!cleanupFailed) {
+        return;
+      }
+    }
+    cleanupFailed = false;
+    unconfirmedStop = undefined;
+    if (start.retainOwnerOnRootExit) {
+      stopAttempt = createDeferredCore<StopOutcome>();
     }
     state = "closing";
-    forceCleanup = force;
+    wakeRetirement?.();
+    forceCleanup ||= force;
     if (!command) {
       await reportStartupFailure("command startup cancelled before spawn", true);
       return;
@@ -252,15 +333,63 @@ export function runServiceChildGroupAnchor(): void {
       }
       return;
     }
+    if (retainedOwner && !subreaper && !forceCleanup) {
+      const targets = [...reservations].flatMap(([pid, reservation]) =>
+        reservation.stopping
+          ? [{ pid, startTime: reservation.startTime, stopping: reservation.stopping }]
+          : [],
+      );
+      const outcomes = await Promise.race([
+        Promise.all(targets.map((target) => target.stopping)),
+        forceCleanupRequested.promise.then(() => []),
+      ]);
+      const unconfirmed = targets.filter((_, index) => outcomes[index]?.status === "uncertain");
+      waitingTargets = unconfirmed.length > 0 ? unconfirmed : undefined;
+      if (!forceCleanup && unconfirmed.length > 0) {
+        await reportUnconfirmedStop(
+          "Target cleanup could not be confirmed before stopping the remaining command processes",
+        );
+      }
+      if (unconfirmed.length > 0) {
+        await Promise.race([
+          (async () => {
+            while (
+              !(await Promise.all(unconfirmed.map(isSameLiveProcess))).every(
+                (live) => live === false,
+              )
+            ) {
+              if (forceCleanup) {
+                return;
+              }
+              await delay(100, true);
+            }
+          })(),
+          forceCleanupRequested.promise,
+        ]);
+      }
+      waitingTargets = undefined;
+      unconfirmedStop = undefined;
+    }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
     const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
-    if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
+    if (
+      !retainedOwner &&
+      !start.ownedWorker &&
+      !forceCleanup &&
+      rootExit &&
+      pendingOutput.size > 0
+    ) {
       // Preserve inherited diagnostics after root exit within the same cleanup budget.
       await Promise.race([rootSettledDone.promise, termGraceDone, forceCleanupRequested.promise]);
     }
     if (subreaper) {
       try {
+        let reported = false;
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          if (!reported && left(deadline + KILL_CONFIRM_TIMEOUT_MS) <= 0) {
+            reported = true;
+            await reportUnconfirmedStop("Command descendants did not exit after SIGKILL");
+          }
           // Yield so the runtime can consume its one direct root. Adopted children stay
           // with the native wait owner even after the caller gives up waiting.
           await delay(10, true);
@@ -300,6 +429,8 @@ export function runServiceChildGroupAnchor(): void {
       } catch (error) {
         // Failed native custody remains owned and unknown. Transport closure must
         // not turn a denied signal or failed durable write into a closing receipt.
+        cleanupFailed = true;
+        await reportUnconfirmedStop(error instanceof Error ? error.message : String(error));
         await send({
           type: "result-error",
           error: error instanceof Error ? error.message : String(error),
@@ -346,7 +477,9 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (!forceCleanup) {
-      signalEscapedDescendants("SIGTERM");
+      if (!retainedOwner) {
+        signalEscapedDescendants("SIGTERM");
+      }
       // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
@@ -393,11 +526,13 @@ export function runServiceChildGroupAnchor(): void {
     }
     // Forced retirement needs the same bounded receipt join, even after TERM
     // grace expires. Only the outside-group host can certify extinction after KILL.
-    signalEscapedDescendants("SIGKILL");
+    if (!retainedOwner) {
+      signalEscapedDescendants("SIGKILL");
+    }
     await closeAuthority(reason, true);
   };
 
-  const settleDescendants = async () => {
+  const settleDescendants = async (explicitRelease = false) => {
     if (!start || start.ownedWorker || !command || state !== "active") {
       return;
     }
@@ -439,12 +574,76 @@ export function runServiceChildGroupAnchor(): void {
       void requestCleanup("cancel");
       return;
     }
+    if (start.retainOwnerOnRootExit && !explicitRelease && !payloadGroup) {
+      if (retainedOwner) {
+        return;
+      }
+      retainedOwner = true;
+      closeParentLineage();
+      await send({
+        type: "survivors",
+        survivors: survivors.map((survivor) => {
+          if (!subreaper && !survivor.ownedBySupervisor) {
+            return survivor;
+          }
+          const startTime = subreaper
+            ? survivor.startTime
+            : (getProcessInstanceStartTime(survivor.pid) ?? undefined);
+          reservations.set(survivor.pid, { startTime });
+          return { ...survivor, ownedBySupervisor: true, startTime };
+        }),
+      });
+      for (const release of releaseOutput) {
+        void release();
+      }
+      const onChildExit = () => wakeRetirement?.();
+      if (subreaper) {
+        process.on("SIGCHLD", onChildExit);
+      }
+      try {
+        for (;;) {
+          if (state !== "active") {
+            return;
+          }
+          descendantsReaped = subreaper?.drain() ?? false;
+          if (
+            rootExit &&
+            pendingOutput.size === 0 &&
+            (subreaper
+              ? lineageClosed && descendantsReaped
+              : hasLiveOwnedProcessGroupMembers() === false)
+          ) {
+            await closeAuthority(lineageClosed ? "lineage-closed" : "lineage-lost", false);
+            return;
+          }
+          const changed = createDeferredCore();
+          const timer = setTimeout(changed.resolve, 1_000);
+          wakeRetirement = () => {
+            clearTimeout(timer);
+            changed.resolve();
+          };
+          await changed.promise;
+          wakeRetirement = undefined;
+        }
+      } finally {
+        process.off("SIGCHLD", onChildExit);
+      }
+    }
+    const targetOutcomes = await Promise.all(
+      [...reservations.values()].flatMap((reservation) =>
+        reservation.stopping ? [reservation.stopping] : [],
+      ),
+    );
+    if (state !== "active" || targetOutcomes.some((outcome) => outcome.status === "uncertain")) {
+      return;
+    }
     state = "closed";
+    wakeRetirement?.();
     closingSequence = sequence + 1;
     await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
     // The receipt is consumed before transport closure, like a closing receipt.
     await Promise.race([retirementReady.promise, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
-    closeFds(start.parentLineageFds);
+    closeParentLineage();
     ownedLineage?.destroy();
     const drained = Promise.all(releaseOutput.map((release) => release()));
     command.unref();
@@ -497,8 +696,18 @@ export function runServiceChildGroupAnchor(): void {
       finishInput?.();
       return;
     }
+    if (message.type === "target-stop") {
+      void stopTarget(message.target).then((outcome) =>
+        send({
+          type: "target-stop-result",
+          requestSequence: message.sequence,
+          outcome,
+        }),
+      );
+      return;
+    }
     if (message.type === "release") {
-      void settleDescendants();
+      void settleDescendants(true);
       return;
     }
     if (message.type === "worker-close") {
@@ -530,6 +739,27 @@ export function runServiceChildGroupAnchor(): void {
           }
         },
       );
+      return;
+    }
+    if (message.signal === "SIGTERM" && state === "closing" && !cleanupFailed && unconfirmedStop) {
+      if (waitingTargets && !forceCleanup) {
+        const targets = waitingTargets;
+        unconfirmedStop = undefined;
+        stopAttempt = createDeferredCore<StopOutcome>();
+        void Promise.all(targets.map(stopTarget)).then(async (outcomes) => {
+          if (
+            waitingTargets === targets &&
+            !forceCleanup &&
+            outcomes.some((outcome) => outcome.status === "uncertain")
+          ) {
+            await reportUnconfirmedStop(
+              "Target cleanup could not be confirmed before stopping the remaining command processes",
+            );
+          }
+        });
+      } else {
+        void send({ type: "stop-result", outcome: unconfirmedStop });
+      }
       return;
     }
     void requestCleanup("cancel", message.signal);
@@ -599,14 +829,19 @@ export function runServiceChildGroupAnchor(): void {
         if (!nativeOwner) {
           throw new Error("portable workers require their admitted host-native process owner");
         }
-        subreaper = nativeOwner.acquireLinuxChildSubreaper();
+        subreaper = nativeOwner.acquireLinuxChildSubreaper(reservations);
       } catch (error) {
         await reportStartupFailure(error);
         return;
       }
     }
     if (next.type === "prepare") {
-      await send({ type: "prepared" });
+      await send({
+        type: "prepared",
+        ...(next.retainOwnerOnRootExit && !next.detachedPayload
+          ? { retainOwnerOnRootExit: true, targetStop: true }
+          : {}),
+      });
       await Promise.race([launchGrant.promise, retirementReady.promise]);
     }
     if (
@@ -672,6 +907,7 @@ export function runServiceChildGroupAnchor(): void {
       }
       lineageClosed = true;
       lineageDone.resolve();
+      wakeRetirement?.();
       if (state === "active" && cleanupOnLineageEnd) {
         // Programs can close inherited descriptors while still running. Keep this
         // observer waiting for the direct child's exit before reclaiming descendants.
@@ -741,6 +977,7 @@ export function runServiceChildGroupAnchor(): void {
         // Bun may need an explicit half-close; ENOTCONN after its own is harmless.
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
+        wakeRetirement?.();
         void settleRoot();
       }),
     );

@@ -2,9 +2,14 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../../test/helpers/promise.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { getProcessCleanupBudget, runWithProcessCleanupBudget } from "./cleanup-budget.js";
 import { createProcessSupervisor } from "./supervisor.js";
 import { createStubChildAdapter, type StubChildAdapter } from "./supervisor.test-support.js";
 import type { SpawnInput } from "./types.js";
@@ -191,6 +196,49 @@ describe("process supervisor", () => {
       }
     },
   );
+
+  it("logs a retained workload memory limit without reopening the completed root output", async () => {
+    const log = await import("./supervisor-log.runtime.js");
+    const warning = vi.spyOn(log, "warnProcessSupervisorFailure").mockImplementation(() => {});
+    vi.useFakeTimers();
+    mockProcessPlatform("linux");
+    vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
+    readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
+    const { adapter, extinction } = owned();
+    adapter.memoryRootPid = 4321;
+    const stderr = vi.fn();
+    const run = await spawn({
+      runId: "retained-memory",
+      executionIntent: "agent-tool",
+      onStderr: stderr,
+    });
+    try {
+      adapter.settle(0);
+      await run.wait();
+      expect(adapter.disposeMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(readMemory).toHaveBeenCalledWith("/proc/4321/status");
+      expect(adapter.killMock).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /runId=retained-memory.*pid=4321.*Command killed because the shared host exec memory budget was exceeded/,
+        ),
+      );
+      await expect(run.wait()).resolves.toMatchObject({
+        reason: "exit",
+        exitCode: 0,
+        timedOut: false,
+      });
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      extinction.resolve();
+      await run.waitForExtinction!();
+      await supervisor.shutdown();
+    }
+  });
 
   it("passes private secret input and exact environment to the child adapter", async () => {
     const adapter = prepare();
@@ -739,6 +787,35 @@ describe("process supervisor", () => {
     await expect(spawn()).rejects.toThrow("process supervisor is shut down");
   });
 
+  it("joins accepted handoff cleanup without losing survivors or its failure", async () => {
+    const log = await import("./supervisor-log.runtime.js");
+    vi.spyOn(log, "warnProcessSupervisorFailure").mockImplementation(() => {});
+    const cleanup = supervisor.acquireScopeCleanup("handoff", { processTree: "owned-only" });
+    const { adapter, extinction } = owned();
+    const failure = new Error("handoff backend cleanup failed");
+    const survivors = [{ pid: 4321, command: "handed-off-service" }];
+    adapter.release = async () => survivors;
+    const run = await spawn({ scopeKey: "handoff", releaseOnRootExit: true });
+    const releasing = supervisor.release(run.runId);
+    try {
+      await awaitGateBeforeSettlement(
+        nextEventLoopTurn(),
+        releasing,
+        "release returned before native cleanup settled",
+      );
+      extinction.reject(failure);
+      await expect(releasing).resolves.toEqual(survivors);
+      await expect(cleanup()).rejects.toBe(failure);
+    } finally {
+      extinction.reject(failure);
+      adapter.settle(0);
+      await run.wait();
+      await run.waitForExtinction!().catch(() => undefined);
+      await supervisor.shutdown();
+    }
+    expect(adapter.killMock).not.toHaveBeenCalled();
+  });
+
   it.each(["host", "external"] as const)(
     "reports unsupported %s tree ownership without blocking execution",
     async (owner) => {
@@ -863,4 +940,44 @@ describe("process supervisor", () => {
     await replacement.wait();
     await supervisor.shutdown();
   });
+});
+
+it("keeps retained grace with its owner while a later hard budget and memory force stay independent", async () => {
+  vi.useFakeTimers();
+  const { adapter, extinction } = owned();
+  const attempted = createDeferred<{ status: "uncertain"; reason: string }>();
+  adapter.waitForSurvivors = async () => [];
+  adapter.waitForStop = () => attempted.promise;
+  const observedBudgets: Array<ReturnType<typeof getProcessCleanupBudget>> = [];
+  const kill = adapter.kill;
+  vi.spyOn(adapter, "kill").mockImplementation((signal) => {
+    observedBudgets.push(getProcessCleanupBudget());
+    kill(signal);
+  });
+  const run = await spawn({
+    scopeKey: "retained-budget",
+    releaseOnRootExit: true,
+    retainOwnerOnRootExit: true,
+  });
+  adapter.settle(0);
+  await run.wait();
+  run.cancel();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"]]);
+  attempted.resolve({ status: "uncertain", reason: "target exit unconfirmed" });
+  const closeScope = supervisor.acquireScopeCleanup("retained-budget", {
+    processTree: "owned-only",
+  });
+  await expect(closeScope()).rejects.toThrow("target exit unconfirmed");
+  expect(adapter.disposeMock).not.toHaveBeenCalled();
+  const budget = { deadline: performance.now() + 1_000, warn: vi.fn() };
+  runWithProcessCleanupBudget(budget, () => run.cancel());
+  expect(observedBudgets.at(-1)).toBe(budget);
+  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"], ["SIGTERM"]]);
+  run.cancel("memory-limit");
+  expect(adapter.killMock.mock.calls.at(-1)).toEqual(["SIGKILL"]);
+  extinction.resolve();
+  await run.waitForExtinction!();
+  expect(adapter.disposeMock).toHaveBeenCalledOnce();
+  await supervisor.shutdown();
 });

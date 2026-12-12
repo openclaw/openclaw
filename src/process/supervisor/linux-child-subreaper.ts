@@ -8,6 +8,8 @@ import {
 } from "@openclaw/proc-safe/reaper";
 import { runtimeHasSourceLoader } from "../../../cli-invocation.mjs";
 import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.ts";
+import { getProcessInstanceStartTime } from "../../shared/pid-alive.ts";
+import { sendReservedProcessSignal, type ProcessSignalReservation } from "./process-signals.ts";
 
 function childPids(): number[] {
   const children = new Set<number>();
@@ -84,7 +86,9 @@ function childPidsFromProcStat(): number[] {
 }
 
 /** One dedicated process acquires adoption before launching any application work. */
-export function acquireLinuxChildSubreaper() {
+export function acquireLinuxChildSubreaper(
+  reservations = new Map<number, ProcessSignalReservation>(),
+) {
   if (process.platform !== "linux") {
     throw new Error("Linux child ownership requires Linux");
   }
@@ -96,7 +100,6 @@ export function acquireLinuxChildSubreaper() {
     throw new Error("Linux child ownership admission verification failed");
   }
   const spawnedChildren = new Set<number>();
-  const signaledChildren = new Map<number, "SIGTERM" | "SIGKILL">();
   let observingChildExits = false;
   const retainSpawnedChild = (pid: number, child: Pick<ChildProcess, "pid" | "once">) => {
     if (child.pid !== pid || !Number.isSafeInteger(pid) || pid <= 0) {
@@ -111,7 +114,7 @@ export function acquireLinuxChildSubreaper() {
     // signal reservation here so a newly adopted reuse of this PID gets its own signal.
     child.once("exit", () => {
       spawnedChildren.delete(pid);
-      signaledChildren.delete(pid);
+      reservations.delete(pid);
     });
   };
   // A loader thread can reap its compiler concurrently with this thread. That
@@ -125,40 +128,69 @@ export function acquireLinuxChildSubreaper() {
     retainSpawnedChild,
     /** Current direct and adopted children; observation only, never signal authority. */
     children: childPids,
+    signalTarget(
+      pid: number,
+      reservation: ProcessSignalReservation,
+      signal: "SIGTERM" | "SIGKILL",
+    ) {
+      if (closed || reservations.get(pid) !== reservation) {
+        return { result: "gone" as const };
+      }
+      const state = inspectChildWaitState(pid);
+      if (state.kind === "none") {
+        return reservation.native
+          ? { result: "gone" as const }
+          : { failed: "Original process owner does not yet have kernel custody of this target" };
+      }
+      const startTime = getProcessInstanceStartTime(pid);
+      if (state.kind === "exited" || (startTime !== null && startTime !== reservation.startTime)) {
+        return { result: "gone" as const };
+      }
+      if (startTime === null) {
+        return { failed: "process identity unavailable" };
+      }
+      reservation.native = true;
+      return sendReservedProcessSignal(pid, reservation, signal);
+    },
     /** Discovery selects candidates; a retained kernel wait pins every signal target. */
     drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
       if (closed) {
         return true;
       }
+      let failure: string | undefined;
       for (const pid of childPids()) {
         // WNOWAIT retains wait ownership until the synchronous signal/reap completes.
         const state = inspectChildWaitState(pid);
         if (state.kind === "none") {
           continue;
         }
-        const previousSignal = signaledChildren.get(pid);
-        if (
-          state.kind === "running" &&
-          signal &&
-          previousSignal !== signal &&
-          previousSignal !== "SIGKILL"
-        ) {
-          try {
-            // No await, reap, or event-loop callback may cross this ownership/signal pair.
-            process.kill(pid, signal);
-          } catch (error) {
-            if (!hasErrnoCode(error, "ESRCH")) {
-              throw error;
+        if (state.kind === "running" && signal) {
+          let reservation = reservations.get(pid);
+          if (!reservation?.native) {
+            const startTime = getProcessInstanceStartTime(pid) ?? undefined;
+            if (reservation && startTime === undefined) {
+              continue;
             }
+            if (!reservation || reservation.startTime !== startTime) {
+              reservation = { startTime };
+              reservations.set(pid, reservation);
+            }
+            reservation.native = true;
           }
-          signaledChildren.set(pid, signal);
+          const result = sendReservedProcessSignal(pid, reservation, signal);
+          if ("failed" in result) {
+            failure ??= result.failed;
+          }
         }
         if (state.kind === "exited" && !spawnedChildren.has(pid) && reapChild(pid)) {
-          signaledChildren.delete(pid);
+          reservations.delete(pid);
         }
       }
       // Only ECHILD proves extinction; running and retained exit statuses do not.
       if (inspectChildWaitState().kind !== "none") {
+        if (failure) {
+          throw new Error(failure);
+        }
         return false;
       }
       closed = true;

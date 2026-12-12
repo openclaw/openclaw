@@ -437,22 +437,34 @@ export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | un
 
 const MAX_RELEASED_COMMAND_CHARS = 200;
 
-type ProcessRow = { pid: number; ppid: number; pgid: number; live: boolean; command?: string };
+type ProcessRow = {
+  pid: number;
+  ppid: number;
+  pgid: number;
+  live: boolean;
+  command?: string;
+  startTime?: number;
+};
 
 function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const identity = parseLinuxProcessStat(pid, stat);
+    if (!identity) {
+      return undefined;
+    }
     const command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
       .split("\0")
       .filter(Boolean)
       .join(" ");
     return {
       pid,
-      ppid: Number(fields[1]),
+      ppid: identity.parentPid,
       pgid: Number(fields[2]),
       live: fields[0] !== "Z" && fields[0] !== "X",
       command: command || undefined,
+      startTime: identity.startedAt,
     };
   } catch {
     return undefined;
@@ -546,7 +558,14 @@ export function describeReleasedProcesses(
   return rows
     .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
     .toSorted((left, right) => left.pid - right.pid)
-    .map(describeRow);
+    .map((row) => {
+      const survivor = describeRow(row);
+      survivor.ownedBySupervisor = row.pgid === process.pid;
+      if (row.startTime !== undefined) {
+        survivor.startTime = row.startTime;
+      }
+      return survivor;
+    });
 }
 
 function describeRow({ pid, command }: ProcessRow): ReleasedProcess {

@@ -44,6 +44,14 @@ import type {
   TerminationReason,
 } from "./types.js";
 
+function isConfirmedExtinction(outcome: ProcessExtinctionResult): boolean {
+  return !outcome || outcome.status === "confirmed";
+}
+
+function createRunResultWaiter(result: Promise<RunExit>): ManagedRun["wait"] {
+  return () => result;
+}
+
 export function createProcessSupervisor(): ProcessSupervisor & {
   shutdown: () => Promise<void>;
 } {
@@ -101,7 +109,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return [];
         }
         observed.add(current);
-        return [current.waitForExtinction()];
+        return [
+          current.waitForStop
+            ? current.waitForStop().then((outcome) => {
+                if (outcome.status === "uncertain") {
+                  throw new Error(outcome.reason);
+                }
+              })
+            : current.waitForExtinction(),
+        ];
       });
       if (starts.length === 0 && owned.length === 0) {
         if (firstFailure) {
@@ -189,7 +205,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           resultSettled: true,
           lastOutputAtMs: output?.lastOutputAtMs ?? startedAtMs,
         }),
-        wait: async () => exit,
+        wait: createRunResultWaiter(Promise.resolve(exit)),
         ...(cleanup && { waitForExtinction: () => cleanup }),
         cancel: () => undefined,
       };
@@ -259,6 +275,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     let forceKillTimer: NodeJS.Timeout | null = null;
     let stopMemoryWatch: (() => void) | undefined;
     let cancelRequested = false;
+    let callbacks: SpawnInput | undefined = input;
+    const executionScopeKey = input.executionScopeKey ?? scopeKey;
     const captureOutput = input.captureOutput !== false;
     const maxCapturedOutputChars = resolveIntegerOption(
       asPositiveFiniteNumber(input.maxCapturedOutputChars),
@@ -278,7 +296,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       if (!forcedReason && !resultSettled) {
         forcedReason = reason;
       }
-      input.onCancel?.(reason);
+      callbacks?.onCancel?.(reason);
       cancelAdapter?.(reason);
       // Any cancel must abort construction: the relay may already be spawned
       // and waiting for ready, and a later deadline must not replace this reason.
@@ -330,6 +348,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     };
     const settleResult = (adapter?: SpawnProcessAdapter) => {
       resultSettled = true;
+      callbacks = undefined;
       outputCompletion.resolve();
       overallDeadline.clear();
       outputDeadline.clear();
@@ -380,6 +399,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 ...construction,
                 ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
                 ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                retainOwnerOnRootExit: input.retainOwnerOnRootExit,
                 retainNativeCustody:
                   requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
                 argv,
@@ -433,7 +453,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         })
         .then((outcome) => {
           if (hostExec) {
-            void execCgroup.releaseAgentExecCgroupScope(input.executionScopeKey ?? scopeKey);
+            void execCgroup.releaseAgentExecCgroupScope(executionScopeKey);
           }
           return outcome;
         });
@@ -484,7 +504,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
-        return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
+        const result = settleConstructionResult(reason, cleanup.promise, {
+          ...captured,
+          lastOutputAtMs,
+        });
+        captured.stdout = captured.stderr = "";
+        return result;
       };
       let startup: Awaited<typeof startupPromise>;
       try {
@@ -497,26 +522,18 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
       const adapter = startup.adapter;
 
-      const withOutputFence =
-        <Chunk>(deliver?: (chunk: Chunk) => void, recordsOutput = true) =>
-        (chunk: Chunk) => {
-          if (outputDetached) {
-            return;
-          }
-          if (recordsOutput) {
-            touchOutput();
-          }
-          deliver?.(chunk);
-        };
-      const rawInput = input.mode === "child" ? input : undefined;
-      // Byte transports can flush decoded text at EOF without fresh activity.
-      // PTYs and Windows Job transports report only text.
-      for (const [stream, subscribe, onText, onRaw] of [
-        ["stdout", adapter.onStdout, input.onStdout, rawInput?.onStdoutRaw],
-        ["stderr", adapter.onStderr, input.onStderr, rawInput?.onStderrRaw],
+      for (const [stream, subscribe] of [
+        ["stdout", adapter.onStdout],
+        ["stderr", adapter.onStderr],
       ] as const) {
         subscribe(
-          withOutputFence((chunk: string) => {
+          (chunk: string) => {
+            if (outputDetached) {
+              return;
+            }
+            if (!adapter.supportsRawOutput) {
+              touchOutput();
+            }
             if (captureOutput) {
               captured[stream] = appendSupervisorCapturedOutput(
                 captured[stream],
@@ -525,9 +542,25 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 maxCapturedOutputChars,
               );
             }
-            onText?.(chunk);
-          }, !adapter.supportsRawOutput),
-          withOutputFence(onRaw),
+            if (stream === "stdout") {
+              callbacks?.onStdout?.(chunk);
+            } else {
+              callbacks?.onStderr?.(chunk);
+            }
+          },
+          (chunk: Buffer) => {
+            if (outputDetached) {
+              return;
+            }
+            touchOutput();
+            if (callbacks?.mode === "child") {
+              if (stream === "stdout") {
+                callbacks.onStdoutRaw?.(chunk);
+              } else {
+                callbacks.onStderrRaw?.(chunk);
+              }
+            }
+          },
         );
       }
 
@@ -542,16 +575,19 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       cancelAdapter = (reason: TerminationReason) => {
+        if (!cleanupSettled && cancelRequested && adapter.waitForStop) {
+          adapter.kill("SIGTERM");
+        }
         if (
           cleanupSettled ||
           (cancelRequested &&
             reason !== "memory-limit" &&
-            (requireProcessTree || !(resultSettled && forceKillTimer)))
+            (requireProcessTree || adapter.waitForSurvivors || !(resultSettled && forceKillTimer)))
         ) {
           return;
         }
         cancelRequested = true;
-        if (resultSettled && !requireProcessTree) {
+        if (resultSettled && !requireProcessTree && !adapter.waitForSurvivors) {
           if (forceKillTimer) {
             clearTimeout(forceKillTimer);
             forceKillTimer = null;
@@ -572,6 +608,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return;
         }
         adapter.kill("SIGTERM");
+        if (adapter.waitForStop) {
+          return;
+        }
         forceKillTimer = setTimeout(() => {
           if (!cleanupSettled) {
             adapter.kill("SIGKILL");
@@ -585,7 +624,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         stopMemoryWatch = watchHostExecMemory({
           pid: memoryRootPid,
           onLimit: () => requestCancel("memory-limit"),
-          onDiagnostic: withOutputFence((chunk: string) => {
+          onDiagnostic: (chunk) => {
+            if (outputDetached) {
+              void loadSupervisorLogRuntime()
+                .then(({ warnProcessSupervisorFailure }) => {
+                  warnProcessSupervisorFailure(
+                    `memory guard: runId=${runId} pid=${memoryRootPid} ${chunk.trim()}`,
+                  );
+                })
+                .catch(() => undefined);
+              return;
+            }
             if (captureOutput) {
               captured.stderr = appendSupervisorCapturedOutput(
                 captured.stderr,
@@ -594,19 +643,20 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 maxCapturedOutputChars,
               );
             }
-            input.onStderr?.(chunk);
-          }, false),
+            callbacks?.onStderr?.(chunk);
+          },
         });
       }
 
+      const rootCompletion = waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
       const waitPromise = (async (): Promise<RunExit> => {
-        const result = await waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
+        const result = await rootCompletion;
         const terminalReason = forcedReason;
         settleResult(adapter);
 
         const reason: TerminationReason =
           terminalReason ?? (result.signal != null ? ("signal" as const) : ("exit" as const));
-        return {
+        const exit: RunExit = {
           reason,
           exitCode: result.code,
           exitSignal: result.signal,
@@ -616,6 +666,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           timedOut: isTimeoutReason(reason),
           noOutputTimedOut: terminalReason === "no-output-timeout",
         };
+        captured.stdout = captured.stderr = "";
+        return exit;
       })().finally(() => {
         if (!resultSettled) {
           settleResult(adapter);
@@ -623,14 +675,21 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       });
       void waitPromise.catch(() => undefined);
 
+      owner.waitForStop = adapter.waitForStop;
       const adapterRelease = adapter.release;
       if (adapterRelease) {
         owner.release = async () => {
-          const survivors = cleanupSettled || resultSettled ? undefined : await adapterRelease();
+          const survivors =
+            cleanupSettled || (resultSettled && !adapter.waitForSurvivors)
+              ? undefined
+              : await adapterRelease();
           // A handed-off root has no result: retire deadlines, memory accounting
           // and output so this cleanup join can settle.
-          if (survivors && !resultSettled) {
-            settleResult(adapter);
+          if (survivors) {
+            if (!resultSettled) {
+              settleResult(adapter);
+            }
+            await Promise.allSettled([cleanup.promise]);
           }
           return survivors;
         };
@@ -654,12 +713,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         pid: adapter.pid,
         startedAtMs,
         stdin: adapter.stdin,
-        wait: () => waitPromise,
+        wait: createRunResultWaiter(waitPromise),
         waitForExtinction: () => cleanup.promise,
+        ...(adapter.waitForSurvivors ? { waitForSurvivors: adapter.waitForSurvivors } : {}),
+        ...(adapter.waitForStop ? { waitForStop: adapter.waitForStop } : {}),
+        ...(adapter.stopTarget ? { stopTarget: adapter.stopTarget } : {}),
         cancel: (reason = "manual-cancel") => {
           requestCancel(reason);
         },
-        ...(adapterRelease ? { releasesOnRootExit: true as const } : {}),
+        ...(adapterRelease ? { releasesOnRootExit: true as const, release: owner.release } : {}),
         detachOutput,
       };
 
@@ -724,14 +786,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         ? Promise.allSettled(previous).then(() => startRun(input, owner))
         : startRun(input, owner);
     owner.pending = pending;
-    const executionSettled = pending.then(async (run) => {
-      if (!run.waitForExtinction || input.cleanupOwnership === "external") {
+    const externalCleanup = input.cleanupOwnership === "external";
+    const executionSettled = pending.then((run) => {
+      if (!run.waitForExtinction || externalCleanup) {
         return false;
       }
-      const outcome = await run.waitForExtinction();
-      return !outcome || outcome.status === "confirmed";
+      return run.waitForExtinction().then(isConfirmedExtinction);
     });
-    void executionSettled.then(finishExecution, () => finishExecution(false));
+    void executionSettled.then(finishExecution, finishExecution.bind(undefined, false));
     starting?.runs.add(pending);
     if (starting && input.replaceExistingScope) {
       starting.replacement = pending;
@@ -761,9 +823,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         owner.cancel("manual-cancel");
       }
       // The admission fence is closed; this join includes pending starts and fails on live cleanup.
-      await waitForRuns(null, true);
       // A long-lived host still owns what its commands left running.
-      await stopReleasedProcesses();
+      await Promise.all([waitForRuns(null, true), stopReleasedProcesses()]);
       if (cleanupFailure) {
         const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
         warnProcessSupervisorFailure(`Earlier cleanup failed: ${String(cleanupFailure.error)}`);
