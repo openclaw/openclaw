@@ -88,6 +88,7 @@ const RUNTIME_FAILURE_COPY: Partial<
   auth_html:
     "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
   auth_invalid_token: AUTH_INVALID_TOKEN_USER_TEXT,
+  auth_unavailable: "The account's authorization is still settling. Try again in a moment.",
   upstream_html:
     "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
   proxy:
