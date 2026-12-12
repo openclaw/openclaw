@@ -193,8 +193,8 @@ Rejected outcomes are reported separately, including when `drop:new` refuses a
 where the ingress ledger records the outcome; surfaces without that ledger retain
 their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
-apply. When a message queues behind a turn that the reply watchdog stopped but
-could not clean up, every client, the Control UI included, gets a notice that the
+apply. When a message queues behind a turn that the reply watchdog stopped and
+that no remaining forced cleanup can retire, every client, the Control UI included, gets a notice that the
 earlier turn is stuck, that the message has not run, and what the sender can do.
 Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with

@@ -27,7 +27,7 @@ import {
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
 import {
-  isReplyOperationCleanupBlocked,
+  isReplyOperationCleanupExhausted,
   runAfterReplyOperationClear,
 } from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
@@ -373,7 +373,7 @@ export async function runReplyAgent(
       if (
         replyOperationRunState &&
         queuedOperationOwner &&
-        isReplyOperationCleanupBlocked(queuedOperationOwner)
+        isReplyOperationCleanupExhausted(queuedOperationOwner)
       ) {
         replyOperationRunState.queuedBehindStuckRun = true;
       }

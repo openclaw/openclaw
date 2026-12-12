@@ -51,11 +51,9 @@ async function sendBehindActiveRun(sessionKey: string, stuck: boolean, signal: A
   const operation = expectDefined(fixture.activeRun, "earlier reply operation");
   operation.setPhase("running");
   if (stuck) {
-    // The reply watchdog already stopped this operation and its forced cleanup is blocked.
-    vi.spyOn(operation.watchdog, "decide").mockReturnValue({
-      action: "blocked",
-      reason: "cleanup_pending",
-    });
+    // The reply watchdog stopped this operation and no forced cleanup is left to retire it.
+    // session-controller.watchdog.test.ts drives that state through the real watchdog.
+    vi.spyOn(operation.watchdog, "isCleanupExhausted").mockReturnValue(true);
   }
   const config = steeringConfig(fixture);
   fixture.params.idempotencyKey = `${sessionKey}-input`;
@@ -84,7 +82,7 @@ async function sendBehindActiveRun(sessionKey: string, stuck: boolean, signal: A
   return { fixture, cleanup };
 }
 
-it("tells the sender when their message is queued behind a run whose cleanup is blocked", async ({
+it("tells the sender when their message is queued behind a run whose cleanup is exhausted", async ({
   signal,
 }) => {
   const { fixture, cleanup } = await sendBehindActiveRun(

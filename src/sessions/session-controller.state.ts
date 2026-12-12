@@ -635,9 +635,9 @@ export function isReplyRunEvidenceStale(operation: ReplyOperation): boolean {
   return action === "stop" || action === "expire_cleanup" || action === "blocked";
 }
 
-/** The watchdog stopped this operation and its forced cleanup has not finished. */
-export function isReplyOperationCleanupBlocked(operation: ReplyOperation): boolean {
-  return operation.watchdog.decide().action === "blocked";
+/** The watchdog stopped this operation, and no forced cleanup that could retire it is left. */
+export function isReplyOperationCleanupExhausted(operation: ReplyOperation): boolean {
+  return operation.watchdog.isCleanupExhausted();
 }
 
 export function expireVisibleStaleOperation(operation: ReplyOperation | undefined): boolean {

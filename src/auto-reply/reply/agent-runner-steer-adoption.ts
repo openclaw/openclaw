@@ -28,7 +28,7 @@ import {
 import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
-  isReplyOperationCleanupBlocked,
+  isReplyOperationCleanupExhausted,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
@@ -196,7 +196,7 @@ export async function runActiveReplySteer(
               : {}),
       };
       const queuedBehind = owner ?? activeReplyOperation;
-      if (queuedBehind && isReplyOperationCleanupBlocked(queuedBehind)) {
+      if (queuedBehind && isReplyOperationCleanupExhausted(queuedBehind)) {
         replyOperationRunState.queuedBehindStuckRun = true;
       }
     }

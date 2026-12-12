@@ -68,6 +68,8 @@ export type SessionControllerWatchdog = {
   close(): void;
   snapshot(now?: number): SessionWatchdogSnapshot;
   decide(now?: number): SessionWatchdogDecision;
+  /** Blocked, and no forced cleanup is still due that could retire the owner. */
+  isCleanupExhausted(now?: number): boolean;
   tick(now?: number): Promise<SessionWatchdogDecision>;
   progress(kind: SessionWatchdogProgress, reason?: string): boolean;
   beginWait(wait: OwnedWait): SessionWatchdogWait;

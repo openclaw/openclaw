@@ -555,6 +555,41 @@ describe("operation-owned watchdog through controller admission", () => {
     watchdog.close();
   });
 
+  it("reports cleanup exhausted only when no cleanup expiry is still due", async () => {
+    let phase: "active" | "terminal" = "active";
+    const expireCleanup = vi.fn(() => "blocked" as const);
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        // The stopped owner records its result and waits for its producer to release it.
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    await tickAt(watchdog, abortMs);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
+      action: "blocked",
+      reason: "cleanup_pending",
+    });
+    expect(expireCleanup).toHaveBeenCalledOnce();
+    expect(watchdog.isCleanupExhausted()).toBe(true);
+    watchdog.close();
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+
+    // Without a cleanup deadline, a blocked stop has no later cleanup.
+    const unfinished = watchdogFixture({});
+    unfinished.attachAttempt({ assertCurrent() {} });
+    await tickAt(unfinished, abortMs * 2);
+    expect(unfinished.isCleanupExhausted()).toBe(true);
+    unfinished.close();
+  });
+
   it("uses actual approval expiry and revocation, without a second timeout", async () => {
     const { operation, cancel } = running();
     const expiry = abortMs * 3;

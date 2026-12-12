@@ -766,7 +766,7 @@ export type ReplyOperationRunState = {
   admission?: ReplyOperationAdmissionSnapshot;
   /** Latest queue-owned disposition; original acceptance still records custody. */
   followupQueueDisposition?: FollowupQueueDisposition;
-  /** Queued behind an operation whose watchdog stop could not finish cleanup. */
+  /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;
   /** The Gateway accepted this question answer or rejected its values before commitment. */
   questionInputHandled?: true;

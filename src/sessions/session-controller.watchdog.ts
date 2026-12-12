@@ -461,6 +461,18 @@ export function createSessionControllerWatchdog(params: {
     },
     snapshot,
     decide,
+    isCleanupExhausted(at = now()) {
+      if (decide(at).action !== "blocked") {
+        return false;
+      }
+      // A blocked stop of a finishing or terminal owner still gets cleanup expiry at its deadline.
+      const phase = params.readPhase();
+      return !(
+        recoveryAction === "stop" &&
+        cleanupAt !== undefined &&
+        (phase === "finishing" || phase === "terminal")
+      );
+    },
     tick,
     progress,
     beginWait: (input) => beginWait(input),
