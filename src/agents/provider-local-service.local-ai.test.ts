@@ -477,6 +477,58 @@ describe("Local AI router unload", () => {
       .toEqual(['POST /models/unload {"model":"qwen"} no key']);
   });
 
+  it.each(
+    ["custom-local", "ollama-local"].flatMap((apiKey) =>
+      (["live stop", "stop after cleanup", "idle unload"] as const).map((exit) => ({
+        apiKey,
+        exit,
+      })),
+    ),
+  )(
+    "sends no key a request carried at the $exit when the provider's key is the $apiKey marker",
+    async ({ apiKey, exit }) => {
+      const router = await startRouter();
+      publish(router.baseUrl, { pluggedIn: MINUTE }, { apiKey });
+      useIdleClock();
+      (await request(router.model)).release();
+
+      if (exit === "idle unload") {
+        vi.advanceTimersByTime(MINUTE);
+      } else {
+        if (exit === "stop after cleanup") {
+          clearRuntimeConfigSnapshot();
+        }
+        await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+      }
+
+      await expect
+        .poll(() => router.requests, SENT)
+        .toEqual(['POST /models/unload {"model":"qwen"} no key']);
+    },
+  );
+
+  it.each(["custom-local", "ollama-local"])(
+    "sends no key when it tries a failed unload again after the provider's key became the %s marker",
+    async (apiKey) => {
+      const router = await startRouter();
+      router.answer.status = 503;
+      publish(router.baseUrl, { pluggedIn: MINUTE });
+      const lease = await request(router.model);
+      useIdleClock();
+      lease.release();
+      await expectUnloadAfter(router, MINUTE);
+      await expect.poll(() => logs.warn.mock.calls, SENT).toHaveLength(1);
+
+      router.answer.status = 200;
+      publish(router.baseUrl, { pluggedIn: MINUTE }, { apiKey });
+      vi.advanceTimersByTime(MINUTE);
+
+      await expect
+        .poll(() => router.requests, SENT)
+        .toEqual([UNLOAD, 'POST /models/unload {"model":"qwen"} no key']);
+    },
+  );
+
   it.each([
     { name: "carries the provider's prefix", id: "llamacpp/qwen" },
     { name: "has spaces", id: " qwen " },
@@ -1390,6 +1442,126 @@ describe("Local AI router unload", () => {
       );
       lease.release();
     });
+
+    it.each<{
+      name: string;
+      fields: (other: string) => Partial<ModelProviderConfig>;
+      unloads: string[];
+    }>([
+      {
+        name: "moves the model to another router",
+        fields: (other) => ({ baseUrl: other }),
+        unloads: [],
+      },
+      {
+        name: "stops trusting private networks",
+        fields: () => ({ request: { allowPrivateNetwork: false } }),
+        unloads: [],
+      },
+      {
+        name: "sends no key (auth none)",
+        fields: () => ({ auth: "none" }),
+        unloads: ['POST /models/unload {"model":"qwen"} no key'],
+      },
+    ])(
+      "follows a config published right before the stop that $name",
+      async ({ fields, unloads }) => {
+        const router = await startRouter();
+        const other = await startRouter();
+        publish(router.baseUrl, { pluggedIn: MINUTE });
+        (await request(router.model)).release();
+
+        publish(router.baseUrl, { pluggedIn: MINUTE }, fields(other.baseUrl));
+        await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+
+        expect([router.requests, other.requests]).toEqual([unloads, []]);
+      },
+    );
+
+    it("sends no unload of its own after the unload in progress failed once the app withdrew the model", async () => {
+      const router = await startRouter();
+      publish(router.baseUrl, { pluggedIn: MINUTE });
+      const lease = await request(router.model);
+      useIdleClock();
+      const failed = createDeferredCore();
+      router.answer.status = 503;
+      router.answer.held = failed.promise;
+      lease.release();
+      await expectUnloadAfter(router, MINUTE);
+
+      const stopped = stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+      publish(router.baseUrl, { pluggedIn: MINUTE }, { remote: true });
+      router.answer.status = 200;
+      router.answer.held = undefined;
+      failed.resolve(undefined);
+      await stopped;
+
+      expect(router.requests).toEqual([UNLOAD]);
+    });
+
+    it("sends its own unload after the unload in progress failed once the app changed only the unload time", async () => {
+      const router = await startRouter();
+      publish(router.baseUrl, { pluggedIn: MINUTE });
+      const lease = await request(router.model);
+      useIdleClock();
+      const failed = createDeferredCore();
+      router.answer.status = 503;
+      router.answer.held = failed.promise;
+      lease.release();
+      await expectUnloadAfter(router, MINUTE);
+
+      const stopped = stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+      publish(router.baseUrl, { pluggedIn: 2 * MINUTE });
+      router.answer.status = 200;
+      router.answer.held = undefined;
+      failed.resolve(undefined);
+      await stopped;
+
+      expect(router.requests).toEqual([UNLOAD, UNLOAD]);
+    });
+
+    it.each(
+      [
+        { name: "changes only the unload time", fields: () => ({}), unloads: [UNLOAD] },
+        {
+          name: "sends no key (auth none)",
+          fields: () => ({ auth: "none" as const }),
+          unloads: ['POST /models/unload {"model":"qwen"} no key'],
+        },
+        {
+          name: "moves the model to another router",
+          fields: (other: string) => ({ baseUrl: other }),
+          unloads: [],
+        },
+        { name: "removes the model", fields: () => ({ models: [modelRow("big")] }), unloads: [] },
+        { name: "marks the provider remote", fields: () => ({ remote: true }), unloads: [] },
+        {
+          name: "stops trusting private networks",
+          fields: () => ({ request: { allowPrivateNetwork: false } }),
+          unloads: [],
+        },
+      ].flatMap((form) => [
+        { ...form, drained: false },
+        { ...form, drained: true },
+      ]),
+    )(
+      "follows the last config published before the Gateway's cleanup when it $name (refresh drained: $drained)",
+      async ({ fields, unloads, drained }) => {
+        const router = await startRouter();
+        const other = await startRouter();
+        publish(router.baseUrl, { pluggedIn: MINUTE });
+        (await request(router.model)).release();
+
+        publish(router.baseUrl, { pluggedIn: 2 * MINUTE }, fields(other.baseUrl));
+        clearRuntimeConfigSnapshot();
+        if (drained) {
+          await waitRealMs(0);
+        }
+        await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+
+        expect([router.requests, other.requests]).toEqual([unloads, []]);
+      },
+    );
 
     it.each([
       { status: 500, lines: ["Unloading local model llamacpp/qwen at stop failed: HTTP 500"] },

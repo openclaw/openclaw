@@ -111,15 +111,15 @@ vi.mock("../agents/model-auth-provider.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/model-auth-provider.js")>();
   return {
     ...actual,
-    resolveApiKeyForProviderCore: async (
-      ...args: Parameters<typeof actual.resolveApiKeyForProviderCore>
+    resolveScopedAuthProfileStoreAsync: async (
+      ...args: Parameters<typeof actual.resolveScopedAuthProfileStoreAsync>
     ) => {
       credentials.calls += 1;
       if (credentials.calls === credentials.heldAt) {
         credentials.reached();
         await credentials.held;
       }
-      return await actual.resolveApiKeyForProviderCore(...args);
+      return await actual.resolveScopedAuthProfileStoreAsync(...args);
     },
   };
 });
@@ -490,6 +490,38 @@ describe("preloadShownChatModel with the app's Local AI", () => {
   });
 
   it.each([
+    { name: "has no key", fields: { apiKey: undefined }, key: "no key" },
+    { name: "has its own key", fields: {}, key: "Bearer router-key" },
+  ])(
+    "sends no other auth profile's key from the chat's open to the Gateway's stop when the provider $name",
+    async ({ fields, key }) => {
+      const server = await router();
+      const cfg = appConfig(server.port);
+      Object.assign(app(cfg), fields);
+      setRuntimeConfigSnapshot(cfg);
+      prepareSharedAuthStoreOwnershipForNative();
+      replaceRuntimeAuthProfileStoreSnapshots([
+        {
+          store: createAuthProfileStoreFixture({
+            "llamacpp:default": createApiKeyCredential("llamacpp", "stored-key"),
+          }),
+        },
+      ]);
+
+      await preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+      clearRuntimeConfigSnapshot();
+      await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
+
+      expect(server.requests).toEqual([
+        HEALTH,
+        `POST /models/load {"model":"qwen"} ${key}`,
+        `GET /props?model=qwen  ${key}`,
+        `POST /models/unload {"model":"qwen"} ${key}`,
+      ]);
+    },
+  );
+
+  it.each([
     { name: "carries the provider's prefix", id: "llamacpp/qwen" },
     { name: "has spaces", id: " qwen " },
   ])("loads the model by the id its turns send when its row $name", async ({ id }) => {
@@ -843,6 +875,36 @@ describe("preloadShownChatModel with the app's Local AI", () => {
     expect(leases.taken).not.toHaveBeenCalled();
     expect(preloadLog).toHaveBeenCalledWith(
       "Local model preload skipped: the provider's credential is not a key",
+    );
+  });
+
+  it("asks the router nothing while the provider's key is disabled after a billing failure", async () => {
+    const server = await router();
+    const cfg = appConfig(server.port);
+    prepareSharedAuthStoreOwnershipForNative();
+    replaceRuntimeAuthProfileStoreSnapshots([
+      {
+        store: {
+          version: 1,
+          profiles: {},
+          usageStats: {
+            "inline-api-key:llamacpp": {
+              disabledUntil: Date.now() + MINUTE,
+              disabledReason: "billing",
+            },
+          },
+        },
+      },
+    ]);
+
+    await preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+
+    expect(server.requests).toEqual([]);
+    expect(leases.taken).not.toHaveBeenCalled();
+    expect(preloadLog).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^Local model preload skipped: the provider's credential did not resolve: Inline API key for provider "llamacpp" is temporarily disabled/u,
+      ),
     );
   });
 
@@ -1375,6 +1437,105 @@ describe("preloadShownChatModel with the app's Local AI", () => {
       expect(server.requests).toEqual(requests);
       expect(leases.released).toHaveBeenCalledTimes(leased);
       expect(preloadLog).toHaveBeenCalledWith("Local model preload failed: access stopped");
+    },
+  );
+
+  it.each(
+    [
+      { call: "health check", heldAt: 1, sent: [] as string[] },
+      { call: "load", heldAt: 2, sent: [HEALTH] },
+      { call: "readiness check", heldAt: 3, sent: [HEALTH, LOAD] },
+    ].flatMap((held) => [
+      { ...held, end: "the caller's access ends" },
+      { ...held, end: "the Gateway starts to close" },
+    ]),
+  )(
+    "stops waiting for the $call's credential when $end, then preloads the next chat",
+    async ({ heldAt, sent, end }) => {
+      const server = await router();
+      const lookedUp = createDeferredCore();
+      onTestFinished(() => lookedUp.resolve(undefined));
+      credentials.heldAt = heldAt;
+      credentials.held = lookedUp.promise;
+      const access = new AbortController();
+      const closing = new AbortController();
+      const operator = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "waiting-operator",
+        scopes: ["operator.write"],
+        grant: decideTurnGrant(["operator.write"]),
+        signal: access.signal,
+      });
+      const first = preloadShownChatModel({
+        getConfig: () => appConfig(server.port),
+        agentId: "main",
+        operator,
+        signal: closing.signal,
+      });
+      await vi.waitFor(() => expect(credentials.reached).toHaveBeenCalled(), ROUTER_REQUESTS_WAIT);
+
+      (end === "the caller's access ends" ? access : closing).abort(new Error("preload stopped"));
+      const second = preloadShownChatModel({
+        getConfig: () => appConfig(server.port),
+        agentId: "main",
+      });
+      let settled = false;
+      void Promise.all([first, second]).then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(settled).toBe(true), ROUTER_REQUESTS_WAIT);
+
+      expect(server.requests).toEqual([...sent, HEALTH, LOAD, READY]);
+      expect(preloadLog).toHaveBeenCalledWith("Local model preload failed: preload stopped");
+      expect(preloadLog).toHaveBeenCalledWith("Local model preload finished: llamacpp/qwen");
+    },
+  );
+
+  it("stops waiting for the readiness check's credential at the provider's request timeout", async () => {
+    const server = await router();
+    const cfg = appConfig(server.port);
+    app(cfg).timeoutSeconds = 1;
+    const lookedUp = createDeferredCore();
+    onTestFinished(() => lookedUp.resolve(undefined));
+    credentials.heldAt = 3;
+    credentials.held = lookedUp.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    let settled = false;
+    void preloadShownChatModel({ getConfig: () => cfg, agentId: "main" }).then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(credentials.reached).toHaveBeenCalled(), ROUTER_REQUESTS_WAIT);
+
+    vi.advanceTimersByTime(1_000);
+
+    await vi.waitFor(() => expect(settled).toBe(true), ROUTER_REQUESTS_WAIT);
+    expect(server.requests).toEqual([HEALTH, LOAD]);
+    expect(leases.released).toHaveBeenCalledTimes(1);
+    expect(preloadLog).toHaveBeenCalledWith(
+      "Local model preload failed: the router did not load qwen within 1000 ms",
+    );
+  });
+
+  it.each(
+    ["", "   "].flatMap((apiKey) => [
+      { apiKey, chat: "a shown chat", sessionKey: CHAT },
+      { apiKey, chat: "a New chat page", sessionKey: undefined },
+    ]),
+  )(
+    "asks the router without a key for $chat when the provider's key is blank ('$apiKey')",
+    async ({ apiKey, sessionKey }) => {
+      rows.set(CHAT, { sessionId: "session-1", updatedAt: 1, chatType: "direct" });
+      const server = await router();
+      const cfg = appConfig(server.port);
+      app(cfg).apiKey = apiKey;
+
+      await preloadShownChatModel({ getConfig: () => cfg, agentId: "main", sessionKey });
+
+      expect(server.requests).toEqual([
+        HEALTH,
+        'POST /models/load {"model":"qwen"} no key',
+        "GET /props?model=qwen  no key",
+      ]);
     },
   );
 

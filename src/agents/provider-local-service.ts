@@ -7,6 +7,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import {
   getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
   registerRuntimeConfigSnapshotPreparer,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,6 +33,7 @@ import {
 } from "../plugins/provider-auth-authority.js";
 import { shouldDetachChildForProcessTree } from "../process/child-process-tree.js";
 import { prepareOomScoreAdjustedSpawnPreservingExecEnv as prepareLocalServiceSpawn } from "../process/linux-oom-score.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import {
@@ -290,10 +292,10 @@ async function leaseLocalAiModel(
 
 export async function leaseHealthyLocalAiModel(
   model: LocalAiModel,
-  prepare: () => Promise<LocalAiRouterCallResult>,
+  prepare: (signal?: AbortSignal) => Promise<LocalAiRouterCallResult>,
   signal?: AbortSignal,
 ): Promise<{ lease: LocalAiLease } | { skip: string }> {
-  const checked = await prepare();
+  const checked = await prepare(signal);
   if ("skip" in checked) {
     return checked;
   }
@@ -594,13 +596,18 @@ export async function stopManagedProviderLocalServices(
   options?: ManagedProviderLocalServicesStopOptions,
 ): Promise<void> {
   const entries = [...services];
+  const published = getRuntimeConfigSnapshot();
+  const generation = getRuntimeConfigSnapshotMetadata();
   const localAi = options?.unloadLocalAiModels
     ? entries.flatMap(([key, managed]) =>
         managed.localAi && managed.localAiSent
           ? [
               {
                 model: managed.localAi,
-                route: managed.localAiRoute,
+                route: published
+                  ? resolvePublishedLocalAiRoute(published, managed.localAi)
+                  : managed.localAiRoute,
+                generation,
                 authorization: managed.localAiSent.authorization,
                 unloading: localAiUnloads.get(key),
               },
@@ -962,10 +969,13 @@ function forgetLocalAiModel(key: string, managed: ManagedLocalService) {
   );
 }
 
-function rearmIdleServices(config: OpenClawConfig) {
+function rearmIdleServices(config: OpenClawConfig, includeLocalAi = true) {
   // Watch first, as at a release (scheduleIdleStop).
   syncPowerSourceWatch(config);
   for (const [key, managed] of services) {
+    if (!includeLocalAi && managed.localAi) {
+      continue;
+    }
     if (!retireUnpublishedLocalAi(key, managed, config)) {
       armIdleStop(key, managed, config);
     }
@@ -1007,13 +1017,22 @@ function installIdlePolicyWatch() {
     return;
   }
   idlePolicyWatchInstalled = true;
+  let generation = getRuntimeConfigSnapshotMetadata();
+  sessionChanges.subscribeFacts((change) => {
+    const published = getRuntimeConfigSnapshot();
+    const next = getRuntimeConfigSnapshotMetadata();
+    if (!("all" in change) || !published || next === generation) {
+      return;
+    }
+    generation = next;
+    refreshLocalAiRoutes(published);
+  });
   // A new unload time also applies to services already idle, from the same release. Preparers
   // run before the publication, which can still be refused: apply the snapshot that published.
   registerRuntimeConfigSnapshotPreparer(() => {
     queueMicrotask(() => {
-      const config = readIdlePolicyConfig();
-      refreshLocalAiRoutes(config);
-      rearmIdleServices(config);
+      const config = getRuntimeConfigSnapshot();
+      rearmIdleServices(config ?? {}, config !== null);
     });
   });
 }
