@@ -701,7 +701,11 @@ it does not by itself mean a new version was installed. If unsaved work blocks t
 reload, follow the displayed save or cancel guidance, then try again.
 
 A delayed history refresh preserves any newer run and its live output. A fresh idle
-response can clear a stale busy indicator after the run finishes.
+response can clear a stale busy indicator after the run finishes. If a visible
+chat stops receiving updates during a run, it checks the run status on the
+same connection. While the Gateway confirms that run is still active, the chat
+does not download the transcript again. Otherwise, it checks for a saved reply
+without resending your message or requiring a page reload.
 
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator
