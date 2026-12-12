@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { ExpectedCliError, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
@@ -52,7 +52,13 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
+import {
+  PREPARE_DEADLINE_MS,
+  prepareUpdate,
+  restoreUpdateChannel,
+  writeUpdateChannel,
+  type UpdateChannelChange,
+} from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
@@ -406,35 +412,33 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
-  let channelWritten = false;
-  let previousChannel: UpdateChannel | undefined;
+  let channelChange: UpdateChannelChange | undefined;
   const saveChannel = async () => {
     if (channel) {
-      previousChannel = (await writeUpdateChannel(channel)).result;
-      channelWritten = true;
+      channelChange = await writeUpdateChannel(channel);
     }
   };
   if (opts.restart && !prepareLocally) {
     await saveChannel();
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
-  const requestOpts = channelWritten ? { ...opts, storedChannel: previousChannel } : opts;
+  const requestOpts = channelChange ? { ...opts, storedChannel: channelChange.previous } : opts;
   let request =
     opts.restart && !prepareLocally
       ? await requestGatewayUpdate(target, requestOpts, deadline)
       : null;
-  if (!request && channelWritten) {
+  if (!request && channelChange) {
     // Only a definite RPC fallback reaches here. Uncertain dispatched requests throw
     // above and retain their channel; local preparation captures its own value under lock.
-    await writeUpdateChannel(previousChannel);
-    channelWritten = false;
+    await restoreUpdateChannel(channelChange);
+    channelChange = undefined;
   }
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
-    const { record: result, channelChange } = request
+    const { record: result, channelChange: localChannelChange } = request
       ? {
           record: await followRun(request.runId, request.connection, opts.json, deadline),
           channelChange: undefined,
@@ -446,13 +450,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           }
         });
     record = result;
-    if (channelChange) {
-      previousChannel = channelChange.previous;
-      channelWritten = true;
+    if (localChannelChange) {
+      channelChange = localChannelChange;
     }
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
+      const restart = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
           // Publication already succeeded; its pending trial remains valid for the
           // launcher's next start even when this client's restart budget expires.
@@ -462,6 +465,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           throw error;
         },
       );
+      const connection = restart?.status === "requested" ? restart.connection : null;
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -473,8 +477,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
     // A later consent failure does not undo a successful core update.
-    if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
-      await writeUpdateChannel(previousChannel);
+    if (channelChange && (record?.status === "failed" || record?.status === "rolled-back")) {
+      await restoreUpdateChannel(channelChange);
     }
     if (
       request &&
@@ -589,12 +593,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
   prepared?: RestartConnection | null,
-): Promise<RestartConnection | null> {
+): Promise<
+  | { status: "unavailable" }
+  | { status: "unconfirmed"; error: unknown }
+  | { status: "requested"; connection: RestartConnection }
+> {
   requireUpdateBudget(deadline);
   const connection =
     prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
-    return null;
+    return { status: "unavailable" };
   }
   try {
     const response = await callGatewayBeforeDeadline<{ ok: boolean }>(deadline, {
@@ -607,10 +615,10 @@ async function requestLocalGatewayRestart(
     if (!response.ok) {
       throw new Error("The Gateway refused to restart into the prepared release.");
     }
-    return connection;
+    return { status: "requested", connection };
   } catch (error) {
     if (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error)) {
-      return null;
+      return { status: "unconfirmed", error };
     }
     throw error;
   }
@@ -679,7 +687,7 @@ async function requestGatewayUpdate(
     });
     if (!response.runId) {
       if (opts.channel && !consentRetry) {
-        await writeUpdateChannel(opts.storedChannel);
+        await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
       }
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
@@ -760,7 +768,7 @@ async function updateWithoutGateway(
   beforeFirstSwitch: () => Promise<void>,
 ): Promise<{
   record: UpdateRunRecord | undefined;
-  channelChange?: { previous: UpdateChannel | undefined };
+  channelChange?: UpdateChannelChange;
 }> {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
@@ -832,7 +840,7 @@ async function updateWithoutGateway(
     return { record: outcome.record, channelChange: outcome.channelChange };
   }
   if ((opts.tag || opts.gitTag || opts.sha) && opts.restart && outcome.restartRequired) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
+    const restart = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(
           "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
@@ -840,6 +848,18 @@ async function updateWithoutGateway(
       }
       throw error;
     });
+    if (restart.status !== "requested") {
+      const message =
+        restart.status === "unavailable"
+          ? "Plugin maintenance completed, but no eligible local Gateway connection was available to request a restart. Restart the Gateway through its owner, then run `openclaw update status`."
+          : "Plugin maintenance completed, but the Gateway restart could not be confirmed. Run `openclaw update status` before retrying the restart.";
+      throw new ExpectedCliError({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+        ...(restart.status === "unconfirmed" ? { cause: restart.error } : {}),
+      });
+    }
   }
   return { record: await getUpdateRunAsync(runId) };
 }

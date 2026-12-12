@@ -57,6 +57,7 @@ import {
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import * as updateStore from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
@@ -723,6 +724,7 @@ describe("package release conversion", () => {
     // An explicit artifact rebuilt at the installed version is still a new release.
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
+    { releaseAware: true, runtime: "node", build: "rebuilt", publicationError: true },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
@@ -736,7 +738,15 @@ describe("package release conversion", () => {
       build,
       nodeOnly,
       gitChannel,
+      publicationError,
     }) => {
+      if (publicationError) {
+        const publish = updateStore.createTrialPending;
+        vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
+          await publish(...args);
+          throw new Error("directory sync failed after publication");
+        });
+      }
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
       const activate = Boolean(gitChannel && build === "installed");

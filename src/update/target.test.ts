@@ -160,6 +160,18 @@ it.each([
     await git(unrelated, "branch", "-D", "retained");
     await git(checkout, "config", "fetch.prune", "true");
     await git(checkout, "config", "fetch.pruneTags", "true");
+    await git(checkout, "config", "--add", "remote.upstream.fetch", "^refs/heads/private/*");
+    await fs.appendFile(
+      path.join(checkout, ".git", "config"),
+      '[remote "upstream"]\n' +
+        Array.from(
+          { length: 250 },
+          (_, index) => `\tfetch = ^refs/heads/excluded-long-name-${index}\n`,
+        ).join(""),
+    );
+    expect(
+      (await git(checkout, "config", "--null", "--get-all", "remote.upstream.fetch")).length,
+    ).toBeGreaterThan(8000);
     const protectedRefs = await git(checkout, "show-ref");
     const fetchHeadPath = path.join(checkout, ".git", "FETCH_HEAD");
     const fetchHead = await fs.readFile(fetchHeadPath, "utf8");
@@ -171,6 +183,49 @@ it.each([
     expect(await git(checkout, "show-ref")).toBe(protectedRefs);
     expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
     expect(await fs.readFile(configPath, "utf8")).toBe(config);
+    const historical = await commit(source, "2026.9.5");
+    await git(source, "branch", "private/retained", original);
+    await commit(source, "2026.9.6");
+    // The wanted head precedes a tag advertisement larger than the diagnostic log tail.
+    const seeded = await actualRun(["git", "-C", source, "update-ref", "--stdin"], {
+      timeoutMs: 5_000,
+      input:
+        Array.from(
+          { length: 200 },
+          (_, index) => `update refs/tags/archive-${index} ${original}`,
+        ).join("\n") + "\n",
+    });
+    expect(seeded.code).toBe(0);
+    expect((await git(source, "ls-remote", source)).length).toBeGreaterThan(8000);
+    const attemptedSources: string[] = [];
+    const strictServer = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation((argv, options) => {
+        if (argv.includes("fetch")) {
+          attemptedSources.push(...argv);
+          if (argv.at(-1) === historical) {
+            return Promise.resolve(
+              createCommandResult({
+                code: 1,
+                stderr: "Server does not allow request for unadvertised object",
+              }),
+            );
+          }
+        }
+        return actualRun(argv, options);
+      });
+    try {
+      await expect(
+        resolveTarget({ kind: "git", checkout, channel: "dev", sha: historical }),
+      ).resolves.toMatchObject({ sha: historical, version: "2026.9.5" });
+      expect(attemptedSources).toContain("refs/heads/main");
+      expect(attemptedSources).not.toContain("refs/heads/private/retained");
+    } finally {
+      strictServer.mockRestore();
+    }
+    expect(await git(checkout, "show-ref")).toBe(protectedRefs);
+    expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
+    expect(await fs.readFile(configPath, "utf8")).toBe(config);
     const secondary = await commit(unrelated, "2100.1.2");
     await expect(
       resolveTarget({ kind: "git", checkout, channel: "dev", sha: secondary }),
@@ -179,6 +234,33 @@ it.each([
     expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
     expect(await fs.readFile(configPath, "utf8")).toBe(config);
     const missing = "0".repeat(pinned.length);
+    const cappedSources: string[] = [];
+    const outputLimit = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation((argv, options) => {
+        if (argv.includes("ls-remote")) {
+          expect(options).toMatchObject({ terminateOnOutputLimit: true });
+          return Promise.resolve(
+            createCommandResult({
+              code: 0,
+              stdout: `${historical}\trefs/heads/main\n`,
+              outputLimitExceeded: true,
+            }),
+          );
+        }
+        if (argv.includes("fetch")) {
+          cappedSources.push(...argv);
+        }
+        return actualRun(argv, options);
+      });
+    try {
+      await expect(
+        resolveTarget({ kind: "git", checkout, channel: "dev", sha: missing }),
+      ).rejects.toThrow();
+      expect(cappedSources).not.toContain("refs/heads/main");
+    } finally {
+      outputLimit.mockRestore();
+    }
     await expect(
       resolveTarget({ kind: "git", checkout, channel: "dev", sha: missing }),
     ).rejects.toThrow();

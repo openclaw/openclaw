@@ -92,8 +92,10 @@ import {
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
-export function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return mutateConfigFileWithRetry({
+export type UpdateChannelChange = { previous: UpdateChannel | undefined; written: UpdateChannel };
+
+export async function writeUpdateChannel(channel: UpdateChannel): Promise<UpdateChannelChange> {
+  const { result } = await mutateConfigFileWithRetry({
     base: "source",
     afterWrite: { mode: "auto" },
     mutate: (next) => {
@@ -102,13 +104,27 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined) {
       return previousChannel;
     },
   });
+  return { previous: result, written: channel };
+}
+
+/** Undo only this attempt's channel value; a later writer keeps its choice. */
+export function restoreUpdateChannel(change: UpdateChannelChange) {
+  return mutateConfigFileWithRetry({
+    base: "source",
+    afterWrite: { mode: "auto" },
+    mutate: (next) => {
+      if (next.update?.channel === change.written) {
+        next.update = { ...next.update, channel: change.previous };
+      }
+    },
+  });
 }
 
 export type UpdateRunOutcome =
   | {
       status: "pending";
       record?: UpdateRunRecord;
-      channelChange?: { previous: UpdateChannel | undefined };
+      channelChange?: UpdateChannelChange;
     }
   | {
       status: "current";
@@ -154,8 +170,7 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
-  let undoChannel = false;
-  let previousChannel: UpdateChannel | undefined;
+  let undoChannel: UpdateChannelChange | undefined;
   const fail = async (
     reason: string,
     message: string,
@@ -185,6 +200,7 @@ export async function prepareUpdate(params: {
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
+  let trialPublished = false;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
@@ -317,7 +333,7 @@ export async function prepareUpdate(params: {
           reason: "already-current",
           ...(restartDeferred ? { nextAction: restartDeferred } : {}),
         });
-        undoChannel = false;
+        undoChannel = undefined;
         return {
           status: "current",
           version,
@@ -404,8 +420,7 @@ export async function prepareUpdate(params: {
         }
         // Capture the source value in the same mutation that changes it, under the
         // preparation lock. Failed local preparation restores this value before release.
-        previousChannel = (await writeUpdateChannel(params.requestedChannel)).result;
-        undoChannel = true;
+        undoChannel = await writeUpdateChannel(params.requestedChannel);
       }
       if (Date.now() >= deadline) {
         return await timedOut();
@@ -738,13 +753,16 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        // This switch holds the update lock and built a fresh worktree. If the rename
-        // published that worktree before directory sync failed, the successor owns settlement.
-        if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
+        // A rename can publish before directory sync fails. Match both ownership
+        // facts before treating the candidate as handed to its successor.
+        const published = await readTrial(prefix);
+        if (published?.runId !== params.runId || published.target !== trialTarget) {
           throw error;
         }
       }
-      undoChannel = false;
+      trialPublished = true;
+      const channelChange = undoChannel;
+      undoChannel = undefined;
       // An app-published trial has no ledger run to retire.
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
@@ -758,7 +776,7 @@ export async function prepareUpdate(params: {
       return {
         status: "pending",
         record,
-        ...(params.requestedChannel ? { channelChange: { previous: previousChannel } } : {}),
+        ...(channelChange ? { channelChange } : {}),
       };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
@@ -769,6 +787,7 @@ export async function prepareUpdate(params: {
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
       // Trial publication can succeed before its directory sync reports an error.
       if (
+        !trialPublished &&
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
@@ -785,7 +804,7 @@ export async function prepareUpdate(params: {
       }
       try {
         if (undoChannel) {
-          await writeUpdateChannel(previousChannel);
+          await restoreUpdateChannel(undoChannel);
         }
       } finally {
         await lock.release().catch(() => undefined);

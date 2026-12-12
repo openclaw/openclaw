@@ -141,7 +141,15 @@ export async function runClassifiedGitStep<T>(
 }
 
 /** Git config exits 1 without output for an unset key: a complete answer, not a failed read. */
-export function runGitConfigReadStep(options: RunStepOptions) {
+export function runGitConfigReadStep(options: RunStepOptions): Promise<UpdateStepResult>;
+export function runGitConfigReadStep<T>(
+  options: RunStepOptions,
+  classify: (result: UpdateStepResult) => T,
+): Promise<T>;
+export function runGitConfigReadStep<T>(
+  options: RunStepOptions,
+  classify?: (result: UpdateStepResult) => T,
+) {
   return runClassifiedGitStep(options, (result) => {
     if (
       result.exitCode === 1 &&
@@ -154,7 +162,7 @@ export function runGitConfigReadStep(options: RunStepOptions) {
       result.exitCode = 0;
       delete result.failureFacts;
     }
-    return result;
+    return classify ? classify(result) : result;
   });
 }
 

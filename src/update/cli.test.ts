@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { formatCliJsonFailure } from "../cli/failure-output.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
@@ -10,6 +11,7 @@ import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.j
 import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
+import * as gatewayCall from "../gateway/call.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -539,6 +541,92 @@ it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
   },
 );
 
+it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
+  "preserves a newer channel edit after %s",
+  async (outcome) => {
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig
+      .mockImplementation(actual.mutateConfigFileWithRetry)
+      .mockImplementationOnce(async (params) => {
+        const result = await actual.mutateConfigFileWithRetry(params);
+        await actual.mutateConfigFileWithRetry({
+          base: "source",
+          afterWrite: { mode: "auto" },
+          mutate: (next) => {
+            next.update = { ...next.update, channel: "beta" };
+          },
+        });
+        return result;
+      });
+    if (outcome === "rpc-fallback") {
+      missingCredentials.enabled = true;
+      vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockRejectedValue(
+        new Error("lookup failed"),
+      );
+    } else if (outcome !== "refused") {
+      runsGet.push(() => ({ run: { status: outcome, phase: "finished" } }));
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: "dev",
+      storedChannel: "stable",
+    });
+    if (outcome === "rpc-fallback" || outcome === "refused") {
+      await expect(update).rejects.toThrow();
+    } else {
+      await update;
+    }
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("beta");
+  },
+);
+
+it.each(["unavailable", "unconfirmed"] as const)(
+  "reports a %s plugin-only restart without resettling the run",
+  async (state) => {
+    install.upstream = undefined;
+    prepareReply.mockResolvedValueOnce({
+      status: "current",
+      version: VERSION,
+      pluginsChanged: true,
+      restartRequired: true,
+    });
+    if (state === "unavailable") {
+      vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection").mockResolvedValue(undefined);
+    } else {
+      restartReply.mockRejectedValueOnce(
+        new GatewayCredentialsRequiredError({
+          method: "gateway.restart.request",
+          configPath: "/tmp/openclaw-test/openclaw.json",
+        }),
+      );
+    }
+    const error = await runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      sha: "a".repeat(40),
+    }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(error).toBeInstanceOf(Error);
+    const failure = formatCliJsonFailure(error);
+    expect(failure).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Plugin maintenance completed") },
+    });
+    expect(failure.error.message).toContain(
+      state === "unavailable" ? "no eligible local Gateway" : "could not be confirmed",
+    );
+    expect(finishRun).not.toHaveBeenCalled();
+  },
+);
+
 it.each([undefined, "beta"] as const)(
   "restores the local mutation's actual prior channel after rollback (%s)",
   async (previous) => {
@@ -562,7 +650,7 @@ it.each([undefined, "beta"] as const)(
           status: "running",
           phase: "activating",
         }),
-        channelChange: { previous },
+        channelChange: { previous, written: "dev" },
       };
     });
     runsGet.push(() => ({ run: { status: "rolled-back", phase: "finished" } }));

@@ -144,7 +144,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["current", "failed"] as const)(
+it.each(["current", "failed", "failed-after-edit"] as const)(
   "owns an explicit local channel change through %s preparation",
   async (result) => {
     const fixture = await selectedRelease();
@@ -154,6 +154,15 @@ it.each(["current", "failed"] as const)(
     vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async () => {
       expect((await readUpdateLock())?.runId).toBe(runId);
       expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("dev");
+      if (result === "failed-after-edit") {
+        await configMutation.mutateConfigFileWithRetry({
+          base: "source",
+          afterWrite: { mode: "auto" },
+          mutate: (next) => {
+            next.update = { ...next.update, channel: "beta" };
+          },
+        });
+      }
       return { ok: false, reason: "fixture-build-stopped", stderrTail: "expected stop" };
     });
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
@@ -172,8 +181,50 @@ it.each(["current", "failed"] as const)(
         : { status: "failed", reason: "fixture-build-stopped" },
     );
     expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
-      result === "current" ? "dev" : "stable",
+      result === "current" ? "dev" : result === "failed-after-edit" ? "beta" : "stable",
     );
+  },
+);
+
+it.each([false, true])(
+  "recognizes only its own Git publication after a sync error (foreign=%s)",
+  async (foreign) => {
+    const fixture = await selectedRelease();
+    const publish = updateStore.createTrialPending;
+    vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
+      const trial = await publish(...args);
+      if (foreign) {
+        await writeTrial({ ...trial, runId: "another-update" });
+      }
+      throw new Error("directory sync failed after publication");
+    });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const read = updateStore.readTrial;
+    let confirmed = false;
+    const readTrialSpy = vi.spyOn(updateStore, "readTrial").mockImplementation(async (...args) => {
+      if (confirmed) {
+        throw new Error("published trial was read again during cleanup");
+      }
+      const trial = await read(...args);
+      if (trial?.runId === runId) {
+        confirmed = true;
+      }
+      return trial;
+    });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha: fixture.targetSha,
+      node,
+    });
+    readTrialSpy.mockRestore();
+    expect(outcome.status).toBe(foreign ? "failed" : "pending");
+    const trial = await readTrial();
+    expect(trial).toMatchObject({ runId: foreign ? "another-update" : runId, phase: "pending" });
+    await expect(fs.stat(path.resolve(fixture.prefix, trial!.target))).resolves.toBeDefined();
+    expect((await getUpdateRunAsync(runId))?.status).toBe(foreign ? "failed" : "running");
   },
 );
 

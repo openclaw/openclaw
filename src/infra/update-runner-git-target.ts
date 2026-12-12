@@ -19,6 +19,7 @@ import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   readGitRefFetchTarget,
+  readGitRemoteFetchRefs,
   readGitUpdateFetchTarget,
   resolveGitReleaseCheckout,
   type GitFetchTarget,
@@ -489,15 +490,14 @@ export async function fetchGitUpdateTarget(params: {
       timeoutMs: probe.timeoutMs,
       env: probe.env,
     });
-    const options = step(
-      "git-resolve-target",
-      ...noLazyFetchArgs,
-      "cat-file",
-      "--batch-check=%(objectname) %(objecttype)",
-    );
-    const cachedTarget = await runClassifiedGitStep(
-      { ...options, input: `${devTarget.ref}^{}\n` },
-      (cached) => {
+    const inspectTarget = () => {
+      const options = step(
+        "git-resolve-target",
+        ...noLazyFetchArgs,
+        "cat-file",
+        "--batch-check=%(objectname) %(objecttype)",
+      );
+      return runClassifiedGitStep({ ...options, input: `${devTarget.ref}^{}\n` }, (cached) => {
         const interrupted =
           cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
         const [object, type] = (cached.stdoutTail?.trim() ?? "").split(" ");
@@ -518,8 +518,9 @@ export async function fetchGitUpdateTarget(params: {
           };
         }
         return { interrupted, available };
-      },
-    );
+      });
+    };
+    const cachedTarget = await inspectTarget();
     if (cachedTarget.interrupted || cachedTarget.available) {
       return result(cachedTarget.available);
     }
@@ -530,34 +531,86 @@ export async function fetchGitUpdateTarget(params: {
           ...source.remotes.filter((remote) => remote !== source.remote),
         ]
       : [];
-    for (const [index, remote] of remotes.entries()) {
-      const fetched = await runClassifiedGitStep(
-        createGitStepFactory(source!.root, workStep)(
-          name,
-          ...RELEASE_FETCH_ARGS,
-          ...EXPLICIT_FETCH_ARGS,
-          remote,
-          devTarget.ref,
-        ),
-        (fetch) => {
-          const interrupted =
-            fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
-          const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
-          if (!available && !interrupted && index < remotes.length - 1) {
-            fetch.advisory = {
-              kind: "recoverable-maintenance",
-              message:
-                "The selected commit is unavailable on this remote; checking the next configured remote.",
-            };
-          }
-          return { interrupted, available };
-        },
-      );
+    for (const remote of remotes) {
+      const fetchRefs = async (refs: string[]) => {
+        const transferred = await runClassifiedGitStep(
+          createGitStepFactory(source!.root, workStep)(
+            name,
+            ...RELEASE_FETCH_ARGS,
+            ...EXPLICIT_FETCH_ARGS,
+            remote,
+            ...refs,
+          ),
+          (fetch) => {
+            const interrupted =
+              fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
+            const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
+            if (!available && !interrupted) {
+              fetch.advisory = {
+                kind: "recoverable-maintenance",
+                message:
+                  "The selected commit could not be fetched directly; checking configured advertised sources and remaining remotes.",
+              };
+            }
+            return { interrupted, available };
+          },
+        );
+        return transferred.interrupted || !transferred.available ? transferred : inspectTarget();
+      };
+      let fetched = await fetchRefs([devTarget.ref]);
       if (fetched.interrupted) {
         return result(false);
       }
       if (fetched.available) {
         return { ...result(true), releaseRoot: source!.root };
+      }
+      let interrupted = false;
+      const advertised = await readGitRemoteFetchRefs(async (...args) => {
+        const options = createGitStepFactory(source!.root, workStep)("git-resolve-target", ...args);
+        let stdout = "";
+        // Parse complete bounded metadata; the step's stdoutTail is only a diagnostic log.
+        const metadataStep = {
+          ...options,
+          runCommand: async (...command: Parameters<CommandRunner>) => {
+            const response = await options.runCommand(command[0], {
+              ...command[1],
+              terminateOnOutputLimit: true,
+            });
+            stdout = response.stdout;
+            return response;
+          },
+        };
+        const classify = (inspection: UpdateStepResult) => {
+          interrupted ||=
+            inspection.termination === "signal" ||
+            inspection.exitCode === 130 ||
+            inspection.exitCode === 143;
+          if (isFailedUpdateStep(inspection)) {
+            if (!interrupted) {
+              inspection.advisory = {
+                kind: "recoverable-maintenance",
+                message: "Could not inspect configured fetch sources on this remote.",
+              };
+            }
+            return null;
+          }
+          return stdout;
+        };
+        return args[0] === "config"
+          ? runGitConfigReadStep(metadataStep, classify)
+          : runClassifiedGitStep(metadataStep, classify);
+      }, remote);
+      if (interrupted) {
+        return result(false);
+      }
+      if (advertised?.length) {
+        fetched = await fetchRefs(advertised);
+        if (fetched.interrupted) {
+          return result(false);
+        }
+        if (fetched.available) {
+          return { ...result(true), releaseRoot: source!.root };
+        }
       }
     }
     throw new UpdatePreMutationError(

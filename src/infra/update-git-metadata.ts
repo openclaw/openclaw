@@ -160,6 +160,53 @@ function matchRefspec(pattern: string, ref: string): string | undefined {
     : undefined;
 }
 
+/** Expand configured fetch sources to advertised names, without destination ref writes. */
+export async function readGitRemoteFetchRefs(
+  readGit: (...args: string[]) => Promise<string | null>,
+  remote: string,
+): Promise<string[] | null> {
+  // NUL distinguishes an absent key from an explicitly configured empty value.
+  const configured = await readGit("config", "--null", "--get-all", `remote.${remote}.fetch`);
+  if (configured === null) {
+    return null;
+  }
+  const advertisement = await readGit("ls-remote", "--", remote);
+  if (advertisement === null) {
+    return null;
+  }
+  const refs = new Set<string>();
+  for (const line of advertisement.split(/\r?\n/u).filter(Boolean)) {
+    const [sha, ref, extra] = line.split("\t");
+    if (!sha || !ref || extra !== undefined || !isFullGitObjectId(sha)) {
+      return null;
+    }
+    if (!ref.endsWith("^{}")) {
+      refs.add(ref);
+    }
+  }
+  // With no configured mapping, Git fetch uses the advertised remote HEAD.
+  if (configured === "") {
+    return refs.has("HEAD") ? ["HEAD"] : [];
+  }
+  const refspecs = configured.replace(/\0$/u, "").split("\0");
+  const excluded = refspecs.filter((ref) => ref.startsWith("^")).map((ref) => ref.slice(1));
+  const selected = refspecs
+    .filter((ref) => ref && !ref.startsWith("^"))
+    .flatMap((ref) => {
+      const source = ref.replace(/^\+/u, "").split(":", 1)[0]!;
+      if (source.includes("*")) {
+        return [...refs].filter((name) => matchRefspec(source, name) !== undefined);
+      }
+      const name = gitRefSpellings(!source || source === "@" ? "HEAD" : source).find((candidate) =>
+        refs.has(candidate),
+      );
+      return name ? [name] : [];
+    });
+  return [...new Set(selected)]
+    .filter((ref) => !excluded.some((pattern) => matchRefspec(pattern, ref) !== undefined))
+    .toSorted();
+}
+
 /** Resolve a saved or explicitly pinned destination through Git's configured source mappings. */
 export async function readGitRefFetchTarget(
   readGit: (...args: string[]) => Promise<string | null>,

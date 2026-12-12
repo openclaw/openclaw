@@ -7,6 +7,7 @@ import { resolveUpdateAvailability } from "../commands/status.update.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { checkUpdateStatus } from "./update-check.js";
+import { readGitRemoteFetchRefs } from "./update-git-metadata.js";
 import { withUpdateInstallStatus } from "./update-install-status.js";
 
 async function git(root: string, ...args: string[]) {
@@ -32,6 +33,48 @@ const commit = (root: string, message: string) =>
   git(root, "commit", "--allow-empty", "-am", message);
 const oneBehind = { ahead: 0, behind: 1, fetchOk: true };
 const failedFetch = { fetchOk: false, upstreamSha: null, ahead: null, behind: null };
+
+it.each([
+  ["+refs/heads/*:refs/remotes/origin/*\0^refs/heads/private/*\0", ["refs/heads/main"]],
+  ["+refs/heads/main:refs/cache/main\0", ["refs/heads/main"]],
+  ["main:refs/cache/main\0", ["refs/tags/main"]],
+  ["HEAD:refs/cache/head\0", ["HEAD"]],
+  ["", ["HEAD"]],
+  ["\0", []],
+  ["^refs/heads/private/*\0", []],
+  [null, null],
+] as const)(
+  "resolves only configured advertised fetch sources (%j)",
+  async (configured, expected) => {
+    const advertisement = [
+      "HEAD",
+      "refs/heads/main",
+      "refs/heads/private/work",
+      "refs/tags/main",
+      "refs/tags/main^{}",
+    ]
+      .map((ref) => `${"a".repeat(40)}\t${ref}`)
+      .join("\n");
+    expect(
+      await readGitRemoteFetchRefs(
+        async (...args) => (args[0] === "config" ? configured : advertisement),
+        "origin",
+      ),
+    ).toEqual(expected);
+  },
+);
+
+it.each([null, "invalid", ""])(
+  "does not invent a source after an unavailable advertisement (%j)",
+  async (advertisement) => {
+    expect(
+      await readGitRemoteFetchRefs(
+        async (...args) => (args[0] === "config" ? "" : advertisement),
+        "origin",
+      ),
+    ).toEqual(advertisement === "" ? [] : null);
+  },
+);
 
 const inspect = (root: string, options: Partial<Parameters<typeof checkUpdateStatus>[0]> = {}) =>
   checkUpdateStatus({
