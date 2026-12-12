@@ -60,7 +60,7 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
-  prepareHumanCronTargetAccess,
+  assertHumanCronTargetAccess,
   canHumanManageCronJob,
   cronTransferRecipient,
   prepareCronOwnerChange,
@@ -92,6 +92,7 @@ import { cronScratchHandlers } from "./cron-scratch.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -119,16 +120,11 @@ export const cronHandlers: GatewayRequestHandlers = {
   ...cronScratchHandlers,
   "cron.add": cronAddHandler,
   "cron.bind": cronBindHandler,
-  "cron.update": async ({
-    params,
-    respond,
-    context,
-    client,
-    signal,
-    sessionMutationCommitGuard,
-    hasCurrentClientAuthority,
-  }) => {
-    sessionMutationCommitGuard?.();
+  "cron.update": async (request) => {
+    const { params, respond, context, client, signal, hasCurrentClientAuthority } = request;
+    const { assertCurrent: sessionMutationCommitGuard } =
+      readGatewayRequestMutationAuthority(request);
+    sessionMutationCommitGuard();
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
@@ -329,7 +325,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
-    let targetAccess: Awaited<ReturnType<typeof prepareHumanCronTargetAccess>>;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
@@ -351,11 +346,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
-      targetAccess?.release();
-      targetAccess = undefined;
-      targetAccess = await prepareHumanCronTargetAccess(
+      await assertHumanCronTargetAccess(
         client,
-        () => context.getRuntimeConfig(),
+        cfg,
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
@@ -545,24 +538,19 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
-      client,
-      context,
+      request,
       { callerScope, jobId, allowPersonalEdit: true, acceptingOwner },
       {
-        sessionMutationCommitGuard: () => {
-          sessionMutationCommitGuard?.();
+        assertCurrent: () => {
           assertOwnerSelectionCurrent?.();
-          targetAccess?.assertCurrent();
           capture?.assertCurrent();
           assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
-        hasCurrentClientAuthority,
         modelJobPolicy: { config: cfg, jobId, patch },
       },
     );
@@ -630,7 +618,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         updateOptions.sessionEntryCurrent = creator.sessionEntryCurrent;
         creatorSessionId = creator.session?.entry.sessionId;
         updateOptions.commitGuard = () => {
-          commitGuard?.();
+          commitGuard();
           creator.assertCurrent();
           streamExecPolicy?.assertCurrentSource?.();
         };
@@ -725,7 +713,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
     }
     context.logGateway.info("cron: job updated", { jobId });
     respond(
@@ -737,10 +724,8 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.remove": scopedCronJobHandler(
     "cron.remove",
     validateCronRemoveParams,
-    async (
-      { params, respond, context, client, sessionMutationCommitGuard, hasCurrentClientAuthority },
-      { jobId, callerScope, job },
-    ) => {
+    async (request, { jobId, callerScope, job }) => {
+      const { params, respond, context, client } = request;
       const defaultAgentId = context.cron.getDefaultAgentId();
       const usesCurrentJobCapability = !cronJobMatchesCallerScope({
         job,
@@ -753,19 +738,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       const removalRevision = params.expectedConfigRevision ?? expectedConfigRevision;
       let result: Awaited<ReturnType<typeof context.cron.remove>>;
       try {
-        let commitGuard = resolveCronMutationCommitGuard(
-          client,
-          context,
-          {
-            callerScope,
-            jobId,
-            allowCurrentJob: usesCurrentJobCapability,
-            expectedConfigRevision,
-          },
-          { sessionMutationCommitGuard, hasCurrentClientAuthority },
-        );
+        let commitGuard = resolveCronMutationCommitGuard(request, {
+          callerScope,
+          jobId,
+          allowCurrentJob: usesCurrentJobCapability,
+          expectedConfigRevision,
+        });
         const identity = client?.internal?.agentRuntimeIdentity;
-        if (identity && commitGuard && callerScope?.currentJobId === jobId) {
+        if (identity && callerScope?.currentJobId === jobId) {
           commitGuard = bindCronSelfRemovalCommitGuard(
             jobId,
             identity.operationalRunInstance,
@@ -779,15 +759,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             },
           );
         }
-        result =
-          commitGuard || removalRevision !== undefined
-            ? await context.cron.remove(jobId, {
-                ...(commitGuard ? { commitGuard } : {}),
-                ...(removalRevision !== undefined
-                  ? { expectedConfigRevision: removalRevision }
-                  : {}),
-              })
-            : await context.cron.remove(jobId);
+        result = await context.cron.remove(jobId, {
+          commitGuard,
+          ...(removalRevision !== undefined ? { expectedConfigRevision: removalRevision } : {}),
+        });
       } catch (error) {
         if (error instanceof CronJobConfigRevisionConflictError) {
           respondCronJobConfigRevisionConflict(respond, error);

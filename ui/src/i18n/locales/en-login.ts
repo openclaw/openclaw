@@ -204,6 +204,11 @@ const enLogin = {
         stepAvoidDisable:
           "Don’t use a remote HTTP URL. A token or password can’t replace browser device identity.",
       },
+      remotePluginFrame: {
+        title: "Not available over remote access",
+        summary:
+          "This plugin page opens in an isolated frame that OpenClaw ID remote access can’t carry. Open it from the Gateway’s own address instead.",
+      },
       origin: {
         title: "Browser origin not allowed",
         summary:

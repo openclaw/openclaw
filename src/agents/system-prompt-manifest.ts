@@ -80,13 +80,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 2_048,
   },
   {
-    id: "workspace_files",
-    owner: "system-prompt.ts",
-    region: "stable",
-    includedWhen: "always",
-    budgetBytes: 128,
-  },
-  {
     id: "reasoning_format",
     owner: "system-prompt.ts",
     region: "stable",
@@ -127,21 +120,21 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "tool guidance, or a provider override",
-    budgetBytes: 480,
+    budgetBytes: 352,
   },
   {
     id: "care",
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "always",
-    budgetBytes: 1_000,
+    budgetBytes: 928,
   },
   {
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "openclaw, gateway, or exec tool",
-    budgetBytes: 2_000,
+    budgetBytes: 1_408,
   },
   {
     id: "skills",
@@ -214,25 +207,11 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 160,
   },
   {
-    id: "output_directives",
-    owner: "system-prompt-messaging.ts",
-    region: "dynamic",
-    includedWhen: "full prompt with a visible reply path",
-    budgetBytes: 512,
-  },
-  {
-    id: "silent_replies",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on a channel that allows silence",
-    budgetBytes: 420,
-  },
-  {
     id: "exec_approval",
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "exec tool without a provider tool_call_style override",
-    budgetBytes: 400,
+    budgetBytes: 320,
   },
   {
     id: "authorized_senders",
@@ -249,13 +228,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 600,
   },
   {
-    id: "control_ui",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on the webchat channel",
-    budgetBytes: 1_536,
-  },
-  {
     id: "messaging",
     owner: "system-prompt-messaging.ts",
     region: "dynamic",
@@ -263,10 +235,38 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 1_600,
   },
   {
+    id: "output_directives",
+    owner: "system-prompt-messaging.ts",
+    region: "dynamic",
+    includedWhen: "full prompt with a visible reply path",
+    budgetBytes: 512,
+  },
+  {
+    id: "silent_replies",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on a channel that allows silence",
+    budgetBytes: 420,
+  },
+  {
     id: "collapsible_details",
     owner: "system-prompt.ts",
     region: "dynamic",
     includedWhen: "full prompt on a channel with markdownDetails",
+    budgetBytes: 240,
+  },
+  {
+    id: "control_ui",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on the webchat channel",
+    budgetBytes: 1_536,
+  },
+  {
+    id: "reactions",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "channel reaction guidance",
     budgetBytes: 240,
   },
   {
@@ -282,13 +282,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen: "the caller supplies session instructions",
     budgetBytes: 65_536,
-  },
-  {
-    id: "reactions",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "channel reaction guidance",
-    budgetBytes: 240,
   },
   {
     id: "provider_dynamic_suffix",
@@ -323,12 +316,11 @@ export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"
  * `{ name, description, parameters }`; deferred tools reach the model by name only.
  */
 export const PROMPT_BUDGET_BYTES = {
-  /** system-prompt.inventory-snapshot.test.ts: fresh-install renderer fixture (flat 12 KiB). */
-  freshInstallSystemPrompt: 12_288,
+  freshInstallSystemPrompt: 10_496,
   /** attempt-prompt-budget.test.ts: fresh Gateway WebChat turn. */
-  gatewayWebChatSystemPrompt: 14_336,
+  gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
   /** attempt-prompt-budget.test.ts: configured Telegram agent with workspace files. */
-  configuredAgentSystemPrompt: 14_592,
+  configuredAgentSystemPrompt: 13_056,
   configuredAgentTools: 22_272,
 } as const;

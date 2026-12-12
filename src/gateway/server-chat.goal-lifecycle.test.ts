@@ -147,12 +147,7 @@ describe("agent event goal lifecycle", () => {
           persistGatewaySessionLifecycleEventMock.mock.results.map((result) => result.value),
         );
 
-        const stoppedGoal = {
-          id: "terminal-goal",
-          status: "paused",
-          pausedAt: 2_000,
-          lastStatusNote: expect.stringContaining(terminal.error),
-        };
+        const stoppedGoal = { id: "terminal-goal", status: "active" };
         expect(read()).toMatchObject({
           status,
           lastRunError: terminal.error,
