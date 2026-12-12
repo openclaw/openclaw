@@ -147,6 +147,11 @@ export function recordCommittedCommandExchange(params: CommandExchangeParams) {
 /** Bounds how often a deferred exchange re-waits when follow-up turns keep the session busy. */
 const MAX_DEFERRED_COMMAND_EXCHANGE_WAITS = 8;
 
+type DeferredTranscriptRunParams = CommandExchangeOwnerParams & {
+  persistDeferredInput?: () => Promise<unknown>;
+  onDeferredSettled?: () => void;
+};
+
 /**
  * A started turn owns the session's model-context fence until it commits. A context-bearing
  * exchange appended inside that window invalidates the turn's prepared answer, so it waits
@@ -202,7 +207,7 @@ async function recordDeliveredCommandExchangeNow(params: GatewayCommandExchangeP
 }
 
 async function commitAcknowledgedCommandInput(
-  params: GatewayCommandExchangeParams,
+  params: DeferredTranscriptRunParams,
 ): Promise<boolean> {
   if (!params.persistDeferredInput) {
     return true;
@@ -214,9 +219,10 @@ async function commitAcknowledgedCommandInput(
   }
 }
 
-async function recordAfterActiveTurnSettles(
-  params: GatewayCommandExchangeParams,
+async function runAfterActiveTurnSettles(
+  params: DeferredTranscriptRunParams,
   target: SessionTarget | undefined,
+  run: () => Promise<unknown>,
 ) {
   try {
     for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
@@ -227,7 +233,7 @@ async function recordAfterActiveTurnSettles(
           logVerbose("Command transcript recording skipped: acknowledged input did not persist");
           return { ok: false as const, reason: "acknowledged input did not persist" };
         }
-        return await recordDeliveredCommandExchangeNow(params);
+        return await run();
       }
     }
     logVerbose("Command transcript recording skipped: session stayed busy after delivery");
@@ -235,6 +241,27 @@ async function recordAfterActiveTurnSettles(
   } finally {
     params.onDeferredSettled?.();
   }
+}
+
+async function recordAfterActiveTurnSettles(
+  params: GatewayCommandExchangeParams,
+  target: SessionTarget | undefined,
+) {
+  return runAfterActiveTurnSettles(params, target, () => recordDeliveredCommandExchangeNow(params));
+}
+
+/**
+ * Defers a Gateway-authored transcript append until the receiving session's active turn settles.
+ * The caller keeps its own serializer; only the commit time moves past the running turn.
+ */
+export function deferGatewayTranscriptAppendAfterActiveTurn(
+  params: DeferredTranscriptRunParams,
+  append: () => Promise<unknown>,
+): void {
+  const target = resolveExchangeTarget(params);
+  void runAfterActiveTurnSettles(params, target, append).catch(() => {
+    logVerbose("Command transcript recording failed after delivery");
+  });
 }
 
 export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {

@@ -3,15 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
+  deferGatewayTranscriptAppendAfterActiveTurn,
   prepareCommandTranscriptReply,
-  recordGatewayDeliveredCommandExchange,
   shouldDeferDeliveredCommandExchange,
 } from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import {
   projectAssistantDisplayContent,
   readAssistantDisplayContent,
-  retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
@@ -350,31 +349,46 @@ export async function finalizeChatSendDispatchedReplies(
       if (authorizeDelivery("transcript append")) {
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
         try {
-          await recordGatewayDeliveredCommandExchange({
-            sessionKey: transcriptSessionKey,
-            agentId: transcriptAgentId,
-            storePath: latestStorePath,
-            assertCurrent: params.assertDeferredCommandDestination,
-            eventId: deferredReplyEventId,
-            commandText,
-            commandId: clientRunId,
-            replyId: "gateway-ack",
-            replyText: transcriptReply,
-            commandInputCommitted: true,
-            commandReplyOnly: true,
-            persistDeferredInput: () => persistUserTurnTranscript(),
-            onDeferredSettled: releaseDeferredPersistence,
-            ...(persistedContentForAppend?.length
-              ? {
-                  content: retainAssistantModelContent(persistedContentForAppend),
-                  displayContent: persistedContentForAppend,
-                }
-              : {}),
-            ...(ttsSupplementMarker ? { ttsSupplement: ttsSupplementMarker } : {}),
-            stopReason,
-            config: cfg,
-            onMessageCommitted: retainCommittedChatReplyMedia,
-          });
+          // Keep one finalization owner: the deferred path only moves the Gateway append's
+          // commit past the running turn; the stored reply keeps the same gateway-injected
+          // serialization (api/provider/model, display content, media and TTS markers) as
+          // the idle path.
+          deferGatewayTranscriptAppendAfterActiveTurn(
+            {
+              sessionKey: transcriptSessionKey,
+              agentId: transcriptAgentId,
+              storePath: latestStorePath,
+              config: cfg,
+              persistDeferredInput: () => persistUserTurnTranscript(),
+              onDeferredSettled: releaseDeferredPersistence,
+            },
+            async () => {
+              if (!shouldAppendAssistantTranscript) {
+                return;
+              }
+              const appended = await appendInjectedAssistantMessageToTranscript({
+                sessionKey: transcriptSessionKey,
+                message: transcriptReply,
+                ...(persistedContentForAppend?.length
+                  ? { content: persistedContentForAppend }
+                  : {}),
+                sessionId,
+                storePath: latestStorePath,
+                agentId: transcriptAgentId,
+                idempotencyKey: clientRunId,
+                stopReason,
+                ttsSupplement: ttsSupplementMarker,
+                assertCurrent: params.assertDeferredCommandDestination,
+                config: cfg,
+                onMessageCommitted: retainCommittedChatReplyMedia,
+              });
+              if (!appended.ok) {
+                context.logGateway.warn(
+                  `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
+                );
+              }
+            },
+          );
         } catch (error) {
           releaseDeferredPersistence?.();
           throw error;

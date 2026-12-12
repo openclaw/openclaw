@@ -115,7 +115,12 @@ async function expectExchangeAfterSettle(
       const messages = await readMessages(fixture);
       expect(messages.length).toBe(before.length + 1);
       const ack = messages.at(-1) as Record<string, unknown>;
-      expect(ack).toMatchObject({ role: "assistant", model: "command" });
+      expect(ack).toMatchObject({
+        role: "assistant",
+        model: "gateway-injected",
+        api: "openai-responses",
+        provider: "openclaw",
+      });
       expect(ack).not.toHaveProperty("excludeFromContext");
       assertAck(ack);
     },
@@ -140,6 +145,50 @@ it("records a mid-turn command exchange through finalization only after the sess
     await expectExchangeAfterSettle(fixture, before, persistUserTurnTranscript, (ack) => {
       expect(ack.content).toEqual([{ type: "text", text: "Thinking level set to ultra." }]);
     });
+  });
+});
+
+it("stores a deferred acknowledgement with the same Gateway serialization as an idle one", async () => {
+  const idle = await createFixture({ active: false });
+  let idleAck: Record<string, unknown> | undefined;
+  try {
+    await finalizeCommand(
+      idle,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      vi.fn(persistedCommandInput),
+    );
+    idleAck = (await readMessages(idle)).at(-1) as Record<string, unknown> | undefined;
+  } finally {
+    await idle.cleanup();
+  }
+  expect(idleAck).toMatchObject({ role: "assistant", model: "gateway-injected" });
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      vi.fn(persistedCommandInput),
+    );
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(
+      async () => {
+        const deferredAck = (await readMessages(fixture)).at(-1) as
+          | Record<string, unknown>
+          | undefined;
+        expect(deferredAck).toMatchObject({
+          role: idleAck?.role,
+          api: idleAck?.api,
+          provider: idleAck?.provider,
+          model: idleAck?.model,
+          stopReason: idleAck?.stopReason,
+        });
+        expect(deferredAck?.content).toEqual(idleAck?.content);
+      },
+      { timeout: 15_000 },
+    );
   });
 });
 
@@ -272,7 +321,12 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
         const messages = await readMessages(fixture);
         expect(messages.length).toBe(before.length + 2);
         expect(messages.at(-2)).toMatchObject({ role: "user", content: "/think ultra" });
-        expect(messages.at(-1)).toMatchObject({ role: "assistant", model: "command" });
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          model: "gateway-injected",
+          api: "openai-responses",
+          provider: "openclaw",
+        });
       },
       { timeout: 15_000 },
     );
