@@ -261,6 +261,7 @@ export function createWebOnMessageHandler(params: {
       if (!edit) {
         return;
       }
+      await edit.refreshed;
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,

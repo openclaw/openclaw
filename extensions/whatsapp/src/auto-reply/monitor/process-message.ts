@@ -34,6 +34,7 @@ import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-pr
 import {
   groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
+  registerGroupHistoryCheckpoint,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   snapshotGroupHistory,
@@ -384,11 +385,30 @@ export async function processMessage(params: {
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   let turnDeferred = false;
   let historyAdmitted = false;
+  let checkpointClosed = false;
+  let unregisterCheckpoint: (() => void) | undefined;
   let carriedGroupHistory: GroupHistoryEntry[] = [];
+  const closeCheckpointRegistration = () => {
+    checkpointClosed = true;
+    unregisterCheckpoint?.();
+    unregisterCheckpoint = undefined;
+  };
   const checkpointGroupHistory = async () => {
     const admittedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
     if (admittedGroupHistory.length > 0) {
       await ingressLifecycle?.updateMetadata?.({ admittedGroupHistory });
+      if (!checkpointClosed && !unregisterCheckpoint && ingressLifecycle?.updateMetadata) {
+        unregisterCheckpoint = registerGroupHistoryCheckpoint(
+          params.groupHistories,
+          params.groupHistoryKey,
+          historyVisibility.authDir,
+          {
+            rows: () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])],
+            refresh: checkpointGroupHistory,
+          },
+          baseTurnAdoptionLifecycle?.abortSignal,
+        );
+      }
     }
   };
   const baseTurnAdoptionLifecycle = ingressLifecycle
@@ -397,10 +417,32 @@ export async function processMessage(params: {
   const turnAdoptionLifecycle = baseTurnAdoptionLifecycle
     ? {
         ...baseTurnAdoptionLifecycle,
+        onAdopted: () => {
+          closeCheckpointRegistration();
+          return baseTurnAdoptionLifecycle.onAdopted();
+        },
         onDeferred: () => {
           turnDeferred = true;
           return baseTurnAdoptionLifecycle.onDeferred();
         },
+        ...(baseTurnAdoptionLifecycle.onAbandoned
+          ? {
+              onAbandoned: () => {
+                closeCheckpointRegistration();
+                return baseTurnAdoptionLifecycle.onAbandoned?.();
+              },
+            }
+          : {}),
+        ...(baseTurnAdoptionLifecycle.onDropped
+          ? {
+              onDropped: (
+                reason: Parameters<NonNullable<typeof baseTurnAdoptionLifecycle.onDropped>>[0],
+              ) => {
+                closeCheckpointRegistration();
+                return baseTurnAdoptionLifecycle.onDropped?.(reason);
+              },
+            }
+          : {}),
       }
     : undefined;
   const hookConfig = params.cfg;

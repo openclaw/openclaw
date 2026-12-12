@@ -7,11 +7,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildInboundUserContext } from "../../../../../src/auto-reply/reply/inbound-meta.js";
-import { enqueueFollowupRun } from "../../../../../src/auto-reply/reply/queue/enqueue.js";
-import { clearFollowupQueue } from "../../../../../src/auto-reply/reply/queue/state.js";
-import { bindQueuedGroupHistory } from "../../../../../src/auto-reply/reply/queue/types.js";
-import { createReplyOperation } from "../../../../../src/sessions/session-controller.operation.js";
 import type { WhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
@@ -578,6 +573,9 @@ describe("WhatsApp queued followup group context across restart", () => {
     const first = await startMonitor(makeGroupConfig(), queue, async ({ replyOptions }) => {
       const lifecycle = replyOptions?.turnAdoptionLifecycle;
       lifecycle?.onDeferred?.();
+      lifecycle?.abortSignal?.addEventListener("abort", () => void lifecycle.onAbandoned?.(), {
+        once: true,
+      });
       await lifecycle?.onDropped?.("queue-cap-old");
       droppedDone = true;
       return NO_REPLY;
@@ -657,59 +655,82 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 What is the code?");
   });
 
-  it("checkpoints carried history transferred from an evicted question across restart", async () => {
+  it("refreshes the durable checkpoint after an accepted quiet group history edit before restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
-    const sessionKey = `agent:main:whatsapp:group:${GROUP_JID}`;
-    clearFollowupQueue(sessionKey, "reset");
-    const activeOperation = createReplyOperation({
-      agentId: "main",
-      sessionKey,
-      sessionId: "active-session-evict",
-      resetTriggered: false,
-    });
-    let deferredCount = 0;
-    const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
-      const { text, pendingGroupHistory } = buildInboundUserContext(
-        ctx,
-        undefined,
-        undefined,
-        replyOptions?.pendingGroupHistory,
-      );
-      const run = {
-        prompt: ctx.Body ?? "",
-        enqueuedAt: Date.now(),
-        originatingChannel: "whatsapp" as const,
-        originatingTo: GROUP_JID,
-        originatingChatType: "group" as const,
-        currentInboundContext: { text },
-        turnAdoptionLifecycle: replyOptions?.turnAdoptionLifecycle,
-        run: {
-          agentId: "main",
-          agentDir: tempStateDir!,
-          sessionId: "active-session-evict",
-          sessionKey,
-          messageProvider: "whatsapp" as const,
-          sessionFile: path.join(tempStateDir!, "session.jsonl"),
-          workspaceDir: tempStateDir!,
-          config: cfg,
-          provider: "test",
-          model: "test-model",
-          timeoutMs: 30_000,
-          blockReplyBreak: "text_end" as const,
-        },
-      };
-      bindQueuedGroupHistory(run, pendingGroupHistory);
-      enqueueFollowupRun(sessionKey, run, {
-        mode: "followup",
-        cap: 1,
-        dropPolicy: "old",
-        debounceMs: 0,
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(cfg, queue, deferTurns(seen));
+    try {
+      await sendNote(first, "msg-edit-note-1", "Delivery: Thursday", 1_700_000_045);
+      sendQuestion(first, "msg-edit-q-1", "@123 When is delivery?", 1_700_000_046);
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      await settle();
+
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            key: {
+              id: "msg-edit-note-1-update",
+              remoteJid: GROUP_JID,
+              fromMe: false,
+              participant: SENDER_JID,
+            },
+            messageTimestamp: 1_700_000_047,
+            pushName: "Alice",
+            message: {
+              editedMessage: {
+                message: {
+                  protocolMessage: {
+                    type: 14,
+                    key: { id: "msg-edit-note-1" },
+                    editedMessage: { conversation: "Delivery: Friday" },
+                  },
+                },
+              },
+            },
+          },
+        ],
       });
+      await settle();
+    } finally {
+      await first.listener.close();
+    }
+
+    const { pending, recovered } = await restartAndRecover(cfg, queue, 1);
+
+    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.map((e) => e.body))).toEqual([
+      ["Delivery: Friday"],
+    ]);
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Friday"]]);
+    expect(recovered[0]?.body).toContain("@123 When is delivery?");
+  });
+
+  it("checkpoints carried history transferred via onCarried across restart", async () => {
+    const cfg = makeGroupConfig();
+    const queue = createTestDurableInboundQueue();
+    const carriedEntries: unknown[] = [];
+    let deferredCount = 0;
+    let triggerCarry: (() => void) | undefined;
+    const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
       const lifecycle = replyOptions?.turnAdoptionLifecycle;
+      lifecycle?.onDeferred?.();
       lifecycle?.abortSignal?.addEventListener("abort", () => void lifecycle.onAbandoned?.(), {
         once: true,
       });
+      const pendingHistory = replyOptions?.pendingGroupHistory;
+      if (deferredCount === 0) {
+        for (const entry of ctx.InboundHistory ?? []) {
+          const source = pendingHistory?.entries?.get(entry);
+          if (source) {
+            carriedEntries.push(source);
+          }
+        }
+      } else {
+        triggerCarry = () => {
+          pendingHistory?.onCarried?.(carriedEntries);
+        };
+      }
       deferredCount += 1;
       return NO_REPLY;
     });
@@ -720,18 +741,23 @@ describe("WhatsApp queued followup group context across restart", () => {
       sendQuestion(first, "msg-evict-q-b", "@123 Question B?", 1_700_000_052);
       await vi.waitFor(() => expect(deferredCount).toBe(2), { timeout: 5_000 });
       await settle();
+      expect(carriedEntries).toHaveLength(1);
+      triggerCarry?.();
+      await settle();
     } finally {
-      activeOperation.complete();
       await first.listener.close();
-      clearFollowupQueue(sessionKey, "reset");
     }
 
-    const { pending, recovered } = await restartAndRecover(cfg, queue, 1);
-
+    const pending = await queue.listPending({ limit: "all" });
     expect(pending.map((row) => row.metadata?.admittedGroupHistory?.map((e) => e.body))).toEqual([
       ["Delivery: Thursday"],
+      ["Delivery: Thursday"],
     ]);
-    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Thursday"]]);
-    expect(recovered[0]?.body).toContain("@123 Question B?");
+    const { recovered } = await restartAndRecover(cfg, queue, 2);
+    expect(recovered.map((entry) => entry.history)).toEqual([
+      ["Delivery: Thursday"],
+      ["Delivery: Thursday"],
+    ]);
+    expect(recovered[1]?.body).toContain("@123 Question B?");
   });
 });

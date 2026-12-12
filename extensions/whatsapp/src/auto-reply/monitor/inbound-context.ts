@@ -18,12 +18,56 @@ export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
+type GroupHistoryCheckpoint = {
+  rows: () => readonly GroupHistoryEntry[];
+  refresh: () => void | Promise<void>;
+};
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
   windows: Map<string, Set<PendingWindow>>;
+  checkpoints: Map<string, Set<GroupHistoryCheckpoint>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
+
+function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): GroupHistoryOwner {
+  let owner = historyOwners.get(histories);
+  if (!owner) {
+    owner = {
+      id: Symbol("whatsapp-group-history"),
+      sources: new WeakMap(),
+      windows: new Map(),
+      checkpoints: new Map(),
+    };
+    historyOwners.set(histories, owner);
+  }
+  return owner;
+}
+
+export function registerGroupHistoryCheckpoint(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  checkpoint: GroupHistoryCheckpoint,
+  until?: AbortSignal,
+): () => void {
+  if (until?.aborted) {
+    return () => {};
+  }
+  const scope = JSON.stringify([key, authDir]);
+  const { checkpoints } = ensureGroupHistoryOwner(histories);
+  const active = checkpoints.get(scope) ?? new Set<GroupHistoryCheckpoint>();
+  checkpoints.set(scope, active);
+  active.add(checkpoint);
+  const unregister = () => {
+    active.delete(checkpoint);
+    if (!active.size) {
+      checkpoints.delete(scope);
+    }
+  };
+  until?.addEventListener("abort", unregister, { once: true });
+  return unregister;
+}
 
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
@@ -33,12 +77,7 @@ export function groupHistoryScope(
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
 ) {
   const scope = JSON.stringify([key, authDir]);
-  let owner = historyOwners.get(histories);
-  if (!owner) {
-    owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
-    historyOwners.set(histories, owner);
-  }
-  const { id, sources, windows } = owner;
+  const { id, sources, windows } = ensureGroupHistoryOwner(histories);
   const senders = new WeakMap(
     entries.map((entry, i) => {
       sources.set(entry, visible[i]!.entry);
@@ -92,8 +131,9 @@ export function editGroupHistory(
   body: string,
 ) {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  const scope = JSON.stringify([key, authDir]);
   const owner = historyOwners.get(histories);
-  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+  for (const pending of owner?.windows.get(scope) ?? []) {
     for (const entry of pending()) {
       const row = owner?.sources.get(entry);
       if (row) {
@@ -101,14 +141,37 @@ export function editGroupHistory(
       }
     }
   }
+  const activeCheckpoints = owner?.checkpoints.get(scope);
+  for (const checkpoint of activeCheckpoints ?? []) {
+    for (const row of checkpoint.rows()) {
+      rows.add(row);
+    }
+  }
   let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
+  const editedRows = new Set<GroupHistoryEntry>();
   for (const row of rows) {
     if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
       editGroupHistoryEntry(row, messageId, body);
+      editedRows.add(row);
       edited ??= { row, messageId };
     }
   }
-  return edited;
+  if (!edited) {
+    return undefined;
+  }
+  const refreshes: Promise<unknown>[] = [];
+  for (const checkpoint of activeCheckpoints ?? []) {
+    if (checkpoint.rows().some((row) => editedRows.has(row))) {
+      const result = checkpoint.refresh();
+      if (result) {
+        refreshes.push(result);
+      }
+    }
+  }
+  return {
+    ...edited,
+    refreshed: refreshes.length > 0 ? Promise.allSettled(refreshes) : undefined,
+  };
 }
 
 function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
