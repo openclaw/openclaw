@@ -448,6 +448,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
+  const recordCommittedFailure = async () => {
+    if (!suppressLifecycle) {
+      await recordInputFailure(userTurnRecorder);
+    }
+  };
+
   const handleError = async (dispatchError: unknown) => {
     let err = dispatchError;
     try {
@@ -554,13 +560,14 @@ export function createChatSendDispatchErrorLifecycle(params: {
       params.isReplyDispatchRun?.() ||
       activeRunAbort.entry.adapter.chatErrorDispatchOwned === true
     ) {
-      // Native lifecycle owns its replay result; dispatched runtimes leave
-      // failure projection to this owner, including transcript-write failures.
+      const restart = terminationFields.stopReason === "restart";
+      if (agentTerminalOwnedAtDispatchReject && !restart && !terminationFields.aborted) {
+        await recordCommittedFailure();
+      }
       const publish = () => {
         if (!isSourceCurrent()) {
           return;
         }
-        const restart = terminationFields.stopReason === "restart";
         const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, err, { message: errorMessage });
         setGatewayDedupeEntry({
           dedupe: context.dedupe,
@@ -685,8 +692,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       return;
     }
     if (params.isAgentRunStarted()) {
-      await recordInputFailure(userTurnRecorder);
-      return;
+      return recordCommittedFailure();
     }
     await persistLifecycleError({
       allowUnstartedFailure: true,
@@ -782,6 +788,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
     classifyFailure,
     finalize,
     handleError,
+    recordCommittedFailure,
     recordUnstartedFailure,
     settleTerminalPersistence,
   };

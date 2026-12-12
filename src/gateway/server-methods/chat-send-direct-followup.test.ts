@@ -412,6 +412,65 @@ async function createHumanSteeringFixture(prefix: "queued" | "strict", signal: A
   return { fixture, operation, config, injected, release, settled, execute, drain };
 }
 
+it("replays a queued followup timeout without a notice", async ({ signal }) => {
+  await using fixture = await createFixture({ preserveContent: true });
+  fixture.params.message = "/followup Answer this after the current turn.";
+  const runId = fixture.params.idempotencyKey;
+  const config = steeringConfig(fixture);
+  const dispatch = await loadRealChatDispatch();
+  const queued = createDeferred();
+  const settled = createDeferred();
+  const dispatched = createDeferred();
+  dispatchInboundMessageMock.mockImplementation((raw: unknown) => {
+    const params = raw as DispatchParams;
+    observeAdmission(params, queued, settled);
+    return dispatch({ ...params, cfg: config }).finally(() => dispatched.resolve());
+  });
+  runtime.execute.mockReset().mockImplementation(async (params) => ({
+    runId: await recordInput(params),
+    outcome: {
+      kind: "settled",
+      status: "failed",
+      terminalFailurePayload: { text: "Provider timed out", isError: true },
+      result: {
+        payloads: [],
+        meta: {
+          durationMs: 1000,
+          timeoutPhase: "provider",
+          stopReason: "timeout",
+          aborted: true,
+          providerStarted: true,
+        },
+      },
+      resolved: { provider: "openai", model: "gpt-test" },
+      fallback: { exhausted: false, attempts: [] },
+      autoCompactionCount: 0,
+    },
+  }));
+  await fixture.send();
+  await withinTest(
+    awaitGateBeforeSettlement(queued.promise, dispatched.promise, "Input did not queue"),
+    signal,
+  );
+  await withinTest(dispatched.promise, signal);
+  fixture.activeRun!.complete();
+  await withinTest(settled.promise, signal);
+  await fixture.finishDispatch();
+  expect(fixture.context.dedupe.get(`chat:${runId}`)).toMatchObject({
+    ok: false,
+    payload: { status: "timeout" },
+  });
+  fixture.context.dedupe.clear();
+  const retry = await fixture.send();
+  expect(retry).toHaveBeenCalledWith(
+    false,
+    expect.objectContaining({ runId, status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({ cached: true }),
+  );
+  expect(runtime.execute).toHaveBeenCalledOnce();
+});
+
 it("quietly queues another requester and drains once with their current policy", async ({
   signal,
 }) => {

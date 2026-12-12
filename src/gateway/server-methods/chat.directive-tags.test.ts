@@ -70,6 +70,7 @@ import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import { createChatRunState } from "../server-chat-state.js";
@@ -4746,6 +4747,29 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       sessionKey: canonicalSessionKey,
       storePath: mockState.storePath,
     });
+  });
+
+  it("replays a delegated dispatch rejection after the runtime terminal", async () => {
+    await createSqliteTranscriptFixture("openclaw-chat-send-terminal-rejection-");
+    const runId = "delegated-terminal-rejection";
+    const request = { idempotencyKey: runId, message: "Keep working" };
+    mockState.agentRunId = runId;
+    mockState.triggerAgentRunStart = true;
+    mockState.onAfterAgentRunStart = () => {
+      const source = expectDefined(rpcSourceTesting.get(runId), "active chat source");
+      markChatAbortTerminalOutcome(source);
+      source.adapter.chatErrorDispatchOwned = true;
+    };
+    mockState.dispatchErrorAfterAgentRunStart = new Error("late dispatch rejection");
+    const { context } = await sendNewChatRequest({ ...request, waitFor: "dedupe" });
+    expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+      status: "error",
+      summary: expect.stringContaining("late dispatch rejection"),
+    });
+    await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+    mockState.dispatchErrorAfterAgentRunStart = null;
+    await expectFailedChatReplay(request);
+    expect(readPersistedUserMessages()).toHaveLength(1);
   });
 
   it("replays a failed chat.send as an error without repeating dispatch or the user row", async () => {

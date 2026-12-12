@@ -51,7 +51,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   retainWorkAdmission: () => () => void;
   armOperatorRunCancellation?: () => void;
   retireOperatorRunCancellation?: () => void;
-  recordUnstartedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
+  recordQueuedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
 }): {
   lifecycle: TurnAdoptionLifecycle;
   isEnqueued: () => boolean;
@@ -131,9 +131,11 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     if (completion.kind === "completed" && params.readCompletionError) {
       const error = await params.readCompletionError();
       if (error !== undefined) {
-        recordQueuedTerminal({ kind: "failed", error }, publish);
-        return;
+        completion = { kind: "failed", error };
       }
+    }
+    if (completion.kind === "failed" && !terminalKnown && ownsQueueIdentity()) {
+      await params.recordQueuedFailure?.(completion);
     }
     recordQueuedTerminal(completion, publish);
   };
@@ -182,20 +184,12 @@ export function createChatSendTurnAdoptionLifecycle(params: {
             })
           : { kind: "dropped" as const, reason: "no-visible-content" as const };
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          if (batch.completion.kind === "failed" && batch.completion.notice) {
-            // A rejected preparation (memory flush, preflight compaction, sandbox
-            // setup) ends before any runtime lifecycle can record the run.
-            await params.recordUnstartedFailure?.({
-              error: batch.completion.error,
-              notice: batch.completion.notice,
-            });
-          }
           await recordResult(batch.completion);
         }
         return result;
       } catch (error) {
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          recordQueuedTerminal({ kind: "failed", error: String(error) });
+          await recordResult({ kind: "failed", error: String(error) });
         }
         throw error;
       }

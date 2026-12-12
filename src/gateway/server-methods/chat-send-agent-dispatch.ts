@@ -190,7 +190,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     retainWorkAdmission: retainGatewayWorkAdmission,
     armOperatorRunCancellation: admission.armOperatorRunCancellation,
     retireOperatorRunCancellation: admission.retireOperatorRunCancellation,
-    recordUnstartedFailure: (failure) => dispatchErrorLifecycle.recordUnstartedFailure(failure),
+    recordQueuedFailure: ({ error, notice }) =>
+      notice
+        ? dispatchErrorLifecycle.recordUnstartedFailure({ error, notice })
+        : dispatchErrorLifecycle.recordCommittedFailure(),
   });
   const injectionDisposition = createChatSendInjectionDisposition(
     {
