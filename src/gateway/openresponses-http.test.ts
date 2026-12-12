@@ -204,7 +204,8 @@ const STREAM_FAILURE_CASES = [
     createError: () => new Error("client tool name conflict: read"),
     tools: [{ type: "function", name: "read" }],
     expectedCode: "invalid_request_error",
-    expectedMessage: "invalid tool configuration",
+    expectedMessage:
+      "client tool name conflict: read Rename or omit the conflicting client function.",
   },
   {
     name: "a mapped provider failure",
@@ -506,7 +507,11 @@ describe("OpenResponses HTTP API (e2e)", () => {
       const conflict = await postResponses(enabledPort, { ...request, tools: WEATHER_TOOL });
       expect(conflict.status).toBe(400);
       expect(await conflict.json()).toMatchObject({
-        error: { code: "invalid_request_error", message: "invalid tool configuration" },
+        error: {
+          code: "invalid_request_error",
+          message:
+            "client tool name conflict: exec Rename or omit the conflicting client function.",
+        },
       });
       await accept(
         { user: "alice" },
