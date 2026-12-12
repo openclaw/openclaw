@@ -7,6 +7,7 @@ import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
+import { createBedrockStreamClient } from "./bedrock-client.js";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
 import { loadBedrockControlPlaneSdk } from "./control-plane.js";
 import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
@@ -296,4 +297,54 @@ it("gives the embedding credential probe a retry budget and longer timeout", asy
   }) as unknown as typeof defaultProvider;
   await expect(hasAwsCredentials({}, async () => provider)).resolves.toBe(true);
   expect(calls[0]).toMatchObject({ ignoreCache: true, timeout: 5000, maxRetries: 2 });
+});
+
+it("resolves credentials through the real Bedrock client after a dropped IMDSv2 exchange", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-client-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  const server: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
+      res.statusCode = 401;
+      res.end("token required");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_CLIENT_RETRY",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(server, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    const client = await createBedrockStreamClient(
+      {
+        id: "amazon.nova-lite-v1:0",
+        provider: "amazon-bedrock",
+        api: "bedrock-converse-stream",
+        baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
+      } as unknown as Parameters<typeof createBedrockStreamClient>[0],
+      {},
+    );
+    const credentials = await client.config.credentials();
+    expect(credentials.accessKeyId).toBe("TEST_CLIENT_RETRY");
+    expect(tokenRequests).toBeGreaterThanOrEqual(2);
+  });
 });
