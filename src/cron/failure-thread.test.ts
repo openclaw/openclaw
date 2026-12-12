@@ -8,6 +8,7 @@ import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { applyJobPatch } from "./service/jobs.js";
 import { deliveryToJson } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob } from "./types.js";
 
@@ -81,6 +82,19 @@ describe("failure destination threads", () => {
     const encoded = { channel: "telegram", to: "-100123456789:topic:41" };
     expect(alert({ failureAlert: encoded })).toMatchObject({ ...encoded, threadId: undefined });
   });
+
+  it.each([
+    ["telegram:-1002222222222", {}, 77],
+    ["telegram:-1002222222222", { failureAlert: { threadId: 42 } }, 42],
+    [`telegram:${target.to}`, {}, 41],
+  ] as const)(
+    "routes inherited failure alerts after moving to %s with %j",
+    (to, patch, threadId) => {
+      const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
+      applyJobPatch(job, { delivery: { to, threadId: 77 }, ...patch });
+      expect(alert({}, job)).toMatchObject({ to, threadId });
+    },
+  );
 
   it("normalizes, merges and persists explicit threads and clears", () => {
     const patch = normalizeCronJobPatch({ delivery: { failureDestination: { threadId: " 41 " } } });

@@ -25,7 +25,12 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
 } from "../types.js";
-import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import {
+  canKeepRecipientThread,
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+} from "./delivery-merge.js";
+import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -342,6 +347,14 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
+  const previousAlert =
+    patch.delivery?.to &&
+    job.failureAlert &&
+    !job.failureAlert.to &&
+    job.failureAlert.threadId != null &&
+    !(patch.failureAlert && "threadId" in patch.failureAlert)
+      ? resolveFailureAlert({ deps: opts ?? {} }, job)
+      : undefined;
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -514,6 +527,19 @@ export function applyJobPatch(
   }
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
+  }
+  if (previousAlert?.mode === "announce" && job.failureAlert) {
+    const next = resolveFailureAlert({ deps: opts ?? {} }, job);
+    if (
+      next?.mode === "announce" &&
+      next.to &&
+      (previousAlert.channel !== next.channel ||
+        !previousAlert.to ||
+        (previousAlert.to !== next.to &&
+          !canKeepRecipientThread(previousAlert.to, next.to, next.channel, "failure")))
+    ) {
+      job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId: null });
+    }
   }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;

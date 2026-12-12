@@ -36,7 +36,12 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+export function canKeepRecipientThread(
+  before: string,
+  after: string,
+  channel?: string,
+  scope: "delivery" | "failure" = "delivery",
+): boolean {
   const prefixes = ["telegram", "tg"];
   const from = stripPrefixes(before, prefixes);
   const to = stripPrefixes(after, prefixes);
@@ -51,7 +56,7 @@ function canKeepRecipientThread(before: string, after: string, channel?: string)
     const next = conversation(to);
     return (
       previous?.baseConversationId === next?.baseConversationId &&
-      (!next?.threadId || previous?.threadId === next.threadId)
+      (scope === "failure" || !next?.threadId || previous?.threadId === next.threadId)
     );
   }
   return channel
