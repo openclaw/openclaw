@@ -168,14 +168,17 @@ export async function selectLiveRestartResumeSessions(
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
     const provenance = source?.inputProvenance;
+    const chatInputRunId =
+      input?.protocolRunId &&
+      getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind === "chat-send" &&
+      (!provenance || provenance.kind === "external_user")
+        ? input.protocolRunId
+        : undefined;
     // A new chat input owns its turn, even if the dashboard was originally a child.
     // A steer into a delegated operation is not its originating input.
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      ((input?.protocolRunId &&
-        getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-          "chat-send" &&
-        (!provenance || provenance.kind === "external_user")) ||
+      (chatInputRunId ||
         (source?.internalEventExecution &&
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart"));
@@ -189,6 +192,10 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
+      sourceRunId:
+        claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
+          ? chatInputRunId
+          : undefined,
       interruptedOperation: operation,
       ...(input?.continuationCaller ||
       isSubagentCompletionSourceId(input?.sourceTurnId) ||

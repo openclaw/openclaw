@@ -119,7 +119,6 @@ const enRoles = {
     unsavedReconnect: "Saving reconnects {count} people with this role.",
     unsavedReconnectOne: "Saving reconnects 1 person with this role.",
     unsavedNobody: "Nobody has this role yet.",
-    discardConfirm: "Your changes to this role haven’t been saved.",
     discard: "Discard",
     save: "Save",
     saving: "Saving…",

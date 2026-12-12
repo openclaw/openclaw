@@ -5,6 +5,7 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
+import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
@@ -13,6 +14,7 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
@@ -76,9 +78,40 @@ export async function allocateStaging(
 
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
+  const links = await stagingLinks(staging);
   await fs.rename(staging.path, destination);
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
+  for (const link of links) {
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
+  }
   await syncDirectoryIfSupported(path.dirname(destination));
-  return path.join(destination, path.relative(staging.path, staging.releaseRoot));
+  return moved(staging.releaseRoot);
+}
+
+async function stagingLinks(staging: Staging) {
+  const found: string[] = [];
+  visitDirectoryTreeStrictSync(
+    staging.releaseRoot,
+    ({ relativePath, dirent }) => {
+      if (dirent.isSymbolicLink()) {
+        found.push(path.join(staging.releaseRoot, relativePath));
+      }
+    },
+    { maxEntries: Number.MAX_SAFE_INTEGER },
+  );
+  const links: Array<{ path: string; target: string; type: "junction" | "file" }> = [];
+  for (const link of found) {
+    const target = await fs.readlink(link);
+    if (!path.isAbsolute(target) || !isPathInside(staging.path, target)) {
+      continue;
+    }
+    const stat = await fs.stat(target).catch(() => undefined);
+    if (stat) {
+      links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
+    }
+  }
+  return links;
 }
 
 async function readJson<T>(file: string): Promise<T | null> {

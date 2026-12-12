@@ -141,6 +141,39 @@ it("delivers missed tool calls and results once before ending a reconnected prom
   );
 });
 
+it("restores a running tool from history when its events have left the live snapshot", async () => {
+  await h.tool("read", "start");
+  const content = [{ type: "text", text: "File contents" }];
+  const metadata = { runId: h.runId };
+  const later = {
+    ...metadata,
+    sessionKey: h.sessionKey,
+    stream: "tool",
+    data: { phase: "start", toolCallId: "later", name: "read" },
+  };
+  h.request.mockImplementation(async (method, params) => {
+    if (method !== "chat.history") {
+      return {};
+    }
+    return params?.limit === 1
+      ? { inFlightRun: { ...metadata, text: "", events: [later] } }
+      : {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "read", name: "read" }],
+              __openclaw: metadata,
+            },
+            { role: "toolResult", toolCallId: "read", content, __openclaw: metadata },
+          ],
+        };
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await expect.poll(h.updates).toContain("read:completed");
+  await h.finish();
+});
+
 it.each([false, true])(
   "recovers the post-tool answer from saved history (cumulative=%s)",
   async (cumulative) => {

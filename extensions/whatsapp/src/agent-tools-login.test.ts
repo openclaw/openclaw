@@ -185,6 +185,7 @@ describe("createWhatsAppLoginTool", () => {
   it.each([
     { label: "explicit start", args: { action: "start" } },
     { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
   ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,

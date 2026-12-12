@@ -13,7 +13,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
-import { git } from "./git-fixture.test-support.js";
+import { git, gitIdentity } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { listTemplatesAsync, readTemplateAsync } from "./template-registry-async.js";
@@ -101,6 +101,29 @@ async function configure(scope: string, kind: string, cwd: string) {
   } else {
     await git(repo, "config", `filter.late.${kind}`, command);
   }
+}
+
+async function embedFilteredRepository() {
+  const embedded = path.join(repo, "embedded");
+  await git(repo, "init", "--template=", "-b", "main", embedded);
+  await fs.writeFile(path.join(embedded, "notes.txt"), "notes\n");
+  await git(embedded, "add", "notes.txt");
+  await git(embedded, ...gitIdentity, "commit", "-qm", "embedded");
+  await git(repo, "config", "--file", ".gitmodules", "submodule.embedded.path", "embedded");
+  await git(repo, "config", "--file", ".gitmodules", "submodule.embedded.url", "./embedded");
+  await git(repo, "config", "--file", ".gitmodules", "submodule.embedded.ignore", "none");
+  await git(repo, "add", ".openclaw", ".gitmodules", "embedded");
+  await git(repo, "commit", "-qm", "gitlink");
+  await git(
+    embedded,
+    "config",
+    "filter.late.clean",
+    `"${process.execPath}" "${script}" "${marker}" clean`,
+  );
+  await fs.mkdir(path.join(embedded, ".git/info"), { recursive: true });
+  await fs.writeFile(path.join(embedded, ".git/info/attributes"), "* filter=late\n");
+  await fs.utimes(path.join(embedded, "notes.txt"), new Date(0), new Date(0));
+  return embedded;
 }
 
 it.each(["sha1", "sha256"])(
@@ -250,6 +273,67 @@ it("fast-forwards the source default without executing clean or smudge filters",
   expect(await fs.readFile(path.join(repo, "README.md"), "utf8")).toBe("remote update\n");
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("remote update\n");
   await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("creates a child from the remote default while preserving a populated source submodule", async () => {
+  const embedded = await embedFilteredRepository();
+  const previous = await git(repo, "rev-parse", "HEAD");
+  const commit = await git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote update");
+  await git(repo, "push", "origin", `${commit}:refs/heads/main`);
+  await git(path.join(root, "remote.git"), "symbolic-ref", "HEAD", "refs/heads/main");
+
+  const created = await service.create({
+    repoRoot: repo,
+    name: "submodule-guest",
+    ownerKind: "session",
+    ownerId: "agent:main:submodule-guest",
+    runSetupScript: false,
+    provisionIgnoredFiles: false,
+  });
+
+  await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(repo, "rev-parse", "HEAD")).toBe(previous);
+  expect(await git(created.path, "rev-parse", "HEAD")).toBe(commit);
+  expect(await fs.readFile(path.join(embedded, "notes.txt"), "utf8")).toBe("notes\n");
+  await fs.utimes(path.join(embedded, "notes.txt"), new Date(1000), new Date(1000));
+  await git(repo, "status", "--porcelain");
+  expect(await fs.readFile(marker, "utf8")).toContain("executed");
+});
+
+it("compares submodule commits without running nested filters or staging through them", async () => {
+  const embedded = await embedFilteredRepository();
+  await withWorktreeGitConfig(repo, true, {}, async (policy) => {
+    let timestamp = 1;
+    for (const args of [
+      ["status", "--porcelain", "--untracked-files=all"],
+      ["-c", "core.checkStat=default", "--no-optional-locks", "status", "--porcelain=v1", "-z"],
+      ["diff-files", "--name-only"],
+      ["diff-index", "--name-only", "HEAD", "--"],
+      ["diff", "--name-only", "HEAD"],
+    ]) {
+      for (const run of [policy.run, policy.worker.text, policy.worker.buffered]) {
+        await fs.utimes(path.join(embedded, "notes.txt"), timestamp, timestamp);
+        timestamp++;
+        const result = await run(repo, args);
+        expect(result.code).toBe(0);
+        await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+    const env = { GIT_INDEX_FILE: path.join(root, "staging-index") };
+    await policy.require(repo, ["read-tree", "HEAD"], { env });
+    await expect(policy.require(repo, ["add", "-A"], { env })).rejects.toThrow(/submodule/i);
+    await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    await policy.require(repo, ["update-index", "--force-remove", "--", "embedded"], { env });
+    await policy.require(repo, ["add", "--", "README.md"], { env });
+    await expect(policy.require(repo, ["add", "--", "embedded"], { env })).rejects.toThrow(
+      /submodule/i,
+    );
+    await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    await git(embedded, ...gitIdentity, "commit", "-qm", "moved", "--allow-empty");
+    expect(await policy.require(repo, ["status", "--porcelain", "--untracked-files=no"])).toBe(
+      "M embedded",
+    );
+  });
 });
 
 it.skipIf(process.platform === "win32")(

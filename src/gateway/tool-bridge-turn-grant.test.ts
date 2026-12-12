@@ -33,7 +33,6 @@ const ROLE_SCOPES = {
 type Principal = keyof typeof ROLE_SCOPES;
 const TOOLS = [
   ["message", "message.action", { action: "channel-info", channel: "discord" }],
-  ["github_publish", "sessions.github.action", { action: "inspect", sessionKey: "agent:main:x" }],
   ["github_publish", "sessions.github.action", { action: "merge", sessionKey: "agent:main:x" }],
 ] as const;
 const CELLS = (Object.keys(ROLE_SCOPES) as Principal[]).flatMap((principal) =>

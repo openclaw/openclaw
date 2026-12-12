@@ -34,6 +34,7 @@ import {
   type InitialChatHistoryReceipt,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -66,12 +67,6 @@ type SelectedSubscriptionScope = {
   includeLiveToolOutput: boolean;
   openingDispatch?: Promise<boolean>;
 };
-
-function requestsLiveToolOutput(state: ChatSessionMessageSubscriptionState): boolean {
-  return (
-    state.settings?.chatInlineCommands === true && state.inlineCommandPresentation !== undefined
-  );
-}
 
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));

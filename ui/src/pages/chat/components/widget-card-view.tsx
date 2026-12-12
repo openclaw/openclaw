@@ -31,6 +31,7 @@ import {
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
 import { getCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import type {
   CanvasToolPreview,
   ToolPreview as ToolPreviewModel,
@@ -43,6 +44,7 @@ import { postWidgetTheme, registerWidgetThemeFrame } from "../../../lib/widget-t
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { RawOutputToggle } from "./chat-tool-content.solid.tsx";
 import { TranscriptRowKeyContext } from "./chat-transcript-layout.ts";
+import type { LoaderCanvasExportSource } from "./loader-canvas-frame.tsx";
 import { widgetActionsPlacementRef } from "./widget-actions-placement.ts";
 import { WidgetCardMenu, type WidgetRawDetailsLabel } from "./widget-card-menu.tsx";
 import {
@@ -58,6 +60,10 @@ import {
 } from "./widget-preview-layout.ts";
 
 registerEnglishCatalog(registerChatToolWidgetsEnglish);
+
+const LoaderCanvasFrame = lazy(() => import("./loader-canvas-frame.tsx"), {
+  export: "LoaderCanvasFrame",
+});
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -105,7 +111,11 @@ type WidgetCardOptions = {
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
 };
 
-type WidgetExportSource = HTMLIFrameElement | OpenClawCanvasWidgetView | undefined;
+type WidgetExportSource =
+  | HTMLIFrameElement
+  | OpenClawCanvasWidgetView
+  | LoaderCanvasExportSource
+  | undefined;
 
 // Sandboxed widget documents report their content height via postMessage so the
 // preview iframe can fit short/tall widgets. The event source must be one of our
@@ -379,6 +389,13 @@ function WidgetContent(props: {
     (props.preview.sandbox !== "strict" && isManagedCanvasDocumentPreview(props.preview));
   const layoutKey = () => widgetPreviewLayoutKey(props.preview);
   const height = () => widgetPreviewHeight(props.preview, props.options?.widgetLayout);
+  const frameSrc = createMemo(() =>
+    resolveCanvasIframeUrl(
+      props.preview.url,
+      props.options?.canvasPluginSurfaceUrl,
+      props.options?.allowExternalEmbedUrls ?? false,
+    ),
+  );
   return (
     <Show
       when={props.options?.mediaReadAllowed !== false}
@@ -390,23 +407,41 @@ function WidgetContent(props: {
           <Show
             when={managed()}
             fallback={
-              <PreviewFrame
-                onExportSource={props.onExportSource}
-                params={{
-                  title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
-                  src: resolveCanvasIframeUrl(
-                    props.preview.url,
-                    props.options?.canvasPluginSurfaceUrl,
-                    props.options?.allowExternalEmbedUrls ?? false,
-                  ),
-                  frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
-                  height: height(),
-                  onHeightChange: (nextHeight, settled) =>
-                    props.options?.widgetLayout?.write(layoutKey(), nextHeight, rowKey(), settled),
-                  sandbox: props.sandbox,
-                  promptCapable: isInternalCanvasEntryUrl(props.preview.url),
-                }}
-              />
+              <Show
+                when={!isLoaderUncarriedFrame(frameSrc(), props.sandbox)}
+                fallback={
+                  <ChatLazyBoundary
+                    fallback={<div style={{ display: "block", "min-height": `${height()}px` }} />}
+                  >
+                    <LoaderCanvasFrame
+                      onExportSource={props.onExportSource}
+                      src={frameSrc() ?? ""}
+                      title={props.preview.title?.trim() || t("chat.toolCards.canvas")}
+                      sandbox={props.sandbox}
+                      height={height()}
+                    />
+                  </ChatLazyBoundary>
+                }
+              >
+                <PreviewFrame
+                  onExportSource={props.onExportSource}
+                  params={{
+                    title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
+                    src: frameSrc(),
+                    frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
+                    height: height(),
+                    onHeightChange: (nextHeight, settled) =>
+                      props.options?.widgetLayout?.write(
+                        layoutKey(),
+                        nextHeight,
+                        rowKey(),
+                        settled,
+                      ),
+                    sandbox: props.sandbox,
+                    promptCapable: isInternalCanvasEntryUrl(props.preview.url),
+                  }}
+                />
+              </Show>
             }
           >
             {(_managed) => {
@@ -508,7 +543,9 @@ function CanvasPreview(props: {
   const mediaAllowed = () => props.options?.mediaReadAllowed !== false;
   const annotationSource = () => {
     const source = exportSource();
-    return source instanceof HTMLIFrameElement ? undefined : source;
+    return source instanceof HTMLElement && !(source instanceof HTMLIFrameElement)
+      ? source
+      : undefined;
   };
   const annotation = createWidgetCommentInteraction({
     enabled: () => mediaAllowed() && canAnnotate(),
@@ -583,13 +620,18 @@ function CanvasPreview(props: {
                     ? "chat.toolCards.hideRawDetails"
                     : "chat.toolCards.showRawDetails";
                 }
-                const frame = source instanceof HTMLIFrameElement ? source : source?.previewFrame;
-                if (!frame) {
+                const frame =
+                  source instanceof HTMLIFrameElement
+                    ? source
+                    : source && "previewFrame" in source
+                      ? source.previewFrame
+                      : undefined;
+                const documentHtml =
+                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
+                if (!frame && documentHtml === undefined) {
                   showToast({ severity: "error", message: t("chat.toolCards.widgetExportFailed") });
                   return;
                 }
-                const documentHtml =
-                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
                 void exportWidget(value, frame, title, { documentHtml })
                   .then((result) => {
                     if (result === "rerender-required") {

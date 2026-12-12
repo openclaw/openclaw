@@ -170,6 +170,9 @@ export async function readChatPendingInputs(
           getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
+          if (display.queued && !source.input.injection) {
+            display.steerOutcome = source.input.steerOutcome;
+          }
         }
       }
       return display;

@@ -78,6 +78,27 @@ it("refuses unsafe content before anything is written", async () => {
   await expect(fs.stat(path.join(skillsRoot, "deploy"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("accepts eval prose while rejecting dynamic execution and literal credentials", () => {
+  const prose = "Self-eval (notes)\n\n## Calibration eval (decision confidence)";
+  const validate = (filePath: string, content: string) =>
+    validateSkillFileContent({ skillName: "deploy", filePath, content });
+
+  expect(validate("SKILL.md", skill("deploy", prose))).toStrictEqual({
+    description: "Deploy staging builds",
+  });
+  expect(validate("references/guide.md", prose)).toStrictEqual({});
+  expect(() =>
+    validate("SKILL.md", skill("deploy", prose + "\n\n```js\neval(payload)\n```")),
+  ).toThrow(refusal("unsafe_content", /dynamic-code-execution/));
+  expect(() => validate("scripts/helper.js", "foo-eval (payload)")).toThrow(
+    refusal("unsafe_content", /dynamic-code-execution/),
+  );
+  const token = `ghp_${"a".repeat(36)}`;
+  expect(() =>
+    validate("SKILL.md", skill("deploy", `${prose}\n\nCredential example: ${token}`)),
+  ).toThrow(refusal("unsafe_content", /literal-secret.*placeholder/));
+});
+
 it("parses frontmatter strictly for writes and leniently for reads", () => {
   expect(
     validateSkillFileContent({

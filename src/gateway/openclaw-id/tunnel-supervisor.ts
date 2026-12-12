@@ -12,6 +12,7 @@ import os from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { canAccess } from "../../infra/path-existence.js";
+import { resolveRuntimeWorkerEnv } from "../../infra/runtime-worker-url.js";
 import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
 import {
   parseTunnelToGatewayMessage,
@@ -160,7 +161,7 @@ export function createTunnelSupervisor(params: {
     setStatus({ state: "starting", restarts });
     const proc = fork(entryPath, [], {
       execArgv: params.launch.execArgv,
-      env: params.env ?? process.env,
+      env: resolveRuntimeWorkerEnv(params.launch.entry, params.env ?? process.env),
       serialization: "advanced",
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });

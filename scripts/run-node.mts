@@ -1379,7 +1379,18 @@ export const acquireRunNodeBuildLock = async (
         removeLockDir();
       };
     } catch (error) {
-      if (!hasErrorCode(error, "EEXIST")) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "EACCES" || code === "EROFS") {
+        throw Object.assign(
+          new Error(
+            `Cannot prepare source-runner artifacts (${code}). The CLI command has not run. ` +
+              "Source development needs a writable checkout. For an installed release, use its installed `openclaw` command or run `node openclaw.mjs ...` from that built release.",
+            { cause: error },
+          ),
+          { code },
+        );
+      }
+      if (code !== "EEXIST") {
         throw error;
       }
       if (removeStaleBuildLock(deps, lockDir, staleMs)) {

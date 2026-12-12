@@ -16,6 +16,7 @@ import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import * as simpleCompletionRuntime from "../../agents/simple-completion-runtime.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessionEntryRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -352,6 +353,7 @@ export function setup(
   const withPreparedInference = async <T>(
     run: () => Promise<T>,
     input = params(request(), vi.fn()),
+    thinkLevel?: ThinkLevel,
   ) => {
     await using lease = await acquireRuntimeLease({
       config: options.config ?? config,
@@ -363,7 +365,7 @@ export function setup(
       modelRef: input.request.modelRef,
       runtimeSnapshot: lease.snapshot,
       inferencePlacement: "gateway",
-      turn: { abortSignal: input.signal, workspaceDir: WORKSPACE },
+      turn: { abortSignal: input.signal, workspaceDir: WORKSPACE, thinkLevel },
       assertCurrent: () => {
         if (!input.isCurrent()) {
           throw new Error("Worker inference source is no longer current");

@@ -279,12 +279,17 @@ describe("abort handling", () => {
     const active = start("session-active");
     queue();
     expect(getFollowupQueueDepth(sessionKey)).toBe(1);
+    expect((await stop({ senderId: "123", commandSource: "text", body: "stop" })).handled).toBe(
+      false,
+    );
+    expect(active.cancel).not.toHaveBeenCalled();
+    expect(getFollowupQueueDepth(sessionKey)).toBe(1);
     expect((await stop({ senderId: "123", commandSource: "text" })).handled).toBe(true);
     expect(active.cancel).toHaveBeenCalledOnce();
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
   });
 
-  it("gives a bare stop word the channel-user queue, child, and hook policy", async () => {
+  it("gives /stop the channel-user queue, child, and hook policy", async () => {
     const sessionKey = "telegram:bare-stop";
     const childKey = "agent:main:subagent:bare-stop-child";
     const { storePath, cfg, queue, stop } = await storedSession(sessionKey, {
@@ -301,7 +306,7 @@ describe("abort handling", () => {
       createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
     );
     onTestFinished(resetGlobalHookRunner);
-    expect(await stop({ senderId: "123", commandSource: "text", body: "stop" })).toMatchObject({
+    expect(await stop({ senderId: "123", commandSource: "text" })).toMatchObject({
       handled: true,
       stoppedSubagents: 1,
     });

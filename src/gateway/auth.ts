@@ -59,6 +59,7 @@ export type GatewayAuthResult = {
   ok: boolean;
   method?: GatewayAuthMethod;
   user?: string;
+  deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
   delegation?: GatewayDelegation;
   /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;
@@ -339,7 +340,7 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui-read";
 }
 
-function authorizeHttpBrowserOrigin(params: {
+export function authorizeHttpBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
   isLocalClient: boolean;
@@ -644,6 +645,9 @@ async function authorizeGatewayConnectCore(
         user: verifiedTailscaleUser.login,
         tailscaleIdentity: verifiedTailscaleUser,
       };
+    }
+    if (verifiedTailscaleUser === null) {
+      return { ok: false, reason: "tailscale_identity_invalid" };
     }
   }
 

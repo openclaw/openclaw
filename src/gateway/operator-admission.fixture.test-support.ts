@@ -375,6 +375,9 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
   } else {
     expect(deferred).toBeUndefined();
   }
+  if (c.row.credential === "principal" && c.scenario === "before-start") {
+    await c.wait(c.replayEnqueued.promise);
+  }
   c.releaseFirst.resolve();
 }
 

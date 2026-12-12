@@ -19,6 +19,7 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { resolveGatewayAuthForConfig, type ResolvedGatewayAuth } from "./auth-resolve.js";
 import { applyHttpOperatorRoleScopeCeiling, resolveHttpProfile } from "./http-auth-user-profile.js";
 import type { AuthorizedControlUiReadRequest } from "./http-auth-utils.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
@@ -27,6 +28,11 @@ import {
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  preparePairedDeviceAccess,
+  type PairedDeviceAccessReference,
+} from "./person-device-token.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { createProfileSessionEntryFilter } from "./session-sharing.js";
@@ -89,6 +95,7 @@ type AssistantMediaReader = Pick<
   "authMethod" | "operatorScopes" | "openclawIdPrincipal"
 > & {
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 function resolveAssistantMediaReaderAuth(
@@ -129,6 +136,7 @@ function resolveAssistantMediaReaderAuth(
 
 type AssistantMediaPolicyParams = {
   config: OpenClawConfig;
+  auth?: ResolvedGatewayAuth;
   sessionKey?: string;
   messageId?: string;
   agentId?: string;
@@ -261,6 +269,7 @@ function resolvePreparedAssistantMediaPolicy(
       ? {
           authMethod: params.requestAuth.authMethod,
           operatorScopes: params.requestAuth.operatorScopes,
+          pairedDeviceAccess: params.requestAuth.pairedDeviceAccess,
           // Tickets retain the device's membership ceiling independently of its linked profile.
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
           ...(params.requestAuth.authenticatedUserProfile
@@ -389,6 +398,36 @@ function resolvePreparedAssistantMediaPolicy(
 }
 
 export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyParams) {
+  const reader = params.reader;
+  if (reader?.pairedDeviceAccess) {
+    const access = reader.pairedDeviceAccess;
+    const auth =
+      params.auth ??
+      resolveGatewayAuthForConfig({
+        config: params.config,
+        tailscaleMode: params.config.gateway?.tailscale?.mode,
+      });
+    const grant = await preparePairedDeviceAccess(
+      access,
+      resolveSharedGatewaySessionGeneration(auth, params.config.gateway?.trustedProxies),
+    );
+    if (!grant) {
+      return undefined;
+    }
+    if (grant.person) {
+      try {
+        if (
+          reader.profileId !== grant.person.profileId ||
+          resolveHttpProfile(grant.person.profileId, params.config, reader.openclawIdPrincipal)
+            .authenticatedUserProfile.profileId !== grant.person.profileId
+        ) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
   if (params.reader?.openclawIdPrincipal) {
     try {
       await prepareOpenClawIdTunnelPrincipal(params.reader.openclawIdPrincipal);
@@ -481,6 +520,15 @@ export function createAssistantMediaTicket(
   const payload: AssistantMediaTicketPayload = {
     scope: CONTROL_UI_ASSISTANT_MEDIA_TICKET_SCOPE,
     ...payloadFields,
+    reader: payloadFields.reader.pairedDeviceAccess
+      ? {
+          ...payloadFields.reader,
+          pairedDeviceAccess: {
+            identity: payloadFields.reader.pairedDeviceAccess.identity,
+            scopes: payloadFields.reader.pairedDeviceAccess.scopes,
+          },
+        }
+      : payloadFields.reader,
     exp,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");

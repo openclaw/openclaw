@@ -44,7 +44,7 @@ packages/ai/src/transports/openai-completions-params.ts	12
 packages/ai/src/transports/openai-completions-replay.ts	11
 packages/ai/src/transports/openai-completions-stream.ts	5
 packages/ai/src/transports/openai-completions-transport.ts	5
-packages/ai/src/transports/openai-responses-client.ts	7
+packages/ai/src/transports/openai-responses-client.ts	5
 packages/ai/src/transports/openai-responses-continuation.ts	3
 packages/ai/src/transports/openai-responses-contracts.ts	2
 packages/ai/src/transports/openai-responses-endpoint.ts	2

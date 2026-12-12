@@ -92,10 +92,13 @@ export function createChatPaneRunRecoveryActions(
     canSend: boolean;
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
+    model: () => readonly [string | undefined, string | undefined];
+    cancelRetry?: () => void;
     onStartNewSession?: (summary: string) => Promise<boolean>;
   },
 ): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
   const sessionKey = state.sessionKey;
+  const [provider, model] = options.model();
   const ownsFailure = (runId: string) =>
     options.isCurrent() &&
     state.sessionKey === sessionKey &&
@@ -106,10 +109,13 @@ export function createChatPaneRunRecoveryActions(
   return {
     onRetryRun: options.canSend
       ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
+          const currentModel = options.model();
+          if (ownsFailure(runId) && currentModel[0] === provider && currentModel[1] === model) {
+            options.cancelRetry?.();
+            void state.handleSendChat(
+              "Continue from where you stopped. Check which actions already completed before retrying anything.",
+              { recoveryRunId: runId },
+            );
           }
         }
       : undefined,

@@ -182,13 +182,13 @@ describe("shared publication committed notifications", () => {
     expect(observer.mock.calls).toEqual(Array.from({ length: 5 }, () => [expectedEvent]));
   });
 
-  it("publishes every repository receipt/effect transition after its committed write", async () => {
+  it("publishes every repository receipt and push transition after its committed write", async () => {
     const workspace = await sharedRepositoryWorkspace();
     const db = openOpenClawStateDatabase().db;
     const observations: Array<[boolean, string | undefined, string | null | undefined]> = [];
     using observer = observe(() => {
       const row = readRepository("repository-request");
-      observations.push([db.isTransaction, row?.status, row?.effect_state]);
+      observations.push([db.isTransaction, row?.status, row?.pushed_head_commit]);
     });
     const unbound = repositoryReceipt(workspace, {
       checkpoint_ref: null,
@@ -206,16 +206,12 @@ describe("shared publication committed notifications", () => {
         checkpoint_ref: "refs/openclaw/worker-results/bound",
         checkpoint_digest: "sha256:" + "a".repeat(64),
         source_head_commit: OLD_HEAD,
-        source_index_tree: WORKSPACE_TREE,
         workspace_tree: WORKSPACE_TREE,
       },
       noop,
     );
     const execution = claimRepository(row, "instance", currentAuthority);
-    execution.recordEffect("push");
-    execution.recordEffect("push", { headCommit: NEW_HEAD });
-    execution.recordEffect("pull_request");
-    execution.recordEffect("pull_request", { url: "https://github.com/owner/repository/pull/3" });
+    execution.recordPush(NEW_HEAD);
     execution.complete({
       requestId: row.request_id,
       status: "published",
@@ -224,19 +220,16 @@ describe("shared publication committed notifications", () => {
       branch: row.branch,
       url: "https://github.com/owner/repository/pull/3",
     });
-    expect(observer).toHaveBeenCalledTimes(8);
-    expect(observations.map(([, status, effect]) => [status, effect])).toEqual([
+    expect(observer).toHaveBeenCalledTimes(5);
+    expect(observations.map(([, status, pushed]) => [status, pushed])).toEqual([
       ["requested", null],
       ["requested", null],
       ["publishing", null],
-      ["publishing", "dispatched"],
-      ["publishing", "observed"],
-      ["publishing", "dispatched"],
-      ["publishing", "observed"],
-      ["published", "observed"],
+      ["publishing", NEW_HEAD],
+      ["published", NEW_HEAD],
     ]);
     expect(observations.every(([inTransaction]) => !inTransaction)).toBe(true);
-    expect(observer.mock.calls).toEqual(Array.from({ length: 8 }, () => [expectedEvent]));
+    expect(observer.mock.calls).toEqual(Array.from({ length: 5 }, () => [expectedEvent]));
   });
 
   it("never emits private repository receipt notifications, including claims, effects, interruption, and stale retirement", async () => {
@@ -254,12 +247,11 @@ describe("shared publication committed notifications", () => {
       identity_source: "personal",
     });
     const execution = claimRepository(row, "instance", currentAuthority);
-    execution.recordEffect("push");
-    execution.recordEffect("push", { headCommit: NEW_HEAD });
+    execution.recordPush(NEW_HEAD);
     execution.interrupt();
     retire(readRepository(row.request_id)!);
     expect(readRepository(row.request_id)?.status).toBe("failed");
-    expect(receiptRows).toHaveLength(6);
+    expect(receiptRows).toHaveLength(5);
     const {
       title: _title,
       body: _body,
@@ -270,19 +262,19 @@ describe("shared publication committed notifications", () => {
     expect(observer).not.toHaveBeenCalled();
   });
 
-  it("does not emit repository writes rolled back after claim/effect recording", async () => {
+  it("does not emit repository writes rolled back after claim and push recording", async () => {
     const workspace = await sharedRepositoryWorkspace();
     const row = insertReceipt(workspace);
     using observer = observe();
     expectRollback(() => {
       const execution = claimRepository(row, "instance", currentAuthority);
-      execution.recordEffect("push");
+      execution.recordPush(NEW_HEAD);
       expect(observer).not.toHaveBeenCalled();
     });
     expect(observer).not.toHaveBeenCalled();
     expect(readRepository(row.request_id)).toMatchObject({
       status: "requested",
-      last_effect: null,
+      pushed_head_commit: null,
     });
     const assertRevoked = () => {
       throw new Error("revoked");

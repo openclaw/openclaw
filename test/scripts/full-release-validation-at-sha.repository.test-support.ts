@@ -34,6 +34,7 @@ type DispatchRepositoryOptions = {
   unreachableContributionRecord?: boolean;
   // Replaces the candidate-owned release-notes prose line.
   releaseNotes?: string;
+  notesBaseline?: string;
 };
 const repositoryTemplateDirs = useAutoCleanupTempDirTracker(afterAll);
 const dispatchRepositoryTemplates = new Map<string, ReturnType<typeof createDispatchRepository>>();
@@ -89,8 +90,16 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
 `,
   );
   const oldWorkflowSha = commit("test: legacy workflow");
+  if (options.notesBaseline) {
+    runGit(checkout, ["tag", options.notesBaseline, oldWorkflowSha]);
+  }
   write(workflowPath, options.workflowSource ?? CURRENT_WORKFLOW_SOURCE);
   write("package.json", '{"version":"2026.8.1"}\n');
+  write(
+    "apps/macos/Sources/OpenClaw/Resources/Info.plist",
+    "<key>CFBundleShortVersionString</key><string>2026.8.1</string>\n" +
+      "<key>CFBundleVersion</key><string>2026080100</string>\n",
+  );
   if (options.candidateOwned) {
     writePackage("package.json", "openclaw", { "@openclaw/ai": "workspace:*" });
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
@@ -137,7 +146,7 @@ ${options.releaseNotes ?? "Release notes for the selected candidate."}
 
 ### Complete contribution record
 
-This audited record covers the complete ${oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
+This audited record covers the complete ${options.notesBaseline ?? oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
 
 #### Pull requests
 
@@ -162,6 +171,7 @@ export function prepareDispatchRepository(root: string, options: DispatchReposit
     options.candidateOwned === true,
     options.unreachableContributionRecord === true,
     options.releaseNotes ?? null,
+    options.notesBaseline ?? null,
   ]);
   let template = dispatchRepositoryTemplates.get(key);
   if (!template) {

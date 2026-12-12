@@ -15,20 +15,35 @@ export const fence = (r: ClaimRevision) => ({
 });
 export const prefix = (hash: string) => hash.slice(0, HASH_PREFIX_CHARS);
 
+export function captureToolFactories() {
+  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const registerTool = (factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) => {
+    factories.set(
+      options.name,
+      typeof factory === "function"
+        ? factory
+        : (ctx) =>
+            factory.create({
+              ...ctx,
+              assertInvocationCurrent: ctx.assertInvocationCurrent ?? (() => {}),
+            }),
+    );
+  };
+  return { factories, registerTool };
+}
+
 export function createToolResultsFixture() {
   const dirs = useTestTempDirs();
   // Drive the registered agent tools and session actions: the real feature entry,
   // its schema validation and the model-visible JSON text.
   return async function registered(memoryFlush?: { flushId: string }) {
-    const factories = new Map<string, OpenClawPluginToolFactory>();
+    const { factories, registerTool } = captureToolFactories();
     const actions = new Map<string, any>();
     const f = await storeFixture(dirs.make("knowledge-lean-"), {
       policy: { writesEnabled: true, operatorRead: true },
       extra: {
         ...sessionActions((action: any) => actions.set(action.id, action)),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
-        },
+        registerTool,
       },
     });
     plugin.register(f.api);

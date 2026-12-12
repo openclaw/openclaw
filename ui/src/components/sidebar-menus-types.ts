@@ -97,7 +97,12 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   ensureAgentIdentities(agentIds: readonly string[]): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
-  selectedVisibleSessions(): SidebarRecentSession[];
+  visibleSessionRowsInOrder(): SidebarRecentSession[];
+  catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
+  readonly sessionProjection: Pick<
+    import("./app-sidebar-session-projection.ts").SidebarSessionProjection,
+    "mountedCatalogRows"
+  >;
   switchChipAgent(
     agentId: string,
     resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,

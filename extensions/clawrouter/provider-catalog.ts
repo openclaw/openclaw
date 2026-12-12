@@ -739,10 +739,17 @@ export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): Prov
   // becomes required. Configured and catalog rows both dispatch here; declaring support makes
   // the compatible-route policy send explicit strict=false.
   const prepared =
-    model.api === "openai-responses" &&
-    model.id.startsWith("openai/") &&
-    model.compat?.supportsStrictMode === undefined
-      ? { ...model, compat: { ...model.compat, supportsStrictMode: true } }
+    model.api === "openai-responses"
+      ? {
+          ...model,
+          compat: {
+            ...model.compat,
+            retryOnServiceTierNotAllowed: true,
+            ...(model.id.startsWith("openai/") && model.compat?.supportsStrictMode === undefined
+              ? { supportsStrictMode: true }
+              : {}),
+          },
+        }
       : model;
   const route = readRouteMetadata(prepared.params);
   if (!route) {

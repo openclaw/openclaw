@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { format as formatUrl } from "node:url";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   closeQaHttpServer,
   dispatchQaHttpRequest,
@@ -139,6 +140,7 @@ import {
   buildReleaseHandoffMarkdown,
   splitMockStreamingText,
   buildChannelStreamingFixtureEvents,
+  readTelegramPolicyHotReloadPrompt,
   resolveTelegramChannelStreamingPause,
   buildAssistantThenToolCallEvents,
   buildAssistantEvents,
@@ -1822,6 +1824,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
   const servedCompactionSummaryFaultMarkers = new Set<string>();
   const scenarioStates = new Map<string, MockScenarioState>();
   const requestLog = createMockOpenAiRequestLog();
+  let telegramPolicyPreview:
+    | {
+        marker: string;
+        wait(): Promise<void>;
+        cancel(): void;
+      }
+    | undefined;
   const inflightRequests = new Map<number, { prompt: string; allInputText: string }>();
   let nextInflightRequestId = 1;
   const imageGenerationRequests: Array<Record<string, unknown>> = [];
@@ -2072,10 +2081,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : {}),
       ...(uxStream ? { deltaIntervalMs: uxStream.deltaIntervalMs } : {}),
       ...((() => {
-        const telegramPause = resolveTelegramChannelStreamingPause(currentPrompt);
-        return telegramPause && params?.telegramChannelStreamingPause
-          ? { previewPause: params.telegramChannelStreamingPause }
-          : telegramPause;
+        const hold = telegramPolicyPreview;
+        const fixture = hold && readTelegramPolicyHotReloadPrompt(currentPrompt);
+        return hold && fixture?.lineCount === 40 && fixture.marker === hold.marker
+          ? { previewPause: () => hold.wait() }
+          : resolveTelegramChannelStreamingPause(currentPrompt);
       })() ??
         (QA_FINAL_ONLY_MARKER_STREAMING_PROMPT_RE.test(fixtureText)
           ? { previewPauseMs: finalOnlyMarkerPauseMs }
@@ -2267,7 +2277,36 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     sessionObserverUrl,
     terminalRequesters: { settle: terminalRequesterSettleGate.settle },
     holdNextContinuation: requestLog.holdNextContinuation,
+    holdTelegramPolicyPreview(marker: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (telegramPolicyPreview) {
+        throw new Error("A Telegram policy preview is already held");
+      }
+      const gate = createDeferred<void>();
+      void gate.promise.catch(() => {});
+      const finish = (error?: Error) => {
+        if (telegramPolicyPreview !== hold) {
+          return;
+        }
+        telegramPolicyPreview = undefined;
+        signal.removeEventListener("abort", hold.cancel);
+        if (error) {
+          gate.reject(error);
+        } else {
+          gate.resolve();
+        }
+      };
+      const hold = {
+        marker,
+        wait: () => gate.promise,
+        cancel: () => finish(new Error("Telegram policy preview cancelled")),
+      };
+      telegramPolicyPreview = hold;
+      signal.addEventListener("abort", hold.cancel, { once: true });
+      return { release: () => finish(), cancel: hold.cancel };
+    },
     async stop() {
+      telegramPolicyPreview?.cancel();
       unregisterSessionObserver();
       terminalRequesterSettleGate.stop();
       requestLog.stop();

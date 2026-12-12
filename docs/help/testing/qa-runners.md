@@ -18,10 +18,10 @@ The direct `OpenClaw Release Checks` child alone may use `rerun_group=qa` as a
 manual aggregate of both groups. Stable/full, soak-enabled, and explicit
 `qa-live` release checks include the QA-live Matrix and Telegram lanes. Bounded
 beta-publish `all` without soak runs parity but defers those live lanes to
-postpublish-confidence. `QA-Lab - All Lanes` runs
-nightly on `main` and from manual dispatch with the mock parity lane, live
-Matrix lane, Convex-managed live Telegram lane, and Convex-managed live Discord
-lane as parallel jobs. Scheduled QA and selected release checks run the
+postpublish-confidence. `QA-Lab - All Lanes` runs nightly on `main`.
+You can still run Discord and WhatsApp manually while their
+[nightly checks](/ci/scheduled-workflows#qa-lab) are paused.
+Scheduled QA and selected release checks run the
 catalog-derived Matrix selection through the shared live adapter. Release
 transport checks use `mock-openai/gpt-5.6-luna` so they use fixed responses and
 avoid normal provider-plugin startup. These live transport gateways disable

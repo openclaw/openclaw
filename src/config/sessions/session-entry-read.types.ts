@@ -62,6 +62,7 @@ export type SessionEntryListWorkerInput = {
     keySelection?: SessionEntryKeySelection;
     sessionId?: string;
     spawnedBy?: string;
+    activeSubagentCandidates?: number;
     promptCacheSince?: number;
     restartRecovery?: true;
   };

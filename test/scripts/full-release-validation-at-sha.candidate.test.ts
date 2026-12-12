@@ -47,6 +47,10 @@ describe("candidate-owned full release dispatch entry point", () => {
       "Pinned recovery unavailable: no publication_artifact_source_json",
     );
     expect(result.stderr).toContain("reuse_evidence alone");
+    expect(result.stdout).toContain(
+      "Evidence reuse preview: start fresh — no prior successful validation runs",
+    );
+    expect(f.readCalls(f.ghCallsPath).some((args) => args.includes("status=success"))).toBe(true);
     expect(dispatches(f)).toEqual([]);
   });
 
@@ -122,7 +126,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const retained = f.record();
     const admitted = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
     const sent = f.readPayload().body;
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     expect(retained.request).toMatchObject({
       targetSha: f.targetSha,
       workflowSha: f.workflowSha,
@@ -312,7 +316,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const advancedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
     expect(advancedP).not.toBe(f.workflowSha);
     expect(result.stdout.match(/Admission P advanced with main/gu)).toHaveLength(3);
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     const retained = f.record();
     expect(retained.admission.workflowSha).toBe(advancedP);
     expect(retained.request.workflowSha).toBe(f.targetSha);
@@ -1011,7 +1015,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         .filter((args) => ghApiMethod(args) !== "GET"),
     ).toEqual([]);
     const mismatch = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=main-qualification"],
       true,
     );
     expectDispatchFailure(mismatch, "conflict with the retained request");
@@ -1118,6 +1122,23 @@ describe("candidate-owned full release dispatch entry point", () => {
     } finally {
       fixture.cleanup();
     }
+  });
+
+  it("rejects a stable notes baseline older than npm latest before admission", () => {
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      npmLatest: "2026.7.10",
+      notesBaseline: "v2026.7.9",
+    });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+    ]);
+    expectDispatchFailure(result, "The contribution record does not name v2026.7.10");
+    expect(dispatches(f)).toEqual([]);
   });
 
   it("refuses publish qualification when the candidate changelog thanks a bot", () => {

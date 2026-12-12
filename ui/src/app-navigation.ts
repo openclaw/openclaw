@@ -24,7 +24,7 @@ type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtit
 // Pages derives its built-in catalog from these destinations. Personal rail
 // pins reference the catalog without changing its availability. Chat has the
 // Sessions view; Settings/Docs remain in the profile menu.
-// Skills, Skill Workshop and Templates are reached from the ClawHub sidebar, not sidebar items.
+// Skills, Skill Workshop and Templates are reached from the Customize sidebar, not sidebar items.
 // Apps is reached from the profile menu and the command palette; Activity is the
 // rail's People section.
 // Worktrees is a tab of the Sessions hub, so it is not listed either.
@@ -40,8 +40,8 @@ export const SIDEBAR_NAV_ROUTES = [
   "portals",
 ] as const satisfies readonly NavigationRouteId[];
 
-// Pages of the ClawHub section, listed in its sidebar. The rail highlights the
-// ClawHub entry for all of them, mirroring how config covers settings routes.
+// Pages of the Customize section, listed in its sidebar. The rail highlights the
+// Customize entry for all of them, mirroring how config covers settings routes.
 export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   return (
     routeId === "plugins" ||
@@ -125,7 +125,7 @@ export type SidebarZoneEntry =
   | { type: "person"; profileId: string }
   | { type: "portal"; key: string };
 
-// Below the fixed Users item, the rail starts with Automations, ClawHub and
+// Below the fixed Users item, the rail starts with Automations, Customize and
 // Usage; every other page waits in the "more" menu until it is pinned.
 export const DEFAULT_SIDEBAR_ENTRIES = DEFAULT_RAIL_SHORTCUTS;
 
@@ -398,8 +398,8 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   cron: navigationPresentation("automations", "cron"),
   skills: navigationPresentation("bookOpenText", "skills"),
   "skill-settings": navigationPresentation("bookOpenText", "skills"),
-  // The Plugins hub is the ClawHub section; its first tab keeps the Plugins name.
-  plugins: ["customize", "tabs.clawhub", "subtitles.plugins"],
+  // The Plugins hub is the Customize section; its first tab keeps the Plugins name.
+  plugins: ["customize", "tabs.customize", "subtitles.plugins"],
   "plugin-settings": navigationPresentation("plug", "plugins"),
   "skill-workshop": navigationPresentation("wrench", "skillWorkshop"),
   device: navigationPresentation("monitor", "device"),

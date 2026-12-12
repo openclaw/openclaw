@@ -237,23 +237,18 @@ extension OpenClawChatViewModel {
     {
         var request = initial
         var firstPage = openingPage
-        var payload: OpenClawChatHistoryPayload
-        var replacingCanonicalHistory: Bool
-        var decodedMessages: [OpenClawChatMessage]?
-        while true {
-            guard !Task.isCancelled, !self.isTransportDetached,
-                  self.canApplyHistory(request) else { return nil }
+        while !Task.isCancelled, !self.isTransportDetached, self.canApplyHistory(request) {
             request.deltaCursor = self.historyDeltaCursor
+            var payload: OpenClawChatHistoryPayload
+            var decodedMessages: [OpenClawChatMessage]?
             var malformedCursorPayload = false
-            decodedMessages = nil
             let page = firstPage
             firstPage = nil
             let openingSnapshot: OpenClawChatHistoryPayload?
             if canonicalRead == nil, let page, request.deltaCursor == nil {
                 openingSnapshot = await page()
                 guard !Task.isCancelled, !self.isTransportDetached,
-                      self.canApplyHistory(request) else { return nil }
-                if request.deltaCursor != self.historyDeltaCursor { continue }
+                      self.isCurrentHistoryRead(request) else { continue }
             } else {
                 openingSnapshot = nil
             }
@@ -274,8 +269,7 @@ extension OpenClawChatViewModel {
                         cursor: cursor,
                         inputRunIDs: request.outboxReceiptIDs)
                 } catch is DecodingError {
-                    guard self.canApplyHistory(request) else { return nil }
-                    if request.deltaCursor != self.historyDeltaCursor { continue }
+                    guard self.isCurrentHistoryRead(request) else { continue }
                     payload = try await transport.requestHistory(
                         sessionKey: request.session.key,
                         cursor: nil,
@@ -288,25 +282,20 @@ extension OpenClawChatViewModel {
                     cursor: nil,
                     inputRunIDs: request.outboxReceiptIDs)
             }
-            guard self.canApplyHistory(request) else { return nil }
-            // Request IDs order callers, not server projections. Retry from the accepted cursor
-            // rather than treating a response from an overlapping cursor read as a newer tip.
-            if request.deltaCursor != self.historyDeltaCursor { continue }
+            guard self.isCurrentHistoryRead(request) else { continue }
             if payload.kind == "delta" {
                 decodedMessages = await Self.decodeHistoryDelta(payload)
             }
             guard !Task.isCancelled, !self.isTransportDetached,
-                  self.canApplyHistory(request) else { return nil }
-            if request.deltaCursor != self.historyDeltaCursor { continue }
-            replacingCanonicalHistory = malformedCursorPayload || request.replacingCanonicalHistory ||
+                  self.isCurrentHistoryRead(request) else { continue }
+            let replacingCanonicalHistory = malformedCursorPayload || request.replacingCanonicalHistory ||
                 payload.kind == "reset" ||
                 (payload.kind == "delta" && decodedMessages == nil)
             if payload.kind == "reset" || payload.kind == "delta" && replacingCanonicalHistory {
                 let canonical = try await self.readCanonicalHistory(request: request, canonicalRead: canonicalRead)
                 payload = canonical.payload
                 decodedMessages = canonical.messages
-                guard self.canApplyHistory(request) else { return nil }
-                if request.deltaCursor != self.historyDeltaCursor { continue }
+                guard self.isCurrentHistoryRead(request) else { continue }
             }
             if decodedMessages == nil {
                 decodedMessages = if payload.kind == "delta" {
@@ -316,15 +305,18 @@ extension OpenClawChatViewModel {
                 }
             }
             guard !Task.isCancelled, !self.isTransportDetached,
-                  self.canApplyHistory(request) else { return nil }
-            // Decoding can overlap live events and another accepted cursor just like the wire read.
-            if request.deltaCursor != self.historyDeltaCursor { continue }
+                  self.isCurrentHistoryRead(request) else { continue }
             return LoadedHistory(
                 request: request,
                 payload: payload,
                 messages: decodedMessages,
                 replacingCanonicalHistory: replacingCanonicalHistory)
         }
+        return nil
+    }
+
+    private func isCurrentHistoryRead(_ request: HistoryRequest) -> Bool {
+        self.canApplyHistory(request) && request.deltaCursor == self.historyDeltaCursor
     }
 
     private func performHistoryRefresh(

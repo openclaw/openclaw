@@ -8,6 +8,7 @@ import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain-state.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
+import type { TypingMode } from "../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -27,6 +28,7 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
@@ -85,6 +87,31 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
   };
 }
 
+function isFollowupProgressAllowed(
+  turn: AdmittedFollowupTurn,
+  defaults: FollowupRunnerParams,
+  terminalReplyExpectation = resolveFollowupReplyExpectation(turn),
+): boolean {
+  return (
+    turn.sendPolicy === "allow" &&
+    turn.queued.currentInboundEventKind !== "room_event" &&
+    (defaults.opts?.progressRequiresReply !== true ||
+      isRequiredReplyExpectation(terminalReplyExpectation))
+  );
+}
+
+export function resolveFollowupTypingMode(
+  turn: AdmittedFollowupTurn,
+  defaults: FollowupRunnerParams,
+  progressAllowed = isFollowupProgressAllowed(turn, defaults),
+): TypingMode {
+  if (!progressAllowed || defaults.typingMode === "never") {
+    return "never";
+  }
+  // An automatic turn may end silent, so it never starts typing before visible text.
+  return isAutomaticTranscriptFollowup(turn.queued) ? "message" : defaults.typingMode;
+}
+
 /** Adapts an admitted queued turn to the canonical agent execution owner. */
 export async function executeFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
@@ -98,10 +125,7 @@ export async function executeFollowupTurn(params: {
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
   const roomEvent = turn.queued.currentInboundEventKind === "room_event";
   const deliveryAllowed = () => turn.sendPolicy === "allow" && !roomEvent;
-  const progressAllowed = () =>
-    deliveryAllowed() &&
-    (sourceOpts?.progressRequiresReply !== true ||
-      isRequiredReplyExpectation(terminalReplyExpectation));
+  const progressAllowed = () => isFollowupProgressAllowed(turn, defaults, terminalReplyExpectation);
   const currentVerboseLevel = (): VerboseLevel => {
     const level =
       turn.queued.run.verboseLevelOverride ??
@@ -191,16 +215,10 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
-  // An automatic turn may end silent, so it never starts typing before visible text.
   const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
-    mode:
-      !progressAllowed() || defaults.typingMode === "never"
-        ? "never"
-        : quietUntilText
-          ? "message"
-          : defaults.typingMode,
+    mode: resolveFollowupTypingMode(turn, defaults, progressAllowed()),
   });
   const signalExecutionActivity =
     baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
@@ -429,6 +447,7 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
+      consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",

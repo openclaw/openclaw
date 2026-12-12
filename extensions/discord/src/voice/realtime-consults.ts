@@ -33,6 +33,8 @@ import { logVoiceVerbose } from "./session.js";
 const logger = createSubsystemLogger("discord/voice");
 const DISCORD_REALTIME_TALKBACK_DEBOUNCE_MS = 350;
 const DISCORD_REALTIME_FALLBACK_TEXT = "I hit an error while checking that. Please try again.";
+const DISCORD_REALTIME_EMPTY_CONSULT_TEXT =
+  "The agent finished without a reply, so nothing is confirmed. Tell the user you cannot confirm it was done and offer to check.";
 const DISCORD_REALTIME_FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 
 const CANCELLED_CONSULT_RESULT = {
@@ -139,6 +141,9 @@ export class DiscordRealtimeConsults {
     request.signal?.throwIfAborted();
     if (this.params.stopped() && this.detachedProviderEpoch === undefined) {
       throw new Error("Discord realtime speaker session is closed");
+    }
+    if (!text.trim() && this.detachedProviderEpoch === undefined) {
+      return { text: DISCORD_REALTIME_EMPTY_CONSULT_TEXT };
     }
     return { text };
   }

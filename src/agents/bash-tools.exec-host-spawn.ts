@@ -2,6 +2,7 @@ import path from "node:path";
 import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
@@ -22,7 +23,10 @@ export async function prepareHostExecSpawn(params: {
     // The env may predate an approval wait; credential names published since then stay out.
     const env = omitGatewayCredentialEnv(params.env);
     let commandWithPathPrepend = params.execCommand ?? params.command;
-    const pathPrepend = params.pathPrepend;
+    const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
+    const pathPrepend = githubBinDir
+      ? [githubBinDir, ...(params.pathPrepend ?? [])]
+      : params.pathPrepend;
     if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
       // Reapply prefixes after shell startup without duplicating them in the base PATH.
       const pathKey = findPathKey(env);
@@ -54,6 +58,7 @@ export async function prepareHostExecSpawn(params: {
       argv: params.githubProfileDir
         ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
             githubHost: env.GH_HOST,
+            bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
           })
         : shellArgv,
       env,

@@ -243,7 +243,16 @@ function createSessionProgressHovercard(
     const artifactKey = activeArtifactKey();
     const session = activeSession;
     if (target instanceof HTMLAnchorElement && target.dataset.sessionKey === sessionKey) {
-      void sessionLinkTitler.decorate(target);
+      const titleReady = sessionLinkTitler.decorate(target);
+      if (target.classList.contains("markdown-session-link--stored")) {
+        void titleReady
+          .then(() => {
+            if (activeTarget === target) {
+              showCurrent();
+            }
+          })
+          .catch(() => {});
+      }
     }
     if (
       session?.sessionKey !== sessionKey ||
@@ -279,6 +288,9 @@ function createSessionProgressHovercard(
       return current;
     }
     const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const title = activeTarget.classList.contains("markdown-session-link--stored")
+      ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
+      : undefined;
     const pullRequests = pullRequestStore?.get(artifactKey);
     const currentProgressCard = progressCards?.get(session);
     if (currentProgressCard !== undefined) {
@@ -287,6 +299,7 @@ function createSessionProgressHovercard(
     const gateway = applicationGateway();
     const revision = JSON.stringify({
       gateway: gatewaySnapshotRevision,
+      title,
       progress: lastProgressCard?.revision ?? null,
       pullRequests: pullRequests
         ? {
@@ -339,6 +352,7 @@ function createSessionProgressHovercard(
     const currentContext = applicationContext();
     const input: SessionHovercardInput = {
       row: sidebarRow,
+      title,
       connected: gateway?.snapshot.phase === "connected",
       selfUserId: currentContext?.gateway.snapshot.selfUser?.id,
       avatarAuth: resolveControlUiAvatarAuth({
