@@ -5,8 +5,11 @@ import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node
 import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
-import validVersion from "semver/functions/valid.js";
 import { stringify } from "yaml";
+import {
+  isExactSemVer,
+  isTemplatePackageManagerArtifactPinned,
+} from "../../../scripts/lib/template-package-pins.mjs";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 // The person is waiting: a lookup that has not answered by now is reported as a warning instead.
@@ -123,7 +126,7 @@ async function requestDraft(workspace, existingId) {
 }
 
 function exactRelease(version) {
-  return typeof version === "string" && validVersion(version) !== null && /^[0-9]/.test(version);
+  return typeof version === "string" && isExactSemVer(version);
 }
 
 function summarizeSkills(report, workspace) {
@@ -238,6 +241,39 @@ function pick(object, keys) {
 
 function inputName(name) {
   return "${" + name.toUpperCase().replace(/[^A-Z0-9_]/g, "_") + "}";
+}
+
+async function copyTools(agentId, tools) {
+  if (!tools) {
+    return undefined;
+  }
+  const restrictions = {
+    ...(tools.deny?.length ? { deny: tools.deny } : {}),
+    ...(tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
+  };
+  if (!tools.profile || tools.allow?.length || tools.profile === "minimal") {
+    return { ...pick(tools, ["profile", "allow", "alsoAllow"]), ...restrictions };
+  }
+  const catalog = await cliJson([
+    "gateway",
+    "call",
+    "tools.catalog",
+    "--params",
+    JSON.stringify({ agentId, includePlugins: false }),
+    "--json",
+  ]);
+  if (!catalog.ok || catalog.value?.agentId !== agentId) {
+    throw new Error("Couldn’t read the agent’s tool profile. Try creating the template again.");
+  }
+  const grants = catalog.value.groups.flatMap((group) =>
+    group.tools
+      .filter((tool) => tools.profile === "full" || tool.defaultProfiles.includes(tools.profile))
+      .map((tool) => tool.id),
+  );
+  if (!grants.length) {
+    throw new Error("The tool profile has no portable tools. Check the agent’s tool settings.");
+  }
+  return { allow: [...new Set([...grants, ...(tools.alsoAllow ?? [])])], ...restrictions };
 }
 
 function copyConnection(name, server) {
@@ -399,10 +435,17 @@ async function saveAgentDraft(
       continue;
     }
     const connection = copyConnection(name, server);
-    if (connection) {
-      mcpServers[name] = connection;
-    } else {
+    if (!connection) {
       warnings.push(`Skipped the ${name} connection because it needs settings from this computer.`);
+    } else if (
+      connection.command &&
+      isTemplatePackageManagerArtifactPinned(connection.command, connection.args) === false
+    ) {
+      warnings.push(
+        `Skipped the ${name} connection. Specify an exact package version to include it.`,
+      );
+    } else {
+      mcpServers[name] = connection;
     }
   }
   const ref = ({ ref, version }) => ({ ref, version });
@@ -420,14 +463,7 @@ async function saveAgentDraft(
         : {}),
       sandbox: pick(settings?.sandbox, ["mode", "scope", "workspaceAccess"]),
       groupChat: pick(settings?.groupChat, ["mentionPatterns"]),
-      ...(settings?.tools
-        ? {
-            tools: {
-              ...pick(settings.tools, ["profile", "allow", "alsoAllow", "deny"]),
-              ...(settings.tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
-            },
-          }
-        : {}),
+      tools: await copyTools(identity.id, settings?.tools),
       ...(identity.identityEmoji ? { identity: { emoji: identity.identityEmoji } } : {}),
     },
     workspace: { bootstrapFiles, files: workspaceFiles },

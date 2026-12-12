@@ -108,7 +108,9 @@ Choose **Create template** from an agent’s sidebar menu, or ask the agent to s
 
 The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files and script execute permissions. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files, including portraits. Check the copied text for personal details before publishing.
 
-Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries and HTTP headers carry names for the recipient to fill in. Host paths are omitted. A connection whose command requires a local path is skipped with a notice.
+Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries and HTTP headers carry names for the recipient to fill in. Host paths are omitted. OpenClaw tells you when it skips a connection that requires a local path or a package without an exact version.
+
+For Coding, Messaging and Full profiles without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps explicit additions, denials and workspace-only file access. The receiving host still applies its own tool policy.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short

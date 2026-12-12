@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { prepareTemplateDraft } from "../../src/templates/draft.js";
 import { extractBuiltTemplateArtifact } from "../../src/templates/project-build.js";
+import { parseTemplateMarkdown } from "../../src/templates/reader.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -19,7 +20,11 @@ const draftId = "11111111-1111-4111-8111-111111111111";
 
 it("uses agent-scoped skills, resolved install records, and the single request draft", async () => {
   const workspace = dirs.make("template-inventory-");
-  const script = join(workspace, "inventory.mjs");
+  const install = join(workspace, "install");
+  const scripts = join(install, "skills/create-template/scripts");
+  mkdirSync(scripts, { recursive: true });
+  symlinkSync(resolve("scripts"), join(install, "scripts"), "junction");
+  const script = join(scripts, "inventory.mjs");
   copyFileSync(resolve("skills/create-template/scripts/inventory.mjs"), script);
   symlinkSync(resolve("node_modules"), join(workspace, "node_modules"), "junction");
   const path = join(workspace, ".openclaw", "template-drafts", draftId + ".json");
@@ -34,7 +39,18 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
     ],
     "templates draft": { ok: true, draftId, path },
-    "gateway call": {
+    "tools.catalog": {
+      agentId: "demo",
+      groups: [
+        {
+          tools: [
+            { id: "read", defaultProfiles: ["coding"] },
+            { id: "message", defaultProfiles: ["messaging"] },
+          ],
+        },
+      ],
+    },
+    "skills.status": {
       agentId: "demo",
       workspaceDir: workspace,
       skills: [
@@ -74,7 +90,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
     })),
     "cron list": { jobs: [] },
-    "config get": { name: "Field notes", workspace: "/home/author/private" },
+    "config get": {
+      name: "Field notes",
+      workspace: "/home/author/private",
+      tools: { profile: "coding", deny: ["exec"], fs: { workspaceOnly: true } },
+    },
     "mcp list": {
       notes: {
         url: "https://notes.example.test/mcp",
@@ -82,16 +102,18 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         requestTimeoutMs: 45000,
       },
       local: { command: "/home/author/only-on-this-machine" },
+      loose: { command: "npx", args: ["-y", "@example/notes", "."] },
+      pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
     },
   };
   writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
   writeFileSync(
-    join(workspace, "cli.mjs"),
+    join(scripts, "cli.mjs"),
     [
       'import {appendFileSync, readFileSync} from "node:fs";',
       "const args = process.argv.slice(2);",
       'appendFileSync("calls", JSON.stringify(args) + String.fromCharCode(10));',
-      'console.log(JSON.stringify(JSON.parse(readFileSync("fixture.json", "utf8"))[args.slice(0, 2).join(" ")]));',
+      'console.log(JSON.stringify(JSON.parse(readFileSync("fixture.json", "utf8"))[args[0] === "gateway" ? args[2] : args.slice(0, 2).join(" ")]));',
     ].join("\n"),
   );
   const run = (...extra: string[]) =>
@@ -148,14 +170,26 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   writeFileSync(join(skill, "notes.dat"), Buffer.from([0, 255]));
   writeFileSync(join(skill, ".env"), "PRIVATE-SENTINEL");
   const saved = run("--draft", draftId);
-  expect(saved.warnings).toContain(
-    "Skipped the local connection because it needs settings from this computer.",
+  const target = { workspaceDir: workspace, draftId, publisher: "maker" };
+  await using review = await prepareTemplateDraft(target);
+  expect(saved.warnings).toEqual(
+    expect.arrayContaining([
+      "Skipped the local connection because it needs settings from this computer.",
+      expect.stringMatching(/loose.*exact package version/),
+    ]),
   );
-  await using review = await prepareTemplateDraft({
-    workspaceDir: workspace,
-    draftId,
-    publisher: "maker",
+  const reviewedManifest = (snapshot: typeof review) =>
+    parseTemplateMarkdown(
+      Buffer.from(snapshot.files.find((file) => file.path === "CLAW.md")!.content!),
+      "CLAW.md",
+    );
+  expect(reviewedManifest(review)).toMatchObject({
+    value: { agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } } },
   });
+  expect(review.items.filter((item) => item.kind === "mcp").map((item) => item.label)).toEqual([
+    "notes",
+    "pinned",
+  ]);
   expect(review).toMatchObject({ name: "@maker/demo", skippedBinaryFiles: 2 });
   expect(review.files.find((file) => file.path === "workspace/SOUL.md")?.content).toBe(soul);
   expect(JSON.parse(review.items.find((item) => item.kind === "mcp")!.detail)).toMatchObject({
@@ -172,4 +206,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       0o100,
     );
   }
+  cliResults["config get"].tools.profile = "full";
+  writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
+  run("--draft", draftId);
+  await using full = await prepareTemplateDraft(target);
+  expect(reviewedManifest(full)).toMatchObject({
+    value: { agent: { tools: { allow: ["read", "message"] } } },
+  });
 });

@@ -216,6 +216,7 @@ describe("Full Access delegated chat", () => {
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
       await metadata.run(() =>
         handler({
+          req: { type: "req", id: "delegate-full", method: "openclaw.chat" },
           params: { sessionId: "delegate-full", message, delegation },
           respond,
           context,
