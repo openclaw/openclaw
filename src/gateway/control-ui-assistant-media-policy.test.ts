@@ -548,7 +548,7 @@ it("matches message-scoped device-folder media by the device's path rules", asyn
   state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
   state.message = {
     role: "assistant",
-    content: [{ type: "text", text: "Here it is.\nMEDIA:C:/work/project/docs/mobile.png" }],
+    content: [{ type: "text", text: "Here it is.\nMEDIA:c:/work/project/docs/mobile.png" }],
   };
   onTestFinished(() => {
     state.message = undefined;

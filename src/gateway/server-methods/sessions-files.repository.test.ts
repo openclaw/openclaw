@@ -754,7 +754,10 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
 
   const listed = await files.ok("list");
   expect(JSON.stringify(listed)).toContain("notes.txt");
-  expect((await files.ok("get", "notes.txt")).file.content).toBe("device notes\n");
+  const opened = (await files.ok("get", "notes.txt")).file;
+  expect(opened.content).toBe("device notes\n");
+  // Device folders are read-only here, so the UI must not offer an edit.
+  expect(opened.hash).toBeUndefined();
   const download = await files.ok("download", "notes.txt", undefined, connection);
   expect(download.filename).toBe("notes.txt");
   const fetched = await connection.fetch(download.url);

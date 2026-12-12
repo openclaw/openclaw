@@ -37,7 +37,13 @@ export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFol
 /** A comparable absolute reference on the folder's device, else undefined. */
 export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): string | undefined {
   const paths = folderPath(folder);
-  return paths.isAbsolute(source) ? paths.resolve(source) : undefined;
+  if (!paths.isAbsolute(source)) {
+    return undefined;
+  }
+  const resolved = paths.resolve(source);
+  return paths === path.win32
+    ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
+    : resolved;
 }
 
 /** The workspace path of a reference inside the session's device folder, else undefined. */

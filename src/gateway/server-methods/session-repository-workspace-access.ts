@@ -145,7 +145,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
     if (!placement || !environments) {
       throw new DeviceFolderOfflineError();
     }
-    return runPlacementInspection({
+    const result = await runPlacementInspection({
       environments,
       placement,
       sessionKey: loaded.canonicalKey,
@@ -158,6 +158,11 @@ export async function resolveDeviceFolderWorkspaceAccess(
       },
       signal,
     });
+    // Device folders are read-only here; without an edit hash no client offers a save.
+    if ("file" in result && result.file) {
+      delete result.file.hash;
+    }
+    return result;
   };
   return {
     kind: "active" as const,
