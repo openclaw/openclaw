@@ -558,6 +558,30 @@ struct ChatViewModelAgentNavigationTests {
         })
     }
 
+    @Test func `stopping a reply leaves Stop available for another agent`() async throws {
+        let gate = AgentNavigationGate()
+        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
+        let fixture = AgentNavigationFixture(transport: transport)
+        defer { fixture.close() }
+        let vm = fixture.viewModel
+        vm.switchSession(to: "global", agentID: "research")
+        await vm.bootstrapTask?.value
+        vm.pendingRuns = ["first"]
+        vm.abort()
+        await gate.waitUntilStarted()
+
+        vm.switchSession(to: "global", agentID: "main")
+        await vm.bootstrapTask?.value
+        vm.pendingRuns = ["second"]
+        let blocked = vm.isAborting
+        vm.abort()
+        await gate.release()
+
+        try #require(!blocked)
+        await transport.abortRequestsGate.waitUntilStarted(count: 2)
+        #expect(await transport.abortTargets.map(\.agentID) == ["research", "main"])
+    }
+
     @Test func `row mutations retain the global owner while another agent is selected`() async throws {
         let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())])
         let fixture = AgentNavigationFixture(transport: transport)

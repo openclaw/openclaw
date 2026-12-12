@@ -117,7 +117,11 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
-    public private(set) var isAborting = false
+    private var abortingSessions: Set<OpenClawChatSessionTarget> = []
+    public var isAborting: Bool {
+        !self.abortingSessions.isEmpty && self.abortingSessions.contains(self.currentSessionTarget)
+    }
+
     public var errorText: String?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
@@ -793,7 +797,16 @@ public final class OpenClawChatViewModel {
 
     public func abort() {
         guard !self.usesWebConversation else { return }
-        Task { await self.performAbort() }
+        let runIDs = self.abortableRunIDs
+        let target = self.currentSessionTarget
+        guard !runIDs.isEmpty, self.abortingSessions.insert(target).inserted else { return }
+        let transport = self.transport
+        Task {
+            defer { self.abortingSessions.remove(target) }
+            for runID in runIDs {
+                try? await transport.abortRun(sessionKey: target.sessionKey, runId: runID)
+            }
+        }
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
@@ -1133,20 +1146,6 @@ extension OpenClawChatViewModel {
         // An optional progress fetch may already have reported a required Gateway update.
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
             self.errorText = nil
-        }
-    }
-
-    private func performAbort() async {
-        let runIds = self.abortableRunIDs
-        guard !runIds.isEmpty else { return }
-        guard !self.isAborting else { return }
-        self.isAborting = true
-        defer { self.isAborting = false }
-
-        let sessionKey = self.sessionKey
-        let transport = self.transport
-        for runId in runIds {
-            try? await transport.abortRun(sessionKey: sessionKey, runId: runId)
         }
     }
 
