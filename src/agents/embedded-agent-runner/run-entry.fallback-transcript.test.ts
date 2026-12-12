@@ -203,7 +203,13 @@ describe("run entry durable fallback notices", () => {
       const noticeMessages = events
         .map((event) => asOptionalRecord(event)?.message)
         .filter((message) => readModelFallbackNotice(message));
-      expect(noticeMessages[0]).toMatchObject(privateCompletion ? { display: false } : {});
+      if (privateCompletion) {
+        expect(noticeMessages[0]).toMatchObject({ display: false });
+      } else {
+        // Ordinary notices must stay user-visible; an empty-object match would not
+        // catch a future projection that silently sets display:false here.
+        expect(asOptionalRecord(noticeMessages[0])?.display).not.toBe(false);
+      }
       const notices = noticeMessages.map((message) => readModelFallbackNotice(message));
       expect(notices).toEqual([
         {
