@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { fireEvent } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { expect, it } from "vitest";
@@ -229,12 +230,16 @@ it("changes or clears a protected allowlist without using the value, and retains
   ui.submit().click();
   await ui.waitText("Saved allowed hosts for PARTNER_TOKEN.");
   expect(ui.dialog()).toBeNull();
-  expect(request).toHaveBeenCalledWith("secrets.store.allowedHosts", {
-    name: protectedEntry.name,
-    expectedOwnerId: "state-owner",
-    expectedEntry: { createdAtMs: 1, updatedAtMs: 2, allowedHosts: ["api.example.test"] },
-    allowedHosts: [],
-  });
+  expect(request).toHaveBeenCalledWith(
+    "secrets.store.allowedHosts",
+    {
+      name: protectedEntry.name,
+      expectedOwnerId: "state-owner",
+      expectedEntry: { createdAtMs: 1, updatedAtMs: 2, allowedHosts: ["api.example.test"] },
+      allowedHosts: [],
+    },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+  );
   await ui.waitText("Inventory temporarily unavailable");
   ui.button("Retry").click();
   await waitForSolid(() => expect(ui.button("Retry")).toBeUndefined());
@@ -321,7 +326,11 @@ it("requires owner inventory and recovers a failed host edit without sending a s
   expect(saveCalls).toBe(1);
   ui.submit().click();
   await ui.waitText("Saved allowed hosts for PARTNER_TOKEN.");
-  expect(request).toHaveBeenLastCalledWith("secrets.store.list", { includeOwnerId: true });
+  expect(request).toHaveBeenLastCalledWith(
+    "secrets.store.list",
+    { includeOwnerId: true },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+  );
   expect(request.mock.calls.filter(([method]) => method === "secrets.store.allowedHosts")).toEqual(
     Array.from({ length: 2 }, () => [
       "secrets.store.allowedHosts",
@@ -331,6 +340,7 @@ it("requires owner inventory and recovers a failed host edit without sending a s
         expectedEntry: { createdAtMs: 1, updatedAtMs: 2, allowedHosts: ["api.example.test"] },
         allowedHosts: ["new.example.test", "api.example.test"],
       },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     ]),
   );
   ui.page.unmount();

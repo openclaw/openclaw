@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type {
   SecretStoreEntry,
   SecretsStoreAllowedHostsParams,
@@ -49,13 +50,19 @@ export function createInitialSecretsStoreState(
   };
 }
 
+const requestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+
 async function refreshSnapshot(
   state: SecretsStoreState,
   client: GatewayBrowserClient,
 ): Promise<boolean> {
-  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {
-    includeOwnerId: true,
-  });
+  const result = await client.request<SecretsStoreListResult>(
+    "secrets.store.list",
+    {
+      includeOwnerId: true,
+    },
+    requestDeadline,
+  );
   if (state.client !== client || !state.connected) {
     return false;
   }
@@ -180,10 +187,14 @@ export function updateSecretsStoreAllowedHosts(
     // Even a rejected request may have committed. Require a fresh inventory
     // before another hosts write, and never retry the mutation automatically.
     state.ownerId = undefined;
-    return client.request<SecretsStoreMutationResult>("secrets.store.allowedHosts", {
-      ...params,
-      allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
-    });
+    return client.request<SecretsStoreMutationResult>(
+      "secrets.store.allowedHosts",
+      {
+        ...params,
+        allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
+      },
+      requestDeadline,
+    );
   });
 }
 
