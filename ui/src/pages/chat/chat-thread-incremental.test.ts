@@ -6,6 +6,7 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import * as chatThreadBuild from "./chat-thread-build.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import * as duplicatePreparation from "./chat-thread-duplicates.ts";
+import * as threadFacts from "./chat-thread-facts.ts";
 import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import {
@@ -230,6 +231,23 @@ it.each([
 });
 
 describe("incremental history build equivalence", () => {
+  it("places saved messages once across tool updates but recomposes a replacement", () => {
+    const display = vi.spyOn(threadFacts, "displayChatHistory");
+    const props = createProps({ messages: [message("saved", "user", 1, "Prompt")] });
+    buildCachedChatItems(props);
+    expect(display).toHaveBeenCalledOnce();
+
+    const result = message("tool", "toolResult", 2, "Done", { toolCallId: "t", toolName: "exec" });
+    const updated = { ...props, toolMessages: [result] };
+    const items = buildCachedChatItems(updated);
+    expect(display).toHaveBeenCalledOnce();
+    display.mockRestore();
+    expect(items).toEqual(buildChatItems(updated));
+
+    const corrected = { ...updated, messages: [message("saved", "assistant", 1, "HEARTBEAT_OK")] };
+    expect(buildCachedChatItems(corrected)).toEqual(buildChatItems(corrected));
+  });
+
   it.each([
     { searchOpen: false, showToolCalls: true },
     { searchOpen: false, showToolCalls: false },
