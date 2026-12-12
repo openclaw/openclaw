@@ -8,7 +8,11 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
+import {
+  createGatewayToolCallerWrapper,
+  withGatewayToolCallerIdentity,
+} from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
 import {
   getRuntimeConfigSnapshot,
@@ -944,6 +948,8 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
 
 it.for([
   { change: "same-session", writes: true },
+  { change: "publish", writes: true },
+  { change: "restricted-publish", writes: false },
   { change: "restricted-sender", writes: false },
   { change: "cross-session", writes: false },
   { change: "revoked-before-write", writes: false },
@@ -967,17 +973,35 @@ it.for([
           permissionMode,
         });
       await setMode("full");
-      // The producer's captured ceiling lists only read; the follow-up may drop it only when the
-      // caller marked it as this session's own policy.
+      const publish = change === "publish" || change === "restricted-publish";
+      const capture = () => captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+      const capturePublish = async () => {
+        const wrap = createGatewayToolCallerWrapper(scope.agentId, {
+          agentSessionKey: scope.sessionKey,
+        });
+        let captured: Awaited<ReturnType<typeof capture>> | undefined;
+        const tool = wrap({
+          ...createStubTool("github_publish"),
+          execute: async () => {
+            captured = await capture();
+            return { content: [], details: {} };
+          },
+        });
+        await tool.execute("publish", {});
+        return expectDefined(captured, "publish event target");
+      };
       const target = await withGatewayToolCallerIdentity(
         {
           agentId: "main",
           sessionKey: change === "cross-session" ? "agent:main:other-owner" : scope.sessionKey,
-          sessionEventToolsAllow: ["read"],
-          ...(change === "restricted-sender" ? {} : { sessionEventToolsAllowSessionScoped: true }),
+          sessionEventToolsAllow: publish ? ["github_publish", "read"] : ["read"],
+          sessionEventToolsAllowHostPrepared: true,
+          ...(change === "restricted-sender" || change === "restricted-publish"
+            ? {}
+            : { sessionEventToolsAllowSessionScoped: true }),
           receiptAuthority: () => true,
         },
-        () => captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+        publish ? capturePublish : capture,
       );
       let writeOffered = false;
       let writeRejected = false;
@@ -1004,7 +1028,7 @@ it.for([
         });
       const receipt = handoff.enqueueSessionEventForHost("Process the event; record the result.", {
         ...scope,
-        source: "exec",
+        source: publish ? "tool_handoff" : "exec",
         abortSignal: signal,
         expectedTarget: target,
         deliver: false,

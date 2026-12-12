@@ -59,6 +59,7 @@ import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js"
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
+  githubPublishRoute?: true;
   /** Exact direct-turn owner captured before private harness state is projected away. */
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
@@ -523,6 +524,14 @@ export async function withGatewayToolCallerIdentity<T>(
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
+  const eventCaller =
+    identity.githubPublishRoute &&
+    identity.sessionEventToolsAllow === undefined &&
+    inheritedOwner?.sessionEventToolsAllowHostPrepared &&
+    inheritedOwner.sessionEventToolsAllowSessionScoped &&
+    inheritedOwner.sessionEventToolsAllow?.includes("github_publish")
+      ? { ...identity, sessionEventToolsAllowSessionScoped: true as const }
+      : identity;
   return await runWithAsyncStore(
     gatewayToolCallerStorage,
     {
@@ -545,7 +554,7 @@ export async function withGatewayToolCallerIdentity<T>(
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
       sessionEventModel: inheritedValue("sessionEventModel"),
       sessionEventCwd: inheritedValue("sessionEventCwd"),
-      ...inheritSessionEventToolPolicy(identity, inheritedOwner),
+      ...inheritSessionEventToolPolicy(eventCaller, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
       workspacePublicationRunId: inheritedValue("workspacePublicationRunId"),
@@ -673,7 +682,13 @@ export function createGatewayToolCallerWrapper(
           turnSourceThreadId: source.currentThreadTs ?? source.agentThreadId,
         }
       : undefined;
-  return (tool) => wrapToolWithGatewayCallerIdentity(tool, identity);
+  return (tool) =>
+    wrapToolWithGatewayCallerIdentity(
+      tool,
+      identity && tool.name === "github_publish"
+        ? { ...identity, githubPublishRoute: true }
+        : identity,
+    );
 }
 
 /** Opt an identity-scoped tool into participant selection, including unnamed calls. */
