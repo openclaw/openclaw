@@ -19,6 +19,7 @@ import {
   readSqliteWorkerExecutionAuthority,
   type SqliteWorkerAdmissionRequest,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { SqliteWorkerSlotCustody } from "../infra/sqlite-worker-request-custody.js";
 import {
   assertSqliteWriterBrokerAdmission,
@@ -761,3 +762,38 @@ it("refuses worker preparation retired while filesystem identity lookup is stall
     syncBuiltinESMExports();
   }
 });
+
+it.each(["none", "transaction", "commit"] as const)(
+  "admits before BEGIN IMMEDIATE and holds the writer lock through commit (%s)",
+  async (refuseAt) => {
+    const options = executionOptions("execution-write-admission-");
+    const database = openAgent(options);
+    using writer = sqliteWorkerOwnerProbe.writerLock(database.path);
+    const source = executionSource({
+      beforeAuthorize({ stage }) {
+        writer.observe(stage);
+        if (stage === refuseAt) {
+          throw new Error(`Fixture ${refuseAt} admission refused`);
+        }
+      },
+    });
+    const execution = captureExecution(options);
+    const input = { sessionKey: "agent:main:admitted", sessionId: "admitted" };
+    try {
+      const work = execution.runExisting(source, (scope) =>
+        scope.execute({ type: "session.transcript.initialize", input }),
+      );
+      await (refuseAt === "none"
+        ? expect(work).resolves.toMatchObject({ kind: "session-transcript-initialized" })
+        : expect(work).rejects.toThrow(`Fixture ${refuseAt} admission refused`));
+      expect(writer.observed).toEqual(
+        refuseAt === "transaction" ? ["transaction:free"] : ["transaction:free", "commit:held"],
+      );
+      writer.observe("transaction");
+      expect(writer.observed.at(-1)).toBe("transaction:free");
+    } finally {
+      await execution.release();
+    }
+    expect(countSessions(database)).toBe(refuseAt === "none" ? 1 : 0);
+  },
+);
