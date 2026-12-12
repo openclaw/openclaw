@@ -467,7 +467,7 @@ it("refuses once at start when the run authority is gone", async () => {
 });
 
 let clock = 1_000;
-const userTurn = (text: string): AgentMessage => ({ ...makeUserMessage(text), timestamp: clock++ });
+const userTurn = (text: string): AgentMessage => makeUserMessage(text, clock++);
 const reply = (route: string, text: string, toolCall?: string): AgentMessage => {
   const [provider, model] = route.split("/") as [string, string];
   return makeAssistantMessageFixture({
