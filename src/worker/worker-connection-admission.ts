@@ -17,6 +17,7 @@ import {
   validateWorkerAdmissionResponseFrameTolerant as validateAdmissionResponse,
 } from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
 import { validateWorkerProtocolCloseReason as validateCloseReason } from "../../packages/gateway-protocol/src/worker-response-validators.js";
+import { recordWorkerAdmissionRejection } from "./worker-admission-rejection.js";
 import {
   WorkerAdmissionError,
   WorkerConnectionInterruptedError,
@@ -244,6 +245,13 @@ export function connectWorkerConnectionAttempt(
         const validated = validateAdmissionResponse(frame);
         if (!validated.ok || validated.frame.id !== admissionId) {
           warnAdmissionRejection(describeAdmissionRejection(validated, admissionId));
+          // Durable record for the next reader: the warning above is a sentence, this one is data.
+          // The record is a diagnostic sink only: a failing write must never skip the rejection.
+          try {
+            recordWorkerAdmissionRejection(frame, validated, admissionId);
+          } catch {
+            // Swallowed on purpose: the admission decision never depends on the diagnostic sink.
+          }
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;

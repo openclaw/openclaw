@@ -26,6 +26,7 @@ import type {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { PRESENCE_QUERY_TIMEOUT_MS } from "../agents/tools/presence-tool-contract.js";
+import { toolSurfaceWithPathScopePolicy } from "./worker-admission-rejection.test-support.js";
 import {
   WorkerAdmissionDeadlineExceededError,
   WorkerAdmissionError,
@@ -851,6 +852,147 @@ it("admits a Gateway that announces an unknown field inside the hello policy", a
   expect(warning).toHaveBeenCalledWith(
     "worker admission response carried unknown hello fields: policy.futurePolicyKey",
   );
+});
+
+/** Admission rejection records this worker wrote, recovered from the stderr stream it owns. */
+function rejectionRecords(calls: readonly unknown[][]): Record<string, unknown>[] {
+  const records: Record<string, unknown>[] = [];
+  for (const [chunk] of calls) {
+    if (typeof chunk !== "string") {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(chunk);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        (parsed as { record?: unknown }).record === "worker-admission-rejection"
+      ) {
+        records.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // A diagnostic line that is not a record; the worker writes other text to stderr too.
+    }
+  }
+  return records;
+}
+
+it("admits a matching hello without recording a rejection", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([]);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+it("records the deviating field of a rejected hello as a machine-readable line", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { ownerEpoch: "1" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([
+    expect.objectContaining({
+      record: "worker-admission-rejection",
+      version: 1,
+      reason: "field-mismatch",
+      field: "payload.ownerEpoch",
+      expectation: "type integer",
+      actual: '"1"',
+    }),
+  ]);
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: /payload/ownerEpoch"),
+  );
+  await admitted;
+});
+
+/** A stderr sink that fails for the rejection record line only, the way a closed sink would. */
+function failForRejectionRecords(chunk: unknown): boolean {
+  if (typeof chunk === "string" && chunk.includes('"record":"worker-admission-rejection"')) {
+    throw new Error("stderr is gone");
+  }
+  return true;
+}
+
+/** Answer the admission request and report how the worker closes the socket afterwards. */
+function acceptHelloAndRecordClose(
+  server: WebSocketServer,
+  overrides: Record<string, unknown> = {},
+) {
+  const closed = createDeferred<{ code: number | undefined; reason: string }>();
+  server.once("connection", (peer) => {
+    peer.once("close", (code: number | undefined, reason: Buffer) => {
+      closed.resolve({ code, reason: rawDataToString(reason) });
+    });
+    peer.once("message", (data) => {
+      try {
+        const frame: unknown = JSON.parse(rawDataToString(data));
+        if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
+          throw new Error("expected the worker admission request");
+        }
+        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission, overrides);
+      } catch (error) {
+        closed.reject(error);
+      }
+    });
+  });
+  return closed.promise;
+}
+
+it("rejects a hello even when the rejection record cannot be written", async () => {
+  const { server, endpoint } = await listen();
+  const closed = acceptHelloAndRecordClose(server, { ownerEpoch: "1" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  // The record is a diagnostic sink only: a failing write must not change the rejection.
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(failForRejectionRecords);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(stderr).toHaveBeenCalledWith(
+    expect.stringContaining('"record":"worker-admission-rejection"'),
+  );
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: /payload/ownerEpoch"),
+  );
+  // The rejection still closes the invalid frame, exactly as it does without a diagnostic.
+  expect(await closed).toEqual({ code: 1008, reason: "invalid-frame" });
+});
+
+it("records the lagging key of a schema-valid hello the compiled predicate rejects", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { toolSurface: toolSurfaceWithPathScopePolicy() });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([
+    expect.objectContaining({
+      record: "worker-admission-rejection",
+      reason: "predicate-schema-drift",
+      field: "payload.toolSurface.policy.pathScopePolicy",
+      comparison: {
+        schemaAccepted: true,
+        predicateAccepted: false,
+        laggingKey: "payload.toolSurface.policy.pathScopePolicy",
+      },
+    }),
+  ]);
+  // The human warning is unchanged: the drift was never diagnosable from it, only from the record.
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response rejected without a diagnosable field",
+  );
+  await admitted;
 });
 
 it("names the expected and the answered response id on an id mismatch", async () => {
