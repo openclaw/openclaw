@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionBrowserAuthority } from "./browser-dashboard.types.js";
+import { requestBrowserLogin } from "./browser-login.js";
 import { getBrowserStateRuntime, setBrowserStateRuntime } from "./browser-runtime-state.js";
 import {
   makeBrowserProfile,
@@ -137,6 +138,31 @@ it("rejects a delayed old URL read without replacing the newer collaborator's co
   expect(current.resource.page?.close).not.toHaveBeenCalled();
   expect(() => current.resource.assertCurrent()).not.toThrow();
   expect([...getBrowserStateRuntime().sessionDashboards!.values()]).toEqual([current.resource]);
+});
+
+it("declines sign-in on a tab owned by a session dashboard", async () => {
+  const { resource } = await access(owner);
+  const targetId = resource.page!.targetId;
+  const runtime = getBrowserStateRuntime();
+  runtime.system = {
+    captureSessionEventTarget: vi.fn(() => {
+      throw new Error("unexpected sign-in admission");
+    }),
+    enqueueSessionEvent: vi.fn(),
+  };
+  await expect(
+    requestBrowserLogin({
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      profile: definition.profile,
+      targetId: "t1",
+      listTabs: async () => ({
+        running: true,
+        tabs: [{ targetId, tabId: "t1", title: "Example", url: definition.url }],
+      }),
+    }),
+  ).rejects.toThrow(/dashboard/i);
+  expect(runtime.loginRequests?.size ?? 0).toBe(0);
 });
 
 it("allocates one isolated context for concurrent viewers and keeps it across actor retirement", async () => {
