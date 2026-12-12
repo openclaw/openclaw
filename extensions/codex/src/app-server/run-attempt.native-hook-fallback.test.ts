@@ -272,7 +272,7 @@ describe("Codex participant native admission", () => {
                   rawPayload: {
                     session_id: binding.threadId,
                     turn_id: "turn-1",
-                    tool_name: "Agent",
+                    tool_name: "spawn_agent",
                     tool_use_id: toolUseId,
                     tool_input: { message: "Inspect the fixture" },
                   },
@@ -411,7 +411,10 @@ describe("Codex native hook Gateway fallback", () => {
     });
     try {
       await run.waitForTurnAccepted();
-      expect(registered.mock.calls[0]?.[1]?.supportsCrossProfileSteering).toBe(true);
+      expect(registered.mock.calls[0]?.[1]).toMatchObject({
+        supportsCrossProfileSteering: true,
+        supportsUserReplyPromotion: true,
+      });
       const request = harness.requests.find(({ method }) => method === "thread/start")?.params;
       for (const key of Object.keys(disabledDelegation)) {
         expect(request).not.toHaveProperty(["config", key]);

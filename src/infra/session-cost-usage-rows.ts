@@ -4,7 +4,7 @@ import type { CostUsageTotals } from "./session-cost-usage.types.js";
 /** Quarter time of the row that holds usage without timestamps. */
 export const UNTIMESTAMPED_USAGE_QUARTER = -1;
 
-type UsageTotalsColumns = {
+export type UsageTotalsColumns = {
   input: number;
   output: number;
   cache_read: number;
@@ -19,7 +19,7 @@ type UsageTotalsColumns = {
   cache_unmeasured_input: number;
 };
 
-const TOTAL_COLUMNS = [
+export const TOTAL_COLUMNS = [
   "input",
   "output",
   "cache_read",
@@ -34,7 +34,7 @@ const TOTAL_COLUMNS = [
   "cache_unmeasured_input",
 ] as const satisfies ReadonlyArray<keyof UsageTotalsColumns>;
 
-type SessionUsageQuarterRow = UsageTotalsColumns & {
+export type SessionUsageQuarterRow = UsageTotalsColumns & {
   quarter_time: number;
   first_offset_ms: number;
   last_offset_ms: number;
@@ -54,14 +54,24 @@ type SessionUsageQuarterRow = UsageTotalsColumns & {
   timed_cost: number;
 };
 
-type SessionUsageModelRow = UsageTotalsColumns & {
+export type SessionUsageModelRow = UsageTotalsColumns & {
   quarter_time: number;
   provider: string;
   model: string;
   calls: number;
 };
 
-type SessionUsageToolRow = { quarter_time: number; tool: string; calls: number };
+export type SessionUsageToolRow = { quarter_time: number; tool: string; calls: number };
+
+/** Message count columns of a quarter row, in `MESSAGE_FIELDS` order. */
+export const MESSAGE_COLUMNS = [
+  "messages_total",
+  "messages_user",
+  "messages_assistant",
+  "tool_calls",
+  "tool_results",
+  "errors",
+] as const satisfies ReadonlyArray<keyof SessionUsageQuarterRow>;
 
 /** One month (or the untimestamped part) of a source's usage, as table rows. */
 export type SessionUsageRows = {

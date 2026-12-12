@@ -116,7 +116,13 @@ describe("main-thread stall attribution", () => {
     vi.advanceTimersByTime(25);
     elapse(500);
     expect(monitor.drain().stalls).toEqual([
-      { task: "unattributed", taskMs: 1_200, elapsedMs: 1_200, startedAt: 25, endedAt: 1_225 },
+      expect.objectContaining({
+        task: "unattributed",
+        taskMs: 1_200,
+        elapsedMs: 1_200,
+        startedAt: 25,
+        endedAt: 1_225,
+      }),
     ]);
     monitor.setEventLoopSampling(false);
     elapse(10_000);
@@ -124,6 +130,30 @@ describe("main-thread stall attribution", () => {
     monitor.setEventLoopSampling(true);
     expect(monitor.drain().stalls).toEqual([]);
   });
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "counts promise continuations across one missed heartbeat and clears them on recovery",
+    async () => {
+      vi.useFakeTimers();
+      const { monitor, elapse } = fixture();
+      monitor.setEventLoopSampling(true);
+      let chain = Promise.resolve();
+      for (let index = 0; index < 12; index++) {
+        chain = chain.then(() => {
+          elapse(100);
+        });
+      }
+      await chain;
+      const { stalls } = monitor.drain();
+      expect(stalls).toMatchObject([{ task: "unattributed", elapsedMs: 1_200 }]);
+      expect(stalls[0]?.promiseContinuations).toBeGreaterThanOrEqual(12);
+      elapse(1_200);
+      vi.advanceTimersByTime(20);
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "unattributed", elapsedMs: 1_200, promiseContinuations: 0 },
+      ]);
+    },
+  );
 
   it("deduplicates only overlapping scoped stalls, including when the health timer resumes first", () => {
     vi.useFakeTimers();
@@ -137,7 +167,13 @@ describe("main-thread stall attribution", () => {
     vi.advanceTimersByTime(25);
     runWithMainThreadTask("later", () => elapse(300));
     expect(monitor.drain().stalls).toEqual([
-      { task: "unattributed", taskMs: 1_200, elapsedMs: 1_200, startedAt: 1_200, endedAt: 2_400 },
+      expect.objectContaining({
+        task: "unattributed",
+        taskMs: 1_200,
+        elapsedMs: 1_200,
+        startedAt: 1_200,
+        endedAt: 2_400,
+      }),
       { task: "later", taskMs: 300, elapsedMs: 300, startedAt: 2_400, endedAt: 2_700 },
     ]);
   });

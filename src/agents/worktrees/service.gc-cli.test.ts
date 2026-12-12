@@ -427,17 +427,16 @@ it("finishes CLI cleanup across moved HEADs, orphans, idle, active, leased and m
   expect(output).toHaveBeenCalledWith(
     expect.objectContaining({
       outcome: "deferred",
-      removed: [idle!.id],
+      removed: [idle!.id, moved!.id],
       orphansRetired: 1,
       retiredCheckoutPaths: [orphan!.path],
-      eligibleCount: 1,
-      deferredCount: 3,
+      eligibleCount: 2,
+      deferredCount: 2,
       failedCount: 0,
-      protectedCount: 3,
+      protectedCount: 2,
       protectionReasons: {
         "owner is active": 1,
         "run lease is active": 1,
-        "branch-moved": 1,
       },
     }),
   );
@@ -452,8 +451,7 @@ it("finishes CLI cleanup across moved HEADs, orphans, idle, active, leased and m
     "checkout preserved. Repair its Git metadata or create a new worktree before retrying",
   );
   expect(await requireGit(repo, ["rev-parse", "--verify", orphan!.branch])).toBeTruthy();
-  expect(getRegistryWorktree(env, moved!.id)?.removedAt).toBeUndefined();
-  expect(await requireGit(repo, ["rev-parse", "--verify", moved!.branch])).toBeTruthy();
+  expect(getRegistryWorktree(env, moved!.id)?.snapshotRef).toBeTruthy();
   expect(await fs.readFile(path.join(orphan!.path, "local.txt"), "utf8")).toBe(
     "preserve uncertain checkout files\n",
   );

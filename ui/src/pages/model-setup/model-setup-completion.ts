@@ -6,7 +6,6 @@ import type {
 import { t } from "../../lib/reactive/i18n.ts";
 import type { FirstRunSetup } from "./first-run-setup.ts";
 import {
-  candidateActivation,
   findPreparedModelCandidate,
   preparedModelActivation,
   type ModelSetupPrepareOption,
@@ -23,6 +22,7 @@ export async function completeModelSetupWizard(
   owner: {
     state: ModelSetupState;
     firstRun: FirstRunSetup;
+    isFirstRun: boolean;
     wizard: ModelSetupWizardRunner;
     detect: () => Promise<SystemAgentSetupDetectResult | null>;
     activate: (params: SystemAgentSetupActivateParams, targetId: string) => Promise<void>;
@@ -70,7 +70,13 @@ export async function completeModelSetupWizard(
     firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
     return;
   }
-  let activation: ReturnType<typeof candidateActivation> | undefined;
+  const keepPrimary = !owner.isFirstRun && prepareOption?.modelTarget !== "utility";
+  if (keepPrimary && preparedModelRef) {
+    wizard.close();
+    void detect();
+    return;
+  }
+  let activation: ReturnType<typeof preparedModelActivation> | undefined;
   if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);
   } else {
@@ -80,13 +86,14 @@ export async function completeModelSetupWizard(
       return;
     }
     if (prepareOption) {
-      state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
       const candidate = findPreparedModelCandidate(result, prepareOption.id);
+      if (!keepPrimary || !candidate) {
+        state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
+      }
       if (!candidate) {
         wizard.fail(t("modelSetup.prepare.providerNotReady", { provider: prepareOption.label }));
         return;
       }
-      activation = candidateActivation(candidate);
     }
   }
   wizard.close();

@@ -651,7 +651,7 @@ export class SystemAgentChatEngine {
         operatorApprovalOnly: this.options.operatorApprovalOnly,
         deps: this.commandDeps(),
       });
-      this.pending = recordedOperation;
+      this.pending = proposal.preparedTemplateOperation ?? recordedOperation;
       this.pendingExactConfig = exactConfig;
       if (recordedOperation.kind === "template-install") {
         this.pendingDescription = proposal.message;

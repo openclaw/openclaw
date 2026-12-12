@@ -16,6 +16,7 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../sessions/session-controller.watchdog-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
@@ -132,6 +133,83 @@ describe("Code Mode subscribed bridge lifecycle", () => {
     await resetCodeModeTestState();
     clearRuntimeConfigSnapshot();
   });
+
+  it("releases completed exec work while its transcript write is pending", async () => {
+    const harness = createHarness({ name: "exec-recording", executor: "node" });
+    const exec = fakeTool("exec", "Finish an accepted operation");
+    harness.add(exec);
+    const recording = createDeferred();
+    const release = createDeferred();
+    const append = harness.sessionManager.appendMessageAsync.bind(harness.sessionManager);
+    using appendSpy = vi.spyOn(harness.sessionManager, "appendMessageAsync");
+    appendSpy.mockImplementationOnce(async (...args) => {
+      recording.resolve();
+      await release.promise;
+      return append(...args);
+    });
+    const work = new AsyncWorkScope();
+    const result = toolSearchScheduling.runWithInFlightExecWork(work, () =>
+      harness.run("return await exec({});"),
+    );
+    try {
+      await recording.promise;
+      expect(exec.execute).toHaveBeenCalledOnce();
+      expect(work.hasPendingWork).toBe(false);
+    } finally {
+      release.resolve();
+      await result;
+      await work.drain();
+    }
+  });
+
+  it.each(["exec", "agents_wait"])(
+    "retains only exec implementation through %s observer cancellation",
+    async (name) => {
+      const harness = createHarness({ name: "accepted-work", executor: "node" });
+      const release = createDeferred();
+      const started = createDeferred();
+      const effect = vi.fn();
+      const target = fakeTool(name, "Finish an accepted operation");
+      target.execute = async () => {
+        started.resolve();
+        await release.promise;
+        effect();
+        return jsonResult({ done: true });
+      };
+      harness.add(target);
+      using lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
+      const work = new AsyncWorkScope();
+      const result = toolSearchScheduling.runWithInFlightExecWork(work, () =>
+        harness.exec.execute(
+          "accepted-call",
+          { code: `return await ${name}({});`, yieldMs: 1, awaitResults: false },
+          harness.runAbortController.signal,
+        ),
+      );
+      try {
+        await started.promise;
+        const details = resultDetails(await result);
+        expect(details.status).toBe("waiting");
+        expect(work.hasPendingWork).toBe(name === "exec");
+        const pending = pendingCall(details.runId, "callValue");
+        pending.cancel?.();
+        await waitForPendingBridgeSettlement([pending], {
+          kind: "draining",
+          requiredRequestIds: [pending.id],
+        });
+        await Promise.allSettled(lifecycle.mock.results.map((entry) => entry.value));
+        expect(work.hasPendingWork).toBe(name === "exec");
+        expect(effect).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await result;
+        await work.drain();
+      }
+      if (name === "exec") {
+        expect(effect).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it.each([undefined, 1_800_000])(
     "preserves an off-VM wait when stop recovery aborts and drains exec (deadline=%s)",
@@ -359,7 +437,13 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           awaiting: expectedAwaiting("preparing"),
         });
         if (stopPhase !== "running") {
-          await vi.advanceTimersByTimeAsync(900_001);
+          if ("background" in args) {
+            // Abort before the watchdog captures this still-pending service preparation.
+            vi.setSystemTime(Date.now() + 900_001);
+            harness.runAbortController.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(900_001);
+          }
           await operation.watchdog.tick(Date.now());
           await vi.waitFor(() =>
             expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),

@@ -15,7 +15,10 @@ import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-sessio
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { resolveWorkerPlacementDestination } from "../../gateway/worker-environments/placement-destination.js";
+import {
+  isPairedDeviceDestination,
+  resolveWorkerPlacementDestination,
+} from "../../gateway/worker-environments/placement-destination.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { getCanonicalGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -285,12 +288,13 @@ export async function maybeSpawnVisibleSession(
   });
   // Gateway creation inherits the exact parent's requirement before admitting a child run.
   const childRuntimeSandboxed =
-    requesterRuntime.sandboxRequired ||
-    resolveSandboxRuntimeStatus({
-      cfg,
-      sessionKey: `agent:${targetAgentId}:dashboard:pending`,
-      preparedSessionEntry: null,
-    }).sandboxed;
+    !isPairedDeviceDestination(cfg, placement) &&
+    (requesterRuntime.sandboxRequired ||
+      resolveSandboxRuntimeStatus({
+        cfg,
+        sessionKey: `agent:${targetAgentId}:dashboard:pending`,
+        preparedSessionEntry: null,
+      }).sandboxed);
   const requesterSandboxed = params.options?.sandboxed === true || requesterRuntime.sandboxed;
   if (!childRuntimeSandboxed && (requesterSandboxed || params.sandbox === "require")) {
     return {
@@ -320,10 +324,12 @@ export async function maybeSpawnVisibleSession(
     };
   }
 
+  const thinkingOverrideRaw = readToolStringParam(params.raw, "thinking");
   const modelPlan = await resolveSubagentModelAndThinkingPlan({
     cfg,
     targetAgentId,
     modelOverride,
+    thinkingOverrideRaw,
     workspaceDir: spawnedWorkspaceDir,
     inheritedModel:
       targetAgentId === requesterAgentId
@@ -434,7 +440,7 @@ export async function maybeSpawnVisibleSession(
               version: 1,
               telegramPostingRestrictions: params.options?.telegramPostingRestrictions,
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
-              deny: [...(params.options?.inheritedToolDenylist ?? [])],
+              deny: [...delegation.inheritedToolDenylist],
               ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),
             },
             ...(inheritedModel ? { resolvedModel: inheritedModel } : {}),
@@ -470,6 +476,7 @@ export async function maybeSpawnVisibleSession(
         // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
+        ...(thinkingOverrideRaw ? { thinkingLevel: initialSessionPatch.thinkingLevel } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
         ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:

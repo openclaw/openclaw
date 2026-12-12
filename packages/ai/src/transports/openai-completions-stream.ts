@@ -23,10 +23,12 @@ import {
   finalizeOpenAICompletionsToolCalls,
   hasOpenAICompletionsDeltaContent,
 } from "../providers/openai-completions-tool-calls.js";
+import type { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
   recordSuppressedReasoning,
+  REASONING_DISABLED_ERROR_CODE,
 } from "../utils/diagnostics.js";
 import {
   createToolArgumentPreviewSchedule,
@@ -146,6 +148,7 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
+    applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
   } & (
@@ -356,6 +359,9 @@ export async function processCompletionsStream(
       appendRecoveredParts(
         deepSeekToolCallRecoverer?.push(delta.text) ?? [{ kind: "text", text: delta.text }],
       );
+    } else if (delta.text) {
+      // Inline tags stay hidden even on non-thinking rows, but retain their presence.
+      recordSuppressedReasoning(output);
     }
   };
   const emitReasoningUsageActivity = (hasReasoningUsageActivity: boolean) => {
@@ -419,7 +425,9 @@ export async function processCompletionsStream(
     }
   };
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
+  let serviceTier: ChatCompletionChunk["service_tier"];
   let maxReasoningTokens = 0;
+  let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
   let generationTokensPerSecond: number | undefined;
   for await (const rawChunk of events) {
@@ -429,6 +437,7 @@ export async function processCompletionsStream(
       continue;
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
+    serviceTier = chunk.service_tier ?? serviceTier;
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
     let usage = chunk.usage || choice?.usage;
     if (
@@ -492,6 +501,9 @@ export async function processCompletionsStream(
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
       });
+      if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
+        options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
+      }
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,
       );
@@ -523,13 +535,16 @@ export async function processCompletionsStream(
     for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
       const choiceDelta = normalizedDelta.delta;
       const deltaFields = choiceDelta as Record<string, unknown>;
+      if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {
+        reasoningOpaque = deltaFields.reasoning_opaque;
+      }
       const reasoningBatch = readOpenAICompletionsReasoningBatch(
         deltaFields,
         visibleReasoningDetailTypes,
       );
       const reasoningDeltas = reasoningBatch.deltas;
       const hasReasoningThinking = reasoningBatch.hasThinking;
-      if (hasReasoningThinking && !model.reasoning && !emitReasoning && !suppressedReasoning) {
+      if (hasReasoningThinking && !emitReasoning && !suppressedReasoning) {
         suppressedReasoning = true;
         recordSuppressedReasoning(output);
       }
@@ -556,6 +571,10 @@ export async function processCompletionsStream(
         } else {
           const hasLaterVisibleText = contentDeltaIndex < lastVisibleTextIndex;
           beginReasoning(hasLaterVisibleText);
+          if (!emitReasoning && !suppressedReasoning) {
+            suppressedReasoning = true;
+            recordSuppressedReasoning(output);
+          }
           if (emitReasoning) {
             if (currentBlock?.type === "toolCall" && !directMode) {
               queuePostToolCallDelta(contentDelta);
@@ -693,6 +712,18 @@ export async function processCompletionsStream(
       });
     },
   });
+  if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {
+    const holder = output.content.find((block) => block.type === "thinking");
+    const thinkingSignature = JSON.stringify({
+      reasoning_opaque: reasoningOpaque,
+      ...(holder?.thinkingSignature ? { field: holder.thinkingSignature } : {}),
+    });
+    if (holder) {
+      holder.thinkingSignature = thinkingSignature;
+    } else if (output.content.length > 0) {
+      output.content.push({ type: "thinking", thinking: "", thinkingSignature });
+    }
+  }
   output.usage.usageReport ??= { state: "unavailable" };
   if (
     (!output.usage.contextUsage || output.usage.usageReport.state === "unavailable") &&
@@ -718,9 +749,14 @@ export async function processCompletionsStream(
   ) {
     output.usage.generationTokensPerSecond = generationTokensPerSecond;
   }
-  if (suppressedReasoning) {
+  if (suppressedReasoning && !model.reasoning) {
     const error = recordSuppressedReasoning(output);
     if (error) {
+      // A normal reasoning-only stop cannot recover without changing this model row.
+      // Preserve the existing length-stop handling and its output-limit guidance.
+      if (output.stopReason === "stop") {
+        Object.assign(error, { code: REASONING_DISABLED_ERROR_CODE });
+      }
       throw error;
     }
   }

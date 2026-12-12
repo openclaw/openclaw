@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
+import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
@@ -75,6 +76,7 @@ import {
 import { createLiveTargetMatcher } from "../agents/test-helpers/live-target-matcher.js";
 import { mergeWorkspaceSetupState } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -115,6 +117,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { matchesNoProxy, resolveEnvHttpProxyAgentOptions } from "../infra/net/proxy-env.js";
 import { startProxy, type ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { ModelRegistry } from "../llm/model-registry.js";
 import {
@@ -160,6 +163,7 @@ import {
   type OpenAIUltraWireObservation,
 } from "./gateway-models.profiles.live.ultra-wire.test-helpers.js";
 import { restoreLiveEnv, snapshotLiveEnv } from "./live-env-test-helpers.js";
+import { runExecHistoryProbe } from "./live-exec-history-probe.test-helpers.js";
 import {
   hasExpectedSingleNonce,
   hasExpectedToolNonce,
@@ -235,7 +239,10 @@ const GATEWAY_LIVE_FALLBACK_POOL_SIZE = 2;
 const GATEWAY_LIVE_SUITE_TIMEOUT_MS = resolveGatewayLiveSuiteTimeoutMs(GATEWAY_LIVE_MAX_MODELS);
 const QUIET_LIVE_LOGS = process.env.OPENCLAW_LIVE_TEST_QUIET !== "0";
 
-const describeLive = isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
+const localExecHistoryModel = process.env.OPENCLAW_LIVE_EXEC_HISTORY_LOCAL_MODEL?.trim();
+// An explicit local-only run must never start the ambient (potentially paid) model sweep.
+const describeLive =
+  !localExecHistoryModel && isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
 
 function parseFilter(raw?: string): Set<string> | null {
   const trimmed = raw?.trim();
@@ -3315,17 +3322,6 @@ async function readSessionAssistantEntries(
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
 }
 
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
-}
-
 async function assertGatewayLiveSessionSelection(params: {
   client: GatewayClient;
   expectedModelId: string;
@@ -3378,6 +3374,10 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
+  expect(
+    await readSessionMessagesForLiveProbe(params.sessionKey),
+    "Ultra handoff must not share a transcript with other probes",
+  ).toHaveLength(0);
   const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
@@ -3671,7 +3671,8 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  channel?: "webchat";
+  toolOnlyReadMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3680,12 +3681,14 @@ async function requestGatewayAgentText(params: {
 }) {
   const baselineMessageCount = (await readSessionMessagesForLiveProbe(params.sessionKey)).length;
   const runId = params.idempotencyKey;
+  const { toolOnlyReadMarkers } = params;
   const accepted = await withGatewayLiveProbeTimeout(
     params.client.request("agent", {
       sessionKey: params.sessionKey,
       idempotencyKey: runId,
       message: params.message,
       thinking: params.thinkingLevel,
+      channel: params.channel,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3705,9 +3708,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (toolOnlyReadMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3715,13 +3716,29 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const turn = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    const toolResults = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
+    expect(
+      toolResults.some((msg) => {
+        const text = extractTranscriptMessageText(msg);
+        return msg.isError !== true && toolOnlyReadMarkers.every((marker) => text.includes(marker));
+      }),
+      `${params.context}: expected a successful tool result containing both file markers ` +
+        `(turn rows: ${turn.length}; tool results: ${toolResults.length}; ` +
+        `failed tool results: ${toolResults.filter((msg) => msg.isError === true).length})`,
+    ).toBe(true);
+    const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
+    expect(
+      assistantEntries.some(({ text }) =>
+        toolOnlyReadMarkers.some((marker) => text.includes(marker)),
+      ),
+      `${params.context}: file markers must stay in the tool result, not assistant text`,
+    ).toBe(false);
+    return assistantEntries.at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -3791,6 +3808,7 @@ type GatewayModelSuiteParams = {
   thinkingLevel: string;
   successfulModelTarget?: number;
   providerOverrides?: Record<string, ModelProviderConfig>;
+  runFocusedProbe?: (client: GatewayClient) => Promise<void>;
 };
 
 const OPENAI_ULTRA_WIRE_CAPTURE_LIMIT = 512;
@@ -5053,6 +5071,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         reason: "gateway server/client did not initialize",
       });
     }
+    if (params.runFocusedProbe) {
+      await params.runFocusedProbe(client);
+      return;
+    }
     logProgress(
       `[${params.label}] running ${params.candidates.length} models (thinking=${params.thinkingLevel})`,
     );
@@ -5229,9 +5251,21 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
                 phase = "ultra-handoff";
                 logProgress(`${progressLabel}: ultra sessions_spawn handoff`);
+                const handoffSession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:ultra-handoff`,
+                  modelIndex: index,
+                  modelKey,
+                  thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT,
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(handoffSession.method, handoffSession.request),
+                  `${progressLabel}: ultra handoff ${handoffSession.method}`,
+                );
                 await verifyGatewayUltraSubagentHandoff({
                   client,
-                  sessionKey,
+                  sessionKey: handoffSession.key,
                   modelKey,
                   thinkingLevel,
                   expectedProvider: normalizeProviderId(model.provider),
@@ -5434,7 +5468,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message:
                     "Look at the attached image. Reply with exactly two tokens separated by a single space: " +
                     "(1) the animal shown or written in the image, lowercase; " +
-                    "(2) the code printed in the image, uppercase. No extra text.",
+                    "(2) the code printed in the image, uppercase. No extra text." +
+                    (strictUltraProof
+                      ? " Read the attachment directly without using tools or delegating."
+                      : ""),
                   attachments: [
                     {
                       mimeType: "image/png",
@@ -5483,16 +5520,42 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               ) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
+                const toolOnlySession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:tool-only`,
+                  modelIndex: index,
+                  modelKey,
+                  ...(strictUltraProof ? { thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT } : {}),
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(toolOnlySession.method, toolOnlySession.request),
+                  `${progressLabel}: tool-only ${toolOnlySession.method}`,
+                );
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${index + 1}-${attempt + 1}.txt`,
+                );
+                const toolOnlyNonceA = `tool-read-alpha-${randomBytes(4).toString("hex")}`;
+                const toolOnlyNonceB = `tool-read-beta-${randomBytes(4).toString("hex")}`;
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyNonceA}\ntestMarkerB=${toolOnlyNonceB}\n`,
+                );
                 const runId2 = randomUUID();
                 const firstText = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    `Read ${JSON.stringify(toolOnlyPath)} with the advertised file-reading tool. ` +
+                    "If using Code Mode, await the read and return its result from the code cell so it appears in the tool response. " +
+                    `Once the tool returns the contents, reply in chat with exactly ${SILENT_REPLY_TOKEN}, not the file contents.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyReadMarkers: [toolOnlyNonceA, toolOnlyNonceB],
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5502,12 +5565,16 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
 
                 phase = "tool-only-followup";
+                await fs.rm(toolOnlyPath);
                 const reply = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Use the file contents returned by the previous turn, without calling another tool. " +
+                    "Reply with only the values of testMarkerA and testMarkerB, in that order, separated by one space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5517,7 +5584,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
@@ -5844,6 +5911,146 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
     }
   }
 }
+
+// Read only the explicitly selected loopback engine. An Ollama daemon can proxy cloud
+// models, and LM Studio also lists installed-but-unloaded models; neither is local proof.
+async function readLoadedExecHistoryModel(ref: string): Promise<Model> {
+  const selected = parseExplicitLiveModelRef(ref, null);
+  if (!selected || !["ollama", "lmstudio"].includes(selected.provider) || isCloudModelRef(ref)) {
+    throw new Error("Select a loaded local ollama/<id> or lmstudio/<instance-id> for exec history");
+  }
+  const { provider, modelId } = selected;
+  const ollama = provider === "ollama";
+  const origin = ollama ? "http://127.0.0.1:11434" : "http://127.0.0.1:1234";
+  if (resolveEnvHttpProxyAgentOptions()?.httpProxy && !matchesNoProxy(origin)) {
+    throw new Error(`Local model proof requires a direct loopback route to ${origin}, not a proxy`);
+  }
+  const readMetadata = async (route: string, init?: RequestInit) => {
+    const response = await fetch(origin + route, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      throw new Error(`${provider} local inventory ${route} returned HTTP ${response.status}`);
+    }
+    const body: unknown = await response.json();
+    if (!isRecord(body)) {
+      throw new Error("Expected local model metadata");
+    }
+    return body;
+  };
+  const { models } = await readMetadata(ollama ? "/api/ps" : "/api/v1/models");
+  const rows = Array.isArray(models) ? models.filter(isRecord) : [];
+  let contextWindow: unknown;
+  if (ollama) {
+    const loaded = rows.find((row) => row.name === modelId || row.model === modelId);
+    if (loaded) {
+      const details = await readMetadata("/api/show", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      if (
+        !details.remote_host &&
+        !details.remote_model &&
+        isRecord(details.details) &&
+        details.details.format === "gguf"
+      ) {
+        contextWindow = loaded.context_length;
+      }
+    }
+  } else {
+    const instance = rows
+      .filter((row) => row.type === "llm" && (row.format === "gguf" || row.format === "mlx"))
+      .flatMap((row) =>
+        Array.isArray(row.loaded_instances) ? row.loaded_instances.filter(isRecord) : [],
+      )
+      .find((row) => row.id === modelId);
+    if (isRecord(instance?.config)) {
+      contextWindow = instance.config.context_length;
+    }
+  }
+  if (
+    typeof contextWindow !== "number" ||
+    !Number.isSafeInteger(contextWindow) ||
+    contextWindow <= 0
+  ) {
+    throw new Error(
+      `No loaded local weights with a reported context window for ${ref} at ${origin}`,
+    );
+  }
+  return {
+    ...createGatewayLiveTestModel(provider, modelId),
+    api: ollama ? "ollama" : "openai-completions",
+    baseUrl: ollama ? origin : origin + "/v1",
+    contextWindow,
+    maxTokens: Math.min(4096, contextWindow),
+  };
+}
+
+it.skipIf(!localExecHistoryModel)(
+  "local model exec history: recalls a recorded failure in a second gateway turn",
+  async () => {
+    const model = await readLoadedExecHistoryModel(
+      expectDefined(localExecHistoryModel, "local model selection"),
+    );
+    const modelKey = `${model.provider}/${model.id}`;
+    const apiKey = `${model.provider}-local`; // Unauthenticated loopback engines need no secret.
+    await runGatewayModelSuite({
+      label: "local-exec-history",
+      cfg: {
+        plugins: { allow: [model.provider], slots: { memory: "none" } },
+        agents: {
+          defaults: { model: { primary: modelKey, fallbacks: [] }, utilityModel: "", skills: [] },
+        },
+        models: { mode: "replace" },
+        tools: {
+          allow: ["exec", "sessions_history"],
+          codeMode: false,
+          toolSearch: false,
+          elevated: { enabled: false },
+          exec: { host: "gateway", mode: "allowlist", safeBins: ["head"] },
+        },
+      },
+      providerOverrides: {
+        [model.provider]: { ...buildLiveProviderConfig({ model, cfg: {} }), apiKey },
+      },
+      candidates: [{ model, auth: { source: "local loopback", mode: "api-key", apiKey } }],
+      authProfileStore: { version: 1, profiles: {} },
+      allowNotFoundSkip: false,
+      extraToolProbes: false,
+      extraImageProbes: false,
+      thinkingLevel: "off",
+      runFocusedProbe: async (client) => {
+        const sessionKey = `agent:${GATEWAY_LIVE_AGENT_ID}:local-exec-history-${randomUUID()}`;
+        await client.request("sessions.create", { key: sessionKey, model: modelKey });
+        await runExecHistoryProbe({
+          sessionKey,
+          shellTool: "exec",
+          readMessages: () => readSessionMessagesForLiveProbe(sessionKey),
+          runTurn: (message) =>
+            requestGatewayAgentText({
+              client,
+              sessionKey,
+              message,
+              modelKey,
+              thinkingLevel: "off",
+              context: "local-exec-history",
+              idempotencyKey: randomUUID(),
+            }),
+        });
+        await assertGatewayLiveTranscriptModelIdentity({
+          sessionKey,
+          expectedModelId: model.id,
+          expectedProvider: model.provider,
+        });
+        logProgress(`[local-exec-history] ${modelKey} recalled the recorded failed command`);
+      },
+    });
+  },
+  GATEWAY_LIVE_SUITE_TIMEOUT_MS,
+);
 
 describeLive("gateway live (dev agent, profile keys)", () => {
   let leaveDiscoveryState: (() => Promise<void>) | undefined;

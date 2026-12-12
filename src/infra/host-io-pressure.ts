@@ -70,6 +70,7 @@ async function readKernelCounter(filePath: string): Promise<string> {
 /** One maintenance owner samples host counters; no background poller or retained filesystem list. */
 export function createHostIoPressureProbe(root?: string, resume = false): () => Promise<boolean> {
   let previous = new Map<string, { commits: number; totalMs: number }>();
+  let previousStarted = 0;
   const reservationCounter =
     process.platform === "linux" && root ? resolveBtrfsReservationCounter(root) : undefined;
   let reservationPressure = resume;
@@ -81,8 +82,7 @@ export function createHostIoPressureProbe(root?: string, resume = false): () => 
     }
     const started = performance.now();
     const psi = await readKernelCounter("/proc/pressure/io");
-    // Co-tenant IO is normal. Brake only when at least half the last minute was
-    // stalled, or our own IO round trip / filesystem commits take a full second.
+    // Co-tenant IO is normal. Brake for sustained PSI rather than a short spike.
     let pressured = Number(/^some avg10=[\d.]+ avg60=([\d.]+)/m.exec(psi)?.[1]) >= 50;
     const counter = await reservationCounter;
     if (counter) {
@@ -108,17 +108,23 @@ export function createHostIoPressureProbe(root?: string, resume = false): () => 
       // Lifetime max and unchanged last-commit values must never hold cleanup forever.
       pressured ||= value("cur_commit_ms") >= slowCommitMs;
       // A restarted removal pass has already cooled down; do not replay an old commit.
-      if (fresh && (before || !root)) {
-        pressured ||= value("last_commit_ms") >= slowCommitMs;
+      if (!pressured && fresh && (before || !root)) {
+        const lastCommitMs = value("last_commit_ms");
+        pressured = lastCommitMs >= slowCommitMs;
         if (before && commits > before.commits && totalMs >= before.totalMs) {
-          // The interval total bounds its slowest commit; averaging hides a stall
-          // followed by quick commits. The kernel maximum is lifetime, not recent.
-          pressured ||= totalMs - before.totalMs >= slowCommitMs;
+          const commitMs = totalMs - before.totalMs;
+          const earlierCommits = commits - before.commits - 1;
+          // Many quick commits add up during a backoff. Require sustained occupancy
+          // or enough time excluding the last commit to prove an earlier one was slow.
+          pressured ||=
+            commitMs >= Math.max(slowCommitMs, (started - previousStarted) / 2) ||
+            (earlierCommits > 0 && commitMs - lastCommitMs >= earlierCommits * slowCommitMs);
         }
       }
       next.set(id, { commits, totalMs });
     }
     previous = next;
+    previousStarted = started;
     return pressured || performance.now() - started >= SLOW_COMMIT_MS;
   };
 }

@@ -16,19 +16,13 @@ import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-
 import type {
   ChatGoalActionHandler,
   ChatGoalDraft,
-  ChatGoalRecovery,
+  ChatGoalPending,
 } from "../../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
-import {
-  ChatGoalActions,
-  ChatGoalBody,
-  ChatGoalMetrics,
-  ChatGoalRecoveryAction,
-  ChatGoalRecoveryMessage,
-} from "./chat-composer-goal.tsx";
+import { ChatGoalActions, ChatGoalBody, ChatGoalMetrics } from "./chat-composer-goal.tsx";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -40,7 +34,7 @@ export type ChatDetailsGoalProps = {
   /** Native composer write availability, including admission and pending-operation guards. */
   canAct: boolean;
   resumeBusy?: boolean;
-  recovery?: ChatGoalRecovery;
+  pending?: ChatGoalPending;
   onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   /** Reads the native owner's failure after submission settles. */
@@ -173,14 +167,9 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
     props.connected &&
     props.canAct &&
     Boolean(props.sessionId) &&
-    !props.recovery;
-  const resumeRecovery = () =>
-    props.goal &&
-    props.recovery?.action === "resume" &&
-    !props.recovery.retired &&
-    props.recovery.goalId === props.goal?.id
-      ? props.recovery
-      : undefined;
+    !props.pending;
+  const resuming = () =>
+    props.pending?.action === "resume" && props.pending.goalId === props.goal?.id;
 
   const editGoal = (goal: SessionGoal) => {
     if (editDialog || !canAct() || !props.onGoalSubmit) {
@@ -202,8 +191,8 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
       if (!props.connected) {
         return t("chat.goals.offline");
       }
-      if (props.recovery) {
-        return t(props.recovery.pending ? "chat.goals.actionPending" : "chat.goals.outcomeUnknown");
+      if (props.pending) {
+        return t("chat.goals.actionPending");
       }
       if (!canAct() || props.goal.status === "complete" || !props.onGoalSubmit) {
         return t("chat.goals.editUnavailable");
@@ -242,7 +231,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
   };
 
   return (
-    <div class="chat-details-goal" aria-busy={props.recovery?.pending ? "true" : "false"}>
+    <div class="chat-details-goal" aria-busy={props.pending ? "true" : "false"}>
       <Show when={props.presented && goalIdentity()} keyed>
         {(identity) => {
           onSettled(() => () => {
@@ -275,11 +264,6 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             );
           }}
         </Show>
-        <Show when={props.recovery}>
-          <div class="chat-details-goal__recovery" role="status">
-            <ChatGoalRecoveryMessage recovery={props.recovery!} />
-          </div>
-        </Show>
         <Show
           when={props.goal}
           fallback={
@@ -291,7 +275,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             />
           }
         >
-          <ChatGoalBody goal={props.goal!} resumeRecovery={resumeRecovery()} />
+          <ChatGoalBody goal={props.goal!} resuming={resuming()} />
         </Show>
       </div>
       <div class="chat-details-goal__tools">
@@ -300,9 +284,9 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             <ChatGoalMetrics goal={props.goal!} live={props.presented} />
           </div>
         </Show>
-        <Show when={props.recovery || (props.goal && canAct() && props.onGoalAction)}>
+        <Show when={resuming() || (props.goal && canAct() && props.onGoalAction)}>
           <div class="chat-details-goal__capsule chat-details-goal__actions">
-            <Show when={resumeRecovery()?.pending}>
+            <Show when={resuming()}>
               <span
                 class="chat-details-goal__pending"
                 role="status"
@@ -311,12 +295,6 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
                 <span class="session-run-spinner" aria-hidden="true" />
               </span>
             </Show>
-            <Show when={props.recovery && !resumeRecovery()}>
-              <ChatGoalRecoveryAction
-                recovery={props.recovery!}
-                connected={props.connected && props.presented}
-              />
-            </Show>
             <Show when={props.goal}>
               <ChatGoalActions
                 goal={props.goal!}
@@ -324,7 +302,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
                 canAct={canAct()}
                 resumeBusy={props.resumeBusy}
                 connected={props.connected && props.presented}
-                resumeRecovery={resumeRecovery()}
+                resuming={resuming()}
                 onGoalAction={props.onGoalAction}
                 onGoalEdit={props.onGoalSubmit ? (goal) => editGoal(goal) : undefined}
               />

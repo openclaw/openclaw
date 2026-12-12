@@ -44,6 +44,7 @@ import { registerStatusInstallRecordReadTests } from "./status.gather.install-re
 import { gatherDaemonStatus } from "./status.gather.js";
 import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
 import {
+  callArg,
   callGatewayStatusProbe,
   capturePrintedDaemonStatus,
   findExtraGatewayServices,
@@ -56,6 +57,7 @@ import {
   inspectPortUsage,
   inspectPortUsages,
   originalReadGatewayLastShutdown,
+  probeInput,
   readGatewayLastShutdownAsync,
   readGatewayRecentCrashesAsync,
   readGatewayRestartHandoffSync,
@@ -66,6 +68,7 @@ import {
 } from "./status.gather.probes.test-support.js";
 import {
   createStatusCommand,
+  expectObservedGatewayExtras,
   registerServiceInspectionStatusTests,
 } from "./status.gather.service-inspection.test-support.js";
 import { registerStatusTimeoutTests } from "./status.gather.timeout.test-support.js";
@@ -151,8 +154,8 @@ const serviceReadCommand = vi.fn<
   ) => Promise<{ programArguments: string[]; environment?: Record<string, string> } | null>
 >(async () => serviceCommand());
 
-const resolveGatewayBindHost = vi.fn(
-  async (_bindMode?: string, _customBindHost?: string) => "0.0.0.0",
+const resolveGatewayBindHost = vi.fn(async (bindMode?: string, _customBindHost?: string) =>
+  bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
 );
 const resolveAdvertisedControlUiLinks = vi.fn(async (_opts?: unknown) => ({
   httpUrl: "https://10.211.55.3:19001/",
@@ -178,18 +181,8 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
-let daemonLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "lan",
-    tls: { enabled: true },
-    auth: { token: "daemon-token" },
-  },
-};
-let cliLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "loopback",
-  },
-};
+let daemonLoadedConfig: Record<string, unknown>;
+let cliLoadedConfig: Record<string, unknown>;
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -252,7 +245,8 @@ vi.mock("../../daemon/diagnostics.js", () => ({
   readLastGatewayErrorLine: (env: NodeJS.ProcessEnv) => readLastGatewayErrorLine(env),
 }));
 
-vi.mock("../../daemon/inspect.js", () => ({
+vi.mock("../../daemon/inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/inspect.js")>()),
   findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
 }));
 
@@ -386,20 +380,6 @@ vi.mock("./restart-health.js", () => ({
   inspectGatewayRestart: (opts: unknown) => inspectGatewayRestart(opts),
 }));
 
-function callArg(mock: { mock: { calls: unknown[][] } }, index = 0): unknown {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`Expected mock call ${index}`);
-  }
-  return call[0];
-}
-
-function probeInput() {
-  const input = callGatewayStatusProbe.mock.calls[0]?.[0];
-  assert(input, "expected status probe");
-  return input;
-}
-
 function gatherStatus(overrides: Partial<Parameters<typeof gatherDaemonStatus>[0]> = {}) {
   return gatherDaemonStatus({ rpc: {}, probe: true, deep: false, ...overrides });
 }
@@ -434,6 +414,10 @@ describe("gatherDaemonStatus", () => {
   let envSnapshot: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
+    vi.resetAllMocks();
+    readGatewayLastShutdownAsync.mockResolvedValue(undefined);
+    readGatewayRecentCrashesAsync.mockResolvedValue([]);
+    formatPortDiagnostics.mockReturnValue(["port diagnostics"]);
     serviceFixture.useSystemdCommand = false;
     readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
       if (
@@ -461,62 +445,6 @@ describe("gatherDaemonStatus", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("DAEMON_GATEWAY_TOKEN");
     deleteTestEnvValue("DAEMON_GATEWAY_PASSWORD");
-    isDefaultInstallIdentity.mockReset().mockReturnValue(true);
-    isGatewayExternallySupervised.mockReset().mockReturnValue(false);
-    auditGatewayServiceConfig.mockClear();
-    callGatewayStatusProbe.mockClear();
-    resolveAdvertisedControlUiLinks.mockClear();
-    resolveAdvertisedControlUiLinks.mockResolvedValue({
-      httpUrl: "https://10.211.55.3:19001/",
-      wsUrl: "wss://10.211.55.3:19001",
-    });
-    resolveGatewayBindHost.mockClear();
-    resolveGatewayBindHost.mockImplementation(async (bindMode?: string) =>
-      bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
-    );
-    resolveGatewayProbeAuthSafeWithSecretInputsCalls.mockClear();
-    createConfigIOCalls.mockClear();
-    findExtraGatewayServices.mockReset().mockResolvedValue({ services: [], errors: [] });
-    findStaleOpenClawUpdateLaunchdJobs.mockReset();
-    findStaleOpenClawUpdateLaunchdJobs.mockResolvedValue([]);
-    findForeignLaunchdJobs.mockReset().mockResolvedValue([]);
-    loadInstalledPluginIndexInstallRecords.mockClear();
-    loadInstalledPluginIndexInstallRecords.mockResolvedValue({});
-    fetchNpmPackageTargetStatus.mockClear();
-    fetchNpmPackageTargetStatus.mockImplementation(async (params) => ({
-      version: params.target,
-      nodeEngine: null,
-    }));
-    inspectGatewayTlsCertificate.mockClear();
-    inspectGatewayRestart.mockClear();
-    inspectPortUsage.mockReset().mockImplementation(async (port) => freePort(port));
-    inspectPortUsages
-      .mockReset()
-      .mockImplementation(async (ports) => new Map(ports.map((port) => [port, freePort(port)])));
-    inspectPortConnections.mockClear();
-    formatPortDiagnostics.mockReset().mockReturnValue(["port diagnostics"]);
-    inspectWindowsGatewayFirewall.mockClear();
-    inspectWindowsGatewayFirewall.mockResolvedValue({
-      applies: false,
-      severity: "info",
-      code: "windows_firewall_not_applicable",
-      message: "Windows LAN firewall diagnostics do not apply.",
-      details: [],
-    });
-    readLastGatewayErrorLine.mockReset();
-    readLastGatewayErrorLine.mockResolvedValue(null);
-    readGatewayRestartHandoffSync.mockClear();
-    readGatewayLastShutdownAsync.mockReset().mockResolvedValue(undefined);
-    readGatewayRecentCrashesAsync.mockReset().mockResolvedValue([]);
-    preflightOpenClawDatabaseSchemas
-      .mockReset()
-      .mockResolvedValue({ incompatible: [], indeterminate: [] });
-    findSystemdGatewayInstallation.mockReset().mockResolvedValue({ kind: "none" });
-    serviceIsLoaded.mockClear();
-    serviceReadCommand.mockClear();
-    serviceReadRuntime.mockClear();
-    readConfigFileSnapshotCalls.mockClear();
-    loadConfigCalls.mockClear();
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];
@@ -577,8 +505,7 @@ describe("gatherDaemonStatus", () => {
     try {
       const status = await gatherStatus({ probe: false, deep: true });
 
-      expect(status.extraServices).toEqual([userService, otherService]);
-      expect(status.service.label).toBe("systemd system");
+      expectObservedGatewayExtras(status, [userService, otherService]);
     } finally {
       serviceFixture.label = "LaunchAgent";
       Object.defineProperty(process, "platform", originalPlatform);

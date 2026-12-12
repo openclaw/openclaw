@@ -45,8 +45,8 @@ it("keeps boot Brotli savings and cheaper deferred compression without changing 
   expect(brotliDecompressSync(deferredBrotli)).toEqual(Buffer.from(source));
 });
 
-it("measures normalized assets with the gzip level selection the build ships", async () => {
-  const file = "assets/index-AbCd1234.js";
+it("measures normalized assets with the gzip encoding the build ships", async () => {
+  const file = "assets/index-AbCd1234.css";
   const source =
     `import"./runtime-EfGh5678.js";` +
     Array.from(
@@ -54,13 +54,9 @@ it("measures normalized assets with the gzip level selection the build ships", a
       (_, index) =>
         `l${(index * 7) % 251}:${"abcdefghij".slice(index % 7, (index % 7) + 3)}${(index * 7) % 13};`,
     ).join("");
-  const normalize = createControlUiBudgetNormalizer(["index-AbCd1234.js", "runtime-EfGh5678.js"]);
+  const normalize = createControlUiBudgetNormalizer(["index-AbCd1234.css", "runtime-EfGh5678.js"]);
   const normalized = Buffer.from(normalize(source));
   expect(normalized.toString()).not.toBe(source);
-  // The fixture only proves parity when a lower boot level beats level 12.
-  expect(canonicalGzip(normalized, 10).byteLength).toBeLessThan(
-    canonicalGzip(normalized, 12).byteLength,
-  );
   const shippedGzipBytes = async (bootAssets?: Set<string>) =>
     (await createControlUiPrecompressedAssetVariants(file, normalized, bootAssets)).find(
       (variant) => variant.fileName.endsWith(".gz"),

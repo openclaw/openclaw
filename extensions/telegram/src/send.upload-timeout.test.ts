@@ -1,5 +1,6 @@
 // Telegram tests cover size-aware upload deadlines through the real send stack.
 import { InputFile } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTelegramBot } from "./bot.js";
 import { recordTelegramUploadBytes } from "./request-timeouts.js";
@@ -123,6 +124,7 @@ describe("Telegram media upload deadline", () => {
     { size: "1 GiB", uploadBytes: 1024 * MIB, afterMs: 527_000 },
   ])("keeps a $size polling bot upload open until its size guard", async (upload) => {
     const bot = await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: cfg.channels.telegram.botToken,
       config: cfg,
     });

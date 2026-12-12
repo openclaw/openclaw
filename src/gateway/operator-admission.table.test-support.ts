@@ -59,6 +59,7 @@ export class AdmissionCase {
   readonly firstReached = createDeferred();
   readonly releaseFirst = createDeferred();
   readonly enqueued = createDeferred();
+  readonly replayEnqueued = createDeferred();
   readonly finalAdmissionSettled = createDeferred();
   readonly recoveredReached = createDeferred();
   readonly releaseRecovered = createDeferred();

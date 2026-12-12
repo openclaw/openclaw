@@ -387,7 +387,7 @@ function registerPresenters(...presenters: WidgetPresenter[]) {
 
 describe("gateway client capability tool filtering", () => {
   it("exposes one core widget tool for a matching current-channel presenter", async () => {
-    const present = vi.fn(async () => ({
+    const present = vi.fn<ChannelPresenter["present"]>(async () => ({
       ok: true as const,
       value: {
         kind: "message" as const,
@@ -406,6 +406,8 @@ describe("gateway client capability tool filtering", () => {
         agentChannel: "discord",
         agentAccountId: "configured",
         nativeChannelId: "channel-1",
+        currentChannelId: "channel:channel-1",
+        loopbackDeliveryThreadId: "channel-1",
         agentSessionKey: "agent:main:discord",
       });
       const widgetTools = tools.filter((tool) => tool.name === "show_widget");
@@ -424,6 +426,7 @@ describe("gateway client capability tool filtering", () => {
         },
       });
       expect(present).toHaveBeenCalledOnce();
+      expect(present.mock.calls[0]?.[0].context.deliveryContext?.threadId).toBe("channel-1");
     } finally {
       resetPluginRuntimeStateForTest();
     }
@@ -971,6 +974,43 @@ describe("gateway client capability tool filtering", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([
+    { name: "unset settings", gateway: {}, theme: true, terminal: true },
+    {
+      name: "Control UI off",
+      gateway: { controlUi: { enabled: false } },
+      theme: false,
+      terminal: true,
+    },
+    {
+      name: "terminal off",
+      gateway: { terminal: { enabled: false } },
+      theme: true,
+      terminal: false,
+    },
+    {
+      name: "both off",
+      gateway: { controlUi: { enabled: false }, terminal: { enabled: false } },
+      theme: false,
+      terminal: false,
+    },
+  ] satisfies {
+    name: string;
+    gateway: NonNullable<OpenClawConfig["gateway"]>;
+    theme: boolean;
+    terminal: boolean;
+  }[])(
+    "offers theme and terminal by feature setting with $name",
+    ({ gateway, theme, terminal }) => {
+      const tools = createOpenClawTools({
+        agentSessionKey: "agent:main:main",
+        config: { gateway },
+      });
+      expect(hasTool(tools, "theme")).toBe(theme);
+      expect(hasTool(tools, "terminal")).toBe(terminal);
+    },
+  );
 
   it("does not let tools.allow resurrect a gated tool for a channel run", () => {
     const tools = createOpenClawCodingTools({

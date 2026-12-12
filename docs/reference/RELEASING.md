@@ -24,6 +24,8 @@ Extended-stable includes Gateway, official npm plugins, and Docker—not native
 apps or ClawHub. It leaves regular stable unchanged; GitHub does not mark it
 Latest. Maintain only the trailing completed month relative to `main`'s version;
 when main advances a month, the previous line and older `.33+` lines retire.
+The newly retired line stays eligible through the 14th (UTC) of main's month so a
+delayed final patch can still validate and publish.
 Retired-line publication requires an explicit maintainer decision recorded as
 `retired_line_publication_reason` in the human-approved `npm-release` receipt,
 bound to the exact tag, source, channel, and parent attempt. Empty/historical
@@ -189,7 +191,9 @@ derives protected tooling tag/SHA from the parent. Both correlate npm/ClawHub
 children by exact parent run, attempt, and tooling identity. They stop for pending
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
-rerun, cancel, dispatch, or publication. Rate limits trigger extended backoff.
+rerun, cancel, dispatch, or publication. A pending gate prints the next action:
+approve it now, except a fast-track run's initial `npm-release` gate, which a
+human release manager approves. Rate limits trigger extended backoff.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |
@@ -254,7 +258,7 @@ fresh request/admission/successful parent for changed Q, deliberate Q repair or
 backport for missing contracts, new bound evidence for changed C. P-only repairs
 may retain C/Q/artifacts. No moving-main fallback or relabeling old requests.
 Historical requests retain recovery semantics; new publication requires admitted
-C/Q/P, not diagnostic cross-revision evidence.
+C/Q/P, not nonpublish cross-revision evidence.
 
 Stable `npm-stable-v1`/admitted stable/full include reusable mock-provider
 Telegram proof for exact FRV-qualified bytes; `npm-beta-v1` is deferred, not passed.
@@ -288,7 +292,9 @@ checkpoint only for that child, parent attempt, candidate, and package. It still
 verifies the original qualified artifact and checks registry integrity and
 selectors if that version is already public. Otherwise the plugin stays
 unpublished and needs separate, selected-package recovery using the original
-qualified bytes after the npm trusted-publisher binding is repaired. This is
+qualified bytes after the npm trusted-publisher binding is repaired. The
+`report_auth_deferred_plugin_npm` job then fails, so the publish run finishes
+red while the plugin is missing; it gates nothing else. This is
 separate from the explicit beta deferrals above and never applies to extended-stable.
 
 Core starts once every other plugin publish was accepted and at least 90% of

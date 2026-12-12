@@ -21,24 +21,37 @@ import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-st
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveMissingOperatorScope } from "../shared/operator-scope-compat.js";
+import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
-import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  prepareUserProfileCatalog,
+  prepareUserProfileIdentity,
+} from "../state/user-profile-list.js";
 import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
+import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
+import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
+import { hasInvitedSessionWriter } from "./server-methods/sessions-sharing-permissions.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import {
   prepareSessionDelegatedOperatorAuthority,
   prepareSessionParticipantSystemTurnAuthority,
 } from "./session-delegated-operator-source.js";
-import { sessionMethodDatabaseAdmission, isSessionTargetMethod } from "./session-method-policy.js";
+import {
+  isDirectSessionReadMethod,
+  isSessionTargetMethod,
+  sessionMethodDatabaseAdmission,
+  sessionMutationTargetFields,
+} from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { restoreSessionOperatorSource } from "./session-operator-sources.js";
 import { bindSessionParticipationSource } from "./session-participation-authorization.js";
@@ -51,7 +64,7 @@ import {
   sessionMutationTargetChanged,
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
-import { admittedSessionSend } from "./session-sharing-policy.js";
+import { admittedSessionSend, sharingIdentity } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
   SessionMutationFactsUnavailableError,
@@ -94,8 +107,9 @@ export async function prepareSessionSystemTurnAuthority(
     "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
+    requiredQueuedStartScope?: "operator.write";
   },
-) {
+): Promise<(RestoredGatewayOperatorAuthority & { assertCurrent?: () => void }) | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(
     {
       agentId: params.agentId,
@@ -113,6 +127,7 @@ export async function prepareSessionSystemTurnAuthority(
     ? await restoreGatewayQueuedOperatorRecovery({
         agentId: params.agentId,
         source: params.operatorSource,
+        requiredQueuedStartScope: params.requiredQueuedStartScope,
         context: params.context,
         assertCurrent: () => params.assertCurrent?.(),
       })
@@ -311,10 +326,34 @@ export async function resolveSessionMutationAuthorizationAsync(
   if (!requestPreparation.ok) {
     return { error: requestPreparation.error };
   }
-  if (!requestPreparation.requiresSessionFacts) {
+  if (!requestPreparation.requiresSessionFacts || request.method === "sessions.list") {
     return { error: null };
   }
   let params = { ...request, ...requestPreparation.params };
+  const directTargets = resolveDirectSessionTargets(params.method, params.requestParams);
+  if (params.method === "sessions.describe") {
+    const projection = getSessionRowProjection(params.context);
+    if (!projection) {
+      return resolveSessionMutationAuthorization(params);
+    }
+    return withReadySessionRows(
+      projection,
+      (cfg) =>
+        directTargets.flatMap((target) => {
+          const agent = resolveRequestedSessionAgentId(
+            cfg,
+            target.sessionKey,
+            target.agentId,
+            "read",
+          );
+          return agent.ok ? [{ key: target.sessionKey, agentId: agent.agentId }] : [];
+        }),
+      (sessionRowRead) => {
+        params.assertInvocationCurrent?.();
+        return resolveSessionMutationAuthorization({ ...params, sessionRowRead });
+      },
+    );
+  }
   const talk = resolveTalkSessionTargetInput(
     params.method,
     params.requestParams,
@@ -347,7 +386,7 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
       ]
     : [
-        ...resolveDirectSessionTargets(params.method, params.requestParams),
+        ...directTargets,
         // Discovery precedes profile preparation; the final check resolves the role ceiling.
         ...(resolveSessionMutationTargets({
           ...params,
@@ -361,11 +400,56 @@ export async function resolveSessionMutationAuthorizationAsync(
     return resolveSessionMutationAuthorization(params);
   }
   const cfg = params.context.getRuntimeConfig();
+  if (
+    params.databaseAdmission === "read" &&
+    params.method !== "sessions.github.options" &&
+    params.method !== "sessions.github.readiness" &&
+    !talk &&
+    !params.preparedTalkSessionTarget &&
+    !params.preparedTargets &&
+    !params.preparedSharing &&
+    !params.preparedProfiles &&
+    !params.expectedTarget &&
+    !params.participationRequired &&
+    !params.participantRunAuthority &&
+    params.sessionScope !== "operator.sessions.write" &&
+    !requestPreparation.authorizesAgentRun &&
+    (isDirectSessionReadMethod(params.method) ||
+      resolveSessionMethodScope(params.method, params.requestParams) ===
+        "operator.sessions.read") &&
+    targets.length === directTargets.length &&
+    sessionMutationTargetFields(params.method).length === 0 &&
+    !params.client?.internal?.syntheticClient &&
+    !params.client?.internal?.operatorRunAuthority
+  ) {
+    const resident = getSessionRowProjection(params.context);
+    const actor = resolveGatewayOperatorRoleActor(params.client);
+    const profile = sharingIdentity(params.client, actor)?.id;
+    const roleProfile = actor?.kind === "operator" ? actor.profileId : undefined;
+    const aliases = params.client?.preparedSessionProfile?.aliases;
+    if (
+      (!profile || aliases?.has(profile)) &&
+      (!roleProfile || aliases?.has(roleProfile)) &&
+      (targets.length === 0 ||
+        (resident &&
+          targets.every(({ sessionKey, agentId }) => {
+            const owner = resolveRequestedSessionAgentId(cfg, sessionKey, agentId, "read");
+            return (
+              owner.ok &&
+              resident.exactSharingTarget(cfg, { key: sessionKey, agentId: owner.agentId }) !==
+                undefined
+            );
+          })))
+    ) {
+      return resolveSessionMutationAuthorization(params, targets.length > 0 ? resident : undefined);
+    }
+  }
   const startsSessionRun = params.method === "chat.send" || params.method === "agent";
   // Goal Resume retains session access across transcript writer handoffs.
   const sessionAccessOnly =
     params.method === "chat.send" ||
     params.method === "sessions.send" ||
+    params.method === "sessions.dispatch" ||
     (params.method === "sessions.goal.update" && requestPreparation.authorizesAgentRun);
   const chatParams =
     params.method === "chat.send" ? asOptionalRecord(params.requestParams) : undefined;
@@ -377,6 +461,7 @@ export async function resolveSessionMutationAuthorizationAsync(
   const stopCommand =
     !params.participationRequired &&
     chatParams?.suppressCommandInterpretation !== true &&
+    chatParams?.widgetPrompt !== true &&
     chatParams?.intent === undefined &&
     chatMessage?.ok === true &&
     isAbortRequestText(chatMessage.message);
@@ -429,6 +514,7 @@ export async function resolveSessionMutationAuthorizationAsync(
     >[number] & {
       storageTarget: import("./session-sharing-read.js").PreparedMutationSharing["storageTarget"];
     })[] = [];
+    let invitedSessionWriter = false;
     for (const target of uniqueTargets) {
       const input = resolveRequestedSessionAgentId(
         cfg,
@@ -460,6 +546,25 @@ export async function resolveSessionMutationAuthorizationAsync(
       });
       reads.push(retained);
       const initialFacts = retained.readCurrent(cfg);
+      if (
+        params.method === "chat.send" &&
+        !stopCommand &&
+        initialFacts.membership.size > 0 &&
+        (isBrowserOperatorUiClient(params.client?.connect?.client) ||
+          isWebchatClient(params.client?.connect?.client))
+      ) {
+        // Standalone admission prepares the requester, but has no Gateway projection retaining
+        // the other members' profiles. Borrow that catalog only for the sharing decision.
+        const catalog = isUserProfileCatalogReady() ? undefined : await prepareUserProfileCatalog();
+        try {
+          invitedSessionWriter = hasInvitedSessionWriter(
+            cfg,
+            catalog ? retained.readCurrent(cfg) : initialFacts,
+          );
+        } finally {
+          catalog?.release();
+        }
+      }
       if (!initialFacts.target && startsSessionRun) {
         const { getSubagentRunsForChildSession } =
           await import("../agents/subagents/registry/subagent-registry-memory.js");
@@ -537,36 +642,13 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
       });
     }
-    const authorize = (
-      sessionRowRead: SessionMutationAuthorizationParams["sessionRowRead"] = params.sessionRowRead,
-    ) => {
-      params.assertInvocationCurrent?.();
-      return resolveSessionMutationAuthorization({
-        ...params,
-        preparedProfiles,
-        preparedTargets,
-        sessionRowRead,
-      });
-    };
-    const projection =
-      params.method === "sessions.describe" ? getSessionRowProjection(params.context) : undefined;
     phases.mark("sessionAuthority.policy");
-    const result = projection
-      ? await withReadySessionRows(
-          projection,
-          (currentCfg) =>
-            uniqueTargets.flatMap((target) => {
-              const agent = resolveRequestedSessionAgentId(
-                currentCfg,
-                target.sessionKey,
-                target.agentId,
-                "read",
-              );
-              return agent.ok ? [{ key: target.sessionKey, agentId: agent.agentId }] : [];
-            }),
-          authorize,
-        )
-      : authorize();
+    params.assertInvocationCurrent?.();
+    const result = resolveSessionMutationAuthorization({
+      ...params,
+      preparedProfiles,
+      preparedTargets,
+    });
     if (!result.authorization) {
       release();
       return result;
@@ -599,6 +681,7 @@ export async function resolveSessionMutationAuthorizationAsync(
       ...result,
       authorization: {
         ...authorization,
+        ...(invitedSessionWriter ? { hasInvitedSessionWriter: true as const } : {}),
         followRegistration: (_target, change) => {
           // The parent's retained discovery also follows its own child-store registration.
           for (const prepared of preparedTargets) {

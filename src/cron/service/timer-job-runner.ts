@@ -47,6 +47,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
   runId?: string;
@@ -242,6 +243,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
     runAbortController.signal.throwIfAborted();
@@ -282,6 +284,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     if (settled) {
       return settled;
     }
+    if (interruption !== "cancelled" && committedReminder) {
+      const reminderDeliveryError =
+        "The reminder reply was saved, but delivery timed out. Check the conversation and the destination before retrying.";
+      return {
+        ...committedReminder,
+        deliveryError: reminderDeliveryError,
+        deliveryState: {
+          status: "unknown",
+          error: reminderDeliveryError,
+          failureNotification: { status: "not-requested" },
+        },
+      };
+    }
     if (interruption !== "cancelled") {
       await settleTimedOutCronRun(state, job, interruption.timeoutMs, execution, commandSettlement);
       if (commandSettlement) {
@@ -301,7 +316,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
       job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
       !watchdog?.observedLaneWait()
-        ? { error, timeoutMs: CRON_AGENT_SETUP_WATCHDOG_MS, otherCronJobsActiveAtTimeout: false }
+        ? {
+            error,
+            timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
+            otherCronJobsActiveAtTimeout: false,
+          }
         : undefined;
     const result: CronCoreRunOutcome = {
       status: "error",
@@ -358,7 +377,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       jobTimeoutMs === undefined
         ? undefined
         : createCronAgentWatchdog({
-            executionKind: job.payload.kind === "command" ? "command" : "agent",
+            executionKind:
+              job.payload.kind === "command"
+                ? "command"
+                : job.payload.kind === "agentTurn" && job.sessionTarget === "isolated"
+                  ? "isolated"
+                  : "agent",
             deferUntilRunner: deferTimeoutUntilExecutionStart,
             jobTimeoutMs,
             triggerTimeout: (reason) => {
@@ -396,6 +420,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
     const coreOptions: ExecuteJobCoreOptions = {
+      manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
       idleAdmission: opts?.idleAdmission,
       deliveryAttemptFence,
@@ -406,6 +431,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      onReplyCommitted:
+        job.schedule.kind === "at" && job.payload.kind === "systemEvent"
+          ? (result) => {
+              committedReminder = result;
+            }
+          : undefined,
       assertRunCurrent,
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {

@@ -25,6 +25,64 @@ function evaluate(
 
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
   it.each([
+    "bash -norc script.sh true",
+    "sh -norc script.sh true",
+    "bash -verbose script.sh -c true",
+    "bash -init-file -c true",
+    "bash -rcfile -c true",
+    "bash -e -rcfile 'echo unreviewed' -c true",
+  ])("requires approval for the actual Bash invocation: %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it.each(["bash -c true", "bash -ec true", "bash -eo pipefail -c true", "bash -norc -c true"])(
+    "keeps ordinary inline commands eligible for the allowlist: %s",
+    async (command) => {
+      expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+    },
+  );
+
+  it.each(["\r", "\v", "\f"])(
+    "requires approval for shell text containing %j",
+    async (separator) => {
+      if (process.platform === "win32") {
+        return;
+      }
+      const dir = makeExecApprovalsTempDir();
+      const toolPath = makeExecutable(dir, "tool");
+      for (const { command, allowlist } of [
+        { command: `true${separator}#; printf unexpected`, allowlist: [] },
+        { command: `tool arg${separator}#; printf unexpected`, allowlist: [{ pattern: toolPath }] },
+        { command: `sh -c 'true${separator}#; printf unexpected'`, allowlist: [] },
+        {
+          command: `sh -c $'true\\x${separator.charCodeAt(0).toString(16)}#; printf unexpected'`,
+          allowlist: [],
+        },
+      ]) {
+        const result = await evaluate(command, {
+          allowlist,
+          cwd: dir,
+          env: makePathEnv(dir),
+        });
+        expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+        expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(
+          true,
+        );
+      }
+    },
+  );
+
+  it("keeps POSIX whitespace eligible for builtin authorization", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const result = await evaluate("true \t# comment\ntrue");
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+  });
+
+  it.each([
     { command: `echo "$HOME"; python3 -c 'print(1)'`, analysisOk: false, first: ["echo", "$HOME"] },
     { command: `sh -c 'echo ok; python3 -c "print(1)"'`, analysisOk: true, first: ["echo", "ok"] },
   ])("keeps inline-eval segments visible for $command", async ({ command, analysisOk, first }) => {

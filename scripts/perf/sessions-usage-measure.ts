@@ -1,6 +1,7 @@
 // Synthetic state only. Run with node --import ./scripts/tsx.mjs.
 // --seed-usage --seed-months 6 records May–October usage on the default fixture.
 // Cache expiry proof: --projection detail --same-query --pause-ms 31000 --rounds 6.
+// --method usage.cost samples the Gateway-wide cost summary over the same range.
 // Interleave A1/B/A2 with --owner-dir containing only the baseline owner. Require
 // identical resultDigest/totals and zero usage reads on unchanged candidate polls.
 // elapsedMs is RPC latency; settledMs and CPU also charge post-response owner work.
@@ -36,6 +37,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "41783" },
     rounds: { type: "string", default: "5" },
     projection: { type: "string", default: "overview" },
+    method: { type: "string", default: "sessions.usage" },
     "pause-ms": { type: "string", default: "1000" },
     "warmup-ms": { type: "string", default: "0" },
     "converge-ms": { type: "string", default: "600000" },
@@ -62,6 +64,8 @@ const rounds = Number(values.rounds);
 assert(Number.isInteger(port) && port >= 40000 && port <= 65535);
 assert(Number.isInteger(rounds) && rounds > 0);
 assert(values.projection === "overview" || values.projection === "detail");
+assert(values.method === "sessions.usage" || values.method === "usage.cost");
+const usageMethod = values.method;
 assert(!values.cold || process.platform === "linux", "--cold requires Linux file eviction");
 const fixture: { format: string; sessionCount: number; agentDatabaseBytes: number; now: number } =
   JSON.parse(readFileSync(path.join(root, "team-shape-summary.json"), "utf8"));
@@ -401,8 +405,9 @@ try {
       startDate: start.toISOString().slice(0, 10),
       endDate: values["end-date"],
       ...(values["time-zone"] ? { mode: "specific", timeZone: values["time-zone"] } : {}),
-      ...(values.projection === "overview" ? { projection: "overview" } : {}),
-      limit: 50,
+      ...(usageMethod === "sessions.usage"
+        ? { ...(values.projection === "overview" ? { projection: "overview" } : {}), limit: 50 }
+        : {}),
     };
   };
   const assertTotals = (result: SessionsUsageResult) => {
@@ -438,7 +443,7 @@ try {
     const startedAt = Date.now();
     const started = performance.now();
     const result = (await rpc(
-      "sessions.usage",
+      usageMethod,
       usageQuery(values["same-query"] ? 0 : round),
     )) as SessionsUsageResult;
     const elapsedMs = performance.now() - started;
@@ -448,7 +453,7 @@ try {
     }
     const settledMs = performance.now() - started;
     lastResult = result;
-    if (!values["same-query"]) {
+    if (!values["same-query"] && usageMethod === "sessions.usage") {
       assert(enteredOwners.has("selectUsageSessions"), "sample reused the outer report cache");
     }
     if (complete()) {
@@ -507,7 +512,7 @@ try {
   const polls: Array<{ elapsedMs: number; pendingFiles?: number; tokens: number }> = [];
   while (!complete() && performance.now() - convergenceStarted < Number(values["converge-ms"])) {
     await delay(5_000);
-    lastResult = (await rpc("sessions.usage", usageQuery(0))) as SessionsUsageResult;
+    lastResult = (await rpc(usageMethod, usageQuery(0))) as SessionsUsageResult;
     polls.push({
       elapsedMs: performance.now() - convergenceStarted,
       pendingFiles: lastResult.cacheStatus?.pendingFiles,

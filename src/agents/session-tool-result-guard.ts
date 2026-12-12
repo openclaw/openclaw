@@ -171,7 +171,7 @@ export function installSessionToolResultGuard(
 ): {
   hasPendingToolResults: () => boolean;
   flushPendingToolResults: () => void;
-  flushPendingToolResultsAsync: () => Promise<void>;
+  flushPendingToolResultsAsync: (stoppedRunText?: string) => Promise<void>;
   clearPendingToolResults: () => void;
   getPendingIds: () => string[];
 } {
@@ -442,7 +442,10 @@ export function installSessionToolResultGuard(
       : { message: msg, changed: false };
   };
 
-  function* flushPendingToolResultsOperation(context: MessageWriteContext): GuardOperation<void> {
+  function* flushPendingToolResultsOperation(
+    context: MessageWriteContext,
+    stoppedRunText?: string,
+  ): GuardOperation<void> {
     if (pending.size === 0) {
       return;
     }
@@ -451,7 +454,7 @@ export function installSessionToolResultGuard(
         const synthetic = makeMissingToolResult({
           toolCallId: id,
           toolName: name,
-          text: missingToolResultText,
+          text: stoppedRunText ?? missingToolResultText,
         });
         const persistedSynthetic = persistMessage(synthetic, context);
         const transformed = persistToolResult(persistedSynthetic, {
@@ -484,10 +487,10 @@ export function installSessionToolResultGuard(
   }
   const flushPendingToolResults = () =>
     runSync(flushPendingToolResultsOperation(captureMessageContext()));
-  const flushPendingToolResultsAsync = () => {
+  const flushPendingToolResultsAsync = (stoppedRunText?: string) => {
     const context = captureMessageContext();
     return withSessionManagerAppend(sessionManager, () =>
-      runAsync(flushPendingToolResultsOperation(context)),
+      runAsync(flushPendingToolResultsOperation(context, stoppedRunText)),
     );
   };
 
@@ -526,11 +529,11 @@ export function installSessionToolResultGuard(
         toolName,
         id ?? undefined,
       );
-      // Apply hard size cap before persistence to prevent oversized tool results
-      // from consuming the entire context window on subsequent LLM calls.
+      // Write hooks see compact details but the whole text: the text bound runs once, after
+      // them, so a result recorded without the live bound keeps its full text in a file.
       const persistedToolResult = persistMessage(normalizedToolResult, context);
-      const capped = capToolResultForPersistence(persistedToolResult, maxToolResultChars);
-      const transformed = persistToolResult(capped, {
+      const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
+      const transformed = persistToolResult(compacted, {
         toolCallId: id ?? undefined,
         toolName,
         isSynthetic: false,

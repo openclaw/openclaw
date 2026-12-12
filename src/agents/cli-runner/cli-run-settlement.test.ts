@@ -13,6 +13,14 @@ import {
 } from "../agent-bundle-mcp-manager.test-support.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "../agent-bundle-mcp-runtime-shared.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isCliBindingFlushed, runCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "../cli-session.js";
@@ -85,6 +93,50 @@ function continuityResult(context: RunResultParams["context"], kind: string) {
           sessionBindingDisabled: kind === "stateless",
         });
 }
+
+it.each([
+  { provider: "openai", selected: "daybreak_blue", stage: "initial", repair: true },
+  { provider: "codex-cli", selected: "daybreak_red", stage: "initial", repair: true },
+  { provider: "openai", selected: "standard", stage: "initial", repair: false },
+  { provider: "anthropic", selected: "daybreak_blue", stage: "initial", repair: false },
+  { provider: "openai", selected: "daybreak_blue", stage: "fallback", repair: false },
+] as const)(
+  "completes CLI replies and reports compatible Access for $provider/$selected ($stage)",
+  ({ provider, selected, stage, repair }) => {
+    const context = replyContext();
+    context.params.modelProvider = provider;
+    context.params.cyberAccessProgram = selected;
+    context.params.modelRoutingProvenance = {
+      requestedProvider: provider,
+      requestedModel: context.modelId,
+      stage,
+    };
+    const result = testRunResult({ context, output: { text: "Task complete" } });
+    expect(result.payloads).toMatchObject([{ text: "Task complete" }]);
+    expect(result.meta.agentMeta?.cyberAccessProgramRepair).toEqual(
+      repair ? { previous: selected, program: "standard" } : undefined,
+    );
+    expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual(
+      selected === "standard" ? undefined : { previous: selected, program: "standard" },
+    );
+    expect(context.params.cyberAccessProgram).toBe(selected);
+  },
+);
+
+it("reports configured CLI Access fallback without creating a saved preference repair", () => {
+  const context = replyContext();
+  context.params.modelProvider = "openai";
+  context.params.config = {
+    agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_blue" } } } },
+  };
+  const result = testRunResult({ context, output: { text: "Configured task complete" } });
+  expect(result.payloads).toMatchObject([{ text: "Configured task complete" }]);
+  expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual({
+    previous: "daybreak_blue",
+    program: "standard",
+  });
+  expect(result.meta.agentMeta?.cyberAccessProgramRepair).toBeUndefined();
+});
 
 function mcpFixture(sessionId: string) {
   const manager = createSessionMcpRuntimeManager();
@@ -550,6 +602,97 @@ it("preserves completed result boundaries for independent final delivery", async
       assistantMessageIndex,
     });
   }
+});
+
+it.each([
+  {
+    name: "a later NO_REPLY result keeps the completed answers",
+    output: {
+      text: "First answer.\nSecond answer.\nNO_REPLY",
+      textParts: ["First answer.", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 1],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 1],
+    ],
+  },
+  {
+    name: "kept answers drop their own silent markers and keep their block index",
+    output: {
+      text: "NO_REPLY\nFirst answer.\nNO_REPLY\nSecond answer.\nNO_REPLY",
+      textParts: ["NO_REPLY\nFirst answer.", "NO_REPLY", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 2],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 2],
+    ],
+  },
+  {
+    name: "a required turn's progress send does not replace the kept answer",
+    expectation: "required" as const,
+    output: {
+      text: "Build green.\nNO_REPLY",
+      textParts: ["Build green.", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSourceReplyPayloads: [{ text: "Build started.", sourceReplyFinal: false }],
+    },
+    delivered: [["Build green.", 0]],
+  },
+  {
+    name: "narration in the NO_REPLY result stays silent",
+    output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
+    delivered: [],
+  },
+])("$name", async ({ expectation, output, delivered }) => {
+  const result = testRunResult({ context: replyContext(expectation), output });
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(
+    (result.payloads ?? []).map((payload) => [
+      payload.text,
+      getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+    ]),
+  ).toEqual(delivered);
+  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+});
+
+it.each([
+  ["a silent held result", ["NO_REPLY"], "NO_REPLY"],
+  ["an empty held result", ["NO_REPLY"], ""],
+  ["a held result without a final message", [], ""],
+])("keeps only the answer when narration ends in %s", (_name, finalMessage, heldResult) => {
+  const held = { type: "result", subtype: "success", openclaw_interim_result: true };
+  const message = (text: string, ...blocks: unknown[]) => [
+    claudeMessageStart(),
+    claudeTextDelta(text),
+    ...blocks,
+    claudeMessageStop(),
+  ];
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      ...message("Answer."),
+      { ...held, result: "Answer." },
+      ...message(
+        "Checking now.",
+        claudeBlockStart({ type: "tool_use", id: "t1", name: "Read" }, 1),
+      ),
+      ...finalMessage.flatMap((text) => message(text)),
+      { ...held, result: heldResult },
+      ...message("NO_REPLY"),
+      { type: "result", subtype: "success", result: "NO_REPLY" },
+      "",
+    ),
+  );
+  parser.finish();
+  const result = testRunResult({ context: replyContext(), output: parser.getOutput()! });
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["Answer."]);
 });
 
 it.each([false, true])("joins preparation cleanup with revoked authority %s", async (revoked) => {

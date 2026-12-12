@@ -129,7 +129,7 @@ function present(index: number, context = rowContext) {
     projectedSubagentActivity: context.projectedSubagentActivity,
     preparedRunState,
     childActivity,
-    backgroundProcessCount: 0,
+    yieldWait: { background: { count: 0, waiting: false }, subagent: undefined },
   });
 }
 let runReads = 0;

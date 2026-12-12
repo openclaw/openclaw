@@ -143,15 +143,20 @@ describe("doctor command", () => {
     const { collectBrowserReadinessFindings } = await import("./doctor-browser.js");
     const browserReadiness = vi.mocked(collectBrowserReadinessFindings);
     browserReadiness.mockClear();
-    mockDoctorConfigSnapshot({
-      config: {
-        browser: {
-          defaultProfile: "user",
-        },
-      },
-    });
+    const config = { browser: { defaultProfile: "user" } };
+    mockDoctorConfigSnapshot({ config });
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-doctor-browser-"));
+    const configPath = path.join(configDir, "openclaw.json");
+    fs.writeFileSync(configPath, JSON.stringify(config));
 
-    await runDoctorNonInteractive();
+    try {
+      await withEnvAsync(
+        { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_UPDATE_IN_PROGRESS: undefined },
+        runDoctorNonInteractive,
+      );
+    } finally {
+      fs.rmSync(configDir, { recursive: true, force: true });
+    }
 
     expect(browserReadiness).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ browser: { defaultProfile: "user" } }),

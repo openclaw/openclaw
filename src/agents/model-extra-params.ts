@@ -1,4 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
@@ -15,9 +14,10 @@ const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fast_seconds",
 ]);
 
-// Native harnesses receive recognized values as typed run controls. Other value
-// shapes with the same keys remain authored provider request parameters.
 export function isAgentRuntimeModelParam(key: string, value: unknown): boolean {
+  if (key === "repetitionGuard" || key === "repetitionRecovery") {
+    return true;
+  }
   if (key === "thinking") {
     return (
       value === false ||
@@ -43,7 +43,14 @@ function legacyModelKey(provider: string, modelId: string): string | undefined {
   return rawKey === canonicalKey ? undefined : rawKey;
 }
 
-/** Resolves the config records merged into one model request. */
+function withoutRepetitionRecovery(params: Record<string, unknown> | undefined) {
+  if (!params || !Object.hasOwn(params, "repetitionRecovery")) {
+    return params;
+  }
+  const { repetitionRecovery: _, ...rest } = params;
+  return rest;
+}
+
 export function resolveModelExtraParamSources(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -62,34 +69,33 @@ export function resolveModelExtraParamSources(params: {
   const agent =
     params.agentId && params.config ? resolveAgentEntry(params.config, params.agentId) : undefined;
   const agentModelParams = paramsForModel(agent?.models);
-  return { defaultParams, modelParams, agentModelParams, agentParams: agent?.params };
+  const agentParams = agent?.params;
+  const continueAfterRepetition =
+    resolveAliasedParamValue([modelParams, agentModelParams], ["repetitionRecovery"]) ===
+    "continue-once";
+  return {
+    defaultParams: withoutRepetitionRecovery(defaultParams),
+    modelParams: withoutRepetitionRecovery(modelParams),
+    agentModelParams: withoutRepetitionRecovery(agentModelParams),
+    agentParams: withoutRepetitionRecovery(agentParams),
+    continueAfterRepetition,
+  };
 }
 
 /** Returns whether embedded OpenClaw would apply authored provider request parameters. */
 export function hasAuthoredProviderRequestParams(
   params: Parameters<typeof resolveModelExtraParamSources>[0],
-  options?: { nativeContextManagement?: boolean },
 ): boolean {
   const sources = resolveModelExtraParamSources(params);
-  // These are host compaction controls, never credentials, privacy policy, or custom payload.
-  // Native context management owns its trigger and cannot reproduce these tuning values.
-  const usesHostCompaction = (key: string, value: unknown) =>
-    options?.nativeContextManagement === true &&
-    ((key === "responsesServerCompaction" && typeof value === "boolean") ||
-      (key === "responsesCompactThreshold" &&
-        ((typeof value === "number" && Number.isFinite(value) && value > 0) ||
-          (typeof value === "string" && parseStrictPositiveInteger(value) !== undefined))));
   if (
     [sources.defaultParams, sources.agentParams].some((source) =>
-      Object.entries(source ?? {}).some(([key, value]) => !usesHostCompaction(key, value)),
+      Object.keys(source ?? {}).some((key) => key !== "repetitionGuard"),
     )
   ) {
     return true;
   }
   return [sources.modelParams, sources.agentModelParams].some((modelParams) =>
-    Object.entries(modelParams ?? {}).some(
-      ([key, value]) => !usesHostCompaction(key, value) && !isAgentRuntimeModelParam(key, value),
-    ),
+    Object.entries(modelParams ?? {}).some(([key, value]) => !isAgentRuntimeModelParam(key, value)),
   );
 }
 

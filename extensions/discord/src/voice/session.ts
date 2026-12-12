@@ -47,7 +47,15 @@ export function isDiscordRealtimeVoiceMode(
 export type VoiceRealtimeSpeakerContext = {
   extraSystemPrompt?: string;
   senderIsOwner: boolean;
+  senderName?: string;
+  senderUsername?: string;
   speakerLabel: string;
+};
+
+export type VoiceAgentSessionContext = {
+  groupId?: string;
+  groupSpace?: string;
+  groupChannel?: string;
 };
 
 export type VoiceRealtimeAgentTurnParams = {
@@ -97,6 +105,7 @@ export type VoiceSessionEntry = {
   channelId: string;
   channelName?: string;
   voiceSessionKey: string;
+  agentSessionContext: VoiceAgentSessionContext;
   route: ReturnType<typeof resolveAgentRoute>;
   audio: import("./audio-transport.js").DiscordAudioTransport;
   playbackQueue?: Promise<void>;
@@ -113,6 +122,7 @@ export type VoiceSessionEntry = {
     | { status: "starting"; instance: VoiceRealtimeSession }
     | { status: "active"; instance: VoiceRealtimeSession }
     | { status: "stopped"; reason: string };
+  pendingRealtime?: Promise<VoiceRealtimeSession | null>;
   transcripts?: DiscordVoiceTranscriptCapture;
   receiveRecovery: VoiceReceiveRecoveryState;
   stop: (reason?: string, disposition?: "abort" | "text-fallback") => void | Promise<void>;

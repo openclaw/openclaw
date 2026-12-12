@@ -5,6 +5,7 @@ import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { ExitError } from "../runtime.js";
 import { isAgentDatabaseOwnershipMismatchError } from "../state/agent-database-admission.js";
 
@@ -42,7 +43,7 @@ export function rethrowStartupConfigFailure(error: unknown): never {
 
 function throwStartupMigrationRefusal(message: string, cause?: unknown): never {
   // ExitError bypasses entry.ts's generic failure formatter, so report the owned reason here.
-  console.error(message);
+  withoutFileLogging(() => console.error(message));
   throw Object.assign(new ExitError(78, message), { cause });
 }
 

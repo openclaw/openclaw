@@ -1,3 +1,6 @@
+/* The initial sign-in panel and later wizard controls share one lazy stylesheet. */
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;

@@ -196,7 +196,7 @@ remediation if permissions change after startup.
 ### Automatic node updates
 
 Packaged headless nodes check for updates hourly by default, in both foreground
-and service mode. They prepare a separate runtime, wait until all node work is
+and service mode, and again whenever they reconnect to the Gateway. They prepare a separate runtime, wait until all node work is
 idle, then restart and reconnect with the same identity, pairing, and launch
 options. A node update does not replace the global CLI package or a co-located
 Gateway. Automatic activations are at least 12 hours apart, and busy work can

@@ -156,7 +156,7 @@ describe("Ollama onboarding model selection", () => {
       expect.objectContaining({
         id: "deepseek-r1:remote",
         contextWindow: 32_768,
-        reasoning: true,
+        reasoning: false,
         compat: expect.objectContaining({ supportsTools: true }),
       }),
     );

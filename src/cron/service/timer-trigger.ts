@@ -1,4 +1,3 @@
-import { sessionPrAutoFixTarget } from "../../shared/session-pr-auto-fix.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { type CronRetryOn, resolveCronExecutionRetryHint } from "../retry-hint.js";
@@ -55,37 +54,28 @@ export function applyTriggerEvaluationState(
 export function applyTriggerRunResult(
   job: CronJob,
   result: {
-    status: CronRunStatus;
     completionStatus: CronCompletionStatus;
     endedAt: number;
     triggerEval?: CronTriggerEvalOutcome;
-    errorClassification?: CronRunErrorClassification;
-    interruptedByRestart?: boolean;
   },
-  opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
+  opts: { ownsOnceDisarm: boolean; triggerOwnership: "current" | "stale" },
 ): void {
-  if (!result.triggerEval || opts?.triggerOwnership === "stale") {
+  if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
-  // Ordinary failed payloads re-detect the event from the old state. This native
-  // recipe instead correlates the fired attempt with settled occurrence history;
-  // losing it also loses its retry counter/cooldown. Cancellation never adopts it.
-  const failedAutoFixAttempt =
-    result.status === "error" &&
-    result.triggerEval.fired &&
-    result.errorClassification?.kind !== "aborted" &&
-    !result.interruptedByRestart &&
-    sessionPrAutoFixTarget(job) !== undefined;
+  // Failed payloads re-detect the event from the old state.
   const once = job.trigger?.once === true;
-  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
-  const persistedEval =
-    succeeded || failedAutoFixAttempt
-      ? result.triggerEval
-      : { ...result.triggerEval, stateChanged: false, state: undefined };
+  const succeeded = result.completionStatus === "succeeded";
+  const persistedEval = succeeded
+    ? result.triggerEval
+    : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
+  if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
+    }
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
     }
     job.enabled = false;
     job.state.nextRunAtMs = undefined;

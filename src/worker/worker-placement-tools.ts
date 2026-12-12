@@ -41,6 +41,11 @@ export function createWorkerPlacementTools(params: {
     overrides: execAuthority,
     permissionPolicy: params.permissionMode ? { mode: params.permissionMode } : undefined,
   });
+  const processOwner = {
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    scopeKey: params.sessionKey,
+  };
   return createCoreCodingTools({
     ...params.policy,
     skillsSnapshot: params.skillsSnapshot,
@@ -84,15 +89,13 @@ export function createWorkerPlacementTools(params: {
       preparedSubagentExecution: false,
       ...(params.github ? { preparedRunEnvironment: params.github } : {}),
       commandHighlighting: false,
-      agentId: params.agentId,
+      ...processOwner,
       allowBackground: true,
-      scopeKey: params.sessionKey,
-      sessionKey: params.sessionKey,
       runId: params.runId,
       notifySessionKey: params.sessionKey,
       sessionId: params.sessionId,
       eventRouting: { preserveSessionKey: false },
     },
-    processDefaults: { scopeKey: params.sessionKey },
+    processDefaults: { ...processOwner, includeAncestors: false },
   });
 }

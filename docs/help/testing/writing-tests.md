@@ -82,7 +82,8 @@ Follow the canonical
 [test failure policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#test-failure-policy).
 Reproduce the original shard order before running alone; order-only failures
 usually mean earlier-file shared-state leaks. Classify fixture state, missing
-completion signals, and product races. Repair the producer. If a removal caused
+completion signals, and product races. Repair the producer. Fixes must hold on
+very slow and very fast machines. If a removal caused
 the red, read its PR's accepted tradeoffs before restoring it. Choose repeat
 counts for the reproduced failure mode, not a fixed clean-run quota.
 

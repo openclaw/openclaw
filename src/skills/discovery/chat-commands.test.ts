@@ -126,10 +126,19 @@ describe("skill commands", () => {
       body: "Review this workflow.\n\nFocus on:\nretries",
       skills: [bundleCommand],
     });
-    expect(expand("Keep $workflows_review literal.", [bundleCommand])).toEqual({
-      body: "Keep $workflows_review literal.",
+    const text = "Keep $workflows_review literal.";
+    for (const visible of [[bundleCommand], []]) {
+      expect(expand(text, visible, [bundleCommand])).toEqual({ body: text, skills: [] });
+    }
+    const alias = "/workflows_review_2";
+    const fallback = { ...bundleCommand, name: alias.slice(1) };
+    expect(expand(alias, [bundleCommand], [fallback])).toEqual({
+      body: alias,
       skills: [],
     });
+    expect(
+      expand(alias, [bundleCommand], [{ ...fallback, sourceFilePath: "/other/review.md" }]).error,
+    ).toContain("is not available for this agent");
   });
 
   it("leaves unknown leading slash commands byte-identical", () => {

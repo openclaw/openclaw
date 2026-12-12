@@ -8,7 +8,6 @@ import type {
 } from "../../../src/plugin-sdk/control-ui.js";
 import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
-import { isRouteId, pathForRoute, pluginTabLocation } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
 import {
@@ -23,9 +22,11 @@ import {
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { pluginPageLocation } from "./page-location.ts";
 
 export function createControlUiPluginHost(
   getContext: () => ApplicationContext,
@@ -59,35 +60,13 @@ export function createControlUiPluginHost(
     options?: Pick<ControlUiPageNavigationOptions, "preserveSearch">,
   ) => {
     const context = current();
-    const tab = context.gateway.snapshot.hello?.controlUiTabs?.find(
-      (candidate) => candidate.pluginId === owner.descriptor.pluginId && candidate.id === target.id,
-    );
-    const route = tab?.placement?.startsWith("route:")
-      ? tab.placement.slice("route:".length)
-      : null;
-    const nativeRoute = route && isRouteId(route) ? route : null;
-    const tabLocation = pluginTabLocation(
-      tab ?? { pluginId: owner.descriptor.pluginId, id: target.id },
+    return pluginPageLocation(
+      context.gateway.snapshot.hello?.controlUiTabs,
+      owner.descriptor.pluginId,
+      target,
       context.basePath,
+      options?.preserveSearch ? window.location.search : "",
     );
-    const path = nativeRoute ? pathForRoute(nativeRoute, context.basePath) : tabLocation.pathname;
-    const suffix = nativeRoute ? target.path?.map(encodeURIComponent).join("/") : undefined;
-    const search = new URLSearchParams(options?.preserveSearch ? window.location.search : "");
-    if (!nativeRoute) {
-      search.delete("plugin");
-      search.delete("id");
-      for (const [key, value] of new URLSearchParams(tabLocation.search)) {
-        search.set(key, value);
-      }
-    }
-    for (const [key, value] of Object.entries(target.params ?? {})) {
-      search.set(`p.${key}`, value);
-    }
-    return {
-      route: nativeRoute ?? ("plugin" as const),
-      pathname: suffix ? `${path}/${suffix}` : path,
-      search: search.size ? `?${search}` : "",
-    };
   };
   const dock = getContext().assistantDock;
   let rosterSource: readonly ControlUiSession[] | undefined;
@@ -324,6 +303,15 @@ export function createControlUiPluginHost(
       },
     },
     ui: {
+      showToast({ message, severity, placement, signal }) {
+        current();
+        showToast({
+          message,
+          severity,
+          placement: placement === "background" ? "top-right" : "top-center",
+          signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
+        });
+      },
       invalidate: () => runtime.invalidate(owner),
       registerPage: (value) => runtime.register(owner, "pages", value),
       registerNavigation: (value) => runtime.register(owner, "navigation", value),
@@ -391,6 +379,12 @@ export function createControlUiPluginHost(
           throw new Error("Inline view version must be an integer from 1 to 65535.");
         }
         return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+      },
+      registerNoticeView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Invalid plugin notice view version.");
+        }
+        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
       },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {

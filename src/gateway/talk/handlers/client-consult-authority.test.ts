@@ -27,6 +27,7 @@ import { captureSessionTarget } from "../../../sessions/session-controller.lifec
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
+import * as agentExecutionOwner from "../../../state/openclaw-agent-execution-owner.js";
 import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import * as voiceSessionReaders from "../../../talk/client-voice-session-read.js";
 import { readVoiceSessionRecord } from "../../../talk/client-voice-session-store.js";
@@ -163,6 +164,7 @@ function toolCall(
   authorization: SessionMutationAuthorization | undefined,
   client: GatewayRequestHandlerOptions["client"] = null,
   sessionMutationCommitGuard?: () => void,
+  signal?: AbortSignal,
 ) {
   const respond = vi.fn();
   const pending = Promise.resolve(
@@ -174,6 +176,7 @@ function toolCall(
       respond,
       sessionMutationAuthorization: authorization,
       sessionMutationCommitGuard,
+      signal,
     } as never),
   );
   return { respond, pending };
@@ -445,6 +448,22 @@ describe("voice consult registration authority", () => {
       const params = consultParams("cold-consult-call");
       const authorized = await authorizeConsult(params, context);
       expect(getOpenClawAgentDatabaseIfOpen(scope)).toBeUndefined();
+      const requestSignal = new AbortController().signal;
+      const followRegistration = vi.fn();
+      const change = { previous: Symbol("previous"), current: Symbol("current") };
+      const createExecution = agentExecutionOwner.createAgentDatabaseExecution;
+      vi.spyOn(agentExecutionOwner, "createAgentDatabaseExecution").mockImplementationOnce(
+        (...args) => {
+          const execution = createExecution(...args);
+          const prepare = execution.prepare.bind(execution);
+          vi.spyOn(execution, "prepare").mockImplementationOnce((source, signal) => {
+            expect(signal).toBe(requestSignal);
+            source.onRegistryChange?.(change);
+            return prepare(source, signal);
+          });
+          return execution;
+        },
+      );
       const targetPath = resolveOpenClawAgentSqlitePath(scope);
       const targetPaths = new Set([
         targetPath,
@@ -481,10 +500,14 @@ describe("voice consult registration authority", () => {
         return execute.call(this, sql);
       });
       let checkedWhileCold = false;
+      let hostHandleAtDispatch: ReturnType<typeof getOpenClawAgentDatabaseIfOpen>;
+      chat.beforeRegistration.mockImplementationOnce(() => {
+        hostHandleAtDispatch = getOpenClawAgentDatabaseIfOpen(scope);
+      });
       const { respond, pending } = toolCall(
         params,
         context,
-        authorized.authorization,
+        { ...authorized.authorization!, followRegistration },
         null,
         sdk
           ? () => {
@@ -492,10 +515,13 @@ describe("voice consult registration authority", () => {
               checkedWhileCold ||= getOpenClawAgentDatabaseIfOpen(scope) === undefined;
             }
           : undefined,
+        requestSignal,
       );
       await pending;
       expect(respond.mock.lastCall?.[0], respond.mock.lastCall?.[2]?.message).toBe(true);
       expect(chat.dispatched).toHaveBeenCalledOnce();
+      expect(hostHandleAtDispatch).toBeUndefined();
+      expect(followRegistration).toHaveBeenCalledWith(scope, change);
       expect(coldSchemaSql).toEqual([]);
       expect(checkedWhileCold).toBe(sdk);
       expect(workerGrantReads.filter(isSessionEntryDataSql)).toEqual([]);

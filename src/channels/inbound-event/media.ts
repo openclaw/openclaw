@@ -105,13 +105,15 @@ export function toInboundMediaFacts(
   return normalizeMediaFacts(media, defaults);
 }
 
-function resolveProbeKind(media: InboundMediaFacts): MediaProbeKind | undefined {
+function resolveProbeKind(media: InboundMediaFacts): MediaProbeKind | "image" | undefined {
   const kind =
     media.kind ?? kindFromMime(media.contentType) ?? kindFromMime(mimeTypeFromFilePath(media.path));
+  if (kind === "image" && !(media.width && media.height)) {
+    return kind;
+  }
   return kind === "audio" || kind === "video" ? kind : undefined;
 }
 
-/** Adds best-effort audio/video metadata without probing URL-only media. */
 export async function toInboundMediaFactsWithMetadata(
   media: readonly ChannelInboundMediaInput[] | null | undefined,
   defaults: Parameters<typeof toInboundMediaFacts>[1] = {},
@@ -120,7 +122,7 @@ export async function toInboundMediaFactsWithMetadata(
   const candidates: {
     fact: InboundMediaFacts;
     index: number;
-    kind: MediaProbeKind;
+    kind: MediaProbeKind | "image";
     localPath: string;
   }[] = [];
   for (const [index, fact] of facts.entries()) {
@@ -130,6 +132,7 @@ export async function toInboundMediaFactsWithMetadata(
       candidates.push({ fact, index, kind, localPath });
     }
   }
+  candidates.sort((a, b) => Number(a.kind === "image") - Number(b.kind === "image"));
   const metadata = await probeMediaFilesWithinBudget(
     candidates.map((candidate) => ({ filePath: candidate.localPath, kind: candidate.kind })),
     {

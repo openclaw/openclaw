@@ -1,23 +1,16 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import {
   findModelInCatalog,
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
-import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
-import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
-import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
-import {
-  normalizeThinkingCatalogProviders,
-  resolveCandidateAgentRuntime,
-  resolveCandidateThinkingLevel,
-} from "../../agents/thinking-runtime.js";
+import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
@@ -32,7 +25,6 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -47,7 +39,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
-import { normalizeThinkLevel, resolveThinkingSelectionForModel } from "../thinking.js";
+import { normalizeThinkLevel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -59,6 +51,7 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import type { FollowupRun } from "./queue.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 export { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 
@@ -192,53 +185,28 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
     : queued.messageId;
 }
 
-/** Preserves a pinned request while resolving defaults for the model actually attempted. */
-export function resolveRunThinkingForFallbackCandidate(
-  params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
-    run: FollowupRun["run"];
-    sessionThinkLevel?: SessionEntry["thinkingLevel"];
-    preparedModelProfile?: PreparedCandidateModelProfile;
-  },
-) {
-  const { run, sessionThinkLevel, preparedModelProfile, ...candidate } = params;
-  const sameModel =
-    normalizeProviderId(candidate.provider) === normalizeProviderId(run.provider) &&
-    candidate.modelId === run.model;
-  if (sameModel && (run.thinkLevel !== undefined || run.thinkingExplicit !== false)) {
-    const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
-    return {
-      level: resolveCandidateThinkingLevel({ ...candidate, level: override ?? run.thinkLevel }),
-      requestedLevel: run.thinkLevel,
-      thinkingExplicit: run.thinkingExplicit,
-    };
-  }
-
-  const pinnedLevel =
-    run.thinkLevelOverride === "default"
-      ? undefined
-      : (run.thinkLevelOverride ?? normalizeThinkLevel(sessionThinkLevel));
-  if (pinnedLevel !== undefined) {
-    return {
-      level: resolveCandidateThinkingLevel({ ...candidate, level: pinnedLevel }),
-      requestedLevel: pinnedLevel,
-      thinkingExplicit: true,
-    };
-  }
-
-  const { cfg = run.config, agentId, provider, modelId: model, catalog } = candidate;
-  const configured = resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
-  const row = findModelInCatalog(catalog ?? [], provider, model);
-  const { level } = resolveThinkingSelectionForModel({
-    provider,
-    model,
-    level: configured,
-    ...(row
-      ? { catalogResolver: () => row }
-      : { catalog: buildThinkingCatalog({ cfg, provider, model }) }),
-    preparedModelProfile,
-    agentRuntime: resolveCandidateAgentRuntime(candidate),
-  });
-  return { level, requestedLevel: undefined, thinkingExplicit: configured !== undefined };
+export function buildRunEntryThinking(
+  run: InternalFollowupRun["run"],
+  sessionThinkLevel: SessionEntry["thinkingLevel"],
+): RunEntryThinkingInput {
+  const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+  return {
+    pinnedLevel:
+      run.thinkLevelOverride === "default"
+        ? undefined
+        : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    selected:
+      run.thinkLevel !== undefined
+        ? {
+            provider: run.provider,
+            model: run.model,
+            level: override ?? run.thinkLevel,
+            explicit: run.thinkingExplicit !== false,
+          }
+        : undefined,
+    catalog: run.thinkingCatalog,
+    preparedModelProfile: run.preparedModelProfile,
+  };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {
@@ -247,6 +215,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   provider: string;
   model: string;
   sessionEntry?: Pick<SessionEntry, "fastMode">;
+  sessionModel?: { provider: string; model: string };
 }) {
   const state = resolveFastModeState({
     cfg: params.config,
@@ -254,6 +223,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
     model: params.model,
     agentId: params.run.agentId,
     sessionEntry: params.sessionEntry,
+    sessionModel: params.sessionModel ?? params.run,
   });
   return {
     fastMode: params.run.fastModeOverride ? params.run.fastMode : state.requestMode,
@@ -533,7 +503,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          scheduledLiveProviderAuth: followsSessionInferenceAccount(job) || undefined,
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(authProfile.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }

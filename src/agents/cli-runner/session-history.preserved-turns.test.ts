@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -9,12 +10,14 @@ import {
   appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import {
   annotateInterSessionPromptText,
   PROGRESS_CARD_REFRESH_SOURCE_TOOL,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
+import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
@@ -141,16 +144,41 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
       idempotencyKey: "channel-message-42",
     });
-    await append(32, makeUserMessage("A queued request for another turn", 32_000));
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    onTestFinished(() => env.restore());
+    setTestEnvValue("OPENCLAW_STATE_DIR", dir);
+    const paste = async (tick: number, caption: string, png: Buffer) => {
+      const saved = await saveMediaBuffer(png, "image/png");
+      return append(tick, {
+        ...makeUserMessage(caption, tick * 1000),
+        __openclaw: {
+          media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      });
+    };
+    const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+    const imageOnly = await paste(31.5, "", png);
+    await paste(
+      32,
+      "A queued request for another turn",
+      createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 }),
+    );
     const forkBinding = {
       sessionId: "native-session",
       resumeCheckpointId: "run-4",
       forkNextResume: true as const,
     };
-    const child = await load({
-      forkRequesterUserEntryId: requester.messageId,
-      cliSessionBinding: forkBinding,
-    });
+    const forkFrom = (forkRequesterUserEntryId: string) =>
+      load({
+        forkRequesterUserEntryId,
+        cliSessionBinding: forkBinding,
+        forkImageInput: { workspaceDir: dir },
+      });
+    expect((await forkFrom(imageOnly.messageId)).forkImages).toEqual([
+      { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+    ]);
+    const child = await forkFrom(requester.messageId);
     const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
     expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
     const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));

@@ -85,6 +85,29 @@ describe("managed Responses transport service-tier pricing", () => {
     sseState.requests.length = 0;
   });
 
+  it.each([
+    { route: "managed", id: "gpt-4.1", tier: "fast", expected: 16.1875 },
+    { route: "simple", id: "gpt-4.1-2025-04-14", tier: "priority", expected: 16.1875 },
+    { route: "proxy", id: "gpt-4.1", tier: "fast", expected: 18.5 },
+  ])("prices $id $tier on the $route route", async ({ route, id, tier, expected }) => {
+    sseState.outcomes.push(completedResponse(tier, 500_000));
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn(
+        {
+          ...model,
+          id,
+          baseUrl: route === "proxy" ? "https://proxy.example/v1" : model.baseUrl,
+          cost: { input: 2, cacheRead: 0.5, output: 8, cacheWrite: 0 },
+        },
+        { messages: [] },
+        { apiKey: "test-key", transport: "sse" },
+      )
+    ).result();
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
   it("applies the canonical 2.5x gpt-5.5 priority multiplier to usage cost", async () => {
     sseState.outcomes.push(completedResponse("priority"));
     const stream = await createOpenAIResponsesTransportStreamFn()(

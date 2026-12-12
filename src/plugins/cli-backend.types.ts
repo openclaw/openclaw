@@ -247,6 +247,8 @@ export type CliBackendTurnInterrupt = {
 export type CliBackendPromptContext = {
   prependContext?: string;
   appendContext?: string;
+  /** Native image blocks for the opening fork input; never render them as hook text. */
+  forkInputImages?: readonly CliBackendInputImage[];
 };
 
 /** Exact prepared local process facts consumed by a plugin-owned execution transport. */
@@ -258,6 +260,7 @@ export type CliBackendExecuteContext = {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
+  images?: readonly CliBackendInputImage[];
   promptContext?: CliBackendPromptContext;
   /**
    * `host`: OpenClaw generated or forwarded this input, rather than a person
@@ -568,6 +571,21 @@ type CliBackendPluginBase = {
    * native effort flag.
    */
   resolveExecutionArgs?: CliBackendResolveExecutionArgs;
+  encodeInput?: (input: { prompt: string; images: readonly CliBackendInputImage[] }) =>
+    | {
+        stdin: string;
+        args: readonly string[];
+        output?: CliBackendConfig["output"];
+      }
+    | undefined;
+  validateExecution?: (input: {
+    command: string;
+    leadingArgv: readonly string[];
+    args?: readonly string[];
+    cwd: string;
+    env: Record<string, string | undefined>;
+    abortSignal?: AbortSignal;
+  }) => Promise<void>;
   /** Backend-owned native model id selected from validated session metadata. */
   resolveModelId?: (ctx: CliBackendResolveModelIdContext) => string;
   /** How this backend enforces an exact per-run `toolAvailability` contract. */
@@ -586,8 +604,8 @@ type CliBackendPluginBase = {
    * the operator's selection), which otherwise expose no native tools. Core applies
    * the same list to ordinary and verified completion turns. A tool that confers a
    * capability through `projectNativeToolAuthority` is kept only while the turn's
-   * tool policy allows that capability and OpenClaw's own catalog does not already
-   * serve it, and its calls are refused on completion turns; caller caps,
+   * tool policy allows that capability; a kept native WebSearch replaces OpenClaw's
+   * managed web_search for the turn. Its calls are refused on completion turns; caller caps,
    * restricted senders, delegated execution, and workspace-only runs still receive
    * none.
    */

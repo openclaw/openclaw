@@ -1,9 +1,14 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
+import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
+import type {
+  ComposerDictationRecoveryTarget,
+  DictationDraftResult,
+} from "./composer-dictation-recovery.ts";
 import {
   loadChatComposerState,
   loadCapturedChatComposerState,
@@ -29,6 +34,8 @@ import {
 import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
+  loadDurableComposerStore,
+  writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
@@ -144,8 +151,127 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get restoring(): Promise<void> {
+    return this.#durablePersistence.restoring;
+  }
+
   get draftRevision(): number {
     return this.#latestDraftRevision;
+  }
+
+  dictationRecovery(
+    sessionId: string,
+    eligible: () => boolean,
+  ): ComposerDictationRecoveryTarget | undefined {
+    const scope = this.durableScope;
+    if (!scope || !this.#ready) {
+      return undefined;
+    }
+    const identity = durableComposerScopeIdentity(scope);
+    const isCurrent = () => {
+      const active = this.durableScope;
+      return (
+        this.#ready &&
+        eligible() &&
+        active !== null &&
+        durableComposerScopeIdentity(active) === identity
+      );
+    };
+    return {
+      sessionId,
+      scopeIdentity: identity,
+      list: async () => {
+        const { readDurableComposerDraft } = await loadDurableComposerStore();
+        const result = await readDurableComposerDraft(scope);
+        return isCurrent() && result.status !== "storage-failed"
+          ? (result.pendingDictationIds ?? [])
+          : [];
+      },
+      track: async (id, canTrack) => {
+        const { updatePendingComposerDictation } = await loadDurableComposerStore();
+        return (
+          (
+            await updatePendingComposerDictation(scope, {
+              add: id,
+              isCurrent: () => isCurrent() && canTrack(),
+            })
+          ).status === "persisted"
+        );
+      },
+      discard: async (id) => {
+        const { updatePendingComposerDictation } = await loadDurableComposerStore();
+        return (await updatePendingComposerDictation(scope, { remove: id })).status === "persisted";
+      },
+      commit: (id, prepare, canApply) =>
+        this.#commitDictation(id, prepare, () => isCurrent() && canApply()),
+    };
+  }
+
+  async #commitDictation(
+    recordingId: string,
+    prepare: (draft: string) => string | undefined,
+    canApply: () => boolean,
+  ): Promise<DictationDraftResult> {
+    await this.restoring;
+    const state = this.#getState();
+    if (!state || !canApply() || this.#publishing) {
+      return undefined;
+    }
+    this.persistNow();
+    const text = prepare(normalizeChatComposerDraft(state.chatMessage));
+    if (text === undefined) {
+      return undefined;
+    }
+    const revision = this.#latestDraftRevision;
+    const snapshot = this.#snapshot(state, nextDraftRevision(revision));
+    const durable = snapshot.durable;
+    if (!durable || !isChatComposerOwnerCurrent(state, snapshot.owner)) {
+      return undefined;
+    }
+    const signature = this.#currentContentSignature(state);
+    const current = () =>
+      canApply() &&
+      this.#latestDraftRevision === revision &&
+      this.#currentContentSignature(state) === signature;
+    snapshot.chatMessage = durable.text = normalizeChatComposerDraft(text);
+    snapshot.mentions = durable.mentions = updateHumanMentions(
+      state.chatMessage,
+      durable.text,
+      state.chatMentions,
+    );
+    const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
+      ...durable,
+      expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
+      consumeDictation: { recordingId, isCurrent: current },
+    });
+    if (result.status === "dictation-missing") {
+      return "handled";
+    }
+    if (result.status === "conflict") {
+      if (current()) {
+        this.#durablePersistence.resetRestoreScope();
+        this.#synchronizeDurablePersistence();
+      }
+      return undefined;
+    }
+    if (result.status !== "persisted" && result.status !== "payload-too-large") {
+      reportChatComposerDraftStorageError(state, "save");
+      return undefined;
+    }
+    if (payloadUnavailable || result.status === "payload-too-large") {
+      reportChatComposerDraftStorageError(state, "save");
+    }
+    if (!current()) {
+      return "handled";
+    }
+    resetChatInputHistoryNavigation(state);
+    state.chatMessage = snapshot.chatMessage;
+    state.chatMentions = snapshot.mentions;
+    this.#latestDraftRevision = this.#committedDraftRevision = snapshot.draftRevision;
+    this.#lastPersisted = snapshot;
+    writeTabSnapshot(state, snapshot, durable.attachmentVersion);
+    this.#onRestored();
+    return "saved";
   }
 
   start() {
@@ -608,6 +734,9 @@ export class ChatComposerPersistence {
           adoptedRevision,
           draft.attachmentVersion,
         );
+        if (!forceOwnerRestore && !newerCaption && this.#lastPersisted.durable && draft.writeId) {
+          this.#lastPersisted.durable.writeId = draft.writeId;
+        }
         writeTabSnapshot(state, this.#lastPersisted, draft.attachmentVersion);
         if ((forceOwnerRestore || newerCaption) && this.#lastPersisted.durable) {
           void this.#durablePersistence.persist({
