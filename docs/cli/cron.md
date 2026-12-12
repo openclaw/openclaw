@@ -297,6 +297,9 @@ An `at` job ends after a permanent error or exhausted retries. An `on-exit` job 
 
 ### Recurring jobs
 
+For overdue jobs after a restart or delayed wake, see
+[catch-up pacing](/automation/cron-jobs/schedules#missed-runs-after-downtime).
+
 Configured intervals and stagger windows retain millisecond precision in human-readable output: `--every 90s` appears as `every 1m 30s`, and `--stagger 1001ms` as `stagger 1s 1ms`. Use `automations show <job-id>` for the full duration when the list column is truncated. Relative next-run and last-run labels remain rounded.
 
 Recurring jobs use exponential retry backoff after consecutive errors: 30s, 1m, 5m, 15m, 60m. The schedule returns to normal after the next successful run.
@@ -320,7 +323,7 @@ openclaw automations run <job-id>
 openclaw automations runs <job-id> --run-id <run-id>
 ```
 
-A forced run skips the job's `trigger.script` condition gate and executes the payload directly. An `agentTurn` payload therefore wakes the model even if the gate would return `fire: false`. The `automations` tool also skips the gate when called with `action: "run", runMode: "force"`; its default `runMode` is `"due"`.
+A forced run bypasses the schedule's due-time check but still evaluates the job's `trigger.script` condition before executing its payload. A `fire: false` result does not wake the model. The `automations` tool follows the same behavior with `action: "run", runMode: "force"`; its default `runMode` is `"due"`.
 
 Add `--wait` when a script should block until that exact queued run records a terminal status:
 
@@ -335,7 +338,7 @@ If a one-shot is outside its active hours, `--wait` reports the manual run as `s
 Interrupting the CLI stops waiting for the result. The queued run continues in the Gateway.
 
 <Note>
-Use `--due` to test the condition gate when the job is currently due, or wait for its scheduled evaluation. Unlike a forced run, `--due` honors `trigger.script`; it does not make a job due early. If `--due --wait` does not enqueue a run, the command returns the normal non-run response instead of polling. An enqueued run skipped by the gate exits non-zero with `--wait`.
+Use `--due` to run only when the job is currently due, or wait for its scheduled evaluation. Both forced and due runs honor `trigger.script`; `--due` does not make a job due early. If `--due --wait` does not enqueue a run, the command returns the normal non-run response instead of polling. An enqueued run skipped by the gate exits non-zero with `--wait`.
 </Note>
 
 ## Models
