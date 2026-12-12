@@ -356,6 +356,44 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(promptStarts).toBe(2);
   });
 
+  it("keeps the prompt prefix and tool pin across a tool-free turn", async () => {
+    const fixture = createHistoryFixture([]);
+    const tool = createStubTool("session_project");
+    const turn = async (text: string, toolFree: boolean) => {
+      fixture.input.toolBase.toolFree = toolFree;
+      const tools = toolFree ? [] : [{ ...tool, description: text }];
+      fixture.input.toolCatalog.effectiveTools = tools;
+      const runtime = await fixture.prepare();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = pinTools(tools);
+      const prompt = await runtime.prepareSystemPromptUpdate!(`## Policy\n${text}`, true);
+      prompt.commit?.();
+      if (prompt.update) {
+        fixture.recordUpdate(prompt.update);
+        fixture.agentState.messages.push(prompt.update);
+      }
+      await fixture.persist(runtime);
+      return { prefix: prompt.systemPrompt, listed };
+    };
+    await turn("Original", false);
+    const prefix = "## Policy\nOriginal";
+    expect(await turn("No tools", true)).toEqual({ prefix, listed: [] });
+    expect(await turn("Changed", false)).toMatchObject({
+      prefix,
+      listed: [{ description: "Original" }],
+    });
+    fixture.input.attempt.config = { tools: { profile: "minimal" } };
+    expect(await turn("New policy", true)).toEqual({ prefix, listed: [] });
+    expect(fixture.agentState.messages.length).toBeGreaterThan(0);
+    fixture.input.attempt.sessionProjectMoveEligible = false;
+    expect(await turn("Moved", true)).toEqual({ prefix: "## Policy\nMoved", listed: [] });
+    expect(fixture.agentState.messages).toEqual([]);
+    fixture.input.attempt.model.baseUrl = "https://example.test/other";
+    expect(await turn("New route", true)).toEqual({ prefix: "## Policy\nNew route", listed: [] });
+    expect(fixture.agentState.messages).toEqual([]);
+    expect((await turn("Enabled", false)).prefix).toBe("## Policy\nEnabled");
+  });
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {

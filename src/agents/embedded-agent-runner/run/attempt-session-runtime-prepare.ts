@@ -35,6 +35,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  readSessionPromptSurface,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
@@ -140,8 +141,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     effectiveWorkspace,
     sessionAgentId,
   };
-  // Every session pins its system prompt and tool definitions on every route; see
-  // prepareSessionSystemPrompt for the closed set of rebuild points.
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
   const toolSurface = codeModeControlsEnabledForRun
@@ -151,7 +150,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  const promptRouteKey = buildSystemPromptRouteKey({
+  const promptRoute = {
     provider: attempt.provider,
     model: attempt.modelId,
     api: attempt.model.api,
@@ -160,7 +159,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
-  });
+  };
+  let promptRouteKey: string;
   const rankingEnabled =
     usesSystemPromptSeries &&
     attempt.config?.agents?.defaults?.experimental?.usageRankedToolIndex === true;
@@ -187,6 +187,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       entries: sessionManager[sessionManagerReadTranscriptBranch](),
       historyBoundaryCount: sessionManager.getBoundaryCount(),
       enabled: rankingEnabled,
+      toolFree: toolBase.toolFree,
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
       now,
@@ -246,6 +247,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
+    if (toolBase.toolFree) {
+      const surface = readSessionPromptSurface(
+        sessionPromptState,
+        prepared.sessionManager[sessionManagerReadTranscriptBranch](),
+      );
+      if (surface) {
+        promptRoute.surface =
+          attempt.sessionProjectMoveEligible === false
+            ? surface.replace(/:project-move$/, "")
+            : surface;
+      }
+    }
+    promptRouteKey = buildSystemPromptRouteKey(promptRoute);
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
     return { prepared, sessionPromptState };
   });
@@ -280,7 +294,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     readRunOperatorAuthority(attempt)?.participationCeiling,
     attempt.toolBindings,
   );
-  if (usesSystemPromptSeries) {
+  if (usesSystemPromptSeries && !toolBase.toolFree) {
     const changed = await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
@@ -361,6 +375,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             historyBoundaryCount: sessionManager.getBoundaryCount(),
             requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
+          if (toolBase.toolFree && prepared.seriesStatus === "restarted:new") {
+            return { systemPrompt: freshSystemPrompt };
+          }
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -393,6 +410,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               prepared.restart,
             );
           }
+          if (toolBase.toolFree && prepared.restart) {
+            return { systemPrompt: freshSystemPrompt };
+          }
           projectedSystemPrompt = prepared.systemPrompt;
           return { ...prepared, commit: () => prepared.commit(restartRecorded) };
         }
@@ -400,8 +420,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   resources.getUserTranscriptContexts =
     preparedSessionManager.userMessageBoundary.getUserTranscriptContexts;
 
-  // Every turn of the session sends the pinned tool definitions, on any route. A tool
-  // policy change starts a new pin, so configured removals leave the provider request.
   const pinTools = usesSystemPromptSeries
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
@@ -415,6 +433,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          toolFree: toolBase.toolFree,
           requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           sessionId: attempt.sessionId,
         });
