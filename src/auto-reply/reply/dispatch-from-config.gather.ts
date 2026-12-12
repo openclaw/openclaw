@@ -662,6 +662,7 @@ export async function gatherDispatchRequest(
     markProcessing: () => messageLifecycle.markProcessing(),
     markIdle: (reason: string) => messageLifecycle.markIdle(reason),
     markInboundDedupeReplayUnsafe,
+    boundAcpDispatchSessionKey,
     acpDispatchSessionKey,
     dispatchKind,
     markProgress,
