@@ -49,6 +49,7 @@ type Entry = {
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
   incomplete: boolean;
+  accepted?: number;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
@@ -67,7 +68,15 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
   const entries = new Map<string, Entry>();
   // Last accepted values per exact target, kept across remounts and reconnects in one scope.
-  const known = new Map<string, Pick<SessionContextReportSnapshot, "report" | "cost">>();
+  const known = new Map<
+    string,
+    Pick<SessionContextReportSnapshot, "report" | "cost"> & { used: number }
+  >();
+  const restorable = (key: string) =>
+    gatewayPresentationScope(gateway).key === scope &&
+    (canRead() || gateway.snapshot.phase !== "connected")
+      ? known.get(key)
+      : undefined;
   const watchers = new Map<object, { key: string; presented: boolean }>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let scope = gatewayPresentationScope(gateway).key;
@@ -83,10 +92,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const empty = (key?: string): SessionContextReportSnapshot => ({
     report: null,
     cost: null,
-    ...(key &&
-    gatewayPresentationScope(gateway).key === scope &&
-    (canRead() || gateway.snapshot.phase !== "connected")
-      ? known.get(key)
+    ...(key && restorable(key)
+      ? { report: restorable(key)!.report, cost: restorable(key)!.cost }
       : undefined),
     loading: canRead(),
     failed: false,
@@ -182,7 +189,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         known.delete(key);
-        known.set(key, { report: entry.snapshot.report, cost: entry.snapshot.cost });
+        entry.accepted = target.used;
+        known.set(key, {
+          report: entry.snapshot.report,
+          cost: entry.snapshot.cost,
+          used: target.used,
+        });
         if (known.size > KNOWN_LIMIT) {
           known.delete(known.keys().next().value!);
         }
@@ -270,6 +282,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       entry.retry.reset();
       entry.resolved = false;
       entry.snapshot = empty(key);
+      entry.accepted = restorable(key)?.used;
     }
     changes.publish();
     for (const [key, entry] of entries) {
@@ -315,7 +328,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     subscribe: changes.subscribe,
     get(target: SessionContextReportTarget): SessionContextReportSnapshot {
       const key = keyFor(target);
-      return entries.get(key)?.snapshot ?? empty(key);
+      const entry = entries.get(key);
+      const snapshot = entry?.snapshot ?? empty(key);
+      const accepted = entry ? entry.accepted : restorable(key)?.used;
+      return snapshot.cost && accepted !== undefined && accepted !== target.used
+        ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
+        : snapshot;
     },
     watch(owner: object, target: SessionContextReportTarget, presented = true) {
       if (!unsubscribe) {
@@ -332,6 +350,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           snapshot: empty(key),
           resolved: false,
           incomplete: false,
+          accepted: restorable(key)?.used,
           retry: createGatewayRetryOwner(),
         };
         entries.set(key, entry);

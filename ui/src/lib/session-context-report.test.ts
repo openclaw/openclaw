@@ -262,12 +262,20 @@ it("paints the last known breakdown on remount and reconnect, never across scope
   onTestFinished(() => store.unwatch(second));
   const later = { ...target, used: target.used + 4000 };
   store.watch(second, later);
-  expect(store.get(later)).toMatchObject({ report, cost: { usd: 1.5 }, loading: true });
+  expect(store.get(later)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+    loading: true,
+  });
   expect(store.get({ ...later, sessionId: "other" })).toMatchObject({ report: null, cost: null });
   expect(store.get({ ...later, model: "other-model" }).report).toBeNull();
   pending.resolve(withCost({ ...report, generatedAt: 2 }));
   await store.refresh(later);
-  expect(store.get(later)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
+  expect(store.get(later)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { partial: false },
+    loading: false,
+  });
 
   const connected = gateway.snapshot;
   publish({ ...connected, phase: "reconnecting" });
@@ -540,6 +548,26 @@ it("keeps a fresh first response provisional when the token count moved while it
   });
   next.resolve(computingRow(2.5, false));
   await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false }));
+});
+
+it("marks a shown cost provisional as soon as the token count moves", async () => {
+  const next = createDeferredCore<ReturnType<typeof computingRow>>();
+  const { request, store } = setup();
+  request.mockResolvedValueOnce(computingRow(1.5, false)).mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false });
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  expect(store.get(moved)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  next.resolve(computingRow(2.5, false));
+  await store.refresh(moved);
+  expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false });
 });
 
 it("lets a token change replace a pending still-computing poll", async () => {
