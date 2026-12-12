@@ -1,11 +1,10 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { listWords, SCRIBES, type ScribeDefinition } from "./scribes-catalog.js";
+import { listWords, SCRIBE_NAME, SCRIBES, type ScribeDefinition } from "./scribes-catalog.js";
 
 const DRAFTED_SCHEDULE = "0 7 * * *";
 const DRAFTED_PREFIX = "knowledge:";
-export const isDrafted = (scribe: ScribeDefinition) => scribe.id.startsWith(DRAFTED_PREFIX);
 
 export const DRAFTED_TOOLS = [
   "skills_read",
@@ -42,11 +41,14 @@ export const DRAFTED_TOOLS = [
   ].map((tool) => `knowledge_${tool}`),
 ];
 
-const ID = /^[a-z0-9][a-z0-9._-]*$/;
 const ESCAPES: Record<string, string> = { "-": "--", ".": "-d", _: "-u" };
 const draftId = (kind: "p" | "s", id: string) => {
-  const name = `${kind}-${id.replace(/[-._]/g, (c) => ESCAPES[c]!)}`;
-  return ID.test(id) && name.length <= 48 ? `${DRAFTED_PREFIX}${name}` : undefined;
+  const escaped = id.replace(
+    /[^a-z0-9]/gu,
+    (c) => ESCAPES[c] ?? `-x${c.codePointAt(0)!.toString(16)}-`,
+  );
+  const name = `${kind}-${escaped}`;
+  return SCRIBE_NAME.test(name) ? `${DRAFTED_PREFIX}${name}` : undefined;
 };
 const label = (value: unknown) =>
   typeof value === "string" && value.trim() && value.length <= 80 && !value.includes("\n")
@@ -109,7 +111,7 @@ export async function suggestScribes(
   host: Pick<ControlUiHost, "request">,
   agentId: string,
   supplied: readonly ScribeDefinition[],
-): Promise<ScribeDefinition[]> {
+) {
   const covered = new Set([
     "knowledge",
     ...SCRIBES.flatMap((scribe) => scribe.plugin?.id ?? []),
@@ -119,11 +121,13 @@ export async function suggestScribes(
     host.request<{ plugins?: unknown[] }>("plugins.list", {}).catch(() => undefined),
     host.request<{ skills?: unknown[] }>("skills.status", { agentId }).catch(() => undefined),
   ]);
-  const usable = (status?.skills ?? []).filter(
+  const skills = Array.isArray(status?.skills) ? status.skills : undefined;
+  const installed = Array.isArray(plugins?.plugins) ? plugins.plugins : undefined;
+  const usable = (skills ?? []).filter(
     (skill): skill is Record<string, unknown> & { name: string } =>
       isRecord(skill) &&
       typeof skill.name === "string" &&
-      ID.test(skill.name) &&
+      skill.name.trim().length > 0 &&
       skill.eligible === true &&
       skill.disabled !== true &&
       skill.blockedByAllowlist !== true &&
@@ -161,7 +165,7 @@ export async function suggestScribes(
     );
   };
   const fromPlugins = await Promise.all(
-    (plugins?.plugins ?? []).flatMap((plugin) => {
+    (installed ?? []).flatMap((plugin) => {
       const pluginId = isRecord(plugin) && typeof plugin.id === "string" ? plugin.id : undefined;
       const name = isRecord(plugin) ? label(plugin.name) : undefined;
       const id =
@@ -208,7 +212,31 @@ export async function suggestScribes(
       ? [{ id, name: skill.name, skills: [{ name: skill.name, file }], tools: [] }]
       : [];
   });
-  return [...fromPlugins, ...fromClawHub].flatMap((source) =>
-    source ? [draftScribe(source)] : [],
-  );
+  return {
+    drafts: [...fromPlugins, ...fromClawHub].flatMap((source) =>
+      source ? [draftScribe(source)] : [],
+    ),
+    isRetiredDraft(id: string): boolean {
+      if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
+        return (
+          installed !== undefined &&
+          !installed.some(
+            (plugin) =>
+              isRecord(plugin) &&
+              typeof plugin.id === "string" &&
+              draftId("p", plugin.id) === id &&
+              !covered.has(plugin.id),
+          )
+        );
+      }
+      return (
+        id.startsWith(`${DRAFTED_PREFIX}s-`) &&
+        skills !== undefined &&
+        !skills.some(
+          (skill) =>
+            isRecord(skill) && typeof skill.name === "string" && draftId("s", skill.name) === id,
+        )
+      );
+    },
+  };
 }

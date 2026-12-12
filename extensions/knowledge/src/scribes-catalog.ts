@@ -105,7 +105,7 @@ export type ScribeDefinition = {
     skills: readonly { name: string; file: string }[];
     tools: readonly { id: string; description: string }[];
   };
-  unavailable?: { plugin?: string };
+  unavailable?: { plugin?: string; retired?: boolean };
 };
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */

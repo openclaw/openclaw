@@ -363,7 +363,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
       { id: "crm", name: "CRM", enabled: true, origin: "global" },
     ],
     components: {
-      "field.notes": { skills: ["dot-notes"] },
+      "field.notes": { skills: ["Local planning"] },
       "field-notes": { skills: ["dash-notes"] },
       brain: { skills: [], mcpServers: ["brain"] },
       hidden: { skills: ["hidden-notes"] },
@@ -389,7 +389,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
             recipe: `Read ${skills[0]?.content ?? tools.map((tool) => tool.description).join(" ")}.`,
           },
     skills: [
-      { name: "dot-notes", source: "openclaw-extra", ...usable },
+      { name: "Local planning", source: "openclaw-extra", ...usable },
       { name: "dash-notes", source: "openclaw-extra", ...usable },
       { name: "hidden-notes", source: "openclaw-extra", ...usable, blockedByAgentFilter: true },
       { name: "recipes", source: "openclaw-workspace", ...usable, clawhub },
@@ -410,7 +410,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
   }
   for (const [started, [title, read]] of [
-    ["Field Notes", "Notes kept in /skills/dot-notes/SKILL.md"],
+    ["Field Notes", "Notes kept in /skills/Local planning/SKILL.md"],
     ["Field notes", "Notes kept in /skills/dash-notes/SKILL.md"],
     ["CRM", "Find deals."],
   ].entries()) {
@@ -452,20 +452,43 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
   ).toEqual([[], [], ["crm__search"]]);
 });
 
+const fieldNotesJob = {
+  id: "job-d",
+  name: "Knowledge scribe · Learn from Field Notes",
+  description: "Follows the knowledge-source-ingest skill from Knowledge.",
+  declarationKey: "knowledge:scribe:knowledge:p-field-dnotes",
+  enabled: true,
+  sessionKey: "s-d",
+  sessionTarget: "current",
+  schedule: { kind: "cron", expr: "0 7 * * *" },
+  payload: { kind: "agentTurn", message: "x", toolsAllow: DRAFTED_TOOLS },
+  state: {},
+};
+
+it.each(["plugins.list", "plugins.inspect", "skills.status"])(
+  "keeps an installed source running when %s fails",
+  async (failed) => {
+    const id = failed === "skills.status" ? "s-notes" : "p-field-dnotes";
+    const world = fixture({
+      plugins: [{ id: "field.notes", name: "Field Notes", enabled: true, origin: "global" }],
+      jobs: [{ ...fieldNotesJob, declarationKey: `knowledge:scribe:knowledge:${id}` }],
+    });
+    const request = world.request.getMockImplementation()!;
+    world.request.mockImplementation(async (method, params) => {
+      if (method === failed) {
+        throw new Error("Disconnected");
+      }
+      return request(method, params);
+    });
+    world.ui.s.scribe = `knowledge:${id}`;
+    const detail = await world.render();
+    expect(writes(world.calls)).toEqual([]);
+    expect(detail.textContent).not.toContain("so Knowledge paused it");
+  },
+);
+
 it("pauses a drafted scribe whose source is gone, keeping its history", async () => {
-  const job = {
-    id: "job-d",
-    name: "Knowledge scribe · Learn from Field Notes",
-    description: "Follows the knowledge-source-ingest skill from Knowledge.",
-    declarationKey: "knowledge:scribe:knowledge:p-field-dnotes",
-    enabled: true,
-    sessionKey: "s-d",
-    sessionTarget: "current",
-    schedule: { kind: "cron", expr: "0 7 * * *" },
-    payload: { kind: "agentTurn", message: "x", toolsAllow: DRAFTED_TOOLS },
-    state: {},
-  };
-  const gone = fixture({ jobs: [job] });
+  const gone = fixture({ jobs: [fieldNotesJob] });
   gone.ui.s.scribe = "knowledge:p-field-dnotes";
   const detail = await gone.render();
   expect(writes(gone.calls)).toEqual([["cron.update", { id: "job-d", patch: { enabled: false } }]]);

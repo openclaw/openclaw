@@ -22,7 +22,7 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
-import { assessedScribe, isDrafted, offersReading, suggestScribes } from "./scribe-suggestions.js";
+import { assessedScribe, offersReading, suggestScribes } from "./scribe-suggestions.js";
 import {
   needsUpgrade,
   replacesTurnCreated,
@@ -147,7 +147,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
   if (snapshot.scribe.unavailable) {
     parts.push(
       t(
-        `knowledge.scribes.${isDrafted(snapshot.scribe) ? "suggested" : "supplied"}.unavailableShort`,
+        `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
       ),
     );
   }
@@ -233,10 +233,12 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const host = s.context.host;
   const agentId = ui.viewedAgent();
   const discovered = await discoverScribes(host);
-  const supplied = [...discovered, ...(await suggestScribes(host, agentId, discovered))];
+  const { drafts, isRetiredDraft } = await suggestScribes(host, agentId, discovered);
+  const supplied = [...discovered, ...drafts];
+  const load = () => loadScribes(host, agentId, ui.feature, supplied, isRetiredDraft);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId, ui.feature, supplied),
+    load(),
     // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
@@ -247,7 +249,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui.feature, supplied);
+      snapshots = await load();
     }
   }
   const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
@@ -589,7 +591,7 @@ function detail(
     controls.push(node);
     return node;
   };
-  const retired = scribe.unavailable && isDrafted(scribe);
+  const retired = scribe.unavailable?.retired;
   if (job && status !== "missing" && !retired) {
     actions.append(
       control(

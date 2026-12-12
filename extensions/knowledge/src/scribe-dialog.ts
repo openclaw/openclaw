@@ -4,7 +4,6 @@ import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
-import { isDrafted } from "./scribe-suggestions.js";
 import { suppliedFields } from "./scribe-supplied-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
@@ -64,7 +63,7 @@ export function scribeText(
   if (key === "blurb") {
     return (
       scribe.supplied?.blurb ??
-      t(`knowledge.scribes.${isDrafted(scribe) ? "suggested" : "supplied"}.unavailable`)
+      t(`knowledge.scribes.${scribe.unavailable?.retired ? "suggested" : "supplied"}.unavailable`)
     );
   }
   return t(`knowledge.scribes.supplied.${key}`);

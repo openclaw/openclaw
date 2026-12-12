@@ -3,7 +3,6 @@ import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
-import { isDrafted } from "./scribe-suggestions.js";
 import { needsUpdate, setScribePaused, updateScribe } from "./scribes-actions.js";
 import { sameTools, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
 
@@ -23,7 +22,7 @@ const tried = new Map<string, Set<string>>();
 export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string) {
   const { job, scribe } = snapshot;
   const running = snapshot.jobs.filter((entry) => entry.enabled);
-  if (scribe.unavailable && isDrafted(scribe) && running.length) {
+  if (scribe.unavailable?.retired && running.length) {
     try {
       await Promise.all(running.map((entry) => setScribePaused(ui.s.context.host, entry, true)));
       ui.announce(t("knowledge.scribes.paused", { scribe: scribe.title }));
