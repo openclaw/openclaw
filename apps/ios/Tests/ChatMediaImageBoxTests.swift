@@ -648,6 +648,44 @@ final class TranscriptImageShareTests: XCTestCase {
         XCTAssertNil(viewer.chrome.shareImage)
     }
 
+    func testRemovalAfterLateThumbnailShowsMessage() async throws {
+        let failed = expectation(description: "Original unavailable")
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+        let pixels = try XCTUnwrap(preview.cgImage)
+        let items = (0..<4).map {
+            ChatImageViewerItem(artifactId: "photo-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 3,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            stripLoad: { _ in nil },
+            display: { id, variant, receive in
+                guard id == "photo-3" else { return true }
+                if variant == .original {
+                    await receive(.unavailable)
+                    failed.fulfill()
+                } else {
+                    await receive(.image(pixels))
+                    await receive(.removed)
+                }
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [failed], timeout: 2)
+        await viewer.loadStripThumbnails(visible: [3])
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        XCTAssertNil(page.image)
+        XCTAssertNil(viewer.chrome.shareImage)
+        XCTAssertTrue(page.view.subviews.compactMap { $0 as? UILabel }
+            .contains { $0.text == String(localized: "Image removed.") })
+    }
+
     func testCachedStripDisplaysOtherThumbnailsWhileFirstRevalidationWaits() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
