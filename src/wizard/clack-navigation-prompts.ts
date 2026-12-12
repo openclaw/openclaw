@@ -507,10 +507,9 @@ export function autocompleteMultiselectWithNavigationFooter<Value>(
 }
 
 export function confirmWithNavigationFooter(
-  opts: NavigationPromptOptions<Omit<ConfirmOptions, "active" | "inactive">>,
+  opts: NavigationPromptOptions<ConfirmOptions> & { active: string; inactive: string },
 ): Promise<boolean | symbol> {
-  const active = "Yes";
-  const inactive = "No";
+  const { active, inactive } = opts;
   return new ConfirmPrompt({
     active,
     inactive,
