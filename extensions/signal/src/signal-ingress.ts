@@ -85,8 +85,36 @@ function parseReceivePayload(event: SignalSseEvent): SignalReceivePayload | null
       "Signal receive event must contain a JSON object",
     );
   }
-  // SAFETY: SignalReceivePayload has only optional fields; downstream code validates each field.
   return parsed as SignalReceivePayload;
+}
+
+export function rejectMalformedSignalReceive(payload: unknown): void {
+  if (!isRecord(payload)) {
+    return;
+  }
+  const envelope = isRecord(payload.envelope) ? payload.envelope : null;
+  if (!envelope) {
+    return;
+  }
+  normalizeSignalDataMessage(envelope.dataMessage);
+  if (isRecord(envelope.editMessage)) {
+    normalizeSignalDataMessage(envelope.editMessage.dataMessage);
+  }
+}
+
+function normalizeSignalDataMessage(value: unknown): void {
+  if (!isRecord(value)) {
+    return;
+  }
+  if ("message" in value && typeof value.message !== "string") {
+    delete value.message;
+  }
+  if ("attachments" in value && value.attachments != null && !Array.isArray(value.attachments)) {
+    throw new SignalIngressPermanentError(
+      "parse-error",
+      "Signal receive event attachments must be an array",
+    );
+  }
 }
 
 function resolveDataMessage(envelope: SignalIngressEnvelope): Record<string, unknown> | null {
@@ -218,8 +246,13 @@ export async function startSignalIngressMonitor(params: {
           `Signal ingress row ${claim.id} has an invalid payload`,
         ),
     },
-    deliver: ([event, parsedPayload], lifecycle) =>
-      parsedPayload ? params.dispatch(event, lifecycle, parsedPayload) : undefined,
+    deliver: ([event, parsedPayload], lifecycle) => {
+      if (!parsedPayload) {
+        return undefined;
+      }
+      rejectMalformedSignalReceive(parsedPayload);
+      return params.dispatch(event, lifecycle, parsedPayload);
+    },
     pollIntervalMs: SIGNAL_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
       // Signal previously pruned before every enqueue rather than on a timed cadence.
