@@ -407,7 +407,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       autoDeliveryMediaUrls?: string[];
     },
   ): void => {
-    if (!params.onBlockReply) {
+    if (!params.onBlockReply || state.unsubscribed) {
       return;
     }
     const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
@@ -439,6 +439,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     });
   };
   const emitBlockReply: EmbeddedAgentSubscribeContext["emitBlockReply"] = (payload, options) => {
+    if (state.unsubscribed) {
+      return;
+    }
     flushAssistantStream();
     const withAssistantDirectives = consumePendingAssistantReplyDirectivesIntoReply(state, payload);
     const pendingToolMedia =

@@ -91,9 +91,12 @@ describe("subscribeEmbeddedAgentSession unsubscribe tool cleanup", () => {
       const realObserver = createToolTerminalObserver(runId);
       let postTeardownObserverCalls = 0;
       let postTeardownStreamBoundaryCalls = 0;
+      let postTeardownBlockReplyCalls = 0;
+      let postTeardownBlockReplyFlushCalls = 0;
       let tornDown = false;
       const h = createSubscribedSessionHarness({
         runId,
+        blockReplyBreak: "message_end",
         onToolResult: async () => {
           entered.resolve();
           await delivery.promise;
@@ -109,6 +112,16 @@ describe("subscribeEmbeddedAgentSession unsubscribe tool cleanup", () => {
             postTeardownStreamBoundaryCalls += 1;
           }
         },
+        onBlockReply: () => {
+          if (tornDown) {
+            postTeardownBlockReplyCalls += 1;
+          }
+        },
+        onBlockReplyFlush: () => {
+          if (tornDown) {
+            postTeardownBlockReplyFlushCalls += 1;
+          }
+        },
       });
 
       try {
@@ -121,6 +134,21 @@ describe("subscribeEmbeddedAgentSession unsubscribe tool cleanup", () => {
         });
         await entered.promise;
 
+        h.emit({
+          type: "tool_execution_start",
+          toolName: "read",
+          toolCallId: "read-queued",
+          args: { path: "/tmp/queued" },
+        });
+        h.emit({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text: "Please approve the command." }],
+          },
+        });
+        h.emit({ type: "agent_end", messages: [] });
         tornDown = true;
         h.subscription.unsubscribe();
         expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(false);
@@ -137,6 +165,10 @@ describe("subscribeEmbeddedAgentSession unsubscribe tool cleanup", () => {
         expect(h.subscription.getLastToolError()).toBeUndefined();
         expect(postTeardownObserverCalls).toBe(0);
         expect(postTeardownStreamBoundaryCalls).toBe(0);
+        expect(postTeardownBlockReplyCalls).toBe(0);
+        expect(postTeardownBlockReplyFlushCalls).toBe(0);
+        expect(h.subscription.getVisibleBlockReplyCount()).toBe(0);
+        expect(h.subscription.assistantTexts).toContain("Please approve the command.");
       } finally {
         delivery.resolve();
       }

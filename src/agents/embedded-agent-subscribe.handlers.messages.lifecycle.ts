@@ -425,13 +425,18 @@ export function handleMessageEnd(
 
   if (
     !ctx.params.silentExpected &&
+    !ctx.state.unsubscribed &&
     ctx.state.blockReplyBreak === "message_end" &&
     ctx.params.onBlockReplyFlush
   ) {
     const flushBlockReplyBufferResult = ctx.flushBlockReplyBuffer();
     if (isPromiseLike<void>(flushBlockReplyBufferResult)) {
       return flushBlockReplyBufferResult
-        .then(() => ctx.params.onBlockReplyFlush?.({ reason: "message_end" }))
+        .then(() =>
+          ctx.state.unsubscribed
+            ? undefined
+            : ctx.params.onBlockReplyFlush?.({ reason: "message_end" }),
+        )
         .finally(finalizeMessageEnd);
     }
     const onBlockReplyFlushResult = ctx.params.onBlockReplyFlush({ reason: "message_end" });
