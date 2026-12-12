@@ -654,107 +654,80 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
-it("uses the same scheduled run and transcript for the status and run history", async () => {
-  const at = reviewJob.state.lastRunAtMs;
+const reviewAt = reviewJob.state.lastRunAtMs;
+const nextReview = reviewAt + 200;
+const reviewReceipt = (runAtMs = reviewAt) => ({
+  ts: runAtMs + 100,
+  runAtMs,
+  status: "ok",
+  summary: "Scribe status: on — 9 claims written",
+});
+const childRun = (at = reviewAt) => ({
+  ...reviewReceipt(at),
+  sessionKey: `child-${at}`,
+  sessionId: `sid-${at}`,
+  runId: String(at),
+});
+const statusText = (view: HTMLElement) => view.querySelector(".scribe-status")?.textContent;
+
+function reviewHistory(runs: unknown[], history?: Record<string, unknown[]>) {
   const job = { ...reviewJob, sessionTarget: "current", sessionKey: "s-review" };
-  const run = {
-    ts: at + 100,
-    runAtMs: at,
-    runId: "r1",
-    sessionKey: "child",
-    status: "ok",
-    summary: "Scribe status: no_change",
-  };
-  const runs = [run];
-  const { ui, render, calls } = fixture({
-    sessions: reviewSession,
-    jobs: [job],
-    runs,
-    history: { r1: [statusLine("failed", "could not read")] },
+  const page = fixture({ sessions: reviewSession, jobs: [job], runs, history });
+  page.ui.s.scribe = "claim-consolidation";
+  return { job, ...page };
+}
+
+it("keeps a transcript failure in the tally and row when a new run succeeds", async () => {
+  const runs = [{ ...childRun(), summary: "Scribe status: no_change" }];
+  const { job, render, calls } = reviewHistory(runs, {
+    [reviewAt]: [statusLine("failed", "could not read")],
   });
-  ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.querySelector(".scribe-status")?.textContent).toContain(
-    "Failing · Recent runs: 1 of 1 failed",
-  );
+  expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
   expect(view.querySelector(".scribe-run")?.textContent).toContain("could not read");
   expect(calls.filter(([method]) => method === "cron.runs")).toHaveLength(1);
-  runs.unshift({
-    ...run,
-    runId: "r2",
-    runAtMs: at + 200,
-    ts: at + 300,
-    summary: "Scribe status: on — no pending claims",
-  });
-  job.state = { ...job.state, lastRunAtMs: at + 200 };
+  runs.unshift(childRun(nextReview));
+  job.state = { ...job.state, lastRunAtMs: nextReview };
   const newer = await render();
-  expect(newer.querySelector(".scribe-status")?.textContent).toMatch(
-    /^On.*1 of 2 recent runs failed/,
-  );
+  expect(statusText(newer)).toMatch(/^On.*1 of 2 recent runs failed/);
   expect(newer.querySelectorAll(".scribe-run")[1]?.textContent).toContain("could not read");
   runs.pop();
   job.state = { ...job.state, lastRunStatus: "error" };
-  expect((await render()).querySelector(".scribe-status")?.textContent).toMatch(
-    /^On.*all succeeded/,
-  );
+  expect(statusText(await render())).toMatch(/^On.*all succeeded/);
 });
 
-it("shows saves only for the settled run, even when a queued request was canceled", async () => {
-  const at = reviewJob.state.lastRunAtMs;
-  const job = { ...reviewJob, sessionTarget: "current", sessionKey: "s-review" };
-  const { ui, render, invoke } = fixture({
-    sessions: reviewSession,
-    jobs: [job],
-    runs: [
-      { ts: at + 300, runAtMs: at + 200, status: "skipped", completionStatus: "failed" },
-      {
-        ts: at + 100,
-        runAtMs: at,
-        status: "ok",
-        summary: "Scribe status: on — saved",
-        sessionKey: "child",
-        sessionId: "sid",
-        runId: "r1",
-        usage: { total_tokens: 7000 },
-      },
-    ],
+it("counts only confirmed saves from the settled run across a cancellation and a skip", async () => {
+  const { job, render, invoke } = reviewHistory([
+    { ts: nextReview + 100, runAtMs: nextReview, status: "skipped", completionStatus: "failed" },
+    { ...childRun(), usage: { total_tokens: 7000 } },
+  ]);
+  const claim = (offset: number) => ({
+    at: new Date(reviewAt + offset).toISOString(),
+    id: String(offset),
+    kind: "claim",
   });
-  invoke.mockResolvedValue({
-    items: [{ at: new Date(at + 50).toISOString(), id: "one", kind: "claim" }],
-    nextBefore: null,
-  });
-  ui.s.scribe = "claim-consolidation";
+  invoke.mockResolvedValue({ items: [claim(-1), claim(50), claim(101)], nextBefore: null });
   const view = await render();
-  expect(view.querySelector(".scribe-status")?.textContent).toMatch(
-    /^On.*1 claim saved.*1 of 2 recent runs failed/,
-  );
+  expect(statusText(view)).toMatch(/^On.*1 claim saved.*1 of 2 recent runs failed/);
   expect(view.querySelectorAll(".scribe-run")).toHaveLength(2);
+  expect(view.textContent).toContain("Scribe reported: 9 claims written");
   expect(view.textContent).toContain("7k tokens");
-  job.state = { ...job.state, lastRunAtMs: at + 200, lastRunStatus: "skipped" };
+  job.state = { ...job.state, lastRunAtMs: nextReview, lastRunStatus: "skipped" };
   expect((await render()).textContent).not.toMatch(/1 claim saved|7k tokens/);
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
-it("shows a failed delivery in both views of a scribe that runs in its own conversation", async () => {
+it("shows a failed delivery in both views for an in-session scribe", async () => {
   const { ui, render } = fixture({
     canAdmin: false,
     sessions: reviewSession,
     jobs: [reviewJob],
-    runs: [
-      {
-        ts: reviewJob.state.lastRunAtMs + 100,
-        runAtMs: reviewJob.state.lastRunAtMs,
-        status: "ok",
-        completionStatus: "failed",
-        summary: "Scribe status: on — ready",
-      },
-    ],
+    runs: [{ ...reviewReceipt(), completionStatus: "failed" }],
   });
-  expect((await render()).querySelector(".scribe-row .scribe-chip-warn")?.textContent).toBe(
-    "Failing",
-  );
+  const list = await render();
+  expect(list.querySelector(".scribe-row .scribe-chip-warn")?.textContent).toBe("Failing");
   ui.s.scribe = "claim-consolidation";
-  expect((await render()).querySelector(".scribe-status")?.textContent).toContain("Failing");
+  expect(statusText(await render())).toContain("Failing");
 });
 
 it("counts a finished run whose reply reports a failure as failed", async () => {
