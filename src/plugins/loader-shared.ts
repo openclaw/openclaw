@@ -1,17 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activateContextEngineRegistrations } from "../context-engine/registry.js";
-import {
-  DEFAULT_MEMORY_DREAMING_PLUGIN_ID,
-  resolveMemoryDreamingConfig,
-  resolveMemoryDreamingPluginConfig,
-} from "../memory-host-sdk/dreaming.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
 import {
   resolveEffectiveEnableState,
   resolveEffectivePluginActivationState,
-  type NormalizedPluginsConfig,
-  type PluginActivationConfigSource,
   type PluginActivationState,
 } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
@@ -45,7 +37,6 @@ import {
   stageActivePluginRegistry,
 } from "./runtime.js";
 import { validatePluginConfig } from "./schema-validator.js";
-import { hasKind, normalizeSlotValue } from "./slots.js";
 import { encodeStartupTraceSegment } from "./startup-trace-segment.js";
 import type { PluginLogger } from "./types.js";
 
@@ -125,79 +116,6 @@ export function recordPluginStartupDiagnostics(
             ["registerFailedCount", failed ? 1 : 0],
           ] as const)),
     ],
-  );
-}
-
-export type AuthorizedDreamingSidecar = {
-  engineId: string;
-  selectedMemoryPluginId: string;
-};
-
-export function resolveAuthorizedDreamingSidecar(params: {
-  cfg: OpenClawConfig;
-  normalized: NormalizedPluginsConfig;
-  activationSource: PluginActivationConfigSource;
-  manifestRegistry: PluginManifestRegistry;
-  memorySlot: string | null | undefined;
-}): AuthorizedDreamingSidecar | null {
-  const selectedMemoryPluginId = normalizeSlotValue(params.memorySlot);
-  if (!selectedMemoryPluginId || selectedMemoryPluginId === DEFAULT_MEMORY_DREAMING_PLUGIN_ID) {
-    return null;
-  }
-  const dreamingConfig = resolveMemoryDreamingConfig({
-    pluginConfig: resolveMemoryDreamingPluginConfig(params.cfg),
-    cfg: params.cfg,
-  });
-  if (
-    !dreamingConfig.enabled ||
-    !params.normalized.enabled ||
-    !params.activationSource.plugins.enabled
-  ) {
-    return null;
-  }
-  const engineId = DEFAULT_MEMORY_DREAMING_PLUGIN_ID;
-  if (
-    params.normalized.deny.includes(engineId) ||
-    params.activationSource.plugins.deny.includes(engineId) ||
-    params.normalized.entries[engineId]?.enabled === false ||
-    params.activationSource.plugins.entries[engineId]?.enabled === false
-  ) {
-    return null;
-  }
-  const selectedMemoryPlugin = params.manifestRegistry.plugins.find(
-    (plugin) => plugin.id === selectedMemoryPluginId,
-  );
-  const sidecarPlugin = params.manifestRegistry.plugins.find((plugin) => plugin.id === engineId);
-  if (
-    !selectedMemoryPlugin ||
-    !sidecarPlugin ||
-    !hasKind(selectedMemoryPlugin.kind, "memory") ||
-    !hasKind(sidecarPlugin.kind, "memory")
-  ) {
-    return null;
-  }
-  const selectedEnableState = resolveEffectiveEnableState({
-    id: selectedMemoryPlugin.id,
-    origin: selectedMemoryPlugin.origin,
-    config: params.normalized,
-    rootConfig: params.cfg,
-    enabledByDefault: isPluginEnabledByDefaultForPlatform(selectedMemoryPlugin),
-    activationSource: params.activationSource,
-  });
-  return selectedEnableState.enabled ? { engineId, selectedMemoryPluginId } : null;
-}
-
-export function matchesScopedPluginOrDreamingSidecar(params: {
-  onlyPluginIdSet: ReadonlySet<string> | null;
-  pluginId: string;
-  sidecar: AuthorizedDreamingSidecar | null;
-}): boolean {
-  if (!params.onlyPluginIdSet || params.onlyPluginIdSet.has(params.pluginId)) {
-    return true;
-  }
-  return (
-    params.pluginId === params.sidecar?.engineId &&
-    params.onlyPluginIdSet.has(params.sidecar.selectedMemoryPluginId)
   );
 }
 
@@ -298,43 +216,27 @@ export function preparePluginLoadRecord(params: {
     "cfg" | "normalized" | "activationSource" | "autoEnabledReasons" | "shouldLoadModules"
   >;
   onlyPluginIdSet: ReadonlySet<string> | null;
-  dreamingSidecar: AuthorizedDreamingSidecar | null;
   registry: Pick<PluginRegistry, "plugins">;
   seenIds: ReadonlyMap<string, PluginRecord["origin"]>;
 }) {
-  const { candidate, manifestRecord, context, dreamingSidecar } = params;
+  const { candidate, manifestRecord, context } = params;
   const pluginId = manifestRecord.id;
   const policyId = normalizePluginPolicyId(pluginId);
   // Manifest filtering scopes diagnostics; this final guard also blocks imports
   // and registration outside the requested snapshot.
-  if (
-    !matchesScopedPluginOrDreamingSidecar({
-      onlyPluginIdSet: params.onlyPluginIdSet,
-      pluginId,
-      sidecar: dreamingSidecar,
-    })
-  ) {
+  if (params.onlyPluginIdSet && !params.onlyPluginIdSet.has(pluginId)) {
     return null;
   }
-  const isDreamingSidecar = dreamingSidecar?.engineId === pluginId;
-  const activationState = isDreamingSidecar
-    ? {
-        enabled: true,
-        activated: true,
-        explicitlyEnabled: false,
-        source: "auto" as const,
-        reason: `dreaming sidecar for selected memory slot "${dreamingSidecar?.selectedMemoryPluginId ?? ""}"`,
-      }
-    : resolveEffectivePluginActivationState({
-        id: pluginId,
-        origin: candidate.origin,
-        config: context.normalized,
-        rootConfig: context.cfg,
-        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifestRecord),
-        channelIds: manifestRecord.channels,
-        activationSource: context.activationSource,
-        autoEnabledReason: formatAutoEnabledActivationReason(context.autoEnabledReasons[pluginId]),
-      });
+  const activationState = resolveEffectivePluginActivationState({
+    id: pluginId,
+    origin: candidate.origin,
+    config: context.normalized,
+    rootConfig: context.cfg,
+    enabledByDefault: isPluginEnabledByDefaultForPlatform(manifestRecord),
+    channelIds: manifestRecord.channels,
+    activationSource: context.activationSource,
+    autoEnabledReason: formatAutoEnabledActivationReason(context.autoEnabledReasons[pluginId]),
+  });
   const existingOrigin = params.seenIds.get(pluginId);
   if (existingOrigin) {
     const duplicate = createManifestPluginRecord({
@@ -350,17 +252,15 @@ export function preparePluginLoadRecord(params: {
   }
   // Activation carries auto-enable provenance; enablement independently controls loading.
   // An auto-enabled reason can activate a record without enabling its module load.
-  const enableState = isDreamingSidecar
-    ? { enabled: true }
-    : resolveEffectiveEnableState({
-        id: pluginId,
-        origin: candidate.origin,
-        config: context.normalized,
-        rootConfig: context.cfg,
-        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifestRecord),
-        channelIds: manifestRecord.channels,
-        activationSource: context.activationSource,
-      });
+  const enableState = resolveEffectiveEnableState({
+    id: pluginId,
+    origin: candidate.origin,
+    config: context.normalized,
+    rootConfig: context.cfg,
+    enabledByDefault: isPluginEnabledByDefaultForPlatform(manifestRecord),
+    channelIds: manifestRecord.channels,
+    activationSource: context.activationSource,
+  });
   const entry = context.normalized.entries[policyId];
   const record = createManifestPluginRecord({
     candidate,
@@ -374,7 +274,7 @@ export function preparePluginLoadRecord(params: {
   record.configJsonSchema = manifestRecord.configSchema;
   // Manifest ownership survives rollback of executable registrations.
   record.commandAliases = manifestRecord.commandAliases;
-  return { pluginId, isDreamingSidecar, activationState, enableState, entry, record };
+  return { pluginId, activationState, enableState, entry, record };
 }
 
 export function maybeThrowOnPluginLoadError(

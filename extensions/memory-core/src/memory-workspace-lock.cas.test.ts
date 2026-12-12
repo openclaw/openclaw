@@ -7,7 +7,8 @@ import { deleteShortTermLockEntryIfCurrent } from "./memory-workspace-lock.js";
 import type { ShortTermLockEntry } from "./short-term-promotion-types.js";
 
 const state = vi.hoisted(() => ({ open: vi.fn() }));
-vi.mock("./dreaming-state.js", () => ({
+// mock-isolation: Exercise lock settlement in the fixture store without real workspace state.
+vi.mock("./memory-state.js", () => ({
   SHORT_TERM_LOCK_MAX_ENTRIES: 4_096,
   SHORT_TERM_LOCK_NAMESPACE: "short-term-locks",
   memoryCoreStateReference: (namespace: string, workspace: string) => `${namespace}/${workspace}`,

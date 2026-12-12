@@ -3,7 +3,7 @@ import type {
   MemoryEntryProvenance,
   MemorySearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
+import { formatMemoryDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { appendMemoryHostEvent } from "openclaw/plugin-sdk/memory-host-events";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
@@ -179,7 +179,7 @@ export async function recordShortTermRecalls(params: {
       sourceSessions.set(sessionOrigin.agentId, sessions);
     }
   }
-  const todayBucket = formatMemoryDreamingDay(nowMs, params.timezone);
+  const todayBucket = formatMemoryDay(nowMs, params.timezone);
   await withMemoryWorkspaceLock(workspaceDir, async () => {
     const store = await readStore(workspaceDir, nowIso);
     const forgottenByAgent = new Map<string, Set<string>>();

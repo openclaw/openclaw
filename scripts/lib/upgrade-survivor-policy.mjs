@@ -59,7 +59,6 @@ const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "projects-startup-migration",
   "workshop-doctor-recovery",
   "update-report-recovery",
-  "dreaming-cron-doctor",
   "cron-owner-doctor",
   "cron-requester-admission",
 ]);
@@ -88,7 +87,6 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "projects-startup-migration" &&
     scenario !== "workshop-doctor-recovery" &&
     scenario !== "update-report-recovery" &&
-    scenario !== "dreaming-cron-doctor" &&
     scenario !== "cron-owner-doctor" &&
     scenario !== "cron-requester-admission" &&
     scenario !== "mobile-pairing-reconnect" &&
@@ -279,9 +277,6 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
     return comparison !== null && comparison >= 0;
   }
   const version = parsePublishedReleaseVersion(baselineSpec);
-  if (scenario === "dreaming-cron-doctor") {
-    return baselineSpec === "openclaw@2026.9.6";
-  }
   if (scenario === "cron-requester-admission") {
     return baselineSpec === "openclaw@2026.11.5" || baselineSpec === "openclaw@2026.12.7";
   }

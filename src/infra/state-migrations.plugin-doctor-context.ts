@@ -36,10 +36,7 @@ import {
   type OpenKeyedStoreOptions,
 } from "../plugin-state/plugin-state-store.js";
 import { getPluginStateKysely } from "../plugin-state/plugin-state-store.kernel.js";
-import {
-  observedPluginStateRow,
-  type PluginDoctorRawStateEntry,
-} from "../plugin-state/plugin-state-store.sqlite.js";
+import { observedPluginStateRow } from "../plugin-state/plugin-state-store.sqlite.js";
 import {
   prepareRegisterParams,
   validateNamespace,
@@ -313,16 +310,26 @@ export type PluginDoctorChannelIngressAccessOptions = {
 async function repairPluginStateEntriesForDoctor(params: {
   pluginId: string;
   namespace: string;
-  replacements: readonly { entry: PluginDoctorRawStateEntry; value: unknown }[];
+  replacements: Parameters<
+    NonNullable<PluginDoctorStateMigrationContext["repairPluginStateEntries"]>
+  >[1];
+  backupEntries?: NonNullable<
+    Parameters<NonNullable<PluginDoctorStateMigrationContext["repairPluginStateEntries"]>>[2]
+  >["backupEntries"];
   authority: PluginDoctorRepairAuthority;
   env: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const { pluginId, authority } = params;
   const env = { ...params.env };
   const namespace = validateNamespace(params.namespace);
-  const rows = structuredClone(params.replacements).map(({ entry, value }) => {
-    const { key, valueJson } = prepareRegisterParams(entry.key, value);
-    return { entry, key, valueJson };
+  const rows = structuredClone(params.replacements).map((replacement) => {
+    const { entry } = replacement;
+    const remove = "remove" in replacement && replacement.remove === true;
+    const { key, valueJson } = prepareRegisterParams(
+      entry.key,
+      remove ? null : "value" in replacement ? replacement.value : undefined,
+    );
+    return { entry, key, valueJson, remove };
   });
   if (
     rows.length > MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES ||
@@ -341,16 +348,27 @@ async function repairPluginStateEntriesForDoctor(params: {
     authority.assertCurrent();
     assertExistingDatabaseIdentity(databasePath, identity.key, identity.birthtime);
   };
+  const observations = [
+    { namespace, entries: rows.map(({ entry }) => entry) },
+    ...structuredClone(params.backupEntries ?? []).map((batch) => ({
+      namespace: validateNamespace(batch.namespace),
+      entries: batch.entries,
+    })),
+  ];
   const validate = (db: EngineConnection) => {
-    for (const { entry } of rows) {
-      const query = getPluginStateKysely(db)
-        .selectFrom("plugin_state_entries")
-        .select("entry_key")
-        .where((eb) => observedPluginStateRow(eb, { pluginId, namespace }, entry));
-      if (!executeSqliteQuerySync(db, query).rows.length) {
-        throw new Error(
-          "Plugin state changed during Doctor repair; inspect again before retrying.",
-        );
+    for (const batch of observations) {
+      for (const entry of batch.entries) {
+        const query = getPluginStateKysely(db)
+          .selectFrom("plugin_state_entries")
+          .select("entry_key")
+          .where((eb) =>
+            observedPluginStateRow(eb, { pluginId, namespace: batch.namespace }, entry),
+          );
+        if (!executeSqliteQuerySync(db, query).rows.length) {
+          throw new Error(
+            "Plugin state changed during Doctor repair; inspect again before retrying.",
+          );
+        }
       }
     }
   };
@@ -363,7 +381,7 @@ async function repairPluginStateEntriesForDoctor(params: {
     authority: { assertCurrent },
     repair: {
       key: createHash("sha256")
-        .update(JSON.stringify([pluginId, namespace, rows]))
+        .update(JSON.stringify([pluginId, namespace, rows, observations]))
         .digest("hex"),
       validate,
     },
@@ -375,7 +393,21 @@ async function repairPluginStateEntriesForDoctor(params: {
       assertCurrent();
       authority.assertOwnedInTransaction(db);
       validate(db);
-      for (const { entry, key, valueJson } of rows) {
+      for (const { entry, key, valueJson, remove } of rows) {
+        if (remove) {
+          executeSqliteQuerySync(
+            db,
+            getPluginStateKysely(db)
+              .deleteFrom("plugin_state_entries")
+              .where("plugin_id", "=", pluginId)
+              .where("namespace", "=", namespace)
+              .where("entry_key", "=", key),
+          );
+          pluginStatePublication.stageDeletions(db, [
+            { plugin_id: pluginId, namespace, entry_key: key },
+          ]);
+          continue;
+        }
         executeSqliteQuerySync(
           db,
           getPluginStateKysely(db)
@@ -472,8 +504,15 @@ export function createPluginDoctorStateMigrationContext(params: {
   }
   if (params.repairAuthority) {
     const authority = params.repairAuthority;
-    context.repairPluginStateEntries = (namespace, replacements) =>
-      repairPluginStateEntriesForDoctor({ pluginId, env, namespace, replacements, authority });
+    context.repairPluginStateEntries = (namespace, replacements, options) =>
+      repairPluginStateEntriesForDoctor({
+        pluginId,
+        env,
+        namespace,
+        replacements,
+        backupEntries: options?.backupEntries,
+        authority,
+      });
     context.updateAcpSessionIdentity = (input) =>
       updateAcpSessionIdentityForDoctor(params, authority, input);
     context.deletePluginStateEntriesIfUnchanged = (namespace, entries) => {

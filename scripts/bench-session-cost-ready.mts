@@ -326,7 +326,7 @@ try {
     entries: {
       imessage: { enabled: true },
       browser: { enabled: false },
-      "memory-core": { config: { dreaming: { enabled: false } } },
+      "memory-core": { config: {} },
     },
   };
   writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`);

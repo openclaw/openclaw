@@ -8,7 +8,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
-type OptionalMemoryFields = "dreaming" | "dbPath" | "autoCapture" | "autoRecall";
+type OptionalMemoryFields = "dbPath" | "autoCapture" | "autoRecall";
 type OptionalEmbeddingFields = "apiKey" | "baseUrl" | "dimensions";
 export type MemoryConfig = Omit<ProducedMemoryConfig, "embedding" | OptionalMemoryFields> &
   Partial<Pick<ProducedMemoryConfig, OptionalMemoryFields>> & {
@@ -95,7 +95,6 @@ export const memoryConfigSchema = {
       cfg,
       [
         "embedding",
-        "dreaming",
         "dbPath",
         "autoCapture",
         "autoRecall",
@@ -156,11 +155,6 @@ export const memoryConfigSchema = {
       }
     }
 
-    const dreaming = cfg.dreaming;
-    if (dreaming !== undefined && !isRecord(dreaming)) {
-      throw new Error("dreaming config must be an object");
-    }
-
     let storageOptions: Record<string, string> | undefined;
     const storageOpts = cfg.storageOptions;
     if (storageOpts !== undefined && storageOpts !== null) {
@@ -185,7 +179,6 @@ export const memoryConfigSchema = {
           typeof embedding.baseUrl === "string" ? resolveEnvVars(embedding.baseUrl) : undefined,
         dimensions,
       },
-      dreaming,
       dbPath: typeof cfg.dbPath === "string" ? cfg.dbPath : resolveDefaultDbPath(),
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,

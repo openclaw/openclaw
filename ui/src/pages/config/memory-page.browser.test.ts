@@ -23,10 +23,10 @@ function mountMemory(settings = false) {
     <main class="content content--memory-page ${settings ? "content--settings-page content--settings-workspace" : ""}"
       style="box-sizing: border-box; width: 1152px; ${settings ? "" : "height: 600px; overflow-y: auto"}">
       <section class="memory-page">
-        <section class="content-header content-header--page hub-page-header hub-page-header--stacked"
+        <section class="content-header content-header--settings content-header--page hub-page-header hub-page-header--stacked"
           style="transition: none">
           <div class="hub-page-header__title">Memory</div>
-          <div class="hub-page-header__tabs">Overview Memories Dreams Settings</div>
+          <div class="hub-page-header__tabs">Overview Memories Settings</div>
           <div class="hub-page-header__actions">Agent</div>
         </section>
         <div class="memory-page__panel" ${settings ? "" : 'style="height: 200px"'}>

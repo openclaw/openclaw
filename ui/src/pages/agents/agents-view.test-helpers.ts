@@ -91,10 +91,6 @@ export function createAgentViewTestProps(
     selectedAgentId: "beta",
     unavailableAgentId: null,
     onOpenAgents: () => undefined,
-    memoryTarget: {
-      read: () => (overrides.selectedAgentId === undefined ? "beta" : overrides.selectedAgentId),
-      subscribe: () => () => {},
-    },
     config: {
       configForm: null,
       configSnapshot: null,

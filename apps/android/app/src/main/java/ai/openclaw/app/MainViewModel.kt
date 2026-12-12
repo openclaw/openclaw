@@ -603,7 +603,6 @@ class MainViewModel internal constructor(
   val devicePairingMutation: StateFlow<GatewayDevicePairingMutation?> =
     runtimeState(initial = null) { it.devicePairingMutation }
   internal val channelsState = runtimeState(initial = GatewaySummaryState<GatewayChannelsSummary>()) { it.channelsState }
-  internal val dreamingState = runtimeState(initial = GatewaySummaryState<GatewayDreamingSummary>()) { it.dreamingState }
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
   val gatewayAccentArgb: StateFlow<Long?> = runtimeState(initial = null) { it.gatewayAccentArgb }
@@ -1594,8 +1593,6 @@ class MainViewModel internal constructor(
   fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
 
   fun refreshChannels(): Unit = ensureRuntime().refreshChannels()
-
-  fun refreshDreaming(): Unit = ensureRuntime().refreshDreaming()
 
   fun refreshHealthLogs(): Unit = ensureRuntime().refreshHealthLogs()
 

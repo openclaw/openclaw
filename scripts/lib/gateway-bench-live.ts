@@ -392,7 +392,6 @@ export function createLiveGatewayEvidence(agentIds: string[], turnsPerSession: n
         provider: "openai",
         model: LIVE_GATEWAY_MODEL,
         credentialSource: "OPENAI_API_KEY environment",
-        dreaming: false,
         indexing: "canonical default",
         recaps: "canonical default",
         requestedTurns: expectedTurns,

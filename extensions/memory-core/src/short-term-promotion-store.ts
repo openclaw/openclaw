@@ -9,7 +9,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 import type {
   ShortTermPhaseSignalEntry,
   ShortTermPhaseSignalStore,

@@ -2,11 +2,8 @@
 import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type {
-  DreamingArtifactsAuditSummary,
-  RepairDreamingArtifactsResult,
   RepairShortTermPromotionArtifactsResult,
   ShortTermAuditSummary,
-  ShortTermDreamingStats,
 } from "../memory-host-sdk/dreaming-report-types.js";
 import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { getPluginValueInstance } from "../plugins/plugin-instance-scope.js";
@@ -29,10 +26,10 @@ type EmbeddingProviderResult = {
   runtime?: MemoryEmbeddingProviderRuntime;
 };
 
-export type { DreamingArtifactsAuditSummary, ShortTermAuditSummary };
+export type { ShortTermAuditSummary };
 
 type RuntimeFacadeModule = {
-  configureMemoryCoreDreamingState: (
+  configureMemoryCoreState: (
     openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
   ) => void;
   createEmbeddingProvider: (
@@ -45,22 +42,9 @@ type RuntimeFacadeModule = {
   removeGroundedShortTermCandidates: (params: {
     workspaceDir: string;
   }) => Promise<{ removed: number; storePath: string }>;
-  loadShortTermPromotionDreamingStats: (params: {
-    workspaceDir: string;
-    nowMs: number;
-    timezone?: string;
-  }) => Promise<ShortTermDreamingStats>;
-  auditDreamingArtifacts: (params: {
-    workspaceDir: string;
-  }) => Promise<DreamingArtifactsAuditSummary>;
   auditShortTermPromotionArtifacts: (params: {
     workspaceDir: string;
   }) => Promise<ShortTermAuditSummary>;
-  repairDreamingArtifacts: (params: {
-    workspaceDir: string;
-    archiveDiary?: boolean;
-    now?: Date;
-  }) => Promise<RepairDreamingArtifactsResult>;
   repairShortTermPromotionArtifacts: (params: {
     workspaceDir: string;
   }) => Promise<RepairShortTermPromotionArtifactsResult>;
@@ -92,7 +76,7 @@ type GroundedRemPreviewResult = {
 
 type ApiFacadeModule = {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
-  configureMemoryCoreDreamingState: (
+  configureMemoryCoreState: (
     openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
   ) => void;
   previewGroundedRemMarkdown: (params: {
@@ -133,7 +117,7 @@ function loadFacadeModule<Artifact extends keyof FacadeModules>(
   const moduleSource = assertCurrent
     ? capturePluginStateOperationModuleSource(instance, assertCurrent)
     : undefined;
-  module.configureMemoryCoreDreamingState(<Value>(options: OpenKeyedStoreOptions) =>
+  module.configureMemoryCoreState(<Value>(options: OpenKeyedStoreOptions) =>
     createPluginStateKeyedStore<Value>("memory-core", options, assertCurrent, moduleSource),
   );
   return module;
@@ -163,18 +147,9 @@ export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvid
 /** Remove short-term recall candidates already grounded into durable memory. */
 export const removeGroundedShortTermCandidates: RuntimeFacadeModule["removeGroundedShortTermCandidates"] =
   (...args) => loadRuntimeFacadeModule().removeGroundedShortTermCandidates(...args);
-/** Load short-term dreaming stats for doctor/control status. */
-export const loadShortTermPromotionDreamingStats: RuntimeFacadeModule["loadShortTermPromotionDreamingStats"] =
-  (...args) => loadRuntimeFacadeModule().loadShortTermPromotionDreamingStats(...args);
-/** Audit dreaming diary and session-corpus artifacts through the bundled runtime facade. */
-export const auditDreamingArtifacts: RuntimeFacadeModule["auditDreamingArtifacts"] = (...args) =>
-  loadRuntimeFacadeModule().auditDreamingArtifacts(...args);
 /** Audit short-term promotion artifacts through the bundled runtime facade. */
 export const auditShortTermPromotionArtifacts: RuntimeFacadeModule["auditShortTermPromotionArtifacts"] =
   (...args) => loadRuntimeFacadeModule().auditShortTermPromotionArtifacts(...args);
-/** Repair or archive problematic dreaming artifacts through the bundled runtime facade. */
-export const repairDreamingArtifacts: RuntimeFacadeModule["repairDreamingArtifacts"] = (...args) =>
-  loadRuntimeFacadeModule().repairDreamingArtifacts(...args);
 /** Repair short-term promotion artifacts through the bundled runtime facade. */
 export const repairShortTermPromotionArtifacts: RuntimeFacadeModule["repairShortTermPromotionArtifacts"] =
   (...args) => loadRuntimeFacadeModule().repairShortTermPromotionArtifacts(...args);

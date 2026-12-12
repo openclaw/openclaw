@@ -10,7 +10,7 @@ import { MEMORY_INDEX_CHUNKS_TABLE } from "openclaw/plugin-sdk/memory-core-host-
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
@@ -74,7 +74,7 @@ describe("Memory watch configuration", () => {
   async function openManager(text: string, sessions = false) {
     const file = path.join(state.workspaceDir, "memory", "note.md");
     await fs.writeFile(file, text);
-    await configureMemoryCoreDreamingStateForTests(state.env);
+    await configureMemoryCoreStateForTests(state.env);
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },

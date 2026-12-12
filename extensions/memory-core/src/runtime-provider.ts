@@ -1,7 +1,7 @@
 // Memory Core provider module implements model/runtime integration.
 import type { MemoryPluginRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { configureMemoryCoreDreamingState } from "./dreaming-state.js";
+import { configureMemoryCoreState } from "./memory-state.js";
 import {
   closeAllMemorySearchManagers,
   closeMemorySearchManager,
@@ -13,7 +13,7 @@ import { classifyWorkspaceMemoryPaths } from "./workspace-path-classifier.js";
 
 export function createMemoryRuntime(host: MemoryCoreRuntimeHost) {
   if (host.openKeyedStore) {
-    configureMemoryCoreDreamingState(host.openKeyedStore);
+    configureMemoryCoreState(host.openKeyedStore);
   }
 
   return {

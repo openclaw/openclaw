@@ -102,6 +102,7 @@ export async function withCronGatewayState(
     } as unknown as GatewayRequestContext;
     context.resolveGatewayContext = () => context;
     try {
+      await import("../../gateway/server-methods.js");
       await run({
         cfg,
         context,

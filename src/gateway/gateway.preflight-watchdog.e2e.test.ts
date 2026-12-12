@@ -54,7 +54,7 @@ const configurePreflight =
       // The chat fixture intentionally starts with an empty bundled plugin directory.
       load: { paths: [path.resolve("extensions/memory-core")] },
       slots: { memory: "memory-core" },
-      entries: { "memory-core": { enabled: true, config: { dreaming: { enabled: false } } } },
+      entries: { "memory-core": { enabled: true, config: {} } },
     },
   });
 

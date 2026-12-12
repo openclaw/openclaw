@@ -89,7 +89,16 @@ export type PluginDoctorStateMigrationContext = {
   /** Offline repair only: verified backup, exact row comparison, and one atomic update. */
   repairPluginStateEntries?: (
     namespace: string,
-    replacements: readonly { entry: PluginDoctorRawStateEntry; value: unknown }[],
+    replacements: readonly (
+      | { entry: PluginDoctorRawStateEntry; value: unknown; remove?: false }
+      | { entry: PluginDoctorRawStateEntry; remove: true }
+    )[],
+    options?: {
+      backupEntries?: readonly {
+        namespace: string;
+        entries: readonly PluginDoctorRawStateEntry[];
+      }[];
+    },
   ) => Promise<{ changes: string[]; warnings: string[] }>;
   /** Owner-bound ingress queue access, one entry per manifest-declared channel;
    *  the host fixes the channel identity and doctor state directory. Older test

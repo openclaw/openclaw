@@ -240,7 +240,7 @@ let ownerId: string | undefined;
 let registrar: OpenClawPluginCliRegistrar;
 const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
 const gatewayConfig = {
-  plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
+  plugins: { entries: { "memory-core": { config: {} } } },
   agents: { entries: { main: {} } },
   channels: { matrix: { accounts: { ops: { homeserver: "https://gateway.example.org" } } } },
 };

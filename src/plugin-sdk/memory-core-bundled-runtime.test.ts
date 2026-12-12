@@ -3,7 +3,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 
 const loadSurface = vi.hoisted(() => vi.fn());
 const mocks = vi.hoisted(() => ({
-  configureMemoryCoreDreamingState: vi.fn(),
+  configureMemoryCoreState: vi.fn(),
   createEmbeddingProvider: vi.fn().mockResolvedValue({ provider: { id: "openai" } }),
   removeGroundedShortTermCandidates: vi.fn().mockResolvedValue({ removed: 1 }),
   loadShortTermPromotionDreamingStats: vi.fn().mockResolvedValue({ shortTermCount: 0 }),
@@ -33,7 +33,7 @@ beforeEach(() => {
     }
     if (artifactBasename === "api.js") {
       return {
-        configureMemoryCoreDreamingState: mocks.configureMemoryCoreDreamingState,
+        configureMemoryCoreState: mocks.configureMemoryCoreState,
         previewGroundedRemMarkdown,
       };
     }
@@ -50,7 +50,7 @@ it("keeps the bundled memory facade cold until a helper is used", async () => {
     dirName: "memory-core",
     artifactBasename: "runtime-api.js",
   });
-  expect(mocks.configureMemoryCoreDreamingState).toHaveBeenCalledWith(expect.any(Function));
+  expect(mocks.configureMemoryCoreState).toHaveBeenCalledWith(expect.any(Function));
   expect(mocks.createEmbeddingProvider).toHaveBeenCalledWith({
     acquireLocalService: expect.any(Function),
   });

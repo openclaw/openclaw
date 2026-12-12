@@ -20,9 +20,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { registerMemoryCoreCli } from "./cli-metadata.js";
-import { configureMemoryCoreDreamingState } from "./src/dreaming-state.js";
-import { registerShortTermPromotionDreaming } from "./src/dreaming.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
+import { configureMemoryCoreState } from "./src/memory-state.js";
 import {
   buildMemoryPromptSection,
   buildProjectMemoryWriteInstruction,
@@ -226,7 +225,7 @@ export default definePluginEntry({
       openKeyedStore,
       runInBackgroundContext: api.lifecycle.runInBackgroundContext,
     } satisfies MemoryCoreRuntimeHost;
-    configureMemoryCoreDreamingState(openKeyedStore);
+    configureMemoryCoreState(openKeyedStore);
     const memorySlotSelected = normalizePluginsConfig(api.config.plugins).slots.memory === api.id;
     const memoryRuntime = createLazyMemoryRuntime(host);
     let indexStartup: Promise<void> | undefined;
@@ -291,7 +290,6 @@ export default definePluginEntry({
         stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
       });
     }
-    registerShortTermPromotionDreaming(api);
     let stopIntentMaintenance: (() => void) | undefined;
     api.registerService({
       apiVersion: 2,
@@ -414,17 +412,6 @@ export default definePluginEntry({
         );
         return undefined;
       }
-    });
-
-    api.registerCommand({
-      name: "dreaming",
-      description: "Enable or disable memory dreaming.",
-      acceptsArgs: true,
-      exposeSenderIsOwner: true,
-      handler: async (ctx) => {
-        const { handleDreamingCommand } = await import("./src/dreaming-command.js");
-        return await handleDreamingCommand(api, ctx);
-      },
     });
 
     registerMemoryCoreCli(api, host);

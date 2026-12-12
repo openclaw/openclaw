@@ -7,7 +7,7 @@ import {
   type MemoryFlushPlan,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
+import { formatMemoryDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolveMemoryCoreNowMs } from "./time.js";
 
 const DEFAULT_MEMORY_FLUSH_SOFT_TOKENS = 4000;
@@ -78,7 +78,7 @@ export function buildMemoryFlushPlan(
   }
 
   const { timeLine, userTimezone } = resolveCronStyleNow(cfg ?? {}, nowMs);
-  const dateStamp = formatMemoryDreamingDay(nowMs, userTimezone);
+  const dateStamp = formatMemoryDay(nowMs, userTimezone);
   const relativePath = `memory/${dateStamp}.md`;
 
   return {

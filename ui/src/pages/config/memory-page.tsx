@@ -7,7 +7,6 @@ import {
   createSignal,
   createStore,
   onSettled,
-  Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
 import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
@@ -28,15 +27,6 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
-import {
-  resolveConfiguredDreaming,
-  resolveDreamingConfigPathSupport,
-  type DreamingConfigPathSupport,
-} from "../agents/memory/dreaming.ts";
-import { AgentMemoryPanel } from "../agents/memory/memory-panel.tsx";
-import { createCuratedSettingsEditor } from "./curated-settings-editor.ts";
-import { curatedSettingsPresentation } from "./curated-settings-presentation.ts";
-import { CuratedSettingsPanel } from "./curated-settings.tsx";
 import { memoryAddonPresentations } from "./memory-addon-presentation.ts";
 import {
   memoryTabForRoute,
@@ -60,10 +50,6 @@ registerEnglishCatalog(registerSettingsEnglish);
 /** Explicit-off sentinel; resolveSlotSelection maps it to an `off` selection. */
 const MEMORY_SLOT_OFF = "none";
 const MEMORY_SLOT_PATH = ["plugins", "slots", "memory"];
-// This compatible Dreaming placement is owned by Memory Core; the current engine
-// remains the config owner, including custom engines and same-ID overrides.
-const DREAMING_SETTINGS = curatedSettingsPresentation("memory-dreaming-settings");
-
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 
 /** Object identity is the connection generation for both catalog and status reads. */
@@ -93,9 +79,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const gateway = projectGateway(application.gateway);
   const agentSelection = projectAgentSelection(application.settingsAgentSelection);
   const runtime = projectRuntimeConfig(application.runtimeConfig);
-  const dreamingConfigOwner = createMemo(
-    () => resolveConfiguredDreaming(currentConfigObject(runtime.read().state)).pluginId,
-  );
   // The accepted receipt serves synchronous mutation and plugin-settings policy.
   // Rendering observes only the owner-issued read, never a second data cache.
   const initialCatalog: MemoryCatalog = { kind: "unavailable" };
@@ -173,26 +156,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     publishSettings();
   }
 
-  const supportState: {
-    value: DreamingConfigPathSupport;
-    read: DreamingConfigPathSupport | Promise<DreamingConfigPathSupport>;
-  } = { value: "unknown", read: "unknown" };
-  const supportSource = projectMutableSource(supportState, (state) => state.read);
-  const support = createMemo(() => {
-    const read = supportSource.read();
-    // Each admitted read starts unknown without replacing the editable panel.
-    return createMemo<DreamingConfigPathSupport>(() => read, { loadingValue: "unknown" });
-  });
-
   let pagePluginGeneration: number | undefined = undefined;
 
   let pageCatalogRequest = 0;
-
-  let pageSupportPluginId: string | null = null;
-
-  let pageSupportProbe: {
-    pluginId: string;
-  } | null = null;
 
   const addonNoticeOperations = new Map<string, object>();
 
@@ -260,9 +226,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   function refreshPluginReads(client: GatewayClient, connection: CatalogConnection) {
     // Publication supersedes reads, not the connection or a mutation waiting on its receipt.
     retireSettingsReads();
-    pageSupportPluginId = null;
-    pageSupportProbe = null;
-    syncSupport(application.runtimeConfig);
     void loadCatalog(client, connection);
   }
 
@@ -493,63 +456,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     await engineMutation.run(view, engineId, pending, retired);
   }
 
-  function syncSupport(runtimeConfig: ApplicationContext["runtimeConfig"]) {
-    const pluginId = resolveConfiguredDreaming(currentConfigObject(runtimeConfig.state)).pluginId;
-    let currentSupport = supportState.value;
-    if (pluginId !== pageSupportPluginId) {
-      pageSupportPluginId = pluginId;
-      currentSupport = "unknown";
-      supportState.value = "unknown";
-      supportState.read = "unknown";
-      supportSource.publish();
-    }
-    const connected = runtimeConfig.state.connected;
-    if (pageSupportProbe && (pageSupportProbe.pluginId !== pluginId || !connected)) {
-      pageSupportProbe = null;
-    }
-    if (
-      currentSupport !== "unknown" ||
-      pageSupportProbe ||
-      !connected ||
-      !hasOperatorReadAccess(application.gateway.snapshot.hello?.auth ?? null)
-    ) {
-      return;
-    }
-    const probe = {
-      pluginId,
-    };
-    pageSupportProbe = probe;
-    const read = resolveDreamingConfigPathSupport(runtimeConfig, pluginId).then((resolved) =>
-      active && pageSupportProbe === probe ? resolved : supportState.value,
-    );
-    supportState.read = read;
-    supportSource.publish();
-    void read.then((resolvedSupport) => {
-      if (pageSupportProbe !== probe) {
-        return;
-      }
-      pageSupportProbe = null;
-      if (active) {
-        supportState.value = resolvedSupport;
-        supportState.read = resolvedSupport;
-        supportSource.publish();
-      }
-    });
-  }
-
-  const editCuratedSettings = createCuratedSettingsEditor(DREAMING_SETTINGS, {
-    read: () => currentConfigObject(application.runtimeConfig.state),
-    parameters: (config) => ({ configOwner: resolveConfiguredDreaming(config).pluginId }),
-    canEdit: () =>
-      active &&
-      !props.mutationDisabled &&
-      application.runtimeConfig.state.connected &&
-      application.gateway.snapshot.phase === "connected" &&
-      readGatewayOperatorAccess(application.gateway.snapshot).canAdmin,
-    patch: (path, value) => application.runtimeConfig.patchForm(path, value),
-    remove: (path) => application.runtimeConfig.removeFormValue(path),
-  });
-
   function navigateTab(tab: MemoryTab) {
     application.navigate("memory", {
       pathname: pathForMemoryTab(tab, application.basePath),
@@ -561,7 +467,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       // Retire pending reads on every connection transition, even within one render.
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
       // Config receipts retire obsolete support probes before their results can settle.
-      runtime.subscribe(() => syncSupport(application.runtimeConfig)),
       // Route receipts retire the plugin's settings scope before its pending reads settle.
       props.admittedRoute.subscribe(publishSettings),
     ];
@@ -570,7 +475,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       retireMutationPresentation();
       active = false;
       pageConnection = null;
-      pageSupportProbe = null;
       addonNoticeOperations.clear();
       unsubscribe.forEach((stop) => stop());
     };
@@ -686,33 +590,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             }}
           />
         }
-        dreams={
-          <Show when={agentId()} keyed>
-            {(id) => {
-              const agentTarget = {
-                read: () => id,
-                subscribe: () => () => {},
-              };
-              return <AgentMemoryPanel initialAgentTarget={agentTarget} />;
-            }}
-          </Show>
-        }
         editor={activeTab() === "settings" ? props.buildEditor() : null}
-        dreamingSettings={
-          // Read-only callers do not receive plugin config; the editor above says so once.
-          activeTab() === "settings" &&
-          readGatewayOperatorAccess(gateway.read().snapshot).canAdmin ? (
-            <CuratedSettingsPanel
-              presentation={DREAMING_SETTINGS}
-              parameters={{ configOwner: dreamingConfigOwner() }}
-              messageParameters={{ plugin: dreamingConfigOwner() }}
-              config={currentConfigObject(runtime.read().state)}
-              support={support()()}
-              disabled={props.mutationDisabled}
-              onPatch={editCuratedSettings}
-            />
-          ) : null
-        }
       />
     </openclaw-memory-settings>
   );

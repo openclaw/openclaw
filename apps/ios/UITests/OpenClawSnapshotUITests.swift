@@ -653,7 +653,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         let destinations = [
             "chat", "overview", "activity", "agents", "workboard", "skillWorkshop",
-            "instances", "sessions", "files", "dreaming", "usage", "cron", "terminal",
+            "instances", "sessions", "files", "usage", "cron", "terminal",
             "docs",
         ]
         var testedDestinations: [String] = []

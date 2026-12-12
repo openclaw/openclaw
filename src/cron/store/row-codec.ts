@@ -16,6 +16,7 @@ import { normalizeSqliteNumber as normalizeNumber } from "../../infra/sqlite-num
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
+import { classifyDreamingCronJob } from "../retired-dreaming.js";
 import { tryCronScheduleIdentity } from "../schedule-identity.js";
 import {
   normalizeCronToolsAllowExecTarget,
@@ -124,6 +125,10 @@ export function rowToCronJob(
   jobJson: Record<string, unknown>,
   createdAtMsFallback?: number,
 ): CronStoredJob | null {
+  const retired = classifyDreamingCronJob(jobJson);
+  if (retired && retired !== "ambiguous") {
+    return null;
+  }
   const state = safeParseJsonRecord(row.state_json);
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
   if (
@@ -693,6 +698,10 @@ export function loadedCronStoreFromRows(
         ...(parsedJobJson ? { job: decodeDeliveryConfig(parsedJobJson) } : {}),
         raw: { jobId: row.job_id, jobJson: row.job_json, stateJson: row.state_json },
       });
+      continue;
+    }
+    const retired = classifyDreamingCronJob(parsedJobJson);
+    if (retired && retired !== "ambiguous") {
       continue;
     }
     const job = rowToCronJob(row, parsedJobJson, createdAtMsFallback);

@@ -10,8 +10,12 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as sessionCorpus from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import * as diaries from "./dreaming-dreams-file.js";
-import { writeDreamsFileAtomic } from "./dreaming-dreams-file.js";
+import * as diaries from "./memory-backfill-diary.js";
+import { writeDreamsFileAtomic } from "./memory-backfill-diary.js";
+import { listMemoryEntryOrigins, recordMemoryEntryOrigins } from "./memory-entry-origins.js";
+import { memoryOrigin } from "./memory-forget.suite.test-support.js";
+import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
+import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import {
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
   SHORT_TERM_LOCK_MAX_ENTRIES,
@@ -20,11 +24,7 @@ import {
   openMemoryCoreStateStore,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
-import { listMemoryEntryOrigins, recordMemoryEntryOrigins } from "./memory-entry-origins.js";
-import { memoryOrigin } from "./memory-forget.suite.test-support.js";
-import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
-import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
+} from "./memory-state.js";
 import { executeSessionBackfillBatch } from "./session-backfill.js";
 import { appendSessionCorpusLines, appendSessionCorpusText } from "./session-ingestion.js";
 import { seedCanonicalTranscript } from "./session-ingestion.test-support.js";

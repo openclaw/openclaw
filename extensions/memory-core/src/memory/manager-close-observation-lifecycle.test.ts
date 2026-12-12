@@ -10,7 +10,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
@@ -73,7 +73,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
   const managers: MemoryIndexManager[] = [];
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.mkdir(path.join(state.workspaceDir, "memory"));
     await fs.writeFile(path.join(state.workspaceDir, "memory", "note.md"), "Alpha memory.");
   });

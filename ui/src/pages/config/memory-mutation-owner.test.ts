@@ -117,6 +117,9 @@ it("keeps a later add-on pending through the real configuration owner", async ()
     toggleAddon(view.page, "Active memory", true);
     await waitForSolid(() => expect(runExternalMutation).toHaveBeenCalledTimes(2));
     await waitForSolid(() => {
+      expect(
+        view.page.querySelector("select[aria-label='Memory engine']")?.getAttribute("aria-busy"),
+      ).toBe("true");
       expect(addonSwitch(view.page, "Active memory")?.checked).toBe(true);
       expect(addonSwitch(view.page, "Active memory")?.hasAttribute("aria-disabled")).toBe(true);
     });
@@ -126,11 +129,11 @@ it("keeps a later add-on pending through the real configuration owner", async ()
     );
     await waitForSolid(() => {
       expect(activeEngine(view.page)).toBe("other");
-      expect(
-        view.page
-          .querySelector(".settings-segmented__input:checked")
-          ?.hasAttribute("aria-disabled"),
-      ).toBe(false);
+      const memoryEngine = view.page.querySelector<HTMLSelectElement>(
+        "select[aria-label='Memory engine']",
+      );
+      expect(memoryEngine?.hasAttribute("aria-busy")).toBe(false);
+      expect(memoryEngine?.disabled).toBe(false);
       expect(addonSwitch(view.page, "Active memory")?.hasAttribute("aria-disabled")).toBe(true);
       expect(view.page.textContent).not.toContain("This engine is disabled");
     });

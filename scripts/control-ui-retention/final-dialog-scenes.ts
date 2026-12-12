@@ -185,14 +185,6 @@ const memoryScenario: ControlUiMockGatewayScenario = {
       agentId: "main",
       provider: "local",
       embedding: { ok: true, checked: true },
-      dreaming: {
-        enabled: true,
-        promotedToday: 0,
-        shortTermCount: 0,
-        phases: {},
-        shortTermEntries: [],
-        promotedEntries: [],
-      },
     },
     "doctor.memory.dreamDiary": {
       found: true,

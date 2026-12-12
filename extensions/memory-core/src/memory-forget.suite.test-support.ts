@@ -6,17 +6,17 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import { afterEach, beforeEach, vi } from "vitest";
 import {
-  readMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
-import {
   listMemoryEntryOrigins,
   recordMemoryEntryOrigins,
   type MemoryEntryOrigin,
 } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
+import {
+  readMemoryCoreWorkspaceEntries,
+  writeMemoryCoreWorkspaceEntries,
+  writeMemoryCoreWorkspaceEntry,
+} from "./memory-state.js";
 import { readMemoryForgetTombstonesForTest } from "./test-helpers.js";
 
 export function memoryForgetHarness() {

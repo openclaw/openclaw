@@ -729,6 +729,7 @@ it.each([undefined, true])(
     await f.waitForCount(stopSelector, 1);
     f.find(stopSelector)!.click();
     if (mobile) {
+      await import("../../../components/confirm-dialog-view.tsx");
       const confirm = () =>
         document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
       await vi.dynamicImportSettled();

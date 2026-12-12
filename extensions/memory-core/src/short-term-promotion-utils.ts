@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { MemoryEntryProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS } from "openclaw/plugin-sdk/memory-core-host-status";
 import {
   asFiniteNumberInRange,
   asNonNegativeFiniteNumber,
@@ -91,9 +90,7 @@ const PROMOTED_SNIPPET_CHARS_PER_TOKEN_ESTIMATE = 4;
 
 function truncatePromotedSnippet(snippet: string, maxTokens: number): string {
   // This is an inexpensive display-size guard, not a tokenizer contract.
-  const limit =
-    toFiniteNonNegativeInt(maxTokens, DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS) *
-    PROMOTED_SNIPPET_CHARS_PER_TOKEN_ESTIMATE;
+  const limit = toFiniteNonNegativeInt(maxTokens, 160) * PROMOTED_SNIPPET_CHARS_PER_TOKEN_ESTIMATE;
   if (limit === 0 || snippet.length <= limit) {
     return snippet;
   }

@@ -1,5 +1,7 @@
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { classifyDreamingCronJob } from "../cron/retired-dreaming.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { readCronStoreSelectionForDoctor } from "./doctor/cron/default-store-selection.js";
 import { hasLegacyCronStoreRepairWork } from "./doctor/cron/legacy-repair-plan.js";
@@ -7,6 +9,7 @@ import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
 } from "./doctor/cron/legacy-repair.js";
+import { inspectCronJobsForDoctor, repairCronJobsForDoctor } from "./doctor/cron/store-repair.js";
 
 type DoctorStartupMigrationResult = { changes: string[]; warnings: string[] };
 export type DoctorStartupMigration = {
@@ -47,7 +50,36 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
+  const inventory = await inspectCronJobsForDoctor({ env });
+  const retired = inventory.jobs.filter((job) => {
+    const kind = job.definition && classifyDreamingCronJob(job.definition);
+    return kind && kind !== "ambiguous";
+  });
   return [
+    {
+      id: "retired-dreaming-jobs",
+      pending: retired.length ? "work" : "none",
+      databasePaths: retired.length ? [databasePath] : [],
+      apply: async () => {
+        const maintenance = getOpenClawDatabaseMaintenanceScope();
+        if (!maintenance?.ownsSchemaMaintenance) {
+          throw new Error("Dreaming retirement requires Doctor maintenance.");
+        }
+        const assertCurrent = () => maintenance.assertDatabaseAccess(databasePath);
+        const result = await repairCronJobsForDoctor(
+          { env },
+          { assertCurrent, assertOwnedInTransaction: assertCurrent },
+          inventory,
+          retired.map((job) => ({ job, definition: null })),
+        );
+        return {
+          changes: result.changed
+            ? [`Retired ${result.changed} Dreaming-owned jobs. Backup: ${result.backupPath}.`]
+            : [],
+          warnings: result.warnings ?? [],
+        };
+      },
+    },
     {
       id: "cron-payloads",
       pending: payloadPending,

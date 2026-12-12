@@ -1,9 +1,4 @@
 import type { MemoryEntryProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  DEFAULT_MEMORY_DEEP_DREAMING_MIN_RECALL_COUNT,
-  DEFAULT_MEMORY_DEEP_DREAMING_MIN_SCORE,
-  DEFAULT_MEMORY_DEEP_DREAMING_MIN_UNIQUE_QUERIES,
-} from "openclaw/plugin-sdk/memory-core-host-status";
 import type {
   RepairShortTermPromotionArtifactsResult as MemoryRepairShortTermPromotionArtifactsResult,
   ShortTermAuditIssue as MemoryShortTermAuditIssue,
@@ -13,9 +8,9 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { ConceptTagScriptCoverage } from "./concept-vocabulary.js";
 
-export const DEFAULT_PROMOTION_MIN_SCORE = DEFAULT_MEMORY_DEEP_DREAMING_MIN_SCORE;
-export const DEFAULT_PROMOTION_MIN_RECALL_COUNT = DEFAULT_MEMORY_DEEP_DREAMING_MIN_RECALL_COUNT;
-export const DEFAULT_PROMOTION_MIN_UNIQUE_QUERIES = DEFAULT_MEMORY_DEEP_DREAMING_MIN_UNIQUE_QUERIES;
+export const DEFAULT_PROMOTION_MIN_SCORE = 0.75;
+export const DEFAULT_PROMOTION_MIN_RECALL_COUNT = 3;
+export const DEFAULT_PROMOTION_MIN_UNIQUE_QUERIES = 3;
 export type PromotionWeights = {
   frequency: number;
   relevance: number;

@@ -31,7 +31,7 @@ it to use the runtime integration. See [Apply changes and inspect](/plugins/mana
 
 | Layer                | Owns                                                                              |
 | -------------------- | --------------------------------------------------------------------------------- |
-| Active memory plugin | Recall, semantic search, promotion, dreaming, memory runtime                      |
+| Active memory plugin | Recall, semantic search, memory runtime                                           |
 | `memory-wiki`        | Compiled wiki pages, provenance-rich syntheses, dashboards, wiki search/get/apply |
 
 Practical rule:
@@ -662,7 +662,7 @@ or keep an Obsidian-operated wiki in global scope.
 
 <Steps>
 <Step title="Keep the active memory plugin for recall">
-Recall, promotion, and dreaming stay owned by the configured memory backend.
+Recall and semantic search stay owned by the configured memory backend.
 </Step>
 <Step title="Enable memory-wiki">
 Start with `isolated` mode unless you explicitly want bridge mode.

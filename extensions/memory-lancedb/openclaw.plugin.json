@@ -1,11 +1,19 @@
 {
   "id": "memory-lancedb",
-  "categories": ["memory"],
+  "categories": [
+    "memory"
+  ],
   "doctorContract": {
     "stateMigrations": [
-      { "id": "memory-lancedb-agent-scope" },
-      { "id": "memory-lancedb-legacy-envelope-rows", "doctorOnly": true }
-    ]
+      {
+        "id": "memory-lancedb-agent-scope"
+      },
+      {
+        "id": "memory-lancedb-legacy-envelope-rows",
+        "doctorOnly": true
+      }
+    ],
+    "configRepair": true
   },
   "name": "Memory LanceDB",
   "description": "OpenClaw LanceDB-backed long-term memory plugin with auto-recall, auto-capture, and vector search.",
@@ -16,19 +24,36 @@
       "hasSubcommands": true
     }
   ],
-  "catalog": { "featured": true, "order": 70 },
-  "commandAliases": [{ "name": "ltm" }],
+  "catalog": {
+    "featured": true,
+    "order": 70
+  },
+  "commandAliases": [
+    {
+      "name": "ltm"
+    }
+  ],
   "activation": {
     "onStartup": false,
-    "onCommands": ["ltm"]
+    "onCommands": [
+      "ltm"
+    ]
   },
   "kind": "memory",
   "contracts": {
-    "tools": ["memory_forget", "memory_recall", "memory_store"]
+    "tools": [
+      "memory_forget",
+      "memory_recall",
+      "memory_store"
+    ]
   },
   "toolMetadata": {
-    "memory_forget": { "sideEffecting": true },
-    "memory_store": { "sideEffecting": true }
+    "memory_forget": {
+      "sideEffecting": true
+    },
+    "memory_store": {
+      "sideEffecting": true
+    }
   },
   "uiHints": {
     "embedding.apiKey": {
@@ -72,10 +97,6 @@
       "label": "Auto-Recall",
       "help": "Automatically inject relevant memories into context"
     },
-    "dreaming": {
-      "label": "Dreaming",
-      "help": "Optional dreaming config consumed when this plugin owns the memory slot"
-    },
     "captureMaxChars": {
       "label": "Capture Max Chars",
       "help": "Maximum text length accepted by memory_store and eligible for auto-capture",
@@ -104,31 +125,37 @@
       "id": "embeddings",
       "title": "Embeddings",
       "order": 10,
-      "properties": ["embedding"]
+      "properties": [
+        "embedding"
+      ]
     },
     {
       "id": "storage",
       "title": "Storage",
       "order": 20,
-      "properties": ["dbPath", "storageOptions"]
+      "properties": [
+        "dbPath",
+        "storageOptions"
+      ]
     },
     {
       "id": "memory-capture",
       "title": "Memory capture",
       "order": 30,
-      "properties": ["autoCapture", "captureMaxChars", "customTriggers"]
+      "properties": [
+        "autoCapture",
+        "captureMaxChars",
+        "customTriggers"
+      ]
     },
     {
       "id": "memory-recall",
       "title": "Memory recall",
       "order": 40,
-      "properties": ["autoRecall", "recallMaxChars"]
-    },
-    {
-      "id": "dreaming",
-      "title": "Dreaming",
-      "order": 50,
-      "properties": ["dreaming"]
+      "properties": [
+        "autoRecall",
+        "recallMaxChars"
+      ]
     }
   ],
   "configSchema": {
@@ -139,7 +166,6 @@
         "type": "object",
         "minProperties": 1,
         "additionalProperties": false,
-        "minProperties": 1,
         "properties": {
           "apiKey": {
             "type": "string"
@@ -167,9 +193,6 @@
       },
       "autoRecall": {
         "type": "boolean"
-      },
-      "dreaming": {
-        "type": "object"
       },
       "captureMaxChars": {
         "type": "number",
@@ -200,6 +223,6 @@
   },
   "recommendedPrompts": [
     "Check whether LanceDB memory is ready and explain its capture and recall options.",
-    "Find matching facts in this agent’s LanceDB memory without changing them."
+    "Find matching facts in this agent\u2019s LanceDB memory without changing them."
   ]
 }

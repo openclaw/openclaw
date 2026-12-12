@@ -4,7 +4,7 @@ import {
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   writeMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 import { readPhaseSignalStore } from "./short-term-promotion-store.js";
 import { createMemoryCoreTestHarness } from "./test-helpers.js";
 

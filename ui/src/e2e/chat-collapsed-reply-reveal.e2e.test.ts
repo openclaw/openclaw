@@ -144,7 +144,7 @@ suite.define(() => {
       await polledCount(
         pane.locator(`[data-entry-id="${sourceId}"].chat-bubble--reply-target`),
       ).toBe(1);
-      expect(await source.isVisible()).toBe(true);
+      await expect.poll(() => source.isVisible()).toBe(true);
       await expect
         .poll(() =>
           source.evaluate((element) => {

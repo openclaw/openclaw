@@ -1,5 +1,5 @@
 ---
-summary: "Built-in memory search, admission exclusions, and dreaming configuration"
+summary: "Built-in memory search, admission exclusions, and memory configuration"
 title: "Memory configuration reference"
 sidebarTitle: "Memory config"
 doc-schema-version: 1
@@ -7,7 +7,7 @@ read_when:
   - You want to configure memory search providers or embedding models
   - You want to understand hybrid search, MMR, or temporal-decay defaults
   - You want to enable multimodal memory indexing
-  - You need to exclude specific session sources from automatic dreaming ingestion
+  - You need to exclude specific session sources from session backfill
   - You see a memory file-watching pressure warning
 ---
 
@@ -904,7 +904,7 @@ Cited snippets preserve leading indentation; trailing whitespace is removed befo
 
 ## Memory admission policy
 
-Configure session exclusions for **dreaming ingestion and session backfill** under
+Configure session exclusions for **session backfill** under
 `plugins.entries.memory-core.config.memoryPolicy.excludeSessions`. These
 settings do not disable transcript search, restrict workspace writes, or
 erase existing memories. See
@@ -934,7 +934,7 @@ stores, scoped to the source agent. Missing metadata does not match a rule.
 Older retained records may contain only a coarse `webhook` classification;
 when the original exact source is gone, neither `email` nor `webhook` is
 inferred for matching. Explicitly forget those sessions by full ID when needed.
-Automatic dreaming separately skips retained archives; these lists do not
+These lists do not
 establish whether another memory path can read an archived transcript.
 
 ```json5
@@ -969,7 +969,7 @@ configured rule does not undo it. It excludes the selected IDs, not every
 future session from the same source.
 
 <Warning>
-Configured admission rules apply to automatic dreaming ingestion and manual
+Configured admission rules apply to session backfill and manual
 `memory session-backfill` previews, REM output, and apply runs. Raw transcript
 indexing does not apply these lists. Direct agent writes and session-memory hooks are also
 outside this policy. Use tool permissions and hook configuration when a
@@ -984,60 +984,14 @@ before applying it. Source session transcripts remain in the session store.
 
 ---
 
-## Dreaming
+<a id="dreaming" />
 
-Dreaming user settings for Memory CLI commands are configured under `plugins.entries.memory-core.config.dreaming`, not under `memory.search`.
+## Retired Dreaming settings
 
-The managed Gateway dreaming sidecar may additionally read dreaming settings from the selected memory-slot owner (for example `plugins.entries.<memory-slot-owner>.config.dreaming`) when that plugin exposes them. Slot-owned Gateway settings are separate from any plugin-specific vector-native dreaming pipeline.
-
-Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as an implementation detail.
-
-For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
-
-### User settings
-
-| Key                                     | Type      | Default       | Description                                                                                                                      |
-| --------------------------------------- | --------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                               | `boolean` | `true`        | Enable or disable dreaming entirely                                                                                              |
-| `frequency`                             | `string`  | `0 3 * * *`   | Optional cron cadence for the full dreaming sweep                                                                                |
-| `model`                                 | `string`  | default model | Optional Dream Diary subagent model override                                                                                     |
-| `phases.deep.maxPromotedSnippetTokens`  | `number`  | `160`         | Maximum estimated tokens kept from each short-term recall snippet promoted into `MEMORY.md`; provenance metadata remains visible |
-| `phases.deep.maxPriorEntryLossFraction` | `number`  | `0.25`        | Reject consolidation or append compaction that removes more than this fraction of prior entries                                  |
-
-### Example
-
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-core": {
-        subagent: {
-          allowModelOverride: true,
-          allowedModels: ["anthropic/claude-sonnet-4-6"],
-        },
-        config: {
-          dreaming: {
-            enabled: true,
-            frequency: "0 3 * * *",
-            model: "anthropic/claude-sonnet-4-6",
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-<Note>
-- Dreaming keeps machine state (recall store, phase signals, ingestion checkpoints, locks) in SQLite-backed plugin state; under `memory/.dreams/` it writes only the derived session corpus. See [What dreaming writes](/concepts/dreaming#what-dreaming-writes).
-- Dreaming combines Light, REM, and promoted Deep memories into at most one diary entry per workspace per sweep in `DREAMS.md` (or existing `dreams.md`). Phase reports remain separate, and sweeps without new material produce no diary entry.
-- Deep consolidation stores the prior `MEMORY.md` in SQLite-backed plugin state and records rewrite counts and highlights in `DREAMS.md`.
-- Untrusted and system-derived candidates are structurally excluded before consolidation and durable promotion.
-- `dreaming.model` uses the existing plugin subagent trust gate; set `plugins.entries.memory-core.subagent.allowModelOverride: true` before enabling it.
-- Dream Diary retries once with the session default model when the configured model is unavailable. Trust or allowlist failures are logged and are not silently retried.
-- The light/deep/REM phase policy and thresholds are internal behavior, not user-facing config.
-
-</Note>
+Bundled Dreaming settings are no longer accepted. Doctor removes the
+`dreaming` key from bundled Memory Core and LanceDB config while preserving
+other settings. See [Dreaming retirement](/concepts/dreaming) for job cleanup
+and the one-time output choice.
 
 ## Related
 

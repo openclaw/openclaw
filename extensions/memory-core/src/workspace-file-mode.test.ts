@@ -4,8 +4,7 @@ import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { createWorkspaceMemoryFileClient } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { updateDreamsFile } from "./dreaming-dreams-file.js";
-import { writeDailyDreamingPhaseBlock } from "./dreaming-markdown.js";
+import { updateDreamsFile } from "./memory-backfill-diary.js";
 import { serveMemoryFiles } from "./remote/memory-files-worker.js";
 import { appendSessionCorpusText } from "./session-ingestion.js";
 import { commitMemoryContent } from "./short-term-promotion-memory-write.js";
@@ -26,21 +25,7 @@ async function publish(workspaceDir: string, workspaceFileMode?: "0660") {
     content: "# Memory\n",
     workspaceFileMode,
   });
-  const reports = await writeDailyDreamingPhaseBlock({
-    workspaceDir,
-    workspaceFileMode,
-    phase: "light",
-    bodyLines: ["- A useful fact."],
-    hasContent: true,
-    nowMs: Date.UTC(2026, 9, 30),
-    timezone: "UTC",
-    storage: { mode: "both", separateReports: true },
-  });
-  return [
-    path.join(workspaceDir, "DREAMS.md"),
-    path.join(workspaceDir, "MEMORY.md"),
-    reports.reportPath!,
-  ];
+  return [path.join(workspaceDir, "DREAMS.md"), path.join(workspaceDir, "MEMORY.md")];
 }
 
 it.skipIf(process.platform === "win32").each([
@@ -66,24 +51,17 @@ it.skipIf(process.platform === "win32").each([
     });
     const files = await publish(workspace, policy);
     expect((await fs.stat(workspace)).mode & 0o7777).toBe(0o770);
-    const reportParent = path.dirname(files[2]!);
-    for (const directory of ["memory", "memory/dreaming", "memory/dreaming/light"]) {
-      expect((await fs.stat(path.join(workspace, directory))).mode & 0o7777).toBe(0o700);
-    }
-    await fs.chmod(reportParent, 0o770);
-    sharedDirectories.add(reportParent);
     for (const file of files) {
       expect((await fs.stat(file)).mode & 0o777).toBe(expected);
       await fs.chmod(file, 0o620);
     }
     await publish(workspace, policy);
-    expect((await fs.stat(reportParent)).mode & 0o7777).toBe(0o770);
     for (const file of files) {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o620);
     }
     const corpus = path.join(workspace, "memory", ".dreams", "session-corpus", "2026-10-30.txt");
     await appendSessionCorpusText(corpus, "private input\n");
-    for (const file of [corpus, path.join(workspace, "memory", "2026-10-30.md")]) {
+    for (const file of [corpus]) {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
     }
   },

@@ -18,19 +18,8 @@ import {
   captureOpenClawAgentDatabaseExecution,
   type OpenClawAgentDatabaseExecution,
 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { readMemoryPreimages } from "./dreaming-consolidation-artifacts.js";
-import { DREAMS_FILENAMES } from "./dreaming-dreams-file.js";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
-import {
-  DREAMING_MEMORY_BACKUP_NAMESPACE,
-  SHORT_TERM_RECALL_NAMESPACE,
-  readMemoryCoreWorkspaceEntries,
-  writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
 import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
+import { DREAMS_FILENAMES } from "./memory-backfill-diary.js";
 import {
   selectedMemoryLineageIdentity,
   type MemoryForgetLineageResult,
@@ -45,7 +34,15 @@ import { collectTranscriptWrites } from "./memory-forget-curated-writes.js";
 import { planMemoryIndex } from "./memory-forget-index-sources.js";
 import { summarizeParticipantMatches, type MemoryForgetReport } from "./memory-forget-report.js";
 import { withMemoryForgetWorker } from "./memory-forget-worker.js";
+import { readSessionIngestionState, writeSessionIngestionState } from "./memory-ingestion-state.js";
+import { readMemoryPreimages } from "./memory-preimages.js";
 import { commitMemoryRewrite } from "./memory-rewrite.js";
+import {
+  DREAMING_MEMORY_BACKUP_NAMESPACE,
+  SHORT_TERM_RECALL_NAMESPACE,
+  readMemoryCoreWorkspaceEntries,
+  writeMemoryCoreWorkspaceEntries,
+} from "./memory-state.js";
 import {
   listWorkspaceDirectory,
   listWorkspaceMemoryFiles,

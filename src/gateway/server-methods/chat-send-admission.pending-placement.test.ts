@@ -194,11 +194,7 @@ it("names the timeout when a pending chat reservation expires before admission",
 });
 
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
-  [
-    "unrelated plugin settings",
-    { plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } } },
-    true,
-  ],
+  ["unrelated plugin settings", { plugins: { entries: { "memory-core": { config: {} } } } }, true],
   [
     "selected model",
     { agents: { ...mainAgents(), defaults: { model: { primary: "openai/changed" } } } },
@@ -215,7 +211,7 @@ it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
     agents: mainAgents(),
     plugins: {
       entries: {
-        "memory-core": { config: { dreaming: { enabled: false } } },
+        "memory-core": { config: {} },
         codex: { enabled: true },
       },
     },

@@ -455,10 +455,10 @@ describe("Telegram registered SQLite offset repair", () => {
         prefix: "",
         limit: 10,
       });
-      await context.repairPluginStateEntries!(
-        namespace,
-        observed.map((entry, index) => ({ entry, value: { repaired: index + 1 } })),
-      );
+      await context.repairPluginStateEntries!(namespace, [
+        { entry: observed[0]!, value: { repaired: 1 }, remove: false },
+        { entry: observed[1]!, value: { repaired: 2 } },
+      ]);
 
       const dispatch = observePluginStateReads();
       expect(await store.entries()).toEqual(
@@ -641,3 +641,79 @@ describe("Telegram registered SQLite offset repair", () => {
     },
   );
 });
+
+it(
+  "backs up retired Dreaming rows once and preserves retained memory state",
+  inDoctorState(async ({ env, workspaceDir }) => {
+    const { db } = openOpenClawStateDatabase({ env });
+    const retired = ["dreaming-daily-ingestion", "dreaming-daily-provenance"] as const;
+    const retained = [
+      "dreaming-session-ingestion-files",
+      "dreaming-session-ingestion-seen",
+      "dreaming-memory-backups",
+      "memory-host.events",
+    ];
+    const insert = db.prepare(
+      "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
+    );
+    for (const namespace of [...retired, ...retained]) {
+      insert.run("memory-core", namespace, "workspace:original", '{ "original": true }', 1);
+    }
+    insert.run("another-plugin", retired[0], "workspace:original", '{ "foreign": true }', 1);
+    for (let index = 0; index < 513; index += 1) {
+      insert.run("memory-core", retired[0], `old-workspace:${index}`, '{"original":true}', 1);
+    }
+    const rows = (database: EngineConnection) =>
+      database
+        .prepare("SELECT * FROM plugin_state_entries ORDER BY plugin_id, namespace, entry_key")
+        .all();
+    const before = rows(db);
+    const config: OpenClawConfig = {
+      agents: { entries: { main: { workspace: workspaceDir } } },
+      plugins: { allow: ["memory-core"] },
+    };
+    const empty = path.join(workspaceDir, "memory", ".dreams");
+    fs.mkdirSync(empty, { recursive: true });
+    const repair = () =>
+      withDoctorSqliteMaintenanceLock({
+        env,
+        operation: "dreaming-retirement-test",
+        run: (maintenanceAuthority) =>
+          runPostSessionPluginDoctorStateRepairs({ env, config, maintenanceAuthority }),
+      });
+    const failedBackup = vi
+      .spyOn(sqliteSnapshot, "createVerifiedSqliteSnapshot")
+      .mockRejectedValue(new Error("synthetic-backup-refusal"));
+    const refused = await repair();
+    expect(refused.warnings.join("\n")).toContain("synthetic-backup-refusal");
+    expect(rows(db)).toEqual(before);
+    failedBackup.mockRestore();
+    const result = await repair();
+    expect(result.warnings).toEqual([]);
+    const backups = result.changes.filter((line) =>
+      line.startsWith("Saved pre-migration SQLite backup: "),
+    );
+    expect(backups).toHaveLength(1);
+    const backupPath = backups[0]?.split(": ")[1];
+    if (!backupPath) {
+      throw new Error("Missing Dreaming retirement backup");
+    }
+    const backup = openNodeSqliteDatabase(backupPath, { readOnly: true });
+    try {
+      expect(rows(backup)).toEqual(before);
+    } finally {
+      backup.close();
+    }
+    expect(rows(db)).toEqual(
+      before.filter(
+        (row) =>
+          row.plugin_id !== "memory-core" ||
+          !retired.some((namespace) => row.namespace === namespace),
+      ),
+    );
+    expect(fs.existsSync(empty)).toBe(false);
+    const repeated = await repair();
+    expect(repeated.warnings).toEqual([]);
+    expect(repeated.changes).toEqual([]);
+  }),
+);

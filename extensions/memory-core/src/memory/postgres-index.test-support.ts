@@ -6,7 +6,7 @@ import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, beforeAll } from "vitest";
 import { postgresProductScope } from "../postgres-product.test-support.js";
 import {
-  configureMemoryCoreDreamingStateForTests,
+  configureMemoryCoreStateForTests,
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import { closeAllMemorySearchManagers } from "./index.js";
@@ -27,7 +27,7 @@ export function createPostgresIndexFixture(
       return;
     }
     state = await createOpenClawTestState({ label: `${name}-${engine}`, layout: "state-only" });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     if (engine === "postgres") {
       await database.connect();
       connected = true;

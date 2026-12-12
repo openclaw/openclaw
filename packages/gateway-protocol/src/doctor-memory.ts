@@ -93,5 +93,4 @@ export type DoctorMemoryStatusPayload = {
     cacheExpiresAtMs?: number;
   };
   embeddingRuntime?: DoctorMemoryEmbeddingRuntimePayload;
-  dreaming?: DoctorMemoryDreamingPayload;
 };

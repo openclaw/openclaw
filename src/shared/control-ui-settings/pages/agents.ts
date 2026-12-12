@@ -44,7 +44,6 @@ export const AGENT_SKILLS_SETTINGS = defineSettingsPage({
   },
 });
 
-// Settings > Memory > Dreams draws the same panel for its agent.
 export const AGENT_MEMORY_SETTINGS = defineSettingsPage({
   path: "/settings/agents",
   title: "Agents > Memory",
@@ -53,11 +52,5 @@ export const AGENT_MEMORY_SETTINGS = defineSettingsPage({
   settings: {
     "agentsPage.memorySettings": { label: "Memory" },
     "agentsPage.memoryImport": { label: "Import memory" },
-    "agentsPage.dreaming": { label: "Dreaming" },
-    "agentsPage.dreamingWaiting": { label: "Waiting for promotion" },
-    "agentsPage.dreamingPromotions": { label: "Recent promotions" },
-    "agentsPage.dreamingDailyLog": { label: "From the daily log" },
-    "agentsPage.dreamingInsights": { label: "Imported insights" },
-    "agentsPage.dreamingWiki": { label: "Memory wiki" },
   },
 });

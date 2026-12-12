@@ -176,7 +176,7 @@ try {
     entries: {
       ...cfg.plugins?.entries,
       imessage: { enabled: true },
-      "memory-core": { config: { dreaming: { enabled: false } } },
+      "memory-core": { config: {} },
     },
   };
   const configPath = writeGatewayBenchConfig(fixture, cfg, {

@@ -682,9 +682,9 @@ If a plugin fails to load, invoking its declared `runtime-slash` command in chat
 {
   "commandAliases": [
     {
-      "name": "dreaming",
+      "name": "example-command",
       "kind": "runtime-slash",
-      "cliCommand": "memory"
+      "cliCommand": "example"
     }
   ]
 }

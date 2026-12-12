@@ -11,16 +11,16 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, test } from "vitest";
 import {
   clearMemoryCoreWorkspaceNamespace,
-  configureMemoryCoreDreamingState,
+  configureMemoryCoreState,
   memoryCoreWorkspaceStateKey,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-state.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    configureMemoryCoreDreamingState(() => {
+    configureMemoryCoreState(() => {
       throw new Error("memory workspace test store is closed");
     });
     await closeOpenClawStateDatabaseAsync();
@@ -32,7 +32,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 function createFixture(onMutation?: (operation: "register" | "delete") => void, rangeReads = true) {
   const root = tempDirs.make("memory-workspace-state-");
   const env = { OPENCLAW_STATE_DIR: root };
-  configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
+  configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) => {
     const store = createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env });
     return {
       ...store,

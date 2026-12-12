@@ -101,7 +101,7 @@ describe("memory tools", () => {
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
   });
 
-  it("persists only surfaced raw recall evidence before citation formatting", async () => {
+  it("formats surfaced citations without recording Dreaming signals", async () => {
     const workspaceDir = await createTempWorkspace("memory-tools-recall-");
     try {
       setMemoryWorkspaceDir(workspaceDir);
@@ -126,7 +126,7 @@ describe("memory tools", () => {
         config: asOpenClawConfig({
           memory: { citations: "on" },
           agents: { entries: { main: {} } },
-          plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+          plugins: { entries: { "memory-core": { config: {} } } },
         }),
       });
       const result = await tool.execute("call_recall_persist", {
@@ -147,21 +147,14 @@ describe("memory tools", () => {
       });
 
       await vi.dynamicImportSettled();
-      // The lazy producer has enqueued its write; join it before reading durable state.
       await withMemoryWorkspacePreparation(workspaceDir, async () => {
         const store = await shortTermPromotionTesting.readRecallStore(
           workspaceDir,
           new Date().toISOString(),
         );
-        expect(Object.values(store.entries)).toMatchObject([
-          {
-            path: "memory/2026-04-03.md",
-            recallCount: 1,
-            snippet: "Move backups to S3 Glacier. <!-- importance: 8 -->",
-          },
-        ]);
+        expect(Object.values(store.entries)).toEqual([]);
         const events = await readMemoryHostEvents({ workspaceDir });
-        expect(events).toMatchObject([{ type: "memory.recall.recorded", query: "glacier backup" }]);
+        expect(events).toEqual([]);
       });
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });
@@ -342,7 +335,7 @@ it("keeps the wiki deadline independent of managed memory readiness", async () =
   const tool = createMemorySearchToolOrThrow({
     config: {
       memory: { citations: "off" },
-      plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
+      plugins: { entries: { "memory-core": { config: {} } } },
     },
   });
   const pending = tool.execute("independent-deadlines", { query: "credentials", corpus: "all" });

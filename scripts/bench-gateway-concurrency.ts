@@ -1271,7 +1271,7 @@ function buildConfig(
     }
   }
   const plugins = config.plugins as { entries: Record<string, unknown> };
-  plugins.entries["memory-core"] = { config: { dreaming: { enabled: false } } };
+  plugins.entries["memory-core"] = { config: {} };
   const agents = config.agents as Record<string, unknown>;
   agents.defaults = {
     ...(agents.defaults as Record<string, unknown>),

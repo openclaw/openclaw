@@ -26,28 +26,29 @@ it("admits a plugin config repair after core-valid selection and still refuses a
     const stateDir = path.join(home, ".openclaw");
     const configPath = path.join(stateDir, "openclaw.json");
     const bundledRoot = path.join(home, "bundled");
-    const pluginRoot = path.join(bundledRoot, "memory-wiki");
-    await fs.mkdir(pluginRoot, { recursive: true });
     await fs.mkdir(stateDir, { recursive: true });
-    const manifest = JSON.parse(
-      await fs.readFile("extensions/memory-wiki/openclaw.plugin.json", "utf8"),
-    );
-    await fs.writeFile(
-      path.join(pluginRoot, "package.json"),
-      JSON.stringify({ type: "module", openclaw: { extensions: ["./index.js"] } }),
-    );
-    await fs.writeFile(path.join(pluginRoot, "index.js"), "export default {};\n");
-    await fs.writeFile(
-      path.join(pluginRoot, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: manifest.id,
-        configSchema: manifest.configSchema,
-        doctorContract: { configRepair: true },
-      }),
-    );
-    // Exercise the actual plugin repair without scanning unrelated bundled plugins.
-    const contract = `export * from ${JSON.stringify(pathToFileURL(path.resolve("extensions/memory-wiki/doctor-contract-api.ts")).href)};\n`;
-    await fs.writeFile(path.join(pluginRoot, "doctor-contract-api.js"), contract);
+    for (const id of ["memory-wiki", "memory-core", "memory-lancedb"]) {
+      const pluginRoot = path.join(bundledRoot, id);
+      await fs.mkdir(pluginRoot, { recursive: true });
+      const manifest = JSON.parse(
+        await fs.readFile(`extensions/${id}/openclaw.plugin.json`, "utf8"),
+      );
+      await fs.writeFile(
+        path.join(pluginRoot, "package.json"),
+        JSON.stringify({ type: "module", openclaw: { extensions: ["./index.js"] } }),
+      );
+      await fs.writeFile(path.join(pluginRoot, "index.js"), "export default {};\n");
+      await fs.writeFile(
+        path.join(pluginRoot, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: manifest.id,
+          configSchema: manifest.configSchema,
+          doctorContract: { configRepair: true },
+        }),
+      );
+      const contract = `export * from ${JSON.stringify(pathToFileURL(path.resolve(`extensions/${id}/doctor-contract-api.ts`)).href)};\n`;
+      await fs.writeFile(path.join(pluginRoot, "doctor-contract-api.js"), contract);
+    }
     await withEnvAsync(
       {
         OPENCLAW_STATE_DIR: stateDir,
@@ -66,6 +67,17 @@ it("admits a plugin config repair after core-valid selection and still refuses a
               "memory-wiki": {
                 config: { ingest: { autoCompile: false, maxConcurrentJobs: 4 } },
               },
+              "memory-core": {
+                enabled: false,
+                config: {
+                  dreaming: { enabled: true },
+                  memoryPolicy: { excludeSessions: { chatTypes: ["group"] } },
+                },
+              },
+              "memory-lancedb": {
+                enabled: false,
+                config: { dreaming: { enabled: false }, autoCapture: false, autoRecall: true },
+              },
             },
           },
         };
@@ -81,13 +93,15 @@ it("admits a plugin config repair after core-valid selection and still refuses a
           observe: false,
         }).readConfigFileSnapshot();
         expect(pluginValidated.valid).toBe(false);
-        expect(pluginValidated.issues).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              path: expect.stringContaining("plugins.entries.memory-wiki.config"),
-            }),
-          ]),
-        );
+        for (const id of ["memory-wiki", "memory-core", "memory-lancedb"]) {
+          expect(pluginValidated.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                path: expect.stringContaining(`plugins.entries.${id}.config`),
+              }),
+            ]),
+          );
+        }
         const runtime = {
           log() {},
           error() {},
@@ -110,6 +124,15 @@ it("admits a plugin config repair after core-valid selection and still refuses a
         expect(ready.snapshot.valid).toBe(true);
         const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
         expect(saved.plugins.entries["memory-wiki"].config.ingest).toEqual({ autoCompile: false });
+        expect(saved.plugins.entries["memory-core"]).toEqual({
+          enabled: false,
+          config: { memoryPolicy: { excludeSessions: { chatTypes: ["group"] } } },
+        });
+        expect(saved.plugins.entries["memory-lancedb"]).toEqual({
+          enabled: false,
+          config: { autoCapture: false, autoRecall: true },
+        });
+        expect(JSON.parse(await fs.readFile(`${configPath}.bak`, "utf8"))).toEqual(config);
         expect(await recheckGatewayRunBootstrap(params)).toBe(true);
         saved.gateway.mode = "remote";
         await fs.writeFile(configPath, JSON.stringify(saved));

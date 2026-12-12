@@ -788,17 +788,25 @@ mounted command, selected config/environment/state directory, and a plugin-bound
 keyed-store adapter. It receives no Gateway runtime. This registration never
 participates in automatic state migration or implies recovery consent.
 
-`PluginDoctorStateMigrationContext.repairPluginStateEntries(namespace, replacements)`
+`PluginDoctorStateMigrationContext.repairPluginStateEntries(namespace, replacements, options?)`
 is available during the offline `after-session-repair` phase. Each replacement
 contains an exact `PluginDoctorRawStateEntry` observation from
-`readPluginStateEntriesInKeyRange` and a JSON-compatible `value`. An empty read
+`readPluginStateEntriesInKeyRange` and either a JSON-compatible `value` or
+`remove: true` for a retired row. An empty read
 prefix scans the namespace in pages of at most 512 rows. The host binds plugin
 identity and the state location; plugins never supply database paths or SQL.
 
 The host freezes each batch, verifies a backup containing the original row bytes,
 and compares the complete observations under current maintenance authority before
-one transaction replaces their values. Keys, creation timestamps, and expiry
-remain unchanged. Any changed row or database generation refuses the whole batch.
+one transaction replaces their values or removes the selected rows. Replacements
+preserve keys, creation timestamps, and expiry. Any changed row or database generation refuses the whole batch.
+A retirement spanning several bounded batches can supply `options.backupEntries`
+with the remaining `{ namespace, entries }` observations. The same verified image
+must contain all of them before the first batch commits. Under that same offline
+maintenance ownership, retire the remaining observed batches with
+`deletePluginStateEntriesIfUnchanged`; changed rows stay intact. This avoids a
+full database image for every page without weakening the predecessor check.
+
 Plugins keep format interpretation in their Doctor contract and leave credential
 binding and runtime lifecycle decisions with their existing owners. Older hosts
 may omit this optional repair capability.

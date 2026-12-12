@@ -76,16 +76,8 @@ type MemoryOverviewProps = Parameters<ReturnType<typeof createMemoryOverview>>[0
 const overviewContext = (props = snapshot()) =>
   contextForTest(props, { components: createTestComponents() });
 
-type OverviewPayload = DoctorMemoryStatusPayload & {
-  dreaming: NonNullable<DoctorMemoryStatusPayload["dreaming"]>;
-};
+type OverviewPayload = DoctorMemoryStatusPayload;
 function fixturePayload(): OverviewPayload {
-  const phaseBase = {
-    enabled: true,
-    cron: "0 3 * * *",
-    managedCronPresent: true,
-    nextRunAtMs: Date.now() + 60_000,
-  };
   return {
     agentId: "main",
     provider: "local",
@@ -96,38 +88,6 @@ function fixturePayload(): OverviewPayload {
       buildInfo: "b10357 (689e227db)",
       model: { id: "embedding-model" },
       endpoints: { metrics: "ready" },
-    },
-    dreaming: {
-      enabled: true,
-      timezone: "Europe/Vienna",
-      verboseLogging: false,
-      storageMode: "inline",
-      separateReports: false,
-      shortTermCount: 4,
-      recallSignalCount: 8,
-      dailySignalCount: 3,
-      groundedSignalCount: 2,
-      totalSignalCount: 13,
-      phaseSignalCount: 7,
-      lightPhaseHitCount: 5,
-      remPhaseHitCount: 2,
-      promotedTotal: 21,
-      promotedToday: 3,
-      shortTermEntries: [],
-      signalEntries: [],
-      promotedEntries: [],
-      phases: {
-        light: { ...phaseBase, lookbackDays: 7, limit: 20 },
-        deep: {
-          ...phaseBase,
-          limit: 10,
-          minScore: 0.7,
-          minRecallCount: 3,
-          minUniqueQueries: 2,
-          recencyHalfLifeDays: 14,
-        },
-        rem: { ...phaseBase, lookbackDays: 30, limit: 10, minPatternStrength: 0.6 },
-      },
     },
   };
 }
@@ -205,10 +165,6 @@ describe("MemoryOverview", () => {
     expectText(container, [
       "Memory is awake",
       "memory-core · hybrid search",
-      "Sleep schedule",
-      "Europe/Vienna",
-      "Promoted",
-      "21",
       "b10357 (689e227db)",
       "metrics=ready",
     ]);
@@ -273,27 +229,9 @@ describe("MemoryOverview", () => {
     expectText(
       container,
       ["Memory is hibernating", "selected memory engine is disabled", "Open settings"],
-      ["Engine health", "Sleep schedule"],
+      ["Engine health"],
     );
     expect(container.querySelector('[data-reading="true"]')).toBeNull();
-  });
-
-  it.each([false, true])("reports phase eligibility with dream cycle enabled=%s", (enabled) => {
-    const payload = fixturePayload();
-    payload.dreaming.enabled = enabled;
-    payload.dreaming.phases.light.managedCronPresent = !enabled;
-    const container = renderOverview({ kind: "ready", payload });
-    const phaseRows = [...container.querySelectorAll(".settings-row")].filter((row) =>
-      (enabled ? /Light phase/ : /Light phase|Deep phase|REM phase/).test(row.textContent ?? ""),
-    );
-    expect(phaseRows).toHaveLength(enabled ? 1 : 3);
-    for (const row of phaseRows) {
-      expectText(
-        row,
-        [enabled ? "Not scheduled" : "Disabled"],
-        enabled ? ["Enabled", "next "] : ["next "],
-      );
-    }
   });
 
   it("explains readiness freshness and offers an inline test when no recent check is available", () => {
@@ -337,18 +275,6 @@ describe("MemoryOverview", () => {
     );
     expect(container.textContent?.includes("Embeddings")).toBe(!neutral);
     expect(container.textContent?.includes(diagnostic.error)).toBe(!neutral);
-  });
-
-  it("states one sweep once when every phase shares its cadence", () => {
-    const payload = fixturePayload();
-    const dreaming = payload.dreaming!;
-    const shared = { cron: "0 3 * * *", nextRunAtMs: 1000, managedCronPresent: true };
-    Object.assign(dreaming.phases.light, shared);
-    Object.assign(dreaming.phases.rem, shared);
-    Object.assign(dreaming.phases.deep, shared);
-    const container = renderOverview({ kind: "ready", payload });
-    expect(container.textContent?.match(/0 3 \* \* \*/g)).toHaveLength(1);
-    expect(container.textContent).not.toContain("Explore memory");
   });
 
   it("opens Settings from the hibernating status", () => {
