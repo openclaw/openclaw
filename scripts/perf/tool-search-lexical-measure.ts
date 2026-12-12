@@ -22,7 +22,7 @@
  * distinct shared indexes, live/settled heap and weak-reference survival after GC;
  * this isolates search ownership, not whole-Gateway settlement or throughput.
  * Add --catalog-churn to give the first tool fresh text every run while keeping
- * the other 319 stable. Only the last four indexes stay pinned after settlement.
+ * the other 319 stable. Only the last four catalog views stay pinned after settlement.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -84,9 +84,15 @@ const tools = Array.from({ length: 320 }, (_, i) => {
   return `plugin_${Math.floor(i / 8)}_${action} ${action} ${resource} records. Query by identifier, name, date, status or channel. Return matching ${resource} details with pagination.`;
 });
 if (values.catalogs) {
+  type FieldIndex = ReturnType<typeof buildLexicalIndex<number>>;
   const { getToolSearchLexicalIndex } = (await import(
     pathToFileURL(path.resolve(values["index-owner"])).href
-  )) as typeof import("../../src/agents/tool-search-index.js");
+  )) as {
+    getToolSearchLexicalIndex: (
+      catalog: readonly ToolSearchCatalogEntry[],
+      visible: readonly ToolSearchCatalogEntry[],
+    ) => FieldIndex | { text: FieldIndex; names: FieldIndex };
+  };
   const iterations = 2_000;
   const schemas = tools.map((_, position) => {
     const source = Type.Object({
@@ -105,8 +111,8 @@ if (values.catalogs) {
   const current: ToolSearchCatalogEntry[][] = [];
   const weakTools: WeakRef<object>[] = [];
   const weakExecutors: WeakRef<object>[] = [];
-  const indexes = new WeakSet<ReturnType<typeof getToolSearchLexicalIndex>>();
-  const retainedIndexes: Array<ReturnType<typeof getToolSearchLexicalIndex>> = [];
+  const indexes = new WeakSet<FieldIndex>();
+  const retainedIndexes: FieldIndex[][] = [];
   let distinctIndexes = 0;
   const query = tokenizeQuery("read file records");
   const digest = createHash("sha256");
@@ -139,16 +145,19 @@ if (values.catalogs) {
     // Both visibility sets retain the changing entry so each revision stays distinct.
     const visible = catalog.filter((_, position) => position % 8 !== (iteration % 2) + 1);
     const index = getToolSearchLexicalIndex(catalog, visible);
+    const fields = "text" in index ? [index.text, index.names] : [index];
     current[iteration % 64] = catalog;
     if (measured) {
-      if (!indexes.has(index)) {
-        indexes.add(index);
-        distinctIndexes++;
+      for (const field of fields) {
+        if (!indexes.has(field)) {
+          indexes.add(field);
+          distinctIndexes++;
+        }
+        digest.update(JSON.stringify(scoreLexical(field, query)));
       }
-      retainedIndexes[iteration % 4] = index;
+      retainedIndexes[iteration % 4] = fields;
       weakTools.push(new WeakRef(catalog[0]!.tool));
       weakExecutors.push(new WeakRef(catalog[0]!.tool.execute));
-      digest.update(JSON.stringify(scoreLexical(index, query)));
     }
   };
   const collect = async () => {
@@ -218,7 +227,7 @@ if (values.catalogs) {
       activeCatalogs,
       churn: values["catalog-churn"],
       distinctIndexes,
-      retainedIndexes: retainedIndexes.length,
+      retainedIndexes: new Set(retainedIndexes.flat()).size,
       hostLoad,
       wallMs,
       cpuMs: (cpu.user + cpu.system) / 1000,

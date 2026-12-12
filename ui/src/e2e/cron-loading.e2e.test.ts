@@ -193,15 +193,17 @@ suite.define(() => {
           });
         }
         const errors = await page.locator(".callout.danger").allTextContents();
-        if (goBack || outcome === "saved") {
-          expect(errors).toEqual([]);
-        } else {
+        if (!goBack && outcome === "conflict") {
           expect(errors.join(" ")).toContain(
-            outcome === "conflict"
-              ? "This automation changed before your edits could be saved."
-              : "Garden A save failed.",
+            "This automation changed before your edits could be saved.",
           );
+        } else {
+          expect(errors).toEqual([]);
         }
+        const toasts = page
+          .locator(".app-toast--error")
+          .filter({ hasText: "Garden A save failed." });
+        expect(await toasts.count()).toBe(!goBack && outcome === "error" ? 1 : 0);
         expect(await gateway.getRequests("cron.update")).toHaveLength(1);
       } finally {
         await instance.dispose();

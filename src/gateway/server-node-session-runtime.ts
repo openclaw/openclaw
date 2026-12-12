@@ -20,6 +20,7 @@ import {
   type NodeEventPayloadPreparation,
   type SerializedEventPayload,
 } from "./node-registry.js";
+import { resolveBroadcastSessionScope } from "./server-broadcast-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type {
   SessionEventSubscriberRegistry,
@@ -247,6 +248,7 @@ export function createGatewayNodeSessionRuntime(params: {
         (opts?.sessionKeys ?? [normalizedSessionKey]).map((key) => key.trim()).filter(Boolean),
       ),
     ];
+    const sessionOpts = { ...opts, sessionKeys };
     const subscribers = new Map<string, Recipient>();
     for (const key of sessionKeys) {
       for (const [nodeId, subscription] of sessionSubscribers.get(key) ?? []) {
@@ -288,7 +290,7 @@ export function createGatewayNodeSessionRuntime(params: {
             event,
             payloadJSON,
             preparePayload: () =>
-              currentSubscription(nodeId, recipient, event, payload, opts)
+              currentSubscription(nodeId, recipient, event, payload, sessionOpts)
                 ? { payloadJSON }
                 : undefined,
           });
@@ -344,7 +346,13 @@ export function createGatewayNodeSessionRuntime(params: {
             pairingGeneration: recipient.pairingGeneration,
             event,
             preparePayload: (connId) => {
-              const subscription = currentSubscription(nodeId, recipient, event, payload, opts);
+              const subscription = currentSubscription(
+                nodeId,
+                recipient,
+                event,
+                payload,
+                sessionOpts,
+              );
               if (
                 !subscription ||
                 (!publication.settled &&
@@ -385,21 +393,40 @@ export function createGatewayNodeSessionRuntime(params: {
   };
 
   const sendToAllSubscribed = async (event: string, payload: unknown) => {
+    const contentScope =
+      event === "chat" || event === "agent"
+        ? resolveBroadcastSessionScope(payload, undefined, undefined)
+        : undefined;
+    if (contentScope && contentScope.sessionKeys.length === 0) {
+      return;
+    }
     const payloadJSON = toPayloadJSON(payload);
     if (payloadJSON === undefined) {
       return;
     }
-    await settleFanout(
-      nodeSubscriptionIndex,
-      ([nodeId, subscription]) =>
-        () =>
-          nodeSendEvent({
-            nodeId,
+    await settleFanout(nodeSubscriptionIndex, ([nodeId, subscription]) => {
+      const recipient = contentScope
+        ? {
             pairingGeneration: subscription.pairingGeneration,
-            event,
-            payloadJSON,
-          }),
-    );
+            subscriptions: new Map(subscription.sessionKeys),
+          }
+        : undefined;
+      return () =>
+        nodeSendEvent({
+          nodeId,
+          pairingGeneration: subscription.pairingGeneration,
+          event,
+          payloadJSON,
+          ...(recipient
+            ? {
+                preparePayload: () =>
+                  currentSubscription(nodeId, recipient, event, payload, contentScope)
+                    ? { payloadJSON }
+                    : undefined,
+              }
+            : {}),
+        });
+    });
   };
   const { nodeRegistry, nodeWorkerSupervisorTransport, closeHostStats } = createNodeRegistryRuntime(
     () =>

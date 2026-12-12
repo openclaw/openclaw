@@ -35,7 +35,10 @@ import {
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+} from "./sidebar-projection-cache.ts";
 
 type AgentSessionRowsHost = {
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
@@ -206,31 +209,33 @@ export function projectSidebarAgentSessionRows({
       }
     }
   }
-  const currentRootKeys = new Set(
-    [
-      ...rowsByKey.keys(),
-      ...scopedRootRows.map((row) => row.key),
-      ...(selectedFallback ? [selectedFallback.key] : []),
-      ...(lineageRoot &&
-      areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
-        ? [lineageRoot.key]
-        : []),
-    ].map(normalizeDefaultMainSessionAliasForUi),
-  );
+  const reachableKeys = grouped
+    ? new Set(
+        [
+          ...rowsByKey.keys(),
+          ...scopedRootRows.map((row) => row.key),
+          ...(selectedFallback ? [selectedFallback.key] : []),
+          ...(lineageRoot &&
+          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+            ? [lineageRoot.key]
+            : []),
+        ].map(normalizeDefaultMainSessionAliasForUi),
+      )
+    : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
-  // Detail caches supplement the current forest, including parent-owned links,
-  // rather than every Home/category root previously visited in chip mode.
-  const reachableKeys = new Set(currentRootKeys);
-  for (const key of reachableKeys) {
-    for (const child of childKeysByParent.get(key) ?? []) {
-      reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+  if (reachableKeys) {
+    for (const key of reachableKeys) {
+      for (const child of childKeysByParent.get(key) ?? []) {
+        reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+      }
     }
   }
   const sessionCandidateRows = [...visibleRowsByKey.values()].filter(
     (row) =>
+      !isSubagentSessionKey(row.key) &&
       !isMainSession(row.key) &&
       inScope(row) &&
-      (!grouped || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
+      (!reachableKeys || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
   );
   const categorizedChildRows = collectCategorizedChildRootRows({
     rows: sessionCandidateRows,
@@ -261,12 +266,13 @@ export function projectSidebarAgentSessionRows({
   // Owner filtering and catalog placement consume the complete tree;
   // dropping a parent first would orphan or lose matching descendants.
   const projected = projectSessionTree({
+    previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
     grouping: host.effectiveSessionsGrouping(),
     roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
     rowsByKey: visibleRowsByKey,
     childKeysByParent,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible,
     compareSessions,
     resolveAttention,
@@ -413,6 +419,7 @@ export function projectSidebarSessionReference({
   // Pinning removes incoming links to this root. All other links are shared
   // unless its descriptor supplies a different ordered list of children.
   const sharedLinks =
+    row.archived === true ||
     listedChildren === row.childSessions ||
     ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
       (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
@@ -424,8 +431,8 @@ export function projectSidebarSessionReference({
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
-    childKeysByParent: sharedLinks ? scope.childKeys() : undefined,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible: (parent, key, child) =>
       key !== row.key &&
       (!involvedKeys || involvedKeys.has(key)) &&

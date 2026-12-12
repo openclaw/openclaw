@@ -42,7 +42,11 @@ type TrustedCatalogSessionTarget = {
 
 export type GatewaySessionTitleModelSelection = Pick<
   InternalSessionEntry,
-  "agentRuntimeOverride" | "authProfileOverride" | "modelOverride" | "providerOverride"
+  | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
+  | "authProfileOverride"
+  | "modelOverride"
+  | "providerOverride"
 >;
 
 export type PreparedGatewaySessionLifecycle = {
@@ -220,6 +224,7 @@ export type CreateGatewaySessionParams = {
   allowExistingModelSelection?: boolean;
   /** Admitted operator scopes; omitted only by trusted in-process callers. */
   requestingOperatorScopes?: readonly string[];
+  callerCanConsentToNativeRuntime?: boolean;
   /** Authenticated durable operator identity; absent for trusted in-process callers. */
   requestingOperatorProfileId?: string;
   /** Trusted host actor; only system-owned callers may omit operator identity. */
@@ -252,6 +257,10 @@ export type CreateGatewaySessionParams = {
   authorizedPluginId?: string;
   /** Arms local checkout attribution in the authoritative create/reset commit. */
   armSessionDiffBaselineCapture?: boolean;
+  beforeCreateCommit?: (
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+    isNew: boolean,
+  ) => Promise<void>;
   afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
   /** Non-throwing notification of the exact newly committed row, before initial-turn work. */
   onCreatedSessionCommitted?: (created: CreatedGatewaySession) => void;

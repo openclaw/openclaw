@@ -7,15 +7,19 @@ import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-cont
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
+import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
+import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
+import { logWarn } from "../../logger.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
@@ -31,6 +35,11 @@ import {
   assertWorkerTurnInputAdmitted,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
+import {
+  loadWorkerConfiguredMcpTools,
+  selectWorkerMcpAppGrant,
+  type WorkerConfiguredMcpTools,
+} from "./worker-configured-mcp.js";
 import { prepareWorkerDesktopLaunchPlan } from "./worker-desktop-launch-plan.js";
 import { prepareWorkerExecApproval } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
@@ -260,7 +269,6 @@ export async function executeWorkerTurn(
       sessionKey: placement.sessionKey,
       sessionTarget: transcriptTarget,
       promptCacheContext: {
-        boundaryCount: manager.getBoundaryCount(),
         promptCacheKey: turn.promptCacheKey,
         providerStateScope: turn.providerStateScope,
         fastMode: turn.fastMode,
@@ -296,6 +304,12 @@ export async function executeWorkerTurn(
       }
     });
     let toolRuntime: WorkerGatewayToolRuntime | undefined;
+    let activeConfiguredMcp: WorkerConfiguredMcpTools | undefined;
+    const releaseConfiguredMcp = async () => {
+      const current = activeConfiguredMcp;
+      activeConfiguredMcp = undefined;
+      await current?.dispose();
+    };
     const toolIdentity = {
       sessionId: placement.sessionId,
       runId: turn.runId,
@@ -368,7 +382,7 @@ export async function executeWorkerTurn(
               skillLibrary,
               portalAvailable,
               prepareTools: async (adapters) => {
-                const prepared = await createOpenClawCodingToolsInternalAsync(
+                const codingTools = await createOpenClawCodingToolsInternalAsync(
                   {
                     ...turn,
                     agentId: placement.agentId,
@@ -402,13 +416,72 @@ export async function executeWorkerTurn(
                 );
                 if (turn.disableTools || turn.modelRun || turn.promptMode === "none") {
                   additionalInheritedToolNamesRef.length = 0;
+                  await releaseConfiguredMcp();
                   return [];
                 }
                 // A session lists one tool set; the turn allowlist refuses calls instead.
+                const sessionKey = turn.sandboxSessionKey ?? placement.sessionKey;
+                const fixedListing = listsFixedToolSet(sessionKey);
+                const listedCodingTools = fixedListing
+                  ? gateEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow)
+                  : applyEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow);
+                const configuredMcp = await loadWorkerConfiguredMcpTools({
+                  config: turn.config,
+                  agentId: placement.agentId,
+                  sessionId: turn.sessionId,
+                  sessionKey,
+                  workspaceDir: turn.workspaceDir,
+                  agentDir: turn.agentDir,
+                  toolsAllow: turn.toolsAllow,
+                  fixedListing,
+                  toolOverrides: turn.toolOverrides,
+                  toolDenylist: fixedListing
+                    ? capabilityProfile.policy.sessionToolDenylist
+                    : capabilityProfile.policy.explicitToolDenylist,
+                  explicitToolDenylist: capabilityProfile.policy.explicitToolDenylist,
+                  requesterSenderId: turn.senderId,
+                  agentAccountId: turn.agentAccountId,
+                  messageChannel: turn.messageChannel ?? turn.messageProvider,
+                  senderIsOwner: turn.senderIsOwner,
+                  chatType: turn.chatType,
+                  reservedToolNames: codingTools.map((tool) => tool.name),
+                  signal,
+                });
+                const previousMcp = activeConfiguredMcp;
+                activeConfiguredMcp = configuredMcp;
+                await previousMcp?.dispose();
+                let listedMcpTools: AnyAgentTool[] = [];
+                if (configuredMcp) {
+                  const listed = fixedListing
+                    ? gateEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                        toolMeta: getPluginToolMeta,
+                      })
+                    : applyEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                        toolMeta: getPluginToolMeta,
+                      });
+                  listedMcpTools = applyFinalEffectiveToolPolicy({
+                    bundledTools: listed,
+                    config: turn.config,
+                    workspaceDir: turn.workspaceDir,
+                    conversationCapabilityProfile: capabilityProfile,
+                    warn: (message) => logWarn(message),
+                    fixedListing,
+                  });
+                  configuredMcp.restrictAppTools?.(
+                    applyFinalEffectiveToolPolicy({
+                      bundledTools: selectWorkerMcpAppGrant(
+                        configuredMcp.appTools,
+                        turn.toolsAllow,
+                      ),
+                      config: turn.config,
+                      workspaceDir: turn.workspaceDir,
+                      conversationCapabilityProfile: capabilityProfile,
+                      warn: (message) => logWarn(message),
+                    }),
+                  );
+                }
                 return filterWorkerPlacementTools(
-                  listsFixedToolSet(turn.sandboxSessionKey ?? placement.sessionKey)
-                    ? gateEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow)
-                    : applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
+                  [...listedCodingTools, ...listedMcpTools],
                   new Set(placementTools.map((tool) => tool.name)),
                   launchToolNames,
                 );
@@ -741,9 +814,13 @@ export async function executeWorkerTurn(
       });
     } finally {
       await githubGrant?.revoke();
-      await toolRuntime?.close();
-      stopWatchingClaim();
-      stopWatchingRun();
+      try {
+        await releaseConfiguredMcp();
+      } finally {
+        await toolRuntime?.close();
+        stopWatchingClaim();
+        stopWatchingRun();
+      }
     }
   });
 }

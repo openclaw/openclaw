@@ -2,7 +2,10 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  fetchChildSessionRows,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -17,10 +20,9 @@ import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
 
-type SessionLineageObservation = {
-  row: GatewaySessionRow;
-  reconcile: SessionCapability["reconcile"];
-};
+type SessionLineageObservation =
+  | { source: "observed"; row: GatewaySessionRow }
+  | { source: "read"; row: GatewaySessionRow; reconcile: SessionCapability["reconcile"] };
 
 export type SidebarChildSessionRead = {
   isCurrent: () => boolean;
@@ -130,7 +132,7 @@ export async function fetchSessionLineage(params: {
           break;
         }
         if (reconcile) {
-          selectedObservation = { row, reconcile };
+          selectedObservation = { source: "read", row, reconcile };
           if (params.publishSelected) {
             row = params.publishSelected(row, reconcile) ?? undefined;
             if (!params.isCurrent()) {
@@ -355,7 +357,13 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
-      const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
+      const rows = await fetchChildSessionRows({
+        sessions,
+        parentKey,
+        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        isCurrent,
+        initialResult,
+      });
       if (!rows || !isCurrent()) {
         return;
       }
@@ -681,6 +689,10 @@ export function publishActiveSessionLineage(
         return !freshest || (row.updatedAt ?? 0) > (freshest.updatedAt ?? 0) ? row : freshest;
       }, undefined);
   if (selectedRow) {
+    if (lineage.selectedObservation?.source === "observed") {
+      retainActiveSessionRow(owner, selectedRow, previousSelectedRow ?? undefined, inheritRow);
+      return;
+    }
     const reconcile: SessionCapability["reconcile"] =
       lineage.selectedObservation?.reconcile ??
       ((row, defaults, options) =>

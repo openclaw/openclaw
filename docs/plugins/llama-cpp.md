@@ -373,6 +373,54 @@ of a different recommendation. Declining leaves the configured routes unchanged.
 The hardware recommendation applies when no managed chat models are configured;
 custom models remain subject to the source's checksum and runtime verification.
 
+### Faster replies with a helper model
+
+Some catalog models have a small matching speed-up model that lets them finish
+answers faster. When the selected model and this machine qualify, managed setup
+first asks to install the model, then says whether the speed-up model is on or
+off and offers two choices: turn it on (or keep it on), or leave it off (or turn
+it off). The question says that the model then runs on the NVIDIA graphics card
+instead of the CPU, what it still needs to download, and how much graphics card
+memory the model and helper use together. Answers can be worded slightly
+differently from the model running alone.
+
+This is the only place to turn it on or off: run managed setup again and pick
+the other choice. In the Control UI, choose **Set up model** for the managed
+local server, which stays available while the managed llama.cpp server is
+installed. Running it again there, including to repair an install whose model
+file is gone, does not change the model your agent uses. Setup tests the model
+before saving, so a runtime that cannot load it is not saved. The current choice
+is listed first. Both choices take effect when setup finishes, without a manual
+restart, and the previous server, with its memory,
+stops by itself after 10 idle minutes. Setup keeps your own edits to the managed
+preset and removes only the lines it wrote; a line you changed counts as yours.
+Turning it off keeps the downloaded files, so turning it back on does not
+download them again. If the graphics card runtime or the helper cannot be
+installed, setup says so and finishes with the model alone on the CPU.
+
+The initial combination is Muse Glimmer 30B Q4_K_M with its DFlash2 Q4_K_M
+helper, on Linux x64 with a single NVIDIA L40S. Turning the helper on also moves
+the model to the graphics card with the managed CUDA 12.8 runtime, which needs
+NVIDIA driver 570.26 or newer
+([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
+checked December 7, 2026). The helper is a 1.65 GB download and the runtime
+about 0.81 GB; together, the model and helper use up to 23 GiB of graphics card
+memory. With the helper off, the runtime is the same as without this feature:
+CPU on Linux. CPU, Metal, Windows, other GPUs, larger contexts, and custom model
+files do not offer it. The selected model and context are never reduced to make
+the helper fit. Fresh setup recommends a model for the CPU runtime; to get the
+question, configure Muse Glimmer 30B as the managed model and run setup again.
+
+With the helper on, the whole model must stay on the graphics card. If it no
+longer fits there (for example, the card is busy), OpenClaw turns the helper
+off, logs a warning, and answers with the model alone. It stays off until you
+turn it back on in setup. Running setup again on a machine that no longer
+qualifies says that the helper is now off.
+
+Custom pairs remain available through a separately configured
+[existing llama-server](/plugins/llama-cpp#existing-llama-server). OpenClaw does
+not guess compatibility from nearby filenames.
+
 ## Managed local OCR and vision
 
 Run this on the Gateway host:
@@ -784,11 +832,7 @@ an ONNX model download.
 ## Troubleshooting
 
 - Managed setup: run `openclaw doctor` and `openclaw memory status --deep`.
-- Managed runtime status requires healthy `/health`, `/models`, and `/props`
-  endpoints and no model-load error. Optional `/metrics` can be `unavailable`
-  when a custom server omits `--metrics`; this does not make the runtime failed.
-- Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
-  the model is still loading.
+- Check `/health`, `/models`, and `/props`. Managed status requires healthy endpoints and no model-load error. HTTP 503 means loading; missing optional `/metrics` is harmless.
 - No tools: use a tool-capable Jinja template (`/props`:
   `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
@@ -806,6 +850,7 @@ an ONNX model download.
   not selected as the default. Retry after reviewing its tool support or choose
   another model.
 - Platforms without a verified managed build should use an existing server.
+- For compaction or memory-flush timeouts, see [Local models troubleshooting](/gateway/local-models#troubleshooting).
 - Managed embedding server keeps exiting or is OOM-killed: serve embeddings
   from an external [llmman](/providers/llmman#advanced-configuration) daemon
   instead. It relaunches a dead backend on the next request, and the Gateway

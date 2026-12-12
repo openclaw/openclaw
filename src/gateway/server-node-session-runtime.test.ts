@@ -1,20 +1,28 @@
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "./events.js";
 import { updateNodeRunnerInventory } from "./node-registry-private.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
+import { makeClient as makeBroadcastClient } from "./server-broadcast.test-helpers.js";
 import {
   createChatRunState,
   createSessionEventSubscriberRegistry,
   createSessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 import { createAgentEventHandler } from "./server-chat.js";
+import { createGatewayConnectionState } from "./server-connection-state.js";
 import { broadcastChatTerminal } from "./server-methods/chat-broadcast.js";
 import { createGatewayNodeSessionRuntime } from "./server-node-session-runtime.js";
+import { dispatchProfile } from "./server/client-fixtures.test-support.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import { createSessionRowProjection } from "./session-row-projection.js";
 
 const assistantMessage = (text: string) => ({
   role: "assistant",
@@ -207,6 +215,73 @@ test("does not publish queued session content after its captured reader loses ac
   expect(runtime.nodeSubscribe("node-a", "main", "conn-a")).toBe(true);
   await runtime.nodeSendToSession("main", "chat", { allowed: true });
   expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([{ allowed: true }]);
+});
+
+test("authorizes node chat fanout against the event's session and captured reader", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = {};
+    setRuntimeConfigSnapshot(cfg);
+    const readable = "agent:main:node-readable";
+    const hidden = "agent:main:node-hidden";
+    for (const [sessionKey, owner] of [
+      [readable, "reader"],
+      [hidden, "other"],
+    ] as const) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: sessionKey,
+          updatedAt: 1,
+          visibility: "draft",
+          createdActor: { type: "human", source: "profile", id: owner },
+        },
+      );
+    }
+    const connections = createGatewayConnectionState({
+      cfg,
+      scheduler: createTestGatewayScheduler(),
+      bootId: "node-fanout-session-scope",
+    });
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const detach = connections.attachSessionRowProjection(projection);
+    const reader = makeBroadcastClient("reader", "operator", ["operator.read"]).client;
+    reader.connect.device = { id: "node-a" } as GatewayWsClient["connect"]["device"];
+    reader.authenticatedUserProfile = dispatchProfile("reader");
+    reader.preparedSessionProfile = {
+      profileId: "reader",
+      aliases: new Set(["reader"]),
+      role: null,
+    };
+    connections.clients.add(reader);
+    const runtime = createRuntime({ captureNodeSessionRead: connections.captureNodeSessionRead });
+    const node = registerNode(runtime, "node", "generation-a");
+    try {
+      await projection.ensureMaterialized();
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(false);
+      runtime.nodeSendToAllSubscribed("chat", { sessionKey: hidden, secret: "hidden" });
+      runtime.nodeSendToAllSubscribed("agent", { secret: "keyless" });
+      runtime.nodeSendToAllSubscribed("chat", { sessionKey: readable, allowed: "fanout" });
+      await runtime.nodeSendToSession(readable, "chat", { allowed: "routed" });
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+        { sessionKey: readable, allowed: "fanout" },
+        { allowed: "routed" },
+      ]);
+      connections.clients.delete(reader);
+      runtime.nodeSendToAllSubscribed("agent", { sessionKey: readable, secret: "revoked" });
+      runtime.nodeSendToAllSubscribed("tick", { unrelated: true });
+      await vi.waitFor(() =>
+        expect(node.frames.map((frame) => JSON.parse(frame).payload)).toContainEqual({
+          unrelated: true,
+        }),
+      );
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toHaveLength(3);
+    } finally {
+      detach();
+      projection.dispose();
+      await connections.mentionInbox.dispose();
+    }
+  });
 });
 
 test("routes fanout and removes both session indexes through connected nodes", async () => {

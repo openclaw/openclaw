@@ -1,6 +1,43 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
+type ChildLoadingOwner = {
+  loadingChildSessionKeys: ReadonlySet<string>;
+  loadedChildSessionKeys: ReadonlySet<string>;
+};
+
+const noInitialChildLoading: ReadonlySet<string> = new Set();
+const initialChildLoading = new WeakMap<
+  ReadonlySet<string>,
+  WeakMap<ReadonlySet<string>, ReadonlySet<string>>
+>();
+
+export function sidebarInitialChildLoading(owner: ChildLoadingOwner): ReadonlySet<string> {
+  const loading = owner.loadingChildSessionKeys;
+  const loaded = owner.loadedChildSessionKeys;
+  if (loading.size === 0) {
+    return noInitialChildLoading;
+  }
+  let projections = initialChildLoading.get(loading);
+  const previous = projections?.get(loaded);
+  if (previous) {
+    return previous;
+  }
+  const pending = [...loading].filter((key) => !loaded.has(key));
+  const keys =
+    pending.length === 0
+      ? noInitialChildLoading
+      : pending.length === loading.size
+        ? loading
+        : new Set(pending);
+  if (!projections) {
+    projections = new WeakMap();
+    initialChildLoading.set(loading, projections);
+  }
+  projections.set(loaded, keys);
+  return keys;
+}
+
 /** Source identities invalidate derivations; visible revisions can suppress equivalent replacements. */
 export class SidebarProjectionMemo<T> {
   #slots: readonly unknown[] | undefined;

@@ -38,6 +38,8 @@ import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js"
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
+  /** This input was committed earlier; not a model-completion or external-delivery receipt. */
+  previouslyCommitted?: true;
   delivered: boolean;
   /** The settled answer was committed by the existing conversation-result writer. */
   conversationResultCommitted?: true;
@@ -81,6 +83,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
   requiredQueuedStartScope?: "operator.write";
+  capturedEmptyDefaultMain?: true;
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */

@@ -12,7 +12,7 @@ type WorkshopActionScope = { readonly retired: Promise<void> } | null;
 type WorkshopActionKind = "mutation" | "mode" | "learning";
 type WorkshopActionOwner = {
   readonly scope: WorkshopActionScope;
-  presentationFailed(kind: WorkshopActionKind, error: unknown): void;
+  presentationFailed(error: unknown): void;
 };
 
 /** Scoped pending feedback for actions whose result is not a predictable library move. */
@@ -80,7 +80,7 @@ export function createWorkshopActionPresentation(
       await present(captured, result, kind, expected);
     } catch (error) {
       if (owner.scope === captured.currentScope) {
-        owner.presentationFailed(kind, error);
+        owner.presentationFailed(error);
       }
     }
   };
