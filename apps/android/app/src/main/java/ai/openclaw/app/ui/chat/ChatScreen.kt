@@ -390,6 +390,7 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val chatMetadataRetryAvailable by viewModel.chatMetadataRetryAvailable.collectAsState()
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
@@ -967,6 +968,18 @@ internal fun ChatScreen(
       ChatNotice(
         title = nativeString("Chat needs attention"),
         body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (chatMetadataRetryAvailable) {
+            {
+              ClawSecondaryButton(
+                text = nativeString("Refresh"),
+                onClick = viewModel::retryChatMetadata,
+                icon = Icons.Default.Refresh,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {

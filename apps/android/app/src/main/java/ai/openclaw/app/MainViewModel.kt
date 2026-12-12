@@ -692,6 +692,7 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  val chatMetadataRetryAvailable: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canRetryMetadata }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
   val chatThinkingLevel: StateFlow<String> = runtimeState(initial = "off") { it.chat.thinkingLevel }
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =
@@ -1929,6 +1930,8 @@ class MainViewModel internal constructor(
   fun startNewChat(worktree: Boolean = false): Unit = ensureRuntime().startNewChat(worktree = worktree)
 
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
+
+  fun retryChatMetadata(): Unit = ensureRuntime().chat.retryChatMetadata()
 
   fun retryChatOutboxCommand(id: String): Unit = ensureRuntime().chat.retryOutboxCommand(id)
 

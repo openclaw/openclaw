@@ -374,6 +374,36 @@ class ChatControllerCatalogTest {
     }
 
   @Test
+  fun explicitCatalogRetryRequestsDiscoveryAndClearsWarning() =
+    runTest {
+      var catalog = "refreshFailed"
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") {
+            """{"refreshFailed":${catalog == "refreshFailed"},"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
+          }
+        }
+
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals("Some models could not be refreshed. Available models can still be selected. Tap Refresh to retry.", controller.errorText.value)
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      val passiveParams = chatControllerTestJson.parseToJsonElement(requests.single { it.first == "models.list" }.second!!).jsonObject
+      assertFalse("refresh" in passiveParams)
+
+      requests.clear()
+      catalog = "ok"
+      controller.retryChatMetadata()
+      advanceUntilIdle()
+
+      val retryParams = chatControllerTestJson.parseToJsonElement(requests.single { it.first == "models.list" }.second!!).jsonObject
+      assertEquals(JsonPrimitive(true), retryParams["refresh"])
+      assertNull(controller.errorText.value)
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+    }
+
+  @Test
   fun catalogDiagnosticsKeepChoicesAndClearOnRecovery() =
     runTest {
       val model = """{"id":"current","name":"Current","provider":"fixture","available":true}"""
