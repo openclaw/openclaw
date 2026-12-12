@@ -110,7 +110,8 @@ export type SpawnSubagentResult = {
   };
 } & (
   | { status: "accepted"; context: SpawnSubagentContextMode }
-  | { status: "forbidden" | "error"; context?: never }
+  | { status: "forbidden"; context?: never; workspacePolicy?: "inherit-only" }
+  | { status: "error"; context?: never }
 );
 
 export function rejectSubagentSpawnRequest(status: "error" | "forbidden", error: string) {

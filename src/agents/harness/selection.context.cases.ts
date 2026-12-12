@@ -55,6 +55,39 @@ export function registerSelectionContextCases({
     },
   );
 
+  it("carries the current sender's workspace constraint only while its helper is callable", async () => {
+    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));
+    registerHarness({ runAttempt, conversationToolPolicySupport: "exact" });
+    const params = {
+      ...createAttemptParams(),
+      agentHarnessId: "codex",
+      messageProvider: "telegram",
+      config: {
+        tools: {
+          toolsBySender: {
+            "id:reader": { allow: ["sessions_spawn", "read"] },
+            "id:quiet": { allow: ["read"] },
+          },
+        },
+      },
+    };
+    for (const [senderId, delegationCapability, expected] of [
+      ["reader", undefined, true],
+      ["quiet", undefined, false],
+      ["ordinary", undefined, false],
+      ["reader", "report_only", false],
+      ["reader", undefined, true],
+    ] as const) {
+      await runAgentHarnessAttempt({ ...params, senderId, delegationCapability });
+      const attempt = runAttempt.mock.calls.at(-1)?.[0];
+      expect(attempt).toBeDefined();
+      expect(
+        attempt?.currentInboundContext?.text?.includes("in the inherited workspace") ?? false,
+      ).toBe(expected);
+      expect(attempt?.extraSystemPrompt ?? "").not.toContain("in the inherited workspace");
+    }
+  });
+
   it("carries a runtime-event completion result into the plugin harness inbound context", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("native"));
     registerHarness({ runAttempt });

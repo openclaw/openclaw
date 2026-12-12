@@ -1,4 +1,5 @@
 import type { MessageOptions } from "@github/copilot-sdk";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentMessage, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   detectAndLoadAgentHarnessPromptImages,
@@ -147,6 +148,7 @@ export async function createMessageOptions(
     provider: ResolvedCopilotProvider;
     sandbox: SandboxContext | null;
     workspaceOnly: boolean;
+    includeInboundContext: boolean;
   },
 ): Promise<MessageOptions> {
   async function resolvePromptImages() {
@@ -189,8 +191,12 @@ export async function createMessageOptions(
   const providerHeaders = context.provider.provider?.headers;
   const requestHeaders =
     providerHeaders && Object.keys(providerHeaders).length > 0 ? providerHeaders : undefined;
+  const prompt = context.includeInboundContext
+    ? buildCurrentInboundPrompt({ prompt: params.prompt, context: params.currentInboundContext })
+    : params.prompt;
   return {
-    prompt: params.prompt,
+    prompt,
+    ...(prompt !== params.prompt ? { displayPrompt: params.prompt } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(requestHeaders ? { requestHeaders } : {}),
   };
