@@ -373,7 +373,9 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
-    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
+    disablePluginTools:
+      toolsAllow?.length === 0 &&
+      (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow]).some((cap) => cap.length === 0),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
