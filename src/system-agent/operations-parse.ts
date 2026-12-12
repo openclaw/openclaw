@@ -493,8 +493,17 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         .filter(Boolean)
         .join("\n\n");
     }
-    case "template-install":
-      return `add ClawHub Template ${operation.source.packageName}@${operation.source.version} as agent ${operation.agentId} using reviewed plan ${operation.planIntegrity}`;
+    case "template-install": {
+      const source = operation.source;
+      const label = !("kind" in source)
+        ? `ClawHub Template ${source.packageName}@${source.version}`
+        : source.kind === "local"
+          ? `local Template ${source.path}`
+          : source.kind === "git"
+            ? `GitHub Template ${source.repository}@${source.commit}`
+            : "uploaded Template archive";
+      return `add ${label} as agent ${operation.agentId} using reviewed plan ${operation.planIntegrity}`;
+    }
     case "plugin-activate-artifact":
       return `install the trusted plugin artifact ${operation.path} (SHA256 ${operation.sha256}), including its declared capabilities and native UI; restart the Gateway to load it`;
     case "plugin-uninstall":

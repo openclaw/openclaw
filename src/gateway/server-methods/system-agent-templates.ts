@@ -43,7 +43,14 @@ export function withSystemAgentTemplateRequests(
         assertCurrent();
         const result = await planTemplateAddForRequest({ ...options, params }).catch(
           (error: unknown) => {
-            throw new Error(reportTemplateAddFailure(error, "plan"), { cause: error });
+            throw new Error(
+              reportTemplateAddFailure(
+                error,
+                "plan",
+                "kind" in params.source ? params.source.kind : undefined,
+              ),
+              { cause: error },
+            );
           },
         );
         assertCurrent();
@@ -60,7 +67,14 @@ export function withSystemAgentTemplateRequests(
           params,
           sessionMutationCommitGuard: commitGuard,
         }).catch((error: unknown) => {
-          throw new Error(reportTemplateAddFailure(error, "apply"), { cause: error });
+          throw new Error(
+            reportTemplateAddFailure(
+              error,
+              "apply",
+              "kind" in params.source ? params.source.kind : undefined,
+            ),
+            { cause: error },
+          );
         });
       },
     };
