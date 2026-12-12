@@ -533,6 +533,21 @@ describe("broadcast send outcomes through native actions", () => {
       ]);
     });
 
+    it("refuses a message-tool reply whose prepared payload is only the silent-reply token", async () => {
+      const result = await runMessageAction({
+        ...sourceInput,
+        actionOrigin: "message-tool",
+        sessionKey: "agent:main:main",
+        params: { message: " no_reply " },
+        toolContext: { currentChannelProvider: "webchat" },
+      });
+
+      expect(result).toMatchObject({
+        handledBy: "internal-source",
+        payload: { status: "suppressed", reason: "no_reply_control_token" },
+      });
+    });
+
     it.each([
       {
         name: "private source without an address",

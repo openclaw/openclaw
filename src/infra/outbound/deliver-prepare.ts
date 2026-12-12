@@ -33,6 +33,7 @@ import {
 } from "./prepared-batch.js";
 import type { OutboundPayloadPlan } from "./reply-payload-parts.js";
 import { createReplyToDeliveryPolicy, normalizeOutboundReplyFacts } from "./reply-policy.js";
+import { claimSilentReplyRefusal } from "./silent-reply-send-refusal.js";
 
 class OutboundPayloadPreparationError extends Error {
   constructor(error: unknown) {
@@ -142,6 +143,8 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
+  // Claimed before any await, so only this batch can be the message-tool send's own.
+  const refuseSilentReplyOnly = claimSilentReplyRefusal();
   const reply = normalizeOutboundReplyFacts(params);
   const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
@@ -164,7 +167,16 @@ export async function prepareStructuredOutboundPayloadBatch(
   }
   const preservePayloadMetadata = structuredPlan ? preserveTransformedPayloadMetadata : undefined;
   const copyMetadata = preservePayloadMetadata ?? ((_source, payload) => payload);
-  const normalized = normalizePayloadsForChannelDelivery(plan, handler, preservePayloadMetadata);
+  // A message-tool send prepared down to only the silent-reply token has nothing visible to send.
+  // The channel's own normalizer judges the rest, so metadata it would not send on its own, such
+  // as a Telegram message effect, is not content.
+  const deliversWithoutText = (payload: ReplyPayload) =>
+    normalizeTransformedPayloadForDelivery(payload, handler, (_source, next) => next) !== null;
+  const normalized = normalizePayloadsForChannelDelivery(
+    plan,
+    handler,
+    preservePayloadMetadata,
+  ).filter((entry) => !refuseSilentReplyOnly?.(entry.payload, deliversWithoutText));
   const normalizedIndexes = new Set(normalized.map((entry) => entry.index));
   const entries: PreparedOutboundBatchEntry[] = [];
   for (const [sourceIndex] of params.payloads.entries()) {

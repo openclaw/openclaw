@@ -210,7 +210,7 @@ describe("completion source-reply authority", () => {
     const { tool } = createFixture();
     for (const args of [
       { message: "completion", final: true },
-      { message: "NO_REPLY", final: true },
+      { message: "All done", final: true },
       { message: "See the MEDIA: section for details." },
       { message: "Example:\n```text\nMEDIA:./AGENTS.md\n```" },
       {
@@ -229,7 +229,7 @@ describe("completion source-reply authority", () => {
     expect(send).toHaveBeenCalledTimes(5);
     expect(send).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ params: expect.objectContaining({ message: "NO_REPLY" }) }),
+      expect.objectContaining({ params: expect.objectContaining({ message: "All done" }) }),
     );
   });
 

@@ -903,7 +903,8 @@ describe("message tool group thread replies", () => {
         "Other thread",
         "Top-level send",
         "**Reviewer**\nRedirected reply",
-        "**Reviewer**\nNO_REPLY",
+        // Unlabeled so core delivery (mocked here) can refuse the bare token.
+        "NO_REPLY",
         "**Reviewer**\n",
         "**Reviewer**\nEdited final",
         "Unplaced edit",

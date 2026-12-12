@@ -15,6 +15,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
+import { isSilentReplySendText } from "../../infra/outbound/message-action-send.js";
 import { resolveActionDeliveryTargetAlias } from "../../infra/outbound/message-action-spec.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import { isDeliveredCurrentSourceReply } from "../../infra/outbound/source-reply-mirror.js";
@@ -101,8 +102,28 @@ export function prepareMessageToolGroupThread(
     if (!text && hasSanitizedSendPayloadContent({ ...args, location: undefined })) {
       args.message = formatGroupThreadReply("");
     }
+    // A label would turn a send of only the silent-reply token into visible text that delivery
+    // cannot refuse. A send that delivers other content keeps its label; a location beside
+    // text is omitted by the send, so it does not count.
+    const deliversOtherContent =
+      hasSanitizedSendPayloadContent({
+        ...args,
+        message: undefined,
+        text: undefined,
+        content: undefined,
+        caption: undefined,
+        SendMessage: undefined,
+        location: undefined,
+      }) ||
+      // The send also takes the image alias and synthesizes explicit speech.
+      [args.image, args.voiceText].some((value) => typeof value === "string" && value.trim());
     for (const field of ["message", "text", "content", "caption"]) {
-      if (text && typeof args[field] === "string" && args[field].trim()) {
+      if (
+        text &&
+        typeof args[field] === "string" &&
+        args[field].trim() &&
+        (deliversOtherContent || !isSilentReplySendText(args[field]))
+      ) {
         args[field] = formatGroupThreadReply(args[field]);
       }
     }

@@ -707,6 +707,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/slack-queued-dm-thread.integration.test.ts",
   "test/whatsapp-queued-swipe-quote.integration.test.ts",
   "test/telegram-outbound-permanent-rejection-loopback.test.ts",
+  "test/message-tool-no-reply-send.integration.test.ts",
   "src/agents/bash-tools.exec-cron-grant.test.ts",
   "src/agents/bash-tools.exec-host-gateway.test.ts",
   "src/agents/tools/gateway.hosted-routing.test.ts",
