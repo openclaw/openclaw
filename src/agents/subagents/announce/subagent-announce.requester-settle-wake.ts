@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -645,17 +646,21 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         );
       };
       try {
-        delivery = await withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
-          followup
-            ? withFollowupSuccessor(
-                followup.successor(settledBatch, directIdempotencyKey, () => {
-                  if (!isSourceSessionEffectsAllowed()) {
-                    throw new Error("Followup completion cohort changed.");
-                  }
-                }),
-                dispatch,
-              )
-            : dispatch(),
+        delivery = await deliverGoalCommandResult(
+          { sessionKey: requesterSessionKey, runId: directIdempotencyKey },
+          () =>
+            withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
+              followup
+                ? withFollowupSuccessor(
+                    followup.successor(settledBatch, directIdempotencyKey, () => {
+                      if (!isSourceSessionEffectsAllowed()) {
+                        throw new Error("Followup completion cohort changed.");
+                      }
+                    }),
+                    dispatch,
+                  )
+                : dispatch(),
+            ),
         );
       } finally {
         await waitForRequesterDelivery?.();

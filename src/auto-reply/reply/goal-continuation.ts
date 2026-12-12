@@ -52,12 +52,13 @@ type ParkedGoal = {
   settled: Map<string, SettledCommand>;
 };
 
-const { goalStarters, parkedGoals, commandInputs } = resolveGlobalSingleton(
+const { goalStarters, parkedGoals, commandInputs, resultRuns } = resolveGlobalSingleton(
   Symbol.for("openclaw.goalContinuation"),
   () => ({
     goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
     parkedGoals: new Map<string, ParkedGoal>(),
     commandInputs: new WeakSet<SessionControllerInput>(),
+    resultRuns: new Set<string>(),
   }),
 );
 
@@ -440,22 +441,32 @@ export function recordGoalCommandSettlement(
   params: SettledCommand & { sessionKey?: string },
 ): void {
   const parked = params.sessionKey ? parkedGoals.get(params.sessionKey) : undefined;
-  parked?.settled.set(params.runId, {
+  if (!parked || !resultRuns.has(JSON.stringify([params.sessionKey, params.runId]))) {
+    return;
+  }
+  parked.settled.set(params.runId, {
     runId: params.runId,
     result: params.result,
     succeeded: params.succeeded,
   });
 }
 
-export async function deliverGoalCommandInput<T>(
-  input: SessionControllerInput,
+export async function deliverGoalCommandResult<T>(
+  command: { sessionKey: string; runId: string; input?: SessionControllerInput },
   deliver: () => Promise<T>,
 ): Promise<T> {
-  commandInputs.add(input);
+  const run = JSON.stringify([command.sessionKey, command.runId]);
+  resultRuns.add(run);
+  if (command.input) {
+    commandInputs.add(command.input);
+  }
   try {
     return await deliver();
   } finally {
-    commandInputs.delete(input);
+    resultRuns.delete(run);
+    if (command.input) {
+      commandInputs.delete(command.input);
+    }
   }
 }
 

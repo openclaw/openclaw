@@ -22,6 +22,7 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { mintReplyMessageActionTurnCapability } from "./agent-runner-utils.js";
 import {
+  deliverGoalCommandResult,
   enqueueTurnSuccessor,
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
@@ -454,8 +455,15 @@ describe("Goal parked behind a command turn", () => {
     f.params.result = yielded;
     return f;
   };
-  const settleCommand = (sessionKey: string, succeeded = true, result = normal) =>
-    recordGoalCommandSettlement({ runId: "settle-run", sessionKey, result, succeeded });
+  const settleCommand = (
+    sessionKey: string,
+    succeeded = true,
+    result = normal,
+    runId = "settle-run",
+  ) =>
+    deliverGoalCommandResult({ sessionKey, runId }, async () =>
+      recordGoalCommandSettlement({ runId, sessionKey, result, succeeded }),
+    );
 
   it("continues after the child-result turn with the waiting turn's route and authority", async () => {
     const f = parked();
@@ -497,7 +505,7 @@ describe("Goal parked behind a command turn", () => {
     holds--;
     expect(holds).toBe(1);
     expect(released).not.toHaveBeenCalled();
-    settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey);
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
     expect(queued?.originatingThreadId).toBe("original-thread");
@@ -530,7 +538,7 @@ describe("Goal parked behind a command turn", () => {
     };
     await enqueueTurnSuccessor(f.params);
     f.operation.complete();
-    settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey);
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     expect(enqueueFollowupRun).toHaveBeenCalledOnce();
   });
@@ -539,15 +547,15 @@ describe("Goal parked behind a command turn", () => {
     const f = parked();
     await enqueueTurnSuccessor(f.params);
     f.operation.complete();
-    settleCommand(f.params.sessionKey, false);
+    await settleCommand(f.params.sessionKey, false);
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
-    settleCommand(f.params.sessionKey, true, {
+    await settleCommand(f.params.sessionKey, true, {
       ...normal,
       meta: { ...normal.meta, timeoutPhase: "provider" as const },
     });
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
-    settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey);
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     expect(enqueueFollowupRun).toHaveBeenCalledOnce();
   });
@@ -572,19 +580,28 @@ describe("Goal parked behind a command turn", () => {
     const f = parked();
     await enqueueTurnSuccessor(f.params);
     f.operation.complete();
-    settleCommand(f.params.sessionKey);
-    recordGoalCommandSettlement({
-      runId: "unrelated-run",
-      sessionKey: f.params.sessionKey,
-      result: normal,
-      succeeded: false,
-    });
+    await settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey, false, normal, "unrelated-run");
     await resumeParkedGoal(f.params.sessionKey, "other-run");
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
       `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
     );
+  });
+
+  it("saves no settlement from a command run that delivered no child result", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    recordGoalCommandSettlement({
+      runId: "unrelated-run",
+      sessionKey: f.params.sessionKey,
+      result: normal,
+      succeeded: true,
+    });
+    await resumeParkedGoal(f.params.sessionKey, "unrelated-run");
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
   it("does not continue a different Goal than the one that was parked", async () => {
@@ -595,7 +612,7 @@ describe("Goal parked behind a command turn", () => {
       ...entry(),
       goal: { ...entry().goal!, id: "replacement-goal" },
     });
-    settleCommand(f.params.sessionKey);
+    await settleCommand(f.params.sessionKey);
     await resumeParkedGoal(f.params.sessionKey, "settle-run");
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
@@ -641,7 +658,7 @@ describe("Goal parked behind a command turn", () => {
         });
       }
       if (change !== "not settled") {
-        settleCommand(f.params.sessionKey);
+        await settleCommand(f.params.sessionKey);
       }
       await resumeParkedGoal(f.params.sessionKey, "settle-run");
       expect(enqueueFollowupRun).not.toHaveBeenCalled();

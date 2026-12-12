@@ -30,7 +30,7 @@ import {
   resolveSubagentCompletionOrigin,
 } from "../agents/subagents/announce/subagent-announce-origin.js";
 import {
-  deliverGoalCommandInput,
+  deliverGoalCommandResult,
   resumeParkedGoal,
 } from "../auto-reply/reply/goal-continuation.js";
 import { runWithOperatorToolGatewayContinuationContext } from "../gateway/server-plugin-in-process-authority.js";
@@ -285,7 +285,10 @@ async function deliverAgentHarnessCompletionBound(
           if (!controllerInput) {
             return announce();
           }
-          const receipt = await deliverGoalCommandInput(controllerInput, announce);
+          const receipt = await deliverGoalCommandResult(
+            { sessionKey: requester.canonicalKey, runId: sourceRunId, input: controllerInput },
+            announce,
+          );
           if (
             (params.status === "succeeded" || params.status === "failed") &&
             receipt.path === "direct" &&
