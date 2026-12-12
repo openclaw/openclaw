@@ -358,7 +358,7 @@ export function activateCodexAttemptTurn(
       // transcript message and image references stay the user text alone.
       const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
       const attachmentNote = await connection.prepareInputAttachments({
-        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
+        maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
@@ -385,23 +385,19 @@ export function activateCodexAttemptTurn(
         transcriptPrompt: text,
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
-      const withAttachment = (value: string) =>
-        attachmentNote &&
-        (attachmentNote.required ||
-          value.length + attachmentNote.text.length + 2 <= CODEX_TURN_START_TEXT_INPUT_MAX_CHARS)
-          ? `${value}\n\n${attachmentNote.text}`
-          : value;
-      const input = buildCodexUserInput(withAttachment(inputText), result.images);
+      const requiredNote = attachmentNote?.required ? `\n\n${attachmentNote.text}` : "";
+      const input = buildCodexUserInput(inputText + requiredNote, result.images);
       const consume = options.currentInboundContext?.consumeForSubmission;
       return {
         input,
+        optionalNote: attachmentNote?.required ? undefined : attachmentNote?.text,
         ...(consume && {
           inputAtSubmission: () => {
             const current = prependCurrentInboundContext(text, consume());
             if (current === inputText) {
               return input;
             }
-            return [...buildCodexUserInput(withAttachment(current)), ...input.slice(1)];
+            return [...buildCodexUserInput(current + requiredNote), ...input.slice(1)];
           },
         }),
         message: {

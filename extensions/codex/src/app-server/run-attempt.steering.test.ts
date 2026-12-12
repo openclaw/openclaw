@@ -16,6 +16,7 @@ import {
 import { expect, it, onTestFinished, vi } from "vitest";
 import { prependCodexOpenClawPromptContext } from "./attempt-context.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
@@ -108,6 +109,38 @@ function assistantItem(
 
 const consumedUser = (clientId: string, id = "steered-user-message") =>
   itemNotification("item/completed", { id, type: "userMessage", clientId });
+
+it("fits local file notes across the refreshed steering batch in Unicode code points", async () => {
+  const harness = createStartedThreadHarness();
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async ({ turn }) => (turn ? note : undefined),
+  };
+  const updated = "📦".repeat(32);
+  const first = `${updated}\n\ncheck\n\n${note}`;
+  const second = "b".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - Array.from(first).length);
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = await waitForRegisteredRun(params.sessionId);
+    const options = { debounceMs: 5, waitForTranscriptCommit: false };
+    await Promise.all([
+      handle.queueMessage("check", {
+        ...options,
+        currentInboundContext: { text: "draft", consumeForSubmission: () => ({ text: updated }) },
+      }),
+      handle.queueMessage(second, options),
+    ]);
+    const [request] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(request)));
+    expect(request?.params).toMatchObject({ input: [{ text: first }, { text: second }] });
+  } finally {
+    await complete(harness);
+    await run;
+  }
+});
 
 it("checks authored quotes from two steering submissions consumed in one native model step", async () => {
   const plugin = path.join(tempDir, "quote-probe");

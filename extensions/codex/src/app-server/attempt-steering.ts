@@ -14,6 +14,7 @@ import {
   isCodexAppServerIndeterminateTransportError,
   type CodexAppServerClient,
 } from "./client.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import type { CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
@@ -112,6 +113,14 @@ type CodexSteeringCommitItem = Pick<
   "isInboundUserMessage" | "isInboundUserReply" | "userTurnTranscriptRecorder"
 >;
 
+function countTextCodePoints(text: string): number {
+  let chars = 0;
+  for (let offset = 0; offset < text.length; chars += 1) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return chars;
+}
+
 /**
  * Creates a queue that batches steer messages while still serializing
  * app-server `turn/steer` requests.
@@ -132,6 +141,7 @@ export function createCodexSteeringQueue(params: {
   ) => Promise<{
     input: CodexUserInput[];
     inputAtSubmission?: () => CodexUserInput[];
+    optionalNote?: string;
     message: AgentMessage;
   }>;
   onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
@@ -359,6 +369,7 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
+      let fitNotes = liveItems.some((item) => item.prepared.optionalNote);
       const request = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
@@ -383,6 +394,26 @@ export function createCodexSteeringQueue(params: {
             (item) =>
               (item.submittedInput ??= item.prepared.inputAtSubmission?.() ?? item.prepared.input),
           );
+          if (fitNotes) {
+            fitNotes = false;
+            let remaining = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+            for (const part of request.input) {
+              if (part.type === "text") {
+                remaining -= countTextCodePoints(part.text);
+              }
+            }
+            for (const item of liveItems) {
+              const note = item.prepared.optionalNote;
+              const first = item.submittedInput?.[0];
+              if (note && first?.type === "text") {
+                const chars = countTextCodePoints(note) + 2;
+                if (chars <= remaining) {
+                  first.text += `\n\n${note}`;
+                  remaining -= chars;
+                }
+              }
+            }
+          }
           dispatchedBatches.set(request.clientUserMessageId, liveItems);
           if (liveItems.length === 0) {
             skippedRevokedBatch = true;
