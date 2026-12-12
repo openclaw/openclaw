@@ -86,6 +86,7 @@ export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   toolNames: readonly string[];
+  finalSourceReplySignal?: AbortSignal;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -242,6 +243,7 @@ export async function openHarnessToolLoopback(params: {
       replyToMode: attempt.replyToMode,
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
+    const finalSourceReply = new AbortController();
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
@@ -271,7 +273,17 @@ export async function openHarnessToolLoopback(params: {
         });
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {
-          recordMessagingResult(facts, messagingContext, attempt, call, result, isError);
+          const final = recordMessagingResult(
+            facts,
+            messagingContext,
+            attempt,
+            call,
+            result,
+            isError,
+          );
+          if (final) {
+            finalSourceReply.abort();
+          }
         }
         const media = isError
           ? undefined
@@ -310,6 +322,7 @@ export async function openHarnessToolLoopback(params: {
         "x-openclaw-cli-capture-key": captureKey,
       }),
       toolNames: buildMcpToolSchema(tools).map((tool) => tool.name),
+      finalSourceReplySignal: finalSourceReply.signal,
       close: () =>
         (closed ??= (async () => {
           try {
@@ -365,7 +378,7 @@ function recordMessagingResult(
     target,
   });
   if (!classified) {
-    return;
+    return false;
   }
   const { currentSourceReply, sourceReplyFinal, progress, partialDelivery } = classified;
   if (classified.sourceReplyDelivered) {
@@ -390,4 +403,5 @@ function recordMessagingResult(
         ? collectAgentHarnessMessagingMediaUrls(args)
         : [],
   });
+  return currentSourceReply && !progress && sourceReplyFinal === true;
 }

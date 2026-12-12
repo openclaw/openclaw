@@ -290,6 +290,17 @@ describe("openHarnessToolLoopback", () => {
     );
     capture.onToolCallResult({
       toolName: "message",
+      args: { action: "send", message: "Elsewhere", target: "other-chat", final: true },
+      outcome: "completed",
+      result: {
+        details: {
+          messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+        },
+      },
+    });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    capture.onToolCallResult({
+      toolName: "message",
       args: { action: "send", message: "MSG-OK" },
       outcome: "completed",
       result: {
@@ -298,9 +309,10 @@ describe("openHarnessToolLoopback", () => {
         },
       },
     });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
     expect(await loopback.close()).toMatchObject({
       didDeliverSourceReplyViaMessageTool: true,
-      messagingToolSentTexts: ["MSG-OK"],
+      messagingToolSentTexts: ["Elsewhere", "MSG-OK"],
     });
   });
 
@@ -330,6 +342,7 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     const facts = await loopback.close();
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
     expect(facts.didSendViaMessagingTool).toBe(true);
     expect(facts.didDeliverSourceReplyViaMessageTool).toBeUndefined();
     expect(facts.messagingToolSentTexts).toEqual([]);
@@ -442,5 +455,6 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
   });
 });
