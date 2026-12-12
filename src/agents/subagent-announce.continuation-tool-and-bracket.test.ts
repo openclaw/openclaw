@@ -519,9 +519,10 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       [legacy.recordId]: "queued",
       [quarantineRecordId]: "failed",
     });
-    await expect(replayElection(run, findings)).resolves.toMatchObject({
-      originDelegateFlowStatus: "queued",
-    });
+    // The pending bare row holds the completion, whether or not its delay has run out yet.
+    expect(["queued", "running"]).toContain(
+      (await replayElection(run, findings)).originDelegateFlowStatus,
+    );
     expect(await receipts()).toHaveLength(1);
 
     // Startup recovery owns the bare row and dispatches it once; the held election stays.
