@@ -559,6 +559,7 @@ describe("application session placement startup", () => {
       startup.start(input);
       const pendingTurn = startup.get(key)?.initialTurn;
       expect(pendingTurn).toMatchObject({
+        sendState: "waiting-idle",
         text: message,
         attachments: [{ fileName: "note.txt", dataUrl: "data:text/plain;base64,SGk=" }],
       });

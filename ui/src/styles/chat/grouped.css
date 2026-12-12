@@ -221,7 +221,8 @@
 }
 
 /* Delivery recovery stays visible even when identity metadata is collapsed. */
-.chat-group-footer.chat-group-footer--send-status {
+.chat-group-footer.chat-group-footer--send-status,
+.chat-group-footer:has(.chat-send-status) {
   --chat-footer-detail-position: static;
   --chat-footer-disclosure-opacity: 1;
   --chat-footer-disclosure-pointer-events: auto;
@@ -421,7 +422,8 @@
   overflow-wrap: anywhere;
 }
 
-.chat-group-footer--send-status .chat-group-footer__meta {
+.chat-group-footer--send-status .chat-group-footer__meta,
+.chat-group-footer__meta:has(.chat-send-status) {
   flex-wrap: wrap;
 }
 
