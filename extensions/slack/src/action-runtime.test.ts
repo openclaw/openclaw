@@ -432,10 +432,10 @@ it("downloads with a limit changed during the turn and names the key when over i
   const turnConfig = getRuntimeConfigSnapshot({ capture: true }) ?? slackConfig();
   setRuntimeConfigSnapshot(slackConfig({ mediaMaxMb: 250 }));
   downloadSlackFile.mockImplementationOnce(async (_fileId, opts) => {
-    if (opts && typeof opts === "object" && "onUnavailable" in opts && "overLimitReason" in opts) {
-      const { onUnavailable, overLimitReason } = opts;
-      if (typeof onUnavailable === "function") {
-        onUnavailable(overLimitReason);
+    if (opts && typeof opts === "object" && "onOverLimit" in opts) {
+      const { onOverLimit } = opts;
+      if (typeof onOverLimit === "function") {
+        onOverLimit();
       }
     }
     return null;
@@ -464,6 +464,7 @@ it("returns non-image downloadFile results as file metadata instead of image con
     path: "/tmp/openclaw-media/report.pdf",
     contentType: "application/pdf",
     placeholder: "[Slack file: report.pdf (fileId: F123)]",
+    size: 1024,
   });
 
   const result = await handleSlackAction(

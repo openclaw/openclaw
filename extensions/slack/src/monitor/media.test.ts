@@ -554,6 +554,7 @@ describe("Slack message file intake", () => {
   });
   const preloadedFile = (fileName: string, reference: string) => ({
     path: `/tmp/${fileName}`,
+    size: 1,
     fileName,
     placeholder: `[Slack file: ${fileName} (${reference})]`,
   });
@@ -638,6 +639,7 @@ describe("Slack message file intake", () => {
     const voice = file("FVOICE");
     const preloaded = {
       path: "/tmp/preloaded-voice.ogg",
+      size: 1,
       contentType: "audio/ogg",
       placeholder: "[Slack file: voice.ogg (fileId: FVOICE)]",
     };

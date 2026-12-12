@@ -163,6 +163,18 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
     expect((await fs.stat(f.destination(source))).size).toBe(51 * 1024 * 1024);
   });
 
+  it("keeps the turn and names the setting when a file is above the staging limit", async () => {
+    const small = await writeMedia("inbound/small.txt", "small");
+    const large = await writeMedia("remote-cache/large.zip", "");
+    await fs.truncate(large, 50 * 1024 * 1024 + 1);
+    const note = await prepareMedia([{ path: large }, { path: small }]);
+    expect(note?.split("\n")).toEqual([
+      `[media attached: ${f.destination(small)}]`,
+      "[media unavailable: large.zip is larger than the 50 MB limit for files copied to a remote workspace; raise agents.defaults.mediaMaxMb to copy it]",
+    ]);
+    await expect(fs.stat(f.destination(large))).rejects.toThrow();
+  });
+
   it("hydrates a managed video for a sandboxed remote turn without rewriting its recorded reference", async () => {
     const bytes = Buffer.from("0000001c6674797069736f6d0000000069736f6d0000000000000000", "hex");
     await writeMedia("inbound/input.mp4", bytes);
@@ -201,55 +213,47 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
     expect(await fs.readFile(f.destination(second), "utf8")).toBe("other");
   });
 
-  it.each([
-    "outside",
-    "symlink",
-    "invalid-uri",
-    "oversized",
-    "unmarked-directory",
-    "bad-marker",
-    "non-file",
-  ])("rejects unsafe staging: %s", async (kind) => {
-    const existing = ["unmarked-directory", "bad-marker", "non-file"].includes(kind);
-    let source = existing ? await writeMedia() : path.join(f.gateway, "secret.txt");
-    if (!existing) {
-      await fs.writeFile(source, "secret");
-    }
-    if (kind === "symlink") {
-      const outside = source;
-      source = path.join(getMediaDir(), "remote-cache", "escape.txt");
-      await fs.symlink(outside, source);
-    } else if (kind === "invalid-uri") {
-      source = "media://inbound/nested%2Fsecret.txt";
-    } else if (kind === "oversized") {
-      source = await writeMedia("remote-cache/large.bin", "");
-      await fs.truncate(source, 50 * 1024 * 1024 + 1);
-    }
-    const destination = f.destination(source);
-    const markerPath = path.join(path.dirname(destination), ".gitignore");
-    if (kind === "non-file") {
-      await prepareMedia([{ path: source }]);
-      await fs.unlink(destination);
-      await fs.mkdir(destination);
-    } else if (existing) {
-      await fs.mkdir(path.dirname(destination), { recursive: true });
-      if (kind === "bad-marker") {
-        await fs.writeFile(markerPath, "user marker");
+  it.each(["outside", "symlink", "invalid-uri", "unmarked-directory", "bad-marker", "non-file"])(
+    "rejects unsafe staging: %s",
+    async (kind) => {
+      const existing = ["unmarked-directory", "bad-marker", "non-file"].includes(kind);
+      let source = existing ? await writeMedia() : path.join(f.gateway, "secret.txt");
+      if (!existing) {
+        await fs.writeFile(source, "secret");
       }
-    }
-    f.create.mockClear();
-    const media = existing ? { path: source } : { path: source, workspaceDir: f.gateway };
-    await expect(prepareMedia([media])).rejects.toThrow();
-    if (kind !== "non-file") {
-      expect(f.create).not.toHaveBeenCalled();
-    }
-    if (!existing) {
-      expect(await fs.readdir(f.harness)).toEqual([]);
-    }
-    if (kind === "bad-marker") {
-      expect(await fs.readFile(markerPath, "utf8")).toBe("user marker");
-    }
-  });
+      if (kind === "symlink") {
+        const outside = source;
+        source = path.join(getMediaDir(), "remote-cache", "escape.txt");
+        await fs.symlink(outside, source);
+      } else if (kind === "invalid-uri") {
+        source = "media://inbound/nested%2Fsecret.txt";
+      }
+      const destination = f.destination(source);
+      const markerPath = path.join(path.dirname(destination), ".gitignore");
+      if (kind === "non-file") {
+        await prepareMedia([{ path: source }]);
+        await fs.unlink(destination);
+        await fs.mkdir(destination);
+      } else if (existing) {
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        if (kind === "bad-marker") {
+          await fs.writeFile(markerPath, "user marker");
+        }
+      }
+      f.create.mockClear();
+      const media = existing ? { path: source } : { path: source, workspaceDir: f.gateway };
+      await expect(prepareMedia([media])).rejects.toThrow();
+      if (kind !== "non-file") {
+        expect(f.create).not.toHaveBeenCalled();
+      }
+      if (!existing) {
+        expect(await fs.readdir(f.harness)).toEqual([]);
+      }
+      if (kind === "bad-marker") {
+        expect(await fs.readFile(markerPath, "utf8")).toBe("user marker");
+      }
+    },
+  );
 
   it("does not fetch HTTP references or invent source files for inline images", async () => {
     await expect(

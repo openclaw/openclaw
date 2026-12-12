@@ -715,15 +715,15 @@ function hasSlackScopeProof(params: {
 /**
  * Downloads a Slack file by ID and saves it to the local media store.
  * Fetches a fresh download URL via files.info to avoid using stale private URLs.
- * Returns null when the file cannot be found or downloaded; `onUnavailable` receives the reason a
- * found file could not be downloaded.
+ * Returns null when the file cannot be found or downloaded; `onOverLimit` fires when the file is
+ * larger than `maxBytes`.
  */
 export async function downloadSlackFile(
   fileId: string,
   opts: SlackActionClientOpts & {
     maxBytes: number;
     overLimitReason?: string;
-    onUnavailable?: (reason: string) => void;
+    onOverLimit?: () => void;
     channelId: string;
     threadId?: string;
   },
@@ -765,9 +765,8 @@ export async function downloadSlackFile(
   if (media) {
     return media;
   }
-  const reason = unavailableFiles.values().next().value;
-  if (reason) {
-    opts.onUnavailable?.(reason);
+  if (opts.overLimitReason && unavailableFiles.values().next().value === opts.overLimitReason) {
+    opts.onOverLimit?.();
   }
   return null;
 }

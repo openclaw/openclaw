@@ -232,6 +232,7 @@ async function downloadSlackMediaFile(
   const label = saved.fileName ?? params.file.name;
   return {
     path: saved.path,
+    size: saved.size,
     ...(contentType ? { contentType } : {}),
     ...(label ? { fileName: label } : {}),
     placeholder: `[Slack file: ${formatSlackFileReference({ ...params.file, name: label })}]`,
@@ -466,6 +467,7 @@ export async function resolveSlackAttachmentContent(params: {
               const label = saved.fileName ?? "forwarded image";
               attachmentMedia.push({
                 path: saved.path,
+                size: saved.size,
                 contentType: saved.contentType,
                 ...(saved.fileName ? { fileName: saved.fileName } : {}),
                 placeholder: `[Forwarded image: ${label}]`,

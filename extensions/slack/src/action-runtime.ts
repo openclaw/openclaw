@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
@@ -661,14 +660,15 @@ export async function handleSlackAction(
           channel: "slack",
           accountId: account.accountId,
         });
-        let unavailableReason: string | undefined;
+        const overLimitReason = formatChannelMediaLimitExceeded(mediaLimit);
+        let overLimit = false;
         const readOpts = buildActionOpts("read", target.teamId);
         const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
           ...readOpts,
           maxBytes: mediaLimit.maxBytes,
-          overLimitReason: formatChannelMediaLimitExceeded(mediaLimit),
-          onUnavailable: (reason) => {
-            unavailableReason = reason;
+          overLimitReason,
+          onOverLimit: () => {
+            overLimit = true;
           },
           channelId,
           threadId,
@@ -676,13 +676,13 @@ export async function handleSlackAction(
         if (!downloaded) {
           return jsonResult({
             ok: false,
-            error: unavailableReason
-              ? `File could not be downloaded: ${unavailableReason}.`
+            error: overLimit
+              ? `File could not be downloaded: ${overLimitReason}.`
               : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
         const isImage = downloaded.contentType?.trim().toLowerCase().startsWith("image/");
-        if (!isImage || (await fs.stat(downloaded.path)).size > SLACK_INLINE_IMAGE_MAX_BYTES) {
+        if (!isImage || downloaded.size > SLACK_INLINE_IMAGE_MAX_BYTES) {
           return jsonResult({
             ok: true,
             fileId,

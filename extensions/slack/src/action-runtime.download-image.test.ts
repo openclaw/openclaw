@@ -1,4 +1,4 @@
-import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -37,6 +37,7 @@ describe("Slack downloaded image results", () => {
     });
     vi.spyOn(slackActionRuntime, "downloadSlackFile").mockResolvedValue({
       path: imagePath,
+      size: 1,
       contentType: "image/png",
       placeholder: "synthetic Slack image",
     });
@@ -65,12 +66,12 @@ describe("Slack downloaded image results", () => {
   it("returns an image too large to inline as a file instead of loading it", async () => {
     const largePath = path.join(directory, "large.png");
     await writeFile(largePath, createSolidPngBuffer(16, 16, { r: 1, g: 2, b: 3 }));
-    await truncate(largePath, 20 * 1024 * 1024 + 1);
     vi.spyOn(slackActionRuntime, "resolveSlackConversationInfo").mockResolvedValue({
       type: "channel",
     });
     vi.spyOn(slackActionRuntime, "downloadSlackFile").mockResolvedValue({
       path: largePath,
+      size: 20 * 1024 * 1024 + 1,
       contentType: "image/png",
       placeholder: "synthetic large Slack image",
     });
