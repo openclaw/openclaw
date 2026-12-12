@@ -299,9 +299,10 @@ it.each([
       request: {
         cfg: agentConfig({ nativeRuntimeConsent: ["native-fixture"] }),
         model,
-        requestingOperatorScopes: ["operator.admin"],
         callerCanConsentToNativeRuntime,
-        ...(inherited ? { preparedPermissionSelection: { mode: "read-only" as const } } : {}),
+        ...(inherited
+          ? { preparedPermissionSelection: { mode: "read-only" as const, assertCurrent: vi.fn() } }
+          : {}),
       },
       agentId: "main",
       sessionKey: key,
