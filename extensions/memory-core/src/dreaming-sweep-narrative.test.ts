@@ -662,12 +662,12 @@ describe("dreaming sweep diary publication", () => {
         provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
       },
     ]);
-    const readWorkspaceText = memoryWorkspaceFiles.readWorkspaceText;
-    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceText").mockImplementation((workspaceDir, file) => {
+    const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
+    vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((workspaceDir, file) => {
       if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
         return Promise.reject(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
       }
-      return readWorkspaceText(workspaceDir, file);
+      return readWorkspaceFile(workspaceDir, file);
     });
     expectHandled(await sweep.run("cron"));
     const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
