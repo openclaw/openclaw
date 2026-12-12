@@ -44,6 +44,7 @@ import {
   withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { patchCorePluginStateEntries } from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -69,7 +70,7 @@ type Notice = {
   conversation: string;
   // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
   custody?:
-    | { kind: "scheduled" }
+    | { kind: "scheduled"; pendingHandoff?: true }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
@@ -92,11 +93,12 @@ function conversationFor(
   ]);
 }
 
-function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
+function interruptedNotice(job: Pick<CronJob, "schedule" | "state">, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
-    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
+    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs &&
+    (job.schedule.kind !== "at" || !notice.custody.pendingHandoff)
   );
 }
 
@@ -468,6 +470,18 @@ export function createGatewayCronTargetResolver(
                 notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
+              markExposure:
+                notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
+                  ? (keys, assertCurrent) =>
+                      turns.enqueue(key, () =>
+                        patchCorePluginStateEntries<Notice>(
+                          store,
+                          keys,
+                          { custody: { kind: "scheduled" } },
+                          assertCurrent,
+                        ),
+                      )
+                  : undefined,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
@@ -783,7 +797,9 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : { kind: "scheduled" },
+            : job.schedule.kind === "at"
+              ? { kind: "scheduled", pendingHandoff: true }
+              : { kind: "scheduled" },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,

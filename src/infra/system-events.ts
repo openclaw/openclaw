@@ -104,6 +104,7 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   /** The saved record a restored notice came from; one queued occurrence per record. */
   durableKey?: string;
+  markExposure?: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
   /** Reports whether a started run adopted the notice, as receipt settlement does. */
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
@@ -632,6 +633,24 @@ export async function prepareAutomationSystemEvents(
   }
   return {
     events: selected.map(cloneSystemEvent),
+    async markExposure(assertOccurrenceCurrent: () => void) {
+      const pending = selected.flatMap((event) => {
+        const owner = turnOwners.get(event)?.automation;
+        return owner?.durableKey && owner.markExposure
+          ? [{ key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
+          : [];
+      });
+      const first = pending[0];
+      if (first) {
+        if (pending.some((notice) => notice.receiver !== first.receiver)) {
+          throw new Error("Scheduled notices belong to different inboxes");
+        }
+        await first.write(
+          pending.map((notice) => notice.key),
+          assertOccurrenceCurrent,
+        );
+      }
+    },
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

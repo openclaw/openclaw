@@ -143,7 +143,7 @@ export function resolveAgentHarnessRunAdmissionError(params: {
 export async function resolveHookModelSelection(
   params: ModelRoutingAuthority & {
     prompt: string;
-    onDispatch?: () => void;
+    onDispatch?: () => void | Promise<void>;
     attachments?: PluginHookBeforeModelResolveAttachment[];
     provider: string;
     modelId: string;
@@ -172,18 +172,17 @@ export async function resolveHookModelSelection(
     assertCurrent();
     await params.awaitSessionDiffBaseline?.();
     assertCurrent();
+    if (params.onDispatch && hookRunner.hasHooks("before_model_resolve")) {
+      await params.onDispatch();
+      assertCurrent();
+    }
     try {
       const event: PluginHookBeforeModelResolveEvent = params.attachments
         ? { prompt: params.prompt, attachments: params.attachments }
         : { prompt: params.prompt };
-      const run = () => {
-        // A registered hook can commit work before native target preparation starts.
-        if (hookRunner.hasHooks("before_model_resolve")) {
-          params.onDispatch?.();
-        }
-        return hookRunner.runBeforeModelResolve(event, params.hookContext);
-      };
-      modelResolveOverride = await withGuardedFetchRequestAuthority(assertCurrent, run);
+      modelResolveOverride = await withGuardedFetchRequestAuthority(assertCurrent, () =>
+        hookRunner.runBeforeModelResolve(event, params.hookContext),
+      );
     } catch (hookErr) {
       log.warn(`before_model_resolve hook failed: ${String(hookErr)}`);
     }

@@ -20,6 +20,7 @@ import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -263,15 +264,16 @@ export function enqueueSessionEventForHost(
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
+    const handoff = runId ? options.scheduledAutomation?.beforeNoticeExposure : undefined;
+    const bootstrapStart =
+      runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      // Registered bootstrap hooks can perform arbitrary work before native preparation
-      // reports activity. Conservatively consume custody even if bootstrap is later skipped.
-      onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
+      onReady: handoff ? () => handoff(assertCurrent).then(bootstrapStart) : bootstrapStart,
     });
   };
   const finish = () => {
@@ -586,6 +588,13 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
+              if (
+                options.scheduledAutomation?.beforeNoticeExposure &&
+                hasGlobalHooks("before_message_write")
+              ) {
+                assertInputCurrent();
+                await options.scheduledAutomation.beforeNoticeExposure(assertInputCurrent);
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,

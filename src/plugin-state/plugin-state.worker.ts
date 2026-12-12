@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { requestSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
@@ -194,7 +195,7 @@ function operationHandlerKey(
 
 /** Load plugin code before entering any native read or write transaction. */
 export async function preparePluginStateOperation(input: PluginStateOperationInput): Promise<void> {
-  if ("deleteKeys" in input) {
+  if (!("module" in input)) {
     return;
   }
   const key = operationHandlerKey(input);
@@ -276,7 +277,18 @@ export function executePluginStateCommand(
                 }
               }
             }
-          : operationHandlers.get(operationHandlerKey(operationInput));
+          : "patchEntries" in operationInput
+            ? (_command, tx) => {
+                const { keys, fields } = operationInput.patchEntries;
+                for (const key of keys) {
+                  const row = tx.lookup(0, key);
+                  if (!isRecord(row)) {
+                    throw new Error("Plugin state entry to patch is missing or is not an object");
+                  }
+                  tx.set(0, key, { ...row, ...fields });
+                }
+              }
+            : operationHandlers.get(operationHandlerKey(operationInput));
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }

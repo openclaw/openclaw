@@ -63,6 +63,9 @@ import {
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import { PluginStateStoreError } from "../../plugin-state/plugin-state-error.js";
+import * as pluginState from "../../plugin-state/plugin-state-operation.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -161,6 +164,142 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it.for(["closed window", "cancelled mailbox"] as const)(
+  "keeps a scheduled notice unread after a %s",
+  (reason, { signal, onTestFinished }) =>
+    runEventFixture("scheduled-notice-exposure", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+      const sessionId = "notice";
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const expectedTarget = await captureSessionEventTargetForHost(
+        scope.agentId,
+        scope.sessionKey,
+      );
+      const target = captureSessionTarget({
+        ...scope,
+        storeScope: expectedTarget.storePath!,
+        incarnation: sessionId,
+      });
+      const cancel = reason === "cancelled mailbox";
+      using hook = vi.spyOn(globalHooks, "hasGlobalHooks");
+      hook.mockImplementation((name) => cancel && name === "before_message_write");
+      const active = cancel
+        ? createReplyOperation({ ...scope, sessionId, target, resetTriggered: false })
+        : undefined;
+      let exposed = false;
+      let stopped = false;
+      try {
+        const receipt = enqueueSessionEventForHost("Queued notice", {
+          ...scope,
+          expectedTarget,
+          source: "cron",
+          deliver: false,
+          abortSignal: signal,
+          scheduledAutomation: {
+            ...TEST_SCHEDULED_TURN,
+            job: makeCronJob({}),
+            beforeStart: () => "active-hours",
+            beforeNoticeExposure: (assertLive?: () => void) => {
+              if (active) {
+                const input = expectDefined(
+                  captureSessionControllerStop({ targets: [target] }).queuedInputs[0],
+                  "staging input",
+                );
+                stopped = abortSessionControllerInput(
+                  input,
+                  createAgentRunDirectAbortError("user-stop"),
+                );
+              }
+              assertLive?.();
+              exposed = true;
+              return Promise.resolve();
+            },
+          },
+        });
+        const outcome = await withinTest(receipt.settled, signal);
+        expect(stopped).toBe(cancel);
+        if (!cancel) {
+          expect(outcome.admissionDeferredReason).toBe("active-hours");
+        }
+        expect(exposed).toBe(false);
+      } finally {
+        active?.complete();
+        await active?.ownerSettlement;
+      }
+    }),
+);
+
+it("keeps a one-shot eligible when its notice write hits a lock after runner admission", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("scheduled-notice-busy", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:notice-lock" };
+    const due = Date.now();
+    await replaceSessionEntry(scope, { sessionId: "notice-lock", updatedAt: due });
+    const job = makeCronJob({
+      agentId: scope.agentId,
+      sessionTarget: `session:${scope.sessionKey}`,
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      state: { runningAtMs: due, nextRunAtMs: due },
+      delivery: { mode: "none" },
+    });
+    const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
+    await adapter.deferSessionEvent("Import finished", job, undefined, () => {}, due);
+    using write = vi.spyOn(pluginState, "patchCorePluginStateEntries").mockRejectedValue(
+      new PluginStateStoreError("Failed to write the inbox", {
+        code: "PLUGIN_STATE_WRITE_FAILED",
+        operation: "register",
+        cause: Object.assign(new Error("database is locked"), { errcode: 5 }),
+      }),
+    );
+    let writesAtRunnerEntry: number | undefined;
+    model.mockReset().mockImplementation(async (params) => {
+      writesAtRunnerEntry = write.mock.calls.length;
+      await params.onExecutionStarted?.();
+      throw new Error("The refused handoff reached execution");
+    });
+    try {
+      const outcome = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        cfg,
+        job,
+        text: "Check the import",
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      const cron = createCronRegressionState({
+        storePath: state.statePath("cron", "jobs.json"),
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+      });
+      applyJobResult(
+        cron,
+        job,
+        {
+          ...outcome,
+          startedAt: due,
+          endedAt: Date.now(),
+          errorReason: resolveCronRunErrorReason(
+            outcome.error,
+            outcome.provider,
+            outcome.errorClassification,
+          ),
+        },
+        { deferredNotifications: [] },
+      );
+      expect.soft(writesAtRunnerEntry).toBe(0);
+      expect(outcome).toMatchObject({ status: "error", executionStarted: false });
+      expect(job.enabled).toBe(true);
+      expect(job.state.nextRunAtMs).toBeGreaterThan(due);
+    } finally {
+      await drainGlobalSingletonLifecycleState("restart");
+      resetSystemEventsForTest();
+    }
+  }));
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,
