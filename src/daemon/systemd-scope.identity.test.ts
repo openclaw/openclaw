@@ -6,8 +6,8 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
-import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
   vi.fn<typeof import("./inspect.js").findSystemGatewayServices>(async () => []),
@@ -147,15 +147,18 @@ it.each(selectionCases)(
   },
 );
 
-it.each(["gateway", "node"])("uses the effective %s command for an ambiguous legacy name", async (kind) => {
-  files = [userPath(nodeName)];
-  readCommand.command = { programArguments: ["/usr/bin/openclaw", kind, "run"] };
-  await expect(findScope("node-work")).resolves.toEqual(
-    kind === "gateway"
-      ? { scope: "user", unitName: `${nodeName}.service`, unitPath: userPath(nodeName) }
-      : null,
-  );
-});
+it.each(["gateway", "node"])(
+  "uses the effective %s command for an ambiguous legacy name",
+  async (kind) => {
+    files = [userPath(nodeName)];
+    readCommand.command = { programArguments: ["/usr/bin/openclaw", kind, "run"] };
+    await expect(findScope("node-work")).resolves.toEqual(
+      kind === "gateway"
+        ? { scope: "user", unitName: `${nodeName}.service`, unitPath: userPath(nodeName) }
+        : null,
+    );
+  },
+);
 
 it("keeps the canonical system owner visible for a selected legacy unit", async () => {
   systemOwnership.mockImplementation(async (unit: string) => {
