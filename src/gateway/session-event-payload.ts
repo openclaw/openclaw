@@ -122,6 +122,7 @@ export function buildGatewaySessionSnapshot(params: {
     spawnedCwd: sessionRow.spawnedCwd,
     deviceFolder: sessionRow.deviceFolder ?? null,
     permissionMode: sessionRow.permissionMode ?? null,
+    fullAccessConsent: sessionRow.fullAccessConsent ?? false,
     communication: sessionRow.communication ?? null,
     effectiveCommunication: sessionRow.effectiveCommunication,
     permissionModePending: sessionRow.permissionModePending ?? false,

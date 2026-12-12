@@ -1,6 +1,7 @@
 // Owns delegated system-agent authorization and exact-proposal completion.
 import { randomUUID } from "node:crypto";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import type { ConfigSetTransitionCheck } from "../../config/mutation-types.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   getActiveAgentRunDelegatedAuthority,
@@ -19,7 +20,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
 import {
   DelegatedChangeApprovalRequiredError,
-  describeDelegatedChangePolicyApproval,
+  resolveDelegatedChangePolicyApproval,
 } from "../../system-agent/delegated-change-policy.js";
 import { describeSystemAgentPersistentOperation } from "../../system-agent/operations.js";
 import { SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES } from "../../system-agent/operator-approval.js";
@@ -216,6 +217,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       const applyDecision = async (
         decision: ExecApprovalDecision | null,
         terminalStatus?: "expired" | "cancelled",
+        checkConfigSetTransition?: ConfigSetTransitionCheck,
       ) => {
         return await withSystemAgentTemplateGateway(templateGateway, () =>
           params.session.engine.resolveOperatorApproval(
@@ -227,6 +229,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
                 callerIdentity?.approvalSignals?.some((signal) => signal.aborted),
               ),
             terminalStatus,
+            ...(checkConfigSetTransition ? ([checkConfigSetTransition] as const) : []),
           ),
         );
       };
@@ -286,14 +289,18 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           // A retired automatic grant may still request an exact human decision.
         }
       }
-      const policyReason = describeDelegatedChangePolicyApproval(
+      const policy = resolveDelegatedChangePolicyApproval(
         proposal.operation,
         selectLiveRuntimeConfig(),
-        automatic && callerIdentity?.sessionFullAccessConsent === true,
+        automatic
+          ? callerIdentity?.sessionFullAccessConsent === true
+            ? "explicit-session"
+            : "automatic"
+          : "human",
       );
-      if (policyReason) {
+      if (typeof policy === "string") {
         automatic = false;
-        approvalReason = policyReason;
+        approvalReason = policy;
       }
       if (automatic) {
         await appendSystemAgentAuditEntry({
@@ -311,7 +318,11 @@ export async function prepareDelegatedSystemAgentApproval(params: {
             `Automatic OpenClaw approval audit failed: ${String(error)}`,
           );
         });
-        const reply = await applyDecision("allow-once");
+        const reply = await applyDecision(
+          "allow-once",
+          undefined,
+          typeof policy === "function" ? policy : undefined,
+        );
         if (!reply) {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");
         }

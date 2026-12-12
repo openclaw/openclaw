@@ -540,7 +540,7 @@ describe("chat pane composer controls", () => {
     ).toContain("Default");
     expect(
       container.querySelector('[data-chat-permission-select="true"]')?.getAttribute("aria-label"),
-    ).toBe("Permissions: Full access");
+    ).toBe("Permissions: Full access (unconfirmed)");
     expect(full?.hasAttribute("disabled")).toBe(true);
     expect(full?.getAttribute("aria-checked")).toBe("true");
     expect(full?.querySelector(".chat-controls__permission-shortcut")).toBeNull();

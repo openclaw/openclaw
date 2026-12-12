@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getAtPath, parseConfigSetPath } from "../cli/config-cli-path.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
+import type { ConfigSetTransitionCheck } from "../config/mutation-types.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -208,6 +209,7 @@ export type ExecuteOptions = {
    * immediately followed by the persistent effect it authorizes.
    */
   beforePersistentApply?: () => void;
+  checkConfigSetTransition?: ConfigSetTransitionCheck;
   /** Adopt the exact final binding after a verified model-route write commits. */
   onVerifiedInferenceChanged?: (binding: SystemAgentVerifiedInferenceBinding) => void;
 };
@@ -223,6 +225,7 @@ type PersistentApplyContext = {
   deps?: SystemAgentCommandDeps;
   /** Synchronous authority guard for the owner immediately before mutation. */
   assertPersistentApply?: () => void;
+  checkConfigSetTransition?: ConfigSetTransitionCheck;
   /** Re-check authority, then enter one persistent side-effect boundary. */
   commit<T>(effect: () => Promise<T> | T): Promise<T>;
 };
@@ -261,6 +264,9 @@ export async function applyPersistentOperation(params: {
     runtime,
     deps: opts.deps,
     ...(assertPersistentApply ? { assertPersistentApply } : {}),
+    ...(opts.checkConfigSetTransition
+      ? { checkConfigSetTransition: opts.checkConfigSetTransition }
+      : {}),
     commit,
   });
   const after = await readConfigFileSnapshot();
@@ -306,7 +312,10 @@ export async function runConfigSetOperation(params: {
     await ctx.commit(() =>
       runConfigSet({
         runtime: createNoExitRuntime(ctx.runtime),
-        throwOnError: operation.kind === "config-set-ref" && operation.secret !== undefined,
+        throwOnError:
+          ctx.checkConfigSetTransition !== undefined ||
+          (operation.kind === "config-set-ref" && operation.secret !== undefined),
+        checkConfigSetTransition: ctx.checkConfigSetTransition,
         path: operation.path,
         ...(operation.kind === "config-set"
           ? { value: operation.value, cliOptions: {} }

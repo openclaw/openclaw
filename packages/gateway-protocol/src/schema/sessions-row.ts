@@ -270,6 +270,7 @@ export const SessionRowSchema = Type.Object(
     workspaceDir: Type.Optional(Type.String()),
     cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
     permissionMode: Type.Optional(SessionPermissionModeSchema),
+    fullAccessConsent: Type.Optional(Type.Boolean()),
     communication: Type.Optional(SessionCommunicationPolicySchema),
     effectiveCommunication: Type.Optional(EffectiveSessionCommunicationPolicySchema),
     /** Authorized per-chat containment opt-out; omission follows configured sandbox policy. */

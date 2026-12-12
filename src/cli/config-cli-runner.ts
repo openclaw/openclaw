@@ -14,6 +14,7 @@ import {
 import { prepareConfigWriteValues } from "../config/io.write-prepare.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
+import type { ConfigSetTransitionCheck } from "../config/mutation-types.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
@@ -116,6 +117,7 @@ export async function runConfigOperations(params: {
   options: ConfigMutationOptions;
   successMode: "set" | "patch";
   currentExpectation?: ConfigSetCurrentExpectation;
+  checkConfigSetTransition?: ConfigSetTransitionCheck;
   beforePersistentApply?: () => void;
   databaseOnly?: true;
   /**
@@ -513,6 +515,7 @@ export async function runConfigOperations(params: {
     return;
   }
 
+  params.checkConfigSetTransition?.(currentConfig, nextConfig);
   let committedHint: string | undefined;
   if (params.commit) {
     // The local writer enforces immutable config at its write; a routed commit checks here.

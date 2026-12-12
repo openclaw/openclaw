@@ -5,6 +5,7 @@ import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { formatConfigIssueLines, normalizeConfigIssues } from "../config/issue-format.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { formatConfigFilePath } from "../config/logging.js";
+import type { ConfigSetTransitionCheck } from "../config/mutation-types.js";
 import {
   CONFIG_PATH,
   resolveConfigPath,
@@ -156,6 +157,7 @@ export async function runConfigSet(opts: {
   cliOptions: ConfigSetOptions;
   runtime?: RuntimeEnv;
   beforePersistentApply?: () => void;
+  checkConfigSetTransition?: ConfigSetTransitionCheck;
   /** Embedded recovery needs the writer's typed postcommit/rollback outcome. */
   throwOnError?: boolean;
   localStateOwner?: ConfigMutationOwner;
@@ -175,6 +177,9 @@ export async function runConfigSet(opts: {
         operations,
         successMode: "set",
         ...(currentExpectation ? { currentExpectation } : {}),
+        ...(opts.checkConfigSetTransition
+          ? { checkConfigSetTransition: opts.checkConfigSetTransition }
+          : {}),
         ...(opts.beforePersistentApply
           ? { beforePersistentApply: opts.beforePersistentApply }
           : {}),

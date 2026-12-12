@@ -824,6 +824,11 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerPermissionPickerEnglish.catalog.chat.permissionControls.defaultDescription,
           defaultWithMode:
             registerModelControlsEnglish.catalog.chat.permissionControls.defaultWithMode,
+          fullUnconfirmed:
+            registerModelControlsEnglish.catalog.chat.permissionControls.fullUnconfirmed,
+          confirmFull: registerPermissionPickerEnglish.catalog.chat.permissionControls.confirmFull,
+          confirmFullDescription:
+            registerPermissionPickerEnglish.catalog.chat.permissionControls.confirmFullDescription,
           fullRequiresAdmin:
             registerPermissionPickerEnglish.catalog.chat.permissionControls.fullRequiresAdmin,
           requiresAdmin:

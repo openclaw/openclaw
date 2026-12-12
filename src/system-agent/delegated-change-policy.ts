@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseConfigSetValue } from "../cli/config-cli-path.js";
+import type { ConfigSetTransitionCheck } from "../config/mutation-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import {
@@ -10,13 +14,27 @@ import type { SystemAgentOperation } from "./operation-types.js";
 /** Only host-authored explanations may be attached to an exact approval request. */
 export class DelegatedChangeApprovalRequiredError extends Error {}
 
-/** Explicit session consent covers the admitted exact action, not implicit future authority. */
-export function describeDelegatedChangePolicyApproval(
+function matchesDelegatedToolsPolicy(previous: unknown, next: unknown): boolean {
+  return (previous === undefined || typeof previous === "boolean") && previous === next;
+}
+
+function standingApprovalSettings(config: OpenClawConfig) {
+  const overrides = new Map<string, boolean>();
+  for (const [agentId, agent] of Object.entries(config.agents?.entries ?? {})) {
+    const setting = agent?.tools?.openclaw?.autoApproveChanges;
+    if (setting !== undefined) {
+      overrides.set(agentId, setting);
+    }
+  }
+  return { global: config.tools?.openclaw?.autoApproveChanges, overrides };
+}
+
+export function resolveDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,
-  config?: OpenClawConfig,
-  sessionFullAccessConsent = false,
-): string | undefined {
-  if (sessionFullAccessConsent) {
+  config: OpenClawConfig | undefined,
+  approval: "explicit-session" | "automatic" | "human",
+): string | ConfigSetTransitionCheck | undefined {
+  if (approval === "explicit-session") {
     return undefined;
   }
   if (operation.kind === "plugin-install") {
@@ -46,7 +64,7 @@ export function describeDelegatedChangePolicyApproval(
   const path = parseConcreteConfigPath(operation.path);
   const grant =
     path[0] === "agents"
-      ? ["agents", "entries", path[2], "tools", "openclaw", "autoApproveChanges"]
+      ? ["agents", "entries", path[2] ?? "", "tools", "openclaw", "autoApproveChanges"]
       : ["tools", "openclaw", "autoApproveChanges"];
   const overlaps = path
     .slice(0, Math.min(path.length, grant.length))
@@ -62,6 +80,37 @@ export function describeDelegatedChangePolicyApproval(
     operation.value.trim() === "false"
   ) {
     return undefined;
+  }
+  if (
+    approval === "automatic" &&
+    config &&
+    operation.kind === "config-set" &&
+    path[0] === "agents" &&
+    path[3] === "tools" &&
+    path.length === 4
+  ) {
+    let replacement: unknown;
+    try {
+      replacement = parseConfigSetValue(operation.value, false);
+    } catch {
+      replacement = undefined;
+    }
+    if (
+      isRecord(replacement) &&
+      (replacement.openclaw === undefined || isRecord(replacement.openclaw)) &&
+      matchesDelegatedToolsPolicy(
+        readObjectPath(config, grant),
+        readObjectPath(replacement, grant.slice(path.length)),
+      )
+    ) {
+      return (before, after) => {
+        if (!isDeepStrictEqual(standingApprovalSettings(before), standingApprovalSettings(after))) {
+          throw new DelegatedChangeApprovalRequiredError(
+            "The config write would change standing OpenClaw approval policy. Review the current settings and retry to request exact approval.",
+          );
+        }
+      };
+    }
   }
   let detail =
     "This proposal may change tools.openclaw.autoApproveChanges or its per-agent overrides and future approval behavior. Review the proposed policy carefully; its resulting authority has not been established here.";
