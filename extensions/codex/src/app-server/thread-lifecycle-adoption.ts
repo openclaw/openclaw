@@ -16,6 +16,7 @@ import {
 } from "./client-runtime.js";
 import { CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS } from "./client-thread-closure.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
+import { parseCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { assertCodexThreadAcceptsDirectInput } from "./protocol-validators.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
 import {
@@ -28,7 +29,6 @@ import {
 import { captureCodexAppServerClientLifetime } from "./shared-client.js";
 import { shouldRotateCodexMultiAgentBinding } from "./thread-binding-policy.js";
 import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
-import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
   CodexAdoptedThreadActiveError,
   CodexThreadBindingConflictError,
@@ -239,13 +239,9 @@ async function preparePendingCodexThreadResume(
     if (!metadata) {
       throw fail("its native tool catalog could not be read from the selected Codex home");
     }
-    // Codex restores absent/null dynamic_tools as [], and thread/resume cannot
-    // replace that immutable catalog. Equality also rejects malformed tool shapes.
-    const recordedTools = metadata.dynamic_tools ?? [];
-    if (
-      !Array.isArray(recordedTools) ||
-      codexDynamicToolsFingerprint(recordedTools) !== dynamicToolsFingerprint
-    ) {
+    try {
+      parseCodexNativeToolCatalog(metadata, binding.threadId, dynamicToolsFingerprint);
+    } catch {
       throw fail("its immutable native tool catalog does not match the current OpenClaw tools");
     }
     assertCurrent();

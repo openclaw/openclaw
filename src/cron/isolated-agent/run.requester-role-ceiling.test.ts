@@ -37,6 +37,10 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -150,7 +154,7 @@ afterEach(() => {
 });
 
 // The member may not see other people's sessions and has no admin; admin has every scope.
-async function prepareConfig(namedRoles = true) {
+async function prepareConfig(namedRoles = true, memberRole: { sandbox?: "required" } = {}) {
   const config = await prepareAuthorityConfig({
     ...(namedRoles
       ? {
@@ -159,6 +163,7 @@ async function prepareConfig(namedRoles = true) {
               default: "member",
               definitions: {
                 member: {
+                  ...memberRole,
                   sessions: { others: "none" },
                   agents: "*",
                   projects: ["member-project"],
@@ -214,6 +219,9 @@ async function prepareConfig(namedRoles = true) {
 }
 
 type Creator = "member" | "admin" | "owner" | "removed" | "none" | "channel";
+// A Discord sender that is not a Gateway owner and has no linked profile, as chat-created jobs record it.
+const CHANNEL_SENDER = "100000000000000002";
+const CHANNEL_IDENTITY = { channelId: "discord", accountId: "default", senderId: CHANNEL_SENDER };
 function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJob {
   const now = Date.now();
   const id =
@@ -244,10 +252,11 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
       ownerSessionKey: sessionTarget === "main" ? SESSION : NO_ROW_KEY,
       ownerAccountId: "default",
     },
-    ...(creator === "none" || creator === "channel"
+    ...(creator === "none"
       ? {}
-      : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
-    // A Discord sender that is not a Gateway owner and has no linked profile.
+      : creator === "channel"
+        ? { createdActor: { type: "human", source: "channel", id: CHANNEL_SENDER } }
+        : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
     ...(creator === "channel"
       ? {
           toolsAllowProvenance: {
@@ -257,7 +266,7 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
               version: 1,
               channel: "discord",
               accountId: "default",
-              senderId: "100000000000000002",
+              senderId: CHANNEL_SENDER,
             },
           },
         }
@@ -391,6 +400,11 @@ async function observeRun(
           sessionKey: expectDefined(params.sessionKey, "run session key"),
         })?.createdActor?.type,
       ),
+      "run sandbox":
+        loadSessionEntry({
+          agentId: "main",
+          sessionKey: expectDefined(params.sessionKey, "run session key"),
+        })?.sandbox ?? "none",
       "run client": JSON.stringify({
         actor: client?.internal?.operatorRoleActor?.kind ?? null,
         profile: client?.authenticatedUserProfile?.profileId ?? null,
@@ -406,8 +420,9 @@ async function prepareJob(
   creator: Creator,
   roles = true,
   payload?: CronStoredJob["payload"],
+  memberRole?: { sandbox?: "required" },
 ) {
-  const config = await prepareConfig(roles);
+  const config = await prepareConfig(roles, memberRole);
   const fixture = createCronFixture(undefined, config);
   await fixture.context.ensureSessionRowProjection?.();
   const projection = await createSessionRowProjection({ cfg: config });
@@ -527,6 +542,19 @@ it.each(["main", "isolated"] as const)(
     expect(row.history).toContain(refusal);
   },
 );
+
+it("a legacy channel creator's job runs with the access that sender gets now", async () => {
+  const run = await prepareJob("isolated", "channel", true, undefined, { sandbox: "required" });
+  linkUserChannelIdentity(profileOf(ADMIN_EMAIL), CHANNEL_IDENTITY);
+  const linked = await run();
+  expect(linked).toMatchObject({ status: "ok", enabled: true });
+  expect(linked.observed).toMatchObject({ "run sandbox": "none" });
+
+  unlinkUserChannelIdentity(profileOf(ADMIN_EMAIL), CHANNEL_IDENTITY);
+  const unlinked = await run();
+  expect(unlinked).toMatchObject({ status: "ok", enabled: true });
+  expect(unlinked.observed).toMatchObject({ "run sandbox": "required" });
+});
 
 it("a demoted creator's next occurrence takes the new role", async () => {
   const run = await prepareJob("main", "admin");
