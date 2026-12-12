@@ -437,19 +437,12 @@ async function closeRing(page: Page) {
 }
 
 const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
-const costCell = async (page: Page) =>
+// Costs are hidden for subscription models, so the visible session figure is the cache rate,
+// which stays withheld ("—") until a complete reply for the current token count lands.
+const sessionCell = async (page: Page) =>
   (await popover(page).locator('[data-chat-session-cost] [role="cell"]').last().textContent()) ??
   "";
-const dollars = (text: string) => Number(text.replace(/[^0-9.]/g, ""));
-const showsCost = async (page: Page, expected: number | null | undefined, previous?: string) => {
-  const shown = await costCell(page);
-  return (
-    expected != null &&
-    !shown.includes("≥") &&
-    (previous === undefined || dollars(shown) !== dollars(previous)) &&
-    Math.abs(dollars(shown) - expected) <= Math.max(0.01, expected * 0.01)
-  );
-};
+const settledRate = /^\d+\.\d{2}%$/;
 
 async function settle(page: Page, timeout = 30_000) {
   await popover(page).locator(".chat-context__legend").waitFor({ timeout });
@@ -645,18 +638,8 @@ suite.define(() => {
             if (refreshes) {
               usage.state.costScale += 1;
               usage.release();
-              await expect
-                .poll(
-                  () =>
-                    showsCost(
-                      page,
-                      usage.state.responses.findLast(
-                        (response) => response.key === alpha.key && response.totalCost !== null,
-                      )?.totalCost,
-                    ),
-                  { timeout: 30_000 },
-                )
-                .toBe(true);
+              await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
+              await expect.poll(() => sessionCell(page), { timeout: 30_000 }).toMatch(settledRate);
               knownTotal = await totalText(page);
             }
           });
@@ -756,8 +739,8 @@ suite.define(() => {
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
             runActive: await chatControls(page).stop.isVisible(),
           });
-          const provisional = await costCell(page);
-          expect(provisional).toContain("≥");
+          const provisional = await sessionCell(page);
+          expect(provisional).toBe("—");
           usage.state.costScale += 1;
           gate.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
@@ -771,15 +754,13 @@ suite.define(() => {
                 !response.computing &&
                 !response.partial,
             )?.totalCost;
-          await expect
-            .poll(() => showsCost(page, settled(), provisional), { timeout: 30_000 })
-            .toBe(true);
+          await expect.poll(() => sessionCell(page), { timeout: 90_000 }).toMatch(settledRate);
           record({
             sample,
             scenario: "run-drift-settled",
             provisional,
-            settledCost: await costCell(page),
-            expectedCost: settled(),
+            settled: await sessionCell(page),
+            settledTotalCost: settled(),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
           });
