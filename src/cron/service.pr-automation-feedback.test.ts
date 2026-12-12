@@ -129,12 +129,19 @@ it("turns a CI failure on the published PR into one plain session message", asyn
   );
   // Reported once; a re-run that fails again is new, a green run is quiet.
   await fixture.expectQuietTicks(2);
+  // A new failure is news; a sibling recovering leaves the reported one quiet.
+  const lint = { ...check, id: "lint-1", name: "lint" };
+  rollup.contexts = fixture.connection([...rollup.contexts.nodes, lint]);
+  expect(await fixture.tick()).toMatchObject({ status: "ok" });
+  expect(prompts[1]).toContain("Failing checks: unit, lint");
+  lint.conclusion = "SUCCESS";
+  await fixture.expectQuietTicks(1);
   check.id = "run-2";
   expect(await fixture.tick()).toMatchObject({ status: "ok" });
-  expect(prompts).toHaveLength(2);
+  expect(prompts).toHaveLength(3);
   check.conclusion = "SUCCESS";
   await fixture.expectQuietTicks(2);
-  expect(prompts).toHaveLength(2);
+  expect(prompts).toHaveLength(3);
 });
 
 it("reports new and edited review comments, never resolved or drive-by ones", async () => {

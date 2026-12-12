@@ -23,12 +23,13 @@ import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js
 import { withInProcessGatewayDispatch } from "./server-plugin-in-process-dispatch.js";
 
 /** What auto-fix already reported: the failing-check set it last named and the newest comment time. */
-type AutoFixState = { checks?: string; since?: string };
+type AutoFixState = { checks?: string[]; since?: string };
 type Comment = { author: string; body: string; updatedAt: string; path?: string; url?: string };
 
 const MAX_COMMENTS = 10;
 const MAX_BODY = 1000;
 const MAX_CHECK_PAGES = 10;
+const MAX_FAILED_KEYS = 200;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const FAILED_CONCLUSIONS = new Set([
   "FAILURE",
@@ -43,12 +44,12 @@ const FEEDBACK_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid " +
   `comments(last: 15) { nodes { ${commentFields} } } ` +
   `reviews(last: 15) { nodes { ${commentFields} } } ` +
-  `reviewThreads(last: 15) { nodes { isResolved comments(last: 3) { nodes { ${commentFields} path } } } } } } }`;
+  `reviewThreads(last: 50) { nodes { isResolved comments(last: 2) { nodes { ${commentFields} path } } } } } } }`;
 // Bodies are cut before output so the publication command's output budget holds.
 const BODY_JQ = `walk(if type == "object" and (.body | type) == "string" then .body |= .[0:${MAX_BODY + 1}] else . end)`;
 const CHECKS_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { " +
-  "commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { id name status conclusion } ... on StatusContext { id context state } } } } } } } } } }";
+  "commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { id name status conclusion } ... on StatusContext { id context state } } } } } } } } } }";
 const graphPullRequest = (response: unknown) =>
   isRecord(response) &&
   !response.errors &&
@@ -81,7 +82,9 @@ export async function readSessionPrAutoFixObservation(params: {
   }
   const stored = params.job.state.triggerState;
   const previous: AutoFixState = {
-    ...(isRecord(stored) && typeof stored.checks === "string" ? { checks: stored.checks } : {}),
+    ...(isRecord(stored) && Array.isArray(stored.checks)
+      ? { checks: stored.checks.filter((key): key is string => typeof key === "string") }
+      : {}),
     ...(isRecord(stored) && typeof stored.since === "string" ? { since: stored.since } : {}),
   };
   using selected = await prepareGitHubPublicationSession(target.sessionKey, {
@@ -224,10 +227,13 @@ export async function readSessionPrAutoFixObservation(params: {
             throw unavailable();
           }
           const commit = nodes(checksPr.commits)[0]?.commit;
-          const rollup =
-            isRecord(commit) && isRecord(commit.statusCheckRollup)
-              ? commit.statusCheckRollup.contexts
-              : undefined;
+          // A push between reads must not attribute the new commit's checks to this head.
+          if (!isRecord(commit) || commit.oid !== head) {
+            throw unavailable();
+          }
+          const rollup = isRecord(commit.statusCheckRollup)
+            ? commit.statusCheckRollup.contexts
+            : undefined;
           contexts.push(...nodes(rollup));
           const pageInfo = isRecord(rollup) && isRecord(rollup.pageInfo) ? rollup.pageInfo : {};
           if (pageInfo.hasNextPage !== true || typeof pageInfo.endCursor !== "string") {
@@ -240,10 +246,11 @@ export async function readSessionPrAutoFixObservation(params: {
             ? check.status === "COMPLETED" && FAILED_CONCLUSIONS.has(String(check.conclusion))
             : check.state === "ERROR" || check.state === "FAILURE",
         );
-        // A re-run gets a new check id, so a repeated failure on the same head is reported again.
-        const checks = failed.length
-          ? sha256([head, failed.map((check) => String(check.id)).toSorted()])
-          : undefined;
+        // Each failed run is reported once. A re-run gets a new check id, so a repeated
+        // failure on the same head is reported again; a sibling recovering is not news.
+        const checks = failed
+          .map((check) => sha256([head, String(check.id)]).slice(0, 16))
+          .slice(0, MAX_FAILED_KEYS);
         const prAuthor = raw.user.login;
         const prAuthorIsBot = raw.user.type === "Bot";
         const comments = [
@@ -291,8 +298,11 @@ export async function readSessionPrAutoFixObservation(params: {
         }
         const shown = comments.slice(0, count);
         const since = shown.at(-1)?.updatedAt ?? previous.since;
-        const next: AutoFixState = { ...(checks ? { checks } : {}), ...(since ? { since } : {}) };
-        const newChecks = checks !== undefined && checks !== previous.checks;
+        const next: AutoFixState = {
+          ...(checks.length ? { checks } : {}),
+          ...(since ? { since } : {}),
+        };
+        const newChecks = checks.some((key) => !previous.checks?.includes(key));
         if (!newChecks && !shown.length) {
           return { state: next };
         }
