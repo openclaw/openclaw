@@ -42,6 +42,7 @@ import {
   bindPluginMetadataSnapshotCache,
   createPluginCache,
   getProcessPluginCache,
+  invalidatePluginCacheMetadata,
   withPluginCache,
   resetPluginCache,
   waitForPluginCacheRetirement,
@@ -52,6 +53,7 @@ import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { settlePluginNativeAdmissions } from "./plugin-native-admission-state.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
 import { capturePluginRuntimeRecovery } from "./plugin-runtime-artifact-binding.js";
 import { getSharedPluginCodeReloadWarning } from "./plugin-shared-module-loader.js";
@@ -887,6 +889,108 @@ export function register(api) {
           right.release(),
         ]);
         expect(artifact.disposeAsync).toHaveBeenCalledTimes(1);
+      },
+    );
+  }, 120_000);
+
+  it("retires invalidated immutable-npm inspection artifacts before inventory shutdown", async () => {
+    await withInstalledEsmPlugin(
+      {
+        "index.mjs": `export function register(api) {
+  api.registerProvider({ id: "fixture-provider", label: "Fixture", auth: [] });
+  api.registerGatewayMethod("fixture.read", async ({ respond }) => {
+    const { value } = await import("./lazy.mjs");
+    respond(true, value);
+  });
+}
+`,
+        "lazy.mjs": 'export const value = "lazy-invalidated";',
+      },
+      async ({ install, inspect, publish }) => {
+        await install(npmInstall("sha512-invalidation", "2026-10-20T00:00:00.000Z"));
+        const inventory = publish();
+        const prepareArtifact = preparation.preparePluginGenerationArtifact;
+        const realDisposals = new Map<object, () => Promise<void>>();
+        const prepare = vi
+          .spyOn(preparation, "preparePluginGenerationArtifact")
+          .mockImplementation(async (...args) => {
+            const prepared = await prepareArtifact(...args);
+            realDisposals.set(
+              prepared.artifact,
+              prepared.artifact.disposeAsync.bind(prepared.artifact),
+            );
+            vi.spyOn(prepared.artifact, "disposeAsync");
+            return prepared;
+          });
+        const readLazy = async (inspection: Awaited<ReturnType<typeof inspect>>) => {
+          const respond = await callFixtureGatewayMethod(
+            inspection.registry.gatewayHandlers["fixture.read"]!,
+            "fixture.read",
+          );
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            true,
+            "lazy-invalidated",
+            undefined,
+            undefined,
+          );
+        };
+
+        const first = await inspect("main");
+        const oldArtifact = (await prepare.mock.results[0]!.value).artifact;
+        const sibling = await inspect("main");
+        expect(prepare).toHaveBeenCalledTimes(1);
+
+        invalidatePluginCacheMetadata(inventory);
+        expect(oldArtifact.disposeAsync).not.toHaveBeenCalled();
+        await readLazy(sibling);
+
+        await first.release();
+        expect(oldArtifact.disposeAsync).not.toHaveBeenCalled();
+        await readLazy(sibling);
+
+        await sibling.release();
+        await settlePluginNativeAdmissions(inventory);
+        expect(oldArtifact.disposeAsync).toHaveBeenCalledTimes(1);
+
+        const fresh = await inspect("main");
+        expect(fresh.registry.plugins[0]).toMatchObject({
+          origin: "global",
+          status: "loaded",
+        });
+        await readLazy(fresh);
+        await fresh.release();
+        await retirePluginCache(inventory);
+        expect(oldArtifact.disposeAsync).toHaveBeenCalledTimes(1);
+
+        const successor = publish();
+        const prepared = prepare.mock.results.length;
+        const main = await inspect("main");
+        const neighbor = await inspect("research");
+        expect(prepare).toHaveBeenCalledTimes(prepared + 2);
+        const [failing, drained] = await Promise.all(
+          prepare.mock.results.slice(prepared).map(async (result) => (await result.value).artifact),
+        );
+        vi.mocked(failing!.disposeAsync).mockImplementationOnce(async () => {
+          await realDisposals.get(failing!)!();
+          throw new Error("fixture disposal failed");
+        });
+        await main.release();
+        await neighbor.release();
+        const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+        try {
+          invalidatePluginCacheMetadata(successor);
+          await settlePluginNativeAdmissions(successor);
+          expect(emitWarning).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("fixture disposal failed"),
+          );
+        } finally {
+          emitWarning.mockRestore();
+        }
+        expect(failing!.disposeAsync).toHaveBeenCalledTimes(1);
+        expect(drained!.disposeAsync).toHaveBeenCalledTimes(1);
+        await retirePluginCache(successor);
+        expect(failing!.disposeAsync).toHaveBeenCalledTimes(1);
+        expect(drained!.disposeAsync).toHaveBeenCalledTimes(1);
       },
     );
   }, 120_000);

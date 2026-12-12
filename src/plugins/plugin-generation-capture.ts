@@ -703,19 +703,32 @@ export function* createPluginGenerationArtifactSteps(
         directory,
       }),
       dispose: () => {
-        (retained?.source ?? sourceCapture).dispose();
-        clearCaptures();
+        try {
+          (retained?.source ?? sourceCapture).dispose();
+        } finally {
+          nativeAdmission.dispose();
+          clearCaptures();
+        }
       },
-      disposeAsync: () => (retained?.source ?? sourceCapture).disposeAsync().then(clearCaptures),
+      disposeAsync: async () => {
+        try {
+          await (retained?.source ?? sourceCapture).disposeAsync();
+        } finally {
+          await nativeAdmission.disposeAsync();
+          clearCaptures();
+        }
+      },
     };
   } catch (error) {
     if (failureCleanup === "capture") {
       try {
         (retained?.source ?? sourceCapture).dispose();
       } catch (cleanupError) {
+        nativeAdmission.dispose();
         throw clearPluginSourceAcquisitionError(cleanupError);
       }
     }
+    nativeAdmission.dispose();
     throw error;
   }
 }

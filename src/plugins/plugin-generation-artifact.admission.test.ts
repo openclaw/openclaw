@@ -10,7 +10,11 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
-import { retirePluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  invalidatePluginCacheMetadata,
+  retirePluginCache,
+  withPluginCache,
+} from "./plugin-cache.js";
 import { createFixture, nativeSize } from "./plugin-generation-artifact.admission.test-support.js";
 import {
   captureResources,
@@ -25,6 +29,7 @@ import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lo
 import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
 import {
+  inheritPluginNativeAdmissions,
   nativeAdmissionStateFor,
   preparePluginNativeAdmissions,
   settlePluginNativeAdmissions,
@@ -817,3 +822,82 @@ it.each(["companion", "source-path"] as const)(
     });
   },
 );
+
+it("bounds unindexed admission state across distinct plugin roots while preserving a live sibling", async () => {
+  await withOpenClawTestState({ label: "native-admission-changed-roots" }, async (state) => {
+    await using resources = captureResources();
+    const cache = resources.cache();
+    const siblingFixture = createFixture(state.path("sibling"), false);
+    const sibling = resources.capture(cache, siblingFixture.root);
+
+    let lastFilename = "";
+    for (let release = 1; release <= 4; release += 1) {
+      const next = createFixture(state.path(`release-${release}`), false);
+      const generation = resources.capture(cache, next.root);
+      await generation.disposeAsync();
+      lastFilename = next.filename;
+    }
+    await settlePluginNativeAdmissions(cache);
+
+    const whileLive = nativeAdmissionStateFor(cache);
+    expectBytes(sibling.resolve(siblingFixture.filename), siblingFixture.bytes);
+    expect(whileLive.receipts.size).toBe(2);
+    expect(whileLive.files.size).toBe(2);
+    expect(whileLive.namespaces.size).toBe(2);
+    expect(whileLive.roots.size).toBe(2);
+    expect(whileLive.pins.size).toBe(4);
+
+    await sibling.disposeAsync();
+    await settlePluginNativeAdmissions(cache);
+
+    const afterDispose = nativeAdmissionStateFor(cache);
+    expect(afterDispose.receipts.size).toBe(1);
+    expect([...afterDispose.files.keys()]).toEqual([lastFilename]);
+    expect(afterDispose.namespaces.size).toBe(1);
+    expect(afterDispose.roots.size).toBe(1);
+    expect(afterDispose.pins.size).toBe(2);
+  });
+});
+
+it("retires invalidated admission views once their live consumers and borrowers release", async () => {
+  await withOpenClawTestState({ label: "native-admission-invalidated-views" }, async (state) => {
+    await using resources = captureResources();
+    const cache = resources.cache();
+    const peerCache = resources.cache();
+    const first = createFixture(state.path("first"), false);
+    const firstArtifact = resources.capture(cache, first.root);
+    const firstView = nativeAdmissionStateFor(cache);
+
+    invalidatePluginCacheMetadata(cache);
+    expect(firstView.borrowers.size).toBe(1);
+    expect(firstView.roots.size).toBe(1);
+    expectBytes(firstArtifact.resolve(first.filename), first.bytes);
+
+    await firstArtifact.disposeAsync();
+    await settlePluginNativeAdmissions(cache);
+    expect(firstView.borrowers.size).toBe(0);
+    expect(firstView.receipts.size).toBe(0);
+    expect(firstView.files.size).toBe(0);
+    expect(firstView.namespaces.size).toBe(0);
+    expect(firstView.roots.size).toBe(0);
+    expect(firstView.pins.size).toBe(0);
+
+    // A borrowed view must outlive invalidation on the source cache until all borrowers release.
+    const second = createFixture(state.path("second"), false);
+    const secondArtifact = resources.capture(cache, second.root);
+    const sharedView = nativeAdmissionStateFor(cache);
+    inheritPluginNativeAdmissions(cache, peerCache);
+    invalidatePluginCacheMetadata(cache);
+    await secondArtifact.disposeAsync();
+    await settlePluginNativeAdmissions(cache);
+    expect(sharedView.borrowers.size).toBe(1);
+    expect(sharedView.roots.size).toBe(1);
+
+    await retirePluginCache(peerCache);
+    expect(sharedView.borrowers.size).toBe(0);
+    expect(sharedView.receipts.size).toBe(0);
+    expect(sharedView.namespaces.size).toBe(0);
+    expect(sharedView.roots.size).toBe(0);
+    expect(sharedView.pins.size).toBe(0);
+  });
+});

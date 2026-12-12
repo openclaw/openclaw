@@ -45,6 +45,7 @@ import {
   PluginSourceRecoveryUnavailableError,
 } from "./plugin-instance-error.js";
 import {
+  acquirePluginNativeAdmissionConsumer,
   adoptPluginNativeAdmissions,
   nativeAdmissionStateFor,
   settlePluginNativeAdmissionState,
@@ -297,6 +298,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   });
   const readOnly = isArtifactPreservingStateRead();
   const admission = nativeAdmissionStateFor();
+  const admissionConsumer = acquirePluginNativeAdmissionConsumer(admission);
   const nativeRoots = createPluginGenerationNativeRoots();
   const admissionRoots = new Set(
     (params.inspection?.entries ?? [params]).map(({ rootDir }) => path.resolve(rootDir)),
@@ -306,11 +308,17 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   let releasedRoot: Promise<void> | undefined;
   let transferredNative: PluginSourceCustodyFork["source"]["native"];
   const releaseRoot = () =>
-    (releasedRoot ??= Promise.all([
-      transferredNative?.disposeAsync(),
-      nativeRoots.close(),
-      shared.captures.releaseSource(captureId),
-    ]).then(() => {}));
+    (releasedRoot ??= (async () => {
+      try {
+        await Promise.all([
+          transferredNative?.disposeAsync(),
+          nativeRoots.close(),
+          shared.captures.releaseSource(captureId),
+        ]);
+      } finally {
+        await admissionConsumer.releaseAsync();
+      }
+    })());
   const { port1, port2 } = new MessageChannel();
   let resources = 0;
   let pending = 0;
@@ -456,6 +464,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         // SAFETY: The matching worker encodes only PluginNativeAdmissionTransfer in this field.
         codec.decode(reply.admission) as PluginNativeAdmissionTransfer,
         publishAdmission,
+        admissionConsumer,
       );
     }
     return codec.decode(reply.value);

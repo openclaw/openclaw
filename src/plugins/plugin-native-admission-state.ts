@@ -32,6 +32,24 @@ import {
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
 
+type AdmissionConsumerRecord = {
+  receipts: Set<string>;
+  namespaces: Set<string>;
+  paths: Set<string>;
+  roots: Set<NativeSnapshot>;
+};
+
+export type PluginNativeAdmissionConsumer = {
+  trackReceipt(key: string): void;
+  trackNamespace(id: string): void;
+  trackPath(filename: string): void;
+  trackRoot(root: NativeSnapshot): void;
+  release(): void;
+  releaseAsync(): Promise<void>;
+};
+
+const MAX_IDLE_UNINDEXED_RECEIPTS = 1;
+
 export type AdmissionState = {
   readonly viewKey: string;
   readonly captureStorage: PluginSourceCaptureStorage;
@@ -56,11 +74,18 @@ export type AdmissionState = {
   pending: Set<Promise<void>>;
   publications: Map<string, { data: PluginSourceAdmissionPublication; run(): Promise<void> }>;
   publishing: Set<string>;
+  inFlightPublications: Set<PluginSourceAdmissionReceipt>;
   borrowers: Set<object>;
+  consumers: Set<AdmissionConsumerRecord>;
+  invalidatedScopes: Set<Set<AdmissionState>>;
+  retiring: Set<Promise<void>>;
+  disposal?: Promise<void>;
   inspectionNativeEsm?: InspectionNativeEsmRetention;
 };
 const admissions = new WeakMap<PluginCache, Map<string, AdmissionState>>();
 const admissionScopes = new WeakMap<PluginCache, Set<AdmissionState>>();
+const scopeCaches = new WeakMap<Set<AdmissionState>, PluginCache>();
+const scopeRetiring = new WeakMap<PluginCache, Set<Promise<void>>>();
 export const snapshotOwners = new WeakMap<NativeSnapshot, Set<object>>();
 
 /** Publication bounds reusable code to the installed entries and configured workspaces. */
@@ -85,34 +110,130 @@ export type PluginNativeAdmissionTransfer = {
   publications: PluginSourceAdmissionPublication[];
 };
 
+export function hasAdmissionRootDirectory(state: AdmissionState, directory: string): boolean {
+  for (const root of state.roots) {
+    if (root.directory === directory) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function acquirePluginNativeAdmissionConsumer(
+  state: AdmissionState,
+): PluginNativeAdmissionConsumer {
+  const record: AdmissionConsumerRecord = {
+    receipts: new Set(),
+    namespaces: new Set(),
+    paths: new Set(),
+    roots: new Set(),
+  };
+  state.consumers.add(record);
+  let released = false;
+  const detachRecord = () => {
+    if (released) {
+      return undefined;
+    }
+    released = true;
+    state.consumers.delete(record);
+    return {
+      namespaces: record.namespaces,
+      paths: record.paths,
+      roots: record.roots,
+    };
+  };
+  return {
+    trackReceipt(key: string) {
+      if (!released) {
+        record.receipts.add(key);
+      }
+    },
+    trackNamespace(id: string) {
+      if (!released) {
+        record.namespaces.add(id);
+      }
+    },
+    trackPath(filename: string) {
+      if (!released) {
+        record.paths.add(filename);
+      }
+    },
+    trackRoot(root: NativeSnapshot) {
+      if (!released) {
+        record.roots.add(root);
+        record.namespaces.add(root.directory);
+      }
+    },
+    release() {
+      const candidates = detachRecord();
+      if (!candidates) {
+        return;
+      }
+      disposeRoots([
+        ...pruneObsoleteAdmissionState(state, candidates, true),
+        ...evictIdleUnindexedReceipts(state),
+      ]);
+      void retireInvalidatedScopesIfIdle(state);
+    },
+    async releaseAsync() {
+      const candidates = detachRecord();
+      if (!candidates) {
+        return;
+      }
+      await disposeRootsAsync([
+        ...pruneObsoleteAdmissionState(state, candidates, true),
+        ...evictIdleUnindexedReceipts(state),
+      ]);
+      await retireInvalidatedScopesIfIdle(state);
+    },
+  };
+}
+
 /** Adopt worker facts into the original admission view with independent root custody. */
 export function adoptPluginNativeAdmissions(
   state: AdmissionState,
   transfer: PluginNativeAdmissionTransfer,
   publish?: (publication: PluginSourceAdmissionPublication) => Promise<boolean>,
+  consumer?: PluginNativeAdmissionConsumer,
 ): void {
   for (const root of transfer.roots) {
-    snapshotOwners.set(root, new Set([state]));
-    state.roots.add(root);
+    consumer?.trackNamespace(root.directory);
+    if (!hasAdmissionRootDirectory(state, root.directory)) {
+      snapshotOwners.set(root, new Set([state]));
+      state.roots.add(root);
+      consumer?.trackRoot(root);
+    } else {
+      void trackBackgroundPromise(state, root.disposeAsync());
+    }
   }
   for (const [key, receipt] of transfer.receipts) {
     const replaced = state.receipts.get(key);
+    state.receipts.delete(key);
     state.receipts.set(key, receipt);
+    consumer?.trackReceipt(key);
     for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {
       state.files.set(source, fact);
       retainNativePath(state, fact.capturedPath);
+      consumer?.trackPath(fact.capturedPath);
+      consumer?.trackNamespace(fact.namespace);
     }
     for (const [directory, namespace] of Object.entries(receipt.nativeNamespaces)) {
       state.namespaces.set(directory, namespace);
-      retainNativePath(state, path.join(directory, "content"));
+      const contentPath = path.join(directory, "content");
+      retainNativePath(state, contentPath);
+      consumer?.trackNamespace(directory);
+      consumer?.trackPath(contentPath);
     }
-    releaseReplacedNamespaces(state, replaced);
+    if (replaced) {
+      disposeRoots(pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false));
+    }
   }
   if (publish) {
     for (const publication of transfer.publications) {
       queuePluginNativeAdmissionPublication(state, publication, publish);
     }
   }
+  disposeRoots(evictIdleUnindexedReceipts(state));
 }
 
 /** Return a detached receipt only when the live generation has new facts to publish. */
@@ -135,31 +256,359 @@ export function updatePluginNativeAdmissionReceipt(
   if (isDeepStrictEqual(replaced, next)) {
     return undefined;
   }
+  state.receipts.delete(key);
   state.receipts.set(key, next);
-  releaseReplacedNamespaces(state, replaced);
+  disposeRoots([
+    ...(replaced
+      ? pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false)
+      : []),
+    ...evictIdleUnindexedReceipts(state),
+  ]);
   return next;
 }
 
-/** A replaced receipt retires unreferenced file facts before pruning namespace maps. */
-function releaseReplacedNamespaces(
+type PruneCandidates = {
+  files?: Iterable<string>;
+  namespaces?: Iterable<string>;
+  paths?: Iterable<string>;
+  roots?: Iterable<NativeSnapshot>;
+};
+
+function collectReceiptCandidates(
+  receipts: Iterable<PluginSourceAdmissionReceipt>,
+): PruneCandidates {
+  const files = new Set<string>();
+  const namespaces = new Set<string>();
+  const paths = new Set<string>();
+  for (const receipt of receipts) {
+    for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {
+      files.add(source);
+      paths.add(fact.capturedPath);
+      namespaces.add(fact.namespace);
+    }
+    for (const id of Object.keys(receipt.nativeNamespaces)) {
+      namespaces.add(id);
+    }
+  }
+  return { files, namespaces, paths };
+}
+
+function disposeRoots(roots: NativeSnapshot[]): void {
+  for (const root of roots) {
+    root.dispose();
+  }
+}
+
+async function disposeRootsAsync(roots: NativeSnapshot[]): Promise<void> {
+  await Promise.all(roots.map((root) => root.disposeAsync()));
+}
+
+function detachRootFromState(state: AdmissionState, root: NativeSnapshot): boolean {
+  state.roots.delete(root);
+  const owners = snapshotOwners.get(root);
+  if (!owners) {
+    return true;
+  }
+  owners.delete(state);
+  return owners.size === 0;
+}
+
+function receiptRetainsPath(receipt: PluginSourceAdmissionReceipt, filename: string): boolean {
+  for (const fact of Object.values(receipt.nativeArtifacts)) {
+    if (fact.capturedPath === filename) {
+      return true;
+    }
+  }
+  for (const id of Object.keys(receipt.nativeNamespaces)) {
+    if (path.join(id, "content") === filename) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNamespaceRetained(
   state: AdmissionState,
-  replaced: PluginSourceAdmissionReceipt | undefined,
-): void {
-  if (state.receiptInventoryComplete) {
-    for (const source of Object.keys(replaced?.nativeArtifacts ?? {})) {
-      if (![...state.receipts.values()].some((receipt) => source in receipt.nativeArtifacts)) {
-        state.files.delete(source);
+  id: string,
+  preserveConsumerNamespaces: boolean,
+): boolean {
+  for (const receipt of state.receipts.values()) {
+    if (id in receipt.nativeNamespaces) {
+      return true;
+    }
+  }
+  for (const file of state.files.values()) {
+    if (file.namespace === id) {
+      return true;
+    }
+  }
+  if (preserveConsumerNamespaces) {
+    for (const consumer of state.consumers) {
+      if (consumer.namespaces.has(id)) {
+        return true;
       }
     }
   }
-  for (const id of Object.keys(replaced?.nativeNamespaces ?? {})) {
-    if (
-      ![...state.receipts.values()].some((receipt) => id in receipt.nativeNamespaces) &&
-      ![...state.files.values()].some((file) => file.namespace === id)
-    ) {
-      state.namespaces.delete(id);
+  return false;
+}
+
+function isPathRetained(state: AdmissionState, filename: string): boolean {
+  for (const receipt of state.receipts.values()) {
+    if (receiptRetainsPath(receipt, filename)) {
+      return true;
     }
   }
+  for (const publication of state.publications.values()) {
+    if (receiptRetainsPath(publication.data.receipt, filename)) {
+      return true;
+    }
+  }
+  for (const receipt of state.inFlightPublications) {
+    if (receiptRetainsPath(receipt, filename)) {
+      return true;
+    }
+  }
+  for (const file of state.files.values()) {
+    if (file.capturedPath === filename || path.join(file.namespace, "content") === filename) {
+      return true;
+    }
+  }
+  for (const id of state.namespaces.keys()) {
+    if (path.join(id, "content") === filename) {
+      return true;
+    }
+  }
+  for (const consumer of state.consumers) {
+    if (consumer.paths.has(filename)) {
+      return true;
+    }
+    for (const id of consumer.namespaces) {
+      if (path.join(id, "content") === filename) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isRootRetained(state: AdmissionState, root: NativeSnapshot): boolean {
+  if (state.namespaces.has(root.directory)) {
+    return true;
+  }
+  if (isNamespaceRetained(state, root.directory, true)) {
+    return true;
+  }
+  for (const publication of state.publications.values()) {
+    if (root.directory in publication.data.receipt.nativeNamespaces) {
+      return true;
+    }
+  }
+  for (const receipt of state.inFlightPublications) {
+    if (root.directory in receipt.nativeNamespaces) {
+      return true;
+    }
+  }
+  for (const consumer of state.consumers) {
+    if (consumer.roots.has(root)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Prune obsolete files, namespace maps, pins, and capture roots while preserving live consumers. */
+function pruneObsoleteAdmissionState(
+  state: AdmissionState,
+  candidates: PruneCandidates,
+  preserveConsumerNamespaces: boolean,
+): NativeSnapshot[] {
+  const candidateNamespaces = new Set(candidates.namespaces);
+  const candidatePaths = new Set(candidates.paths);
+  const candidateRoots = new Set(candidates.roots);
+
+  if (state.receiptInventoryComplete && candidates.files) {
+    for (const source of candidates.files) {
+      if (![...state.receipts.values()].some((receipt) => source in receipt.nativeArtifacts)) {
+        const removed = state.files.get(source);
+        state.files.delete(source);
+        if (removed) {
+          candidatePaths.add(removed.capturedPath);
+          candidateNamespaces.add(removed.namespace);
+        }
+      }
+    }
+  }
+
+  for (const id of candidateNamespaces) {
+    candidatePaths.add(path.join(id, "content"));
+    if (!isNamespaceRetained(state, id, preserveConsumerNamespaces)) {
+      state.namespaces.delete(id);
+    }
+    for (const root of state.roots) {
+      if (root.directory === id) {
+        candidateRoots.add(root);
+      }
+    }
+  }
+
+  for (const filename of candidatePaths) {
+    const release = state.pins.get(filename);
+    if (release && !isPathRetained(state, filename)) {
+      state.pins.delete(filename);
+      release();
+    }
+  }
+
+  const disposableRoots: NativeSnapshot[] = [];
+  for (const root of candidateRoots) {
+    if (!state.roots.has(root) || isRootRetained(state, root)) {
+      continue;
+    }
+    if (detachRootFromState(state, root)) {
+      disposableRoots.push(root);
+    }
+  }
+  return disposableRoots;
+}
+
+function receiptRootDir(key: string): string {
+  const separator = key.indexOf("\0");
+  return separator >= 0 ? key.slice(0, separator) : key;
+}
+
+/** Keep at most one idle receipt for roots outside the installed index and live consumers. */
+function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
+  if (!state.receiptInventoryComplete) {
+    return [];
+  }
+  const idleKeys: string[] = [];
+  for (const key of state.receipts.keys()) {
+    if (state.owners.has(receiptRootDir(key)) || state.publications.has(key)) {
+      continue;
+    }
+    let retainedByConsumer = false;
+    for (const consumer of state.consumers) {
+      if (consumer.receipts.has(key)) {
+        retainedByConsumer = true;
+        break;
+      }
+    }
+    if (!retainedByConsumer) {
+      idleKeys.push(key);
+    }
+  }
+  const overflow = idleKeys.length - MAX_IDLE_UNINDEXED_RECEIPTS;
+  if (overflow <= 0) {
+    return [];
+  }
+  const evicted: PluginSourceAdmissionReceipt[] = [];
+  for (const key of idleKeys.slice(0, overflow)) {
+    evicted.push(state.receipts.get(key)!);
+    state.receipts.delete(key);
+  }
+  return pruneObsoleteAdmissionState(state, collectReceiptCandidates(evicted), true);
+}
+
+function trackBackgroundPromise(state: AdmissionState, promise: Promise<void>): Promise<void> {
+  const tracked = promise
+    .catch((error: unknown) => {
+      process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
+    })
+    .finally(() => {
+      state.retiring.delete(tracked);
+    });
+  state.retiring.add(tracked);
+  return tracked;
+}
+
+function trackScopeRetirement(cache: PluginCache | undefined, promise: Promise<void>): void {
+  if (!cache) {
+    return;
+  }
+  let set = scopeRetiring.get(cache);
+  if (!set) {
+    set = new Set();
+    scopeRetiring.set(cache, set);
+  }
+  const tracked = promise.finally(() => {
+    set.delete(tracked);
+  });
+  set.add(tracked);
+}
+
+function disposeAdmissionState(state: AdmissionState): Promise<void> {
+  return (state.disposal ??= (async () => {
+    await Promise.all(state.pending);
+    try {
+      await state.inspectionNativeEsm?.dispose?.();
+    } finally {
+      await settlePendingPublications(state);
+      for (const release of state.pins.values()) {
+        release();
+      }
+      state.pins.clear();
+      const released = [...state.roots].filter((root) => detachRootFromState(state, root));
+      await Promise.all(released.map((root) => root.disposeAsync()));
+      state.roots.clear();
+      state.receipts.clear();
+      state.files.clear();
+      state.namespaces.clear();
+      state.owners.clear();
+      state.managedRoots.clear();
+    }
+  })());
+}
+
+function hasActiveNonInvalidatedBorrower(state: AdmissionState): boolean {
+  let activeBorrowers = state.borrowers.size;
+  for (const scope of state.invalidatedScopes) {
+    if (state.borrowers.has(scope)) {
+      activeBorrowers -= 1;
+    }
+  }
+  return activeBorrowers > 0;
+}
+
+function retireInvalidatedScopesIfIdle(state: AdmissionState): Promise<void> | undefined {
+  if (state.invalidatedScopes.size === 0) {
+    return undefined;
+  }
+  if (state.consumers.size > 0) {
+    const idleDisposal = !hasActiveNonInvalidatedBorrower(state)
+      ? state.inspectionNativeEsm?.disposeIdle?.()
+      : undefined;
+    if (idleDisposal) {
+      const releaseIdle = (async () => {
+        try {
+          await idleDisposal;
+        } catch (error: unknown) {
+          process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
+        }
+        await retireInvalidatedScopesIfIdle(state);
+        await state.disposal?.catch(() => {});
+      })();
+      for (const scope of state.invalidatedScopes) {
+        trackScopeRetirement(scopeCaches.get(scope), releaseIdle);
+      }
+      return releaseIdle;
+    }
+    return undefined;
+  }
+  const detachedCaches: Array<PluginCache | undefined> = [];
+  for (const scope of state.invalidatedScopes) {
+    scope.delete(state);
+    state.borrowers.delete(scope);
+    detachedCaches.push(scopeCaches.get(scope));
+  }
+  state.invalidatedScopes.clear();
+  if (state.borrowers.size > 0) {
+    return undefined;
+  }
+  const retirement = trackBackgroundPromise(state, disposeAdmissionState(state));
+  for (const cache of detachedCaches) {
+    trackScopeRetirement(cache, retirement);
+  }
+  return retirement;
 }
 
 function resolveAdmissionViewKey(
@@ -186,15 +635,26 @@ export async function settlePluginNativeAdmissions(cache = getPluginCache()): Pr
   for (const state of admissions.get(cache)?.values() ?? []) {
     await settlePluginNativeAdmissionState(state);
   }
+  const retiring = scopeRetiring.get(cache);
+  if (retiring) {
+    while (retiring.size > 0) {
+      await Promise.all(retiring);
+    }
+  }
 }
 
-export async function settlePluginNativeAdmissionState(state: AdmissionState): Promise<void> {
+async function settlePendingPublications(state: AdmissionState): Promise<void> {
   await Promise.all(state.pending);
   // Explicit settlement also drains a newer receipt queued behind an earlier write.
   for (const key of state.publications.keys()) {
     startNativeAdmissionPublication(state, key);
   }
   await Promise.all(state.pending);
+}
+
+export async function settlePluginNativeAdmissionState(state: AdmissionState): Promise<void> {
+  await settlePendingPublications(state);
+  await Promise.all(state.retiring);
 }
 
 /** Publication intent belongs to admission custody, independently of source execution. */
@@ -206,21 +666,34 @@ export function queuePluginNativeAdmissionPublication(
   const roots = [...state.roots].filter((root) => data.receipt.nativeNamespaces[root.directory]);
   const publication = {
     data,
-    run: () =>
-      publish(data)
-        .then(async (accepted) => {
-          if (accepted) {
-            await Promise.all(roots.map(async (root) => root.commit()));
-            if (state.publications.get(data.key) === publication) {
-              state.publications.delete(data.key);
-            }
+    run: async () => {
+      state.inFlightPublications.add(data.receipt);
+      try {
+        const accepted = await publish(data);
+        if (accepted) {
+          await Promise.all(roots.map(async (root) => root.commit()));
+          if (state.publications.get(data.key) === publication) {
+            state.publications.delete(data.key);
           }
-        })
-        .catch((error: unknown) =>
-          process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`),
-        ),
+        }
+      } catch (error: unknown) {
+        process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
+      } finally {
+        state.inFlightPublications.delete(data.receipt);
+        await disposeRootsAsync([
+          ...pruneObsoleteAdmissionState(state, collectReceiptCandidates([data.receipt]), true),
+          ...evictIdleUnindexedReceipts(state),
+        ]);
+      }
+    },
   };
+  const replaced = state.publications.get(data.key);
   state.publications.set(data.key, publication);
+  if (replaced) {
+    disposeRoots(
+      pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced.data.receipt]), false),
+    );
+  }
   startNativeAdmissionPublication(state, data.key);
 }
 
@@ -242,41 +715,46 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
   if (!scope) {
     scope = new Set();
     admissionScopes.set(cache, scope);
+    scopeCaches.set(scope, cache);
     const held = scope;
     cache.sourceAdmissions = {
       invalidate() {
-        // Existing generations keep their facts; the next admission starts a new snapshot.
+        // Existing generations keep their facts until idle; the next admission starts a new snapshot.
+        const activeViews = admissions.get(cache);
         admissions.delete(cache);
+        if (!activeViews) {
+          return;
+        }
+        for (const owned of activeViews.values()) {
+          owned.invalidatedScopes.add(held);
+          void retireInvalidatedScopesIfIdle(owned);
+        }
       },
       async dispose() {
-        for (const owned of held) {
-          await Promise.all(owned.pending);
-          owned.borrowers.delete(held);
-          if (owned.borrowers.size > 0) {
-            continue;
-          }
-          await owned.inspectionNativeEsm?.dispose?.();
-          await settlePluginNativeAdmissionState(owned);
-          for (const release of owned.pins.values()) {
-            release();
-          }
-          owned.pins.clear();
-          const released = [...owned.roots].filter((root) => {
-            const owners = snapshotOwners.get(root)!;
-            owners.delete(owned);
-            return owners.size === 0;
-          });
-          await Promise.all(released.map((root) => root.disposeAsync()));
-          owned.roots.clear();
-        }
+        const pendingRetirements = [...(scopeRetiring.get(cache) ?? [])];
+        const ownedStates = [...held];
         held.clear();
         admissions.delete(cache);
         admissionScopes.delete(cache);
+        for (const owned of ownedStates) {
+          owned.invalidatedScopes.delete(held);
+          await Promise.all(owned.pending);
+          await Promise.all(owned.retiring);
+          owned.borrowers.delete(held);
+          if (owned.borrowers.size > 0) {
+            void retireInvalidatedScopesIfIdle(owned);
+            continue;
+          }
+          await disposeAdmissionState(owned);
+        }
+        await Promise.all(pendingRetirements);
+        scopeRetiring.delete(cache);
       },
     };
   }
   scope.add(state);
   state.borrowers.add(scope);
+  state.invalidatedScopes.delete(scope);
   let views = admissions.get(cache);
   if (!views) {
     views = new Map();
@@ -318,7 +796,11 @@ export function nativeAdmissionStateFor(cache = getPluginCache()): AdmissionStat
       pending: new Set(),
       publications: new Map(),
       publishing: new Set(),
+      inFlightPublications: new Set(),
       borrowers: new Set(),
+      consumers: new Set(),
+      invalidatedScopes: new Set(),
+      retiring: new Set(),
       inspectionNativeEsm: cache.inspectionNativeEsmPolicy?.viewKeys.has(viewKey)
         ? { ...cache.inspectionNativeEsmPolicy }
         : undefined,

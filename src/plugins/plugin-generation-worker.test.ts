@@ -349,6 +349,41 @@ it.each(["content", "source-path"] as const)(
   },
 );
 
+it("bounds unindexed worker admission state across distinct roots while preserving a live sibling", async () => {
+  await withWorkerFixture("worker-changed-roots", async ({ state, fixture, cache }) => {
+    const sibling = await prepare(fixture);
+    try {
+      let lastFilename = "";
+      for (const release of [1, 2, 3, 4]) {
+        const next = createFixture(state.path(`release-${release}`), false);
+        await withPrepared(prepare(next), () => undefined);
+        lastFilename = next.filename;
+      }
+      await settlePluginNativeAdmissions(cache);
+      expectBytes(sibling.artifact.resolve(fixture.filename), fixture.bytes);
+
+      const whileLive = nativeAdmissionStateFor(cache);
+      expect(whileLive.receipts.size).toBe(2);
+      expect(whileLive.files.size).toBe(2);
+      expect(whileLive.namespaces.size).toBe(2);
+      expect(whileLive.roots.size).toBe(2);
+      expect(whileLive.pins.size).toBe(4);
+
+      await sibling.artifact.disposeAsync();
+      await settlePluginNativeAdmissions(cache);
+
+      const afterDispose = nativeAdmissionStateFor(cache);
+      expect(afterDispose.receipts.size).toBe(1);
+      expect([...afterDispose.files.keys()]).toEqual([lastFilename]);
+      expect(afterDispose.namespaces.size).toBe(1);
+      expect(afterDispose.roots.size).toBe(1);
+      expect(afterDispose.pins.size).toBe(2);
+    } finally {
+      await sibling.artifact.disposeAsync();
+    }
+  });
+});
+
 it.each(["sync", "async"] as const)(
   "keeps a native-only %s recovery fork after its worker and admission cache retire",
   async (mode) => {

@@ -115,3 +115,49 @@ it("keeps a recovered namespace resolvable after a newer receipt prunes the shar
     }
   });
 });
+
+it("releases retained recovery namespaces, pins, and roots when the recovery disposes", async () => {
+  await withOpenClawTestState({ label: "native-recovery-retain-dispose" }, async (state) => {
+    const root = state.path("plugin");
+    const capture = state.path("capture");
+    fs.mkdirSync(root);
+    fs.mkdirSync(capture);
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"native-recovery-retain-dispose"}');
+    const native = path.join(root, "addon.so");
+    fs.writeFileSync(native, "native fixture");
+    const sourceCache = createPluginCache();
+    const targetCache = createPluginCache();
+    try {
+      const recovery = withPluginCache(sourceCache, () => {
+        const first = createPluginNativeAdmission(root, capture);
+        const target = path.join(capture, "addon.so");
+        const materialized = first.materialize(
+          native,
+          root,
+          target,
+          fs.statSync(native, { bigint: true }),
+        )!;
+        const bytes = fs.readFileSync(native);
+        materialized.record({
+          contentHash: createHash("sha256").update(bytes).digest("hex"),
+          sizeBytes: bytes.length,
+        });
+        return first.captureRecovery({ signature: "retain", sourceDigest: "b".repeat(64) }, {});
+      });
+
+      recovery.retain(targetCache);
+      const retainedState = nativeAdmissionStateFor(targetCache);
+      expect(retainedState.namespaces.size).toBe(1);
+      expect(retainedState.roots.size).toBe(1);
+      expect(retainedState.pins.size).toBe(2);
+
+      await recovery.disposeAsync();
+      expect(retainedState.namespaces.size).toBe(0);
+      expect(retainedState.roots.size).toBe(0);
+      expect(retainedState.pins.size).toBe(0);
+    } finally {
+      await retirePluginCache(targetCache);
+      await retirePluginCache(sourceCache);
+    }
+  });
+});
