@@ -530,12 +530,13 @@ function observeProviderRateLimit(
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;
   }
-  // Upstream gateways that route across accounts own capacity recovery. One account's
-  // reset window must not hold every later request locally until it expires. An
-  // organization TPM limit is shared by every routed request, so it keeps the gate.
-  if (!sharedTpm && providerManagesOwnAvailability(provider)) {
-    return;
-  }
+  // Upstream gateways that route across accounts own capacity recovery, so one account's
+  // reset window holds later requests for a minute at most. An explicit organization or
+  // provider-wide limit is shared by every routed request and keeps the full floor.
+  const hold =
+    !sharedScope && !sharedTpm && providerManagesOwnAvailability(provider)
+      ? Math.min(delay, DEFAULT_MAX_RETRY_DELAY_MS)
+      : delay;
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
@@ -557,7 +558,7 @@ function observeProviderRateLimit(
   if (sharedScope || orgKey) {
     gate.probe = "shared";
   }
-  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
+  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, hold));
   // Successful traffic must not perpetuate recovery pacing indefinitely.
   gate.expiresAt = gate.retryAt + 60_000;
   // A longer floor can remove waiters whose configured delay cap it exceeds.

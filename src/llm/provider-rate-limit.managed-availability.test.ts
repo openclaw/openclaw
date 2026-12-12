@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@openclaw/llm-core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -19,13 +19,14 @@ const withSnapshot = (run: () => Promise<void>) =>
 
 // One routed account reported its multi-day reset window; the gateway can still route elsewhere.
 const accountResetMs = 147_151_000;
-const rateLimited = (): AssistantMessage =>
+const accountLimit =
+  "429 This request would exceed your account's rate limit. Please try again later.";
+const rateLimited = (errorMessage = accountLimit): AssistantMessage =>
   makeAgentAssistantMessage({
     content: [],
     stopReason: "error",
     retryAfterMs: accountResetMs,
-    errorMessage:
-      "429 This request would exceed your account's rate limit. Please try again later.",
+    errorMessage,
   });
 
 const model = (provider: string) => ({
@@ -34,17 +35,40 @@ const model = (provider: string) => ({
   baseUrl: `https://${provider}.invalid/v1`,
 });
 
-it("does not hold a local shared gate for providers that manage their own availability", async () => {
+it("holds a provider that manages its own availability for one minute at most", async () => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const managed = model("litellm");
+      const options = { apiKey: "sk-managed", maxRetryDelayMs: 100 };
+      createProviderRateLimitRequest(managed, options).observe?.(rateLimited());
+
+      await expect(createProviderRateLimitRequest(managed, options).wait()).rejects.toMatchObject({
+        reason: "rate_limit",
+        rateLimitResetAt: Date.now() + 60_000,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The next request reaches the upstream gateway instead of waiting out the account reset.
+      const admitted = createProviderRateLimitRequest(managed, options).wait();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(admitted).resolves.toBeUndefined();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the full floor for an explicit shared limit on a self-managed provider", async () => {
   await withSnapshot(async () => {
     const managed = model("litellm");
-    const request = createProviderRateLimitRequest(managed, { apiKey: "sk-managed" });
-    request.observe?.(rateLimited());
+    const options = { apiKey: "sk-shared" };
+    createProviderRateLimitRequest(managed, options).observe?.(
+      rateLimited("429 Rate limit reached in organization org-test on requests per min."),
+    );
 
-    expect(getProviderRateLimitState(managed, { apiKey: "sk-managed" })).toBeUndefined();
-    // The next request reaches the upstream gateway instead of failing locally.
-    await expect(
-      createProviderRateLimitRequest(managed, { apiKey: "sk-managed" }).wait(),
-    ).resolves.toBeUndefined();
+    expect(getProviderRateLimitState(managed, options)?.retryAt).toBeGreaterThan(
+      Date.now() + 60_000,
+    );
   });
 });
 
