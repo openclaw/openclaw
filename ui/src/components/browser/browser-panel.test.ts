@@ -163,17 +163,19 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it.each(["embedded", "dock", "open", "default", "unlisted"])(
+  it.each(["embedded", "dock", "open", "default", "unlisted", "other profile"])(
     "keeps Release control reachable for sign-in in the %s panel",
     async (mode) => {
       stubScreenshotMedia();
       const url = "https://example.test/page";
       const tab = { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" };
+      const other = mode === "other profile";
       let pending = false;
       let held = false;
-      const { client } = createBrowserClient(async ({ method, path }) => {
+      const { client } = createBrowserClient(async ({ method, path, query }) => {
         if (path === "/tabs") {
-          const id = mode === "unlisted" && !pending ? "tab-b" : "tab-a";
+          const id =
+            (mode === "unlisted" && !pending) || query?.profile === "work" ? "tab-b" : "tab-a";
           return { running: true, tabs: [createBrowserPanelTestTab(id, url, "Page")] };
         }
         if (path === "/control") {
@@ -200,7 +202,12 @@ describe("Browser panel", () => {
         embedded: mode !== "dock",
         sessionKey: "agent:main:chat",
         preferredTab:
-          mode === "default" || mode === "unlisted" ? undefined : { tab, revision: "1" },
+          mode === "default" || mode === "unlisted"
+            ? undefined
+            : {
+                tab: other ? { ...tab, profile: "work", targetId: "raw-tab-b" } : tab,
+                revision: "1",
+              },
       });
       if (mode === "dock") {
         panel.toggle();
@@ -223,8 +230,19 @@ describe("Browser panel", () => {
       if (mode === "dock") {
         panel.toggle();
       }
-      if (mode === "open" || mode === "default" || mode === "unlisted") {
+      if (mode === "open" || mode === "default" || mode === "unlisted" || other) {
         toggle(panel, { open: true });
+      }
+      if (other) {
+        await waitForSolid(() =>
+          expect(mounted.getByRole("dialog", { name: "Sign in" })).toBeTruthy(),
+        );
+        expect(held).toBe(true);
+        expect(mounted.queryByRole("button", { name: "Hand back to agent" })).toBeNull();
+        button("Release control").click();
+        await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
+        expect(held).toBe(false);
+        return;
       }
       await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
       expect(held).toBe(true);
