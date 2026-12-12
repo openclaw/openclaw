@@ -2618,7 +2618,6 @@ function Main {
     $installedVersion = $null
     $restoreNpm = $true
     try {
-        # Step 2: OpenClaw
         if ($InstallMethod -eq "git") {
             try {
                 $previousCommand = Get-OpenClawCommandPath
@@ -2665,10 +2664,7 @@ function Main {
                 Fail-Install
                 return
             }
-        }
-
-        # Step 3: Run doctor for migrations if upgrading or git install
-        if (-not $previousNpmRoot -and ($isUpgrade -or $InstallMethod -eq "git")) {
+        } elseif ($isUpgrade -or $InstallMethod -eq "git") {
             $doctorResults = @(Run-Doctor)
             if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
                 Fail-Install

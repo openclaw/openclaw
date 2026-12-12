@@ -428,37 +428,6 @@ function mockTask(task: ReturnType<typeof taskSnapshot>, list = true) {
 }
 
 const effective = { requireEffective: true, requireLoaded: true };
-it.each(["task", "node", "Startup", "unavailable", "none"])(
-  "vetoes retirement for another binding or incomplete discovery: %s",
-  async (kind) => {
-    const env = { ...environment(), USERPROFILE: root, OPENCLAW_STATE_DIR: root };
-    const sibling = taskSnapshot(
-      kind === "node" ? "OpenClaw Node (work)" : "OpenClaw Gateway (work)",
-      "C:/Node/node.exe",
-      quoteArgv([
-        "C:/Applications/openclaw/dist/index.js",
-        "--profile",
-        "work",
-        kind === "node" ? "node" : "gateway",
-      ]),
-    );
-    if (kind === "Startup") {
-      await startup("cmd", "OpenClaw Gateway");
-    }
-    vi.mocked(spawnSync).mockImplementation((_command, args) => {
-      const script = Buffer.from(args?.at(-1) ?? "", "base64").toString("utf16le");
-      if (script.includes("Read-Folder")) {
-        return kind === "unavailable"
-          ? nativeResult("", { status: 2 })
-          : nativeResult(JSON.stringify(["task", "node"].includes(kind) ? [sibling] : []));
-      }
-      return nativeResult("-2147024894", { status: 1 });
-    });
-    await expect(hasOtherWindowsServiceBindings(env, "OpenClaw Gateway")).resolves.toBe(
-      kind !== "none",
-    );
-  },
-);
 const inspectionError = "Effective Scheduled Task service command could not be inspected.";
 const registeredScript = (taskName: string) =>
   [
@@ -711,6 +680,35 @@ describe("inventory projections", () => {
   ) => ({ ...taskSnapshot(name, executable, args), state: null });
   const expectedService = (label: string, legacy = false) =>
     expect.objectContaining({ label, marker: legacy ? "clawdbot" : "openclaw", legacy });
+
+  it.each(["task", "node", "Startup", "unavailable", "none"])(
+    "vetoes retirement for another binding or incomplete discovery: %s",
+    async (kind) => {
+      const list = vi.mocked(taskProbe.listScheduledTasks);
+      if (kind === "task") {
+        list.mockReturnValue([
+          task("OpenClaw Gateway (work)", undefined, "--profile work gateway"),
+        ]);
+      } else if (kind === "node") {
+        list.mockReturnValue([
+          task(
+            "OpenClaw Node (work)",
+            "C:/Node/node.exe",
+            '"C:/npm/node_modules/openclaw/openclaw.mjs" --profile work node run',
+          ),
+        ]);
+      } else if (kind === "Startup") {
+        await startup("cmd", "OpenClaw Gateway");
+      } else if (kind === "unavailable") {
+        list.mockImplementation(() => {
+          throw new Error("Task Scheduler unavailable");
+        });
+      }
+      await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
+        kind !== "none",
+      );
+    },
+  );
 
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {
     await expect(findExtraGatewayServices({})).resolves.toEqual({ services: [], errors: [] });

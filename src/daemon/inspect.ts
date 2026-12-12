@@ -173,7 +173,7 @@ async function scanWindowsStartupEntries(
   env: Record<string, string | undefined>,
   errors: GatewayServiceInventory["errors"],
   deadline: number,
-  includeNode = false,
+  includeNode: boolean,
 ): Promise<InspectedGatewayService[]> {
   const {
     readScheduledTaskCommand,

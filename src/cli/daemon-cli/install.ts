@@ -241,50 +241,38 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       stderr: "inherit",
     },
   );
-  const noOtherBindings = async () =>
-    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
-  if (!command) {
+  if (!command || !savedScript || task.status !== "found" || typeof task.enabled !== "boolean") {
+    return false;
+  }
+  const { programArguments, sourcePath, workingDirectory } = command;
+  const entryIndex = resolveServiceEntrypointIndex(programArguments);
+  if (!entryIndex) {
     return false;
   }
   const matches = await gatewayServiceCommandMatchesRoot(npmRoot, command);
-  if (matches === null || task.status !== "found" || typeof task.enabled !== "boolean") {
+  if (matches === null || (matches && task.enabled)) {
     return false;
   }
-  const entry = resolveServiceEntrypointIndex(command.programArguments);
+  const oldEntry = programArguments[entryIndex]!;
+  const runner = programArguments[0]!;
   const nodeOptions = resolveEnvironmentValue(command.environment, "NODE_OPTIONS", "win32") ?? "";
-  const supported = Boolean(
-    entry &&
-    savedScript &&
+  const supported =
     !savedScript.externalRedirection &&
-    isForegroundGatewayRunArgv(command.programArguments.slice(entry - 1)) &&
-    readServiceHeapExecArgv(command.programArguments).join(" ") ===
-      command.programArguments.slice(1, entry).join(" ") &&
+    isForegroundGatewayRunArgv(programArguments.slice(entryIndex - 1)) &&
+    readServiceHeapExecArgv(programArguments).join(" ") ===
+      programArguments.slice(1, entryIndex).join(" ") &&
     resolveGatewayHeapNodeOptions(nodeOptions) === nodeOptions &&
-    !isPathInside(npmRoot, await fs.realpath(command.programArguments[0]!)) &&
-    (!command.workingDirectory ||
-      !isPathInside(npmRoot, await fs.realpath(command.workingDirectory))),
-  );
+    !isPathInside(npmRoot, await fs.realpath(runner)) &&
+    (!workingDirectory || !isPathInside(npmRoot, await fs.realpath(workingDirectory)));
+  const noOtherBindings = async () =>
+    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
   const replacement = path.join(root, "dist", "entry.js");
   if (!matches) {
-    return (
-      command.programArguments[resolveServiceEntrypointIndex(command.programArguments) ?? 0] ===
-        replacement &&
-      supported &&
-      noOtherBindings()
-    );
+    return oldEntry === replacement && supported && noOtherBindings();
   }
-  if (task.enabled) {
-    return false;
-  }
-  const { programArguments, sourcePath } = command;
-  const entryIndex = resolveServiceEntrypointIndex(programArguments);
-  const oldEntry = programArguments[entryIndex ?? 0]!;
-  const runner = programArguments[0]!;
   if (
     !sourcePath ||
-    !savedScript ||
     command.startupEntryPaths?.length ||
-    !entryIndex ||
     [oldEntry, runner].some((value) => path.resolve(value) !== path.normalize(value))
   ) {
     return false;
@@ -324,8 +312,8 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       process.env[key] = savedEnv[key];
     }
   }
-  if (command.workingDirectory) {
-    loadWorkspaceDotEnvFile(path.join(command.workingDirectory, ".env"));
+  if (workingDirectory) {
+    loadWorkspaceDotEnvFile(path.join(workingDirectory, ".env"));
   }
   loadGlobalRuntimeDotEnvFiles({ env: process.env });
   normalizeEnv();
