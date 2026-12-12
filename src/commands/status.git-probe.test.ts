@@ -155,6 +155,7 @@ describe("status optional Git probes", () => {
     if (json) {
       expect(result.update.installKind).toBe("git");
       expect(result.update.error).toBeUndefined();
+      expect(result.update.git.artifacts).toEqual({ ready: false });
     } else {
       expect(result.output).toContain("up to date");
     }

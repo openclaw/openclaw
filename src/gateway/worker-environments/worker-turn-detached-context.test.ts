@@ -122,7 +122,23 @@ function recorder(excludeFromContext = false) {
   });
 }
 
-let hasUnjoinedOwner = false;
+let unjoinedOwners = 0;
+
+function assertFixtureJoined() {
+  if (unjoinedOwners > 0) {
+    throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
+  }
+}
+
+async function runFixtureModelFallback<T>(params: Parameters<typeof runWithModelFallback<T>>[0]) {
+  // A settled candidate still leaves the fallback owner able to read and write this fixture.
+  unjoinedOwners++;
+  try {
+    return await runWithModelFallback(params);
+  } finally {
+    unjoinedOwners--;
+  }
+}
 
 async function launchProbe(
   runId: string,
@@ -186,7 +202,7 @@ async function launchProbe(
     placements,
     ...(waitForInitialPlacement ? { waitForInitialPlacement } : {}),
   });
-  hasUnjoinedOwner = true;
+  unjoinedOwners++;
   const pending = provider
     .executeTurn(
       { sessionId: SESSION_ID, sessionKey: SESSION_KEY, agentId: "main", runId: input.runId },
@@ -203,7 +219,7 @@ async function launchProbe(
   try {
     outcome = await pending;
   } finally {
-    hasUnjoinedOwner = false;
+    unjoinedOwners--;
     input.preparedRunAdmission?.close();
   }
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
@@ -222,8 +238,6 @@ async function withAsyncReadHook<T>(
   hook: () => Promise<void>,
   run: () => Promise<T>,
   phase: "before" | "after" = "after",
-  // Unpersisted input opens the transcript; it is admitted only after the policy gate.
-  method: "openModelContextAsync" | "openAsync" = "openModelContextAsync",
 ) {
   const wrap =
     <A extends unknown[]>(original: (...args: A) => Promise<SessionManager>) =>
@@ -237,12 +251,10 @@ async function withAsyncReadHook<T>(
       }
       return result;
     };
-  const openAsync = wrap(SessionManager.openAsync.bind(SessionManager));
   const openModelContextAsync = wrap(SessionManager.openModelContextAsync.bind(SessionManager));
-  const read =
-    method === "openAsync"
-      ? vi.spyOn(SessionManager, "openAsync").mockImplementation(openAsync)
-      : vi.spyOn(SessionManager, "openModelContextAsync").mockImplementation(openModelContextAsync);
+  const read = vi
+    .spyOn(SessionManager, "openModelContextAsync")
+    .mockImplementation(openModelContextAsync);
   try {
     return { result: await run(), calls: read.mock.calls.length };
   } finally {
@@ -266,18 +278,16 @@ function afterNextModelContextSnapshot(afterSnapshot: () => Promise<void>) {
 
 describe("worker detached model-context branch parity", () => {
   beforeEach(async () => {
-    if (hasUnjoinedOwner) {
-      throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
-    }
+    assertFixtureJoined();
     await setupWorkerTurnLauncherTest();
   });
   afterEach(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
     }
   });
   afterAll(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await closeStateDatabaseForTest();
     }
   });
@@ -293,7 +303,6 @@ describe("worker detached model-context branch parity", () => {
       const runId = "worker-model-fallback";
       const inputRecorder = recorder();
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: sessionTarget.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const identity = { ...createTranscriptCommitIdentity(SESSION_ID, 3), runId };
@@ -320,7 +329,7 @@ describe("worker detached model-context branch parity", () => {
       let candidate = 0;
       let workerLaunches = 0;
       const commitComplete = new Error("synthetic worker commit complete");
-      const result = await runWithModelFallback({
+      const result = await runFixtureModelFallback({
         cfg: undefined,
         provider: "fixture-provider",
         model: "primary",
@@ -367,6 +376,8 @@ describe("worker detached model-context branch parity", () => {
             },
           );
           if (candidate === 1) {
+            // Do not let fallback handling reinterpret an assertion failure as a candidate error.
+            expect.soft(assertFixtureJoined).toThrow("prior worker fixture remains unjoined");
             if (launched.outcome.kind !== "rejected") {
               throw new Error("expected primary failure");
             }
@@ -387,6 +398,7 @@ describe("worker detached model-context branch parity", () => {
           return "fallback completed";
         },
       });
+      expect(assertFixtureJoined).not.toThrow();
       expect(result.result).toBe("fallback completed");
       expect(candidate).toBe(2);
       expect(workerLaunches).toBe(2);
@@ -513,8 +525,7 @@ describe("worker detached model-context branch parity", () => {
           }),
       );
       await pending;
-      // Unstarted input is persisted only after the policy gate, so its prefix read is unfenced.
-      expect(calls).toBe(state === "in-flight" ? 1 : 0);
+      expect(calls).toBe(1);
       expect(inputRecorder.getAdmissionReceipt()).toBeDefined();
       expect(result.launch).toEqual({
         baseLeafId: inputRecorder.getAdmissionReceipt()?.entryId,
@@ -796,8 +807,6 @@ describe("worker detached model-context branch parity", () => {
               }
             },
           ),
-        "after",
-        "openAsync",
       );
       expect(observed.calls).toBe(1);
       expectNoLaunch(observed.result);

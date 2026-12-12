@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { inheritOptionFromParent } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -105,7 +106,8 @@ function logBrowserTabs(tabs: BrowserTab[]) {
   printBrowserList(tabs, "No tabs (browser closed or no targets).", (t, i) => {
     const labelHandle = t.label ? `label:${t.label}` : undefined;
     const suggested = t.suggestedTargetId ? `use: ${t.suggestedTargetId}` : undefined;
-    const handles = [suggested, t.tabId ? `tab: ${t.tabId}` : undefined, labelHandle]
+    const crashed = t.crashed ? "crashed" : undefined;
+    const handles = [crashed, suggested, t.tabId ? `tab: ${t.tabId}` : undefined, labelHandle]
       .filter(Boolean)
       .join(" ");
     return `${i + 1}. ${t.title || "(untitled)"}${handles ? ` [${handles}]` : ""}\n   ${t.url}\n   id: ${t.targetId}`;
@@ -178,12 +180,23 @@ async function runBrowserDoctor(
     ok: true,
     detail: `${status.profile ?? "openclaw"} (${usesChromeMcpTransport(status) ? "chrome-mcp" : (status.transport ?? "cdp")})`,
   });
+  const executableFailure =
+    !status.running &&
+    status.detectError &&
+    status.engine === "chromium" &&
+    !status.attachOnly &&
+    status.cdpUrl &&
+    isLoopbackHost(new URL(status.cdpUrl).hostname)
+      ? status.detectError
+      : undefined;
   checks.push({
     name: "browser",
     ok: status.running,
     detail: status.running
       ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
-      : "not running; run `openclaw browser start`",
+      : executableFailure
+        ? `not running; Chromium executable: ${executableFailure}`
+        : "not running; run `openclaw browser start`",
   });
   const extensionVersionCheck = report.checks.find((check) => check.id === "extension-version");
   if (extensionVersionCheck) {

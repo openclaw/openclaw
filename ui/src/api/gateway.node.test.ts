@@ -540,7 +540,7 @@ describe("GatewayBrowserClient", () => {
       code: "BROWSER_WEBSOCKET_SECURITY_ERROR",
       reason: "security error",
       guidance:
-        "Browser refused the Gateway WebSocket for security reasons. Use wss:// when the Control UI is served over HTTPS/Tailscale Serve, or open the loopback dashboard at http://127.0.0.1:18789.",
+        "Browser refused the Gateway WebSocket for security reasons. Use wss:// when OpenClaw is served over HTTPS/Tailscale Serve, or open it on loopback at http://127.0.0.1:18789.",
     },
     {
       name: "SyntaxError",
@@ -1147,9 +1147,11 @@ describe("GatewayBrowserClient", () => {
 
   it.each([
     { code: "AUTH_DEVICE_TOKEN_MISMATCH", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_STALE", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_LEGACY", clear: true },
     { code: "AUTH_SCOPE_MISMATCH", clear: false },
   ])(
-    "stops reconnecting on $code and clears the token only when revoked",
+    "stops reconnecting on $code and clears credentials that need replacing",
     async ({ code, clear }) => {
       useNodeFakeTimers();
       const { ws, connectFrame } = await startConnect(createClient());
@@ -1187,4 +1189,3 @@ describe("GatewayBrowserClient", () => {
     expect(wsInstances).toHaveLength(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

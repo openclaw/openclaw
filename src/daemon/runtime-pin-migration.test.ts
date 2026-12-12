@@ -110,6 +110,8 @@ describe("runtime pin migration before service resume", () => {
         }
         expect(admitted).toBe(true);
         expect((await status()).runtimeIntent.status).toBe(malformed ? "unknown" : "known");
+        // Resume copies without shared-state custody; Doctor retires the source rows.
+        const copied = entry === "resume";
         expect(
           runOpenClawStateWriteTransaction(
             ({ db }) =>
@@ -118,12 +120,15 @@ describe("runtime pin migration before service resume", () => {
                 .get(stateKey),
             { env },
           ),
-        ).toBeUndefined();
+        ).toEqual(copied ? { state_key: stateKey } : undefined);
         expect(
           withDaemonRuntimePinStore(env, false, (db) =>
             db.prepare("SELECT source_state, phase FROM daemon_runtime_pin_migration").get(),
           ),
-        ).toEqual({ source_state: resolveOpenClawStateSqlitePath(env), phase: "complete" });
+        ).toEqual({
+          source_state: resolveOpenClawStateSqlitePath(env),
+          phase: copied ? "copied" : "complete",
+        });
       });
     },
   );

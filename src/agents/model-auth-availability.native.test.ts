@@ -5,7 +5,7 @@ import {
   createApiKeyCredential as apiKey,
   createOAuthRefreshCredential,
 } from "./auth-profiles/credential-fixtures.test-support.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { createModelAuthAvailabilityResolver } from "./model-auth-availability.js";
 import {
   authStore,
@@ -100,6 +100,28 @@ it.each([
     });
   }
 });
+
+it.each([
+  ["token-sharing on subscription", "chatgpt-token-sharing", subscriptionRoute, false, true],
+  ["expired token-sharing on Platform", "chatgpt-token-sharing", platformRoute, true, false],
+  ["identity-only on Platform", "chatgpt-identity", platformRoute, false, true],
+  ["identity-only on subscription", "chatgpt-identity", subscriptionRoute, false, true],
+] as const)(
+  "keeps route denial distinct from readiness: %s",
+  (_name, authFlow, route, expired, authoritative) => {
+    const result = evaluate({
+      store: authStore({
+        "openai:account": createOAuthRefreshCredential({
+          authFlow,
+          ...(expired ? { expires: 1, refresh: "" } : {}),
+        }),
+      }),
+      resolution: { kind: "routes", routes: [route] },
+    });
+    expect(result.availability).toBe(false);
+    expect(result.availabilityAuthoritative === true).toBe(authoritative);
+  },
+);
 
 it("does not substitute another account when SIWC is locked for an unsupported capability", async () => {
   await expect(

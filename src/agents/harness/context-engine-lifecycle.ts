@@ -21,16 +21,28 @@ import { runWithPreparedMemoryPromptSection } from "../../plugins/memory-state.j
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import {
+  readRunOperatorAuthority,
   runWithPreparedRunSourceScope,
   type AdmittedRunContext,
   type PreparedAgentRunAdmission,
 } from "../admitted-run-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { runContextEngineMaintenance } from "../embedded-agent-runner/context-engine-maintenance.js";
+import {
+  attachCompactionAccountingRecorder,
+  readCompactionAccountingRecorder,
+} from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
-import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
+import {
+  historyLengthBeforeUser,
+  stripRuntimeContextCustomMessages,
+} from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
+import {
+  createFixedRequestTokenEstimator,
+  type FixedRequestTokenPressure,
+} from "../sessions/context-token-pressure.js";
 import {
   completedTurnMessageAnchor,
   type CompletedTurnMessageAnchor,
@@ -42,6 +54,7 @@ import {
   type ContextEngineAssemblySnapshot,
 } from "./context-engine-assembly-attempt.js";
 import type { ContextEngineTurnAttemptFacts } from "./context-engine-turn-attempt.js";
+import { captureContextEngineTurnOperatorSource } from "./context-engine-turn-authority.js";
 
 export {
   buildAfterTurnRuntimeContext as buildHarnessContextEngineRuntimeContext,
@@ -50,11 +63,18 @@ export {
 
 function preparePreTurnRuntimeContext(
   runtimeContext: ContextEngineRuntimeContext | undefined,
+  source: HarnessSourceScope,
 ): ContextEngineRuntimeContext | undefined {
-  if (!runtimeContext?.rewriteTranscriptEntries) {
+  if (!runtimeContext) {
     return runtimeContext;
   }
   const { rewriteTranscriptEntries: _rewriteTranscriptEntries, ...fenced } = runtimeContext;
+  attachCompactionAccountingRecorder(fenced, {
+    ...readCompactionAccountingRecorder(runtimeContext),
+    ...(source.admittedRunContext || source.preparedRunAdmission
+      ? { operatorAuthority: readRunOperatorAuthority(source) }
+      : {}),
+  });
   return fenced;
 }
 
@@ -140,7 +160,7 @@ export async function bootstrapHarnessContextEngine(
   await runWithHarnessSourceFence(params, async () => {
     try {
       const runtimeSettings = buildHarnessContextEngineRuntimeSettings(params);
-      const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext);
+      const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
       if (typeof params.contextEngine?.bootstrap === "function") {
         await params.contextEngine.bootstrap({
           sessionId: params.sessionId,
@@ -176,8 +196,6 @@ type HarnessContextEngineAssemblyParams = Omit<
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
-  appendOnlyRuntimeContext?: boolean;
-  clearsTurnScopedSystemUpdates?: boolean;
   messages: AgentMessage[];
   tokenBudget?: number;
   availableTools?: Set<string>;
@@ -219,8 +237,6 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
         ? undefined
         : resolveContextEngineTranscriptByteLimit(contextEngine),
       tokenBudget,
-      undefined,
-      params.clearsTurnScopedSystemUpdates,
     );
     return { result: bounded, snapshot: assembly.snapshot };
   });
@@ -228,7 +244,10 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
   return assembled.result;
 }
 
-function resolveAssemblyHistoryTokenBudget(params: HarnessContextEngineAssemblyParams) {
+function resolveAssemblyHistoryTokenBudget(
+  params: HarnessContextEngineAssemblyParams,
+  fixedTokenPressure?: FixedRequestTokenPressure,
+) {
   const explicitBudget = params.runtimeSettings?.limits.promptTokenBudget ?? params.tokenBudget;
   const tokenBudget =
     params.tokenBudget === undefined
@@ -251,7 +270,7 @@ function resolveAssemblyHistoryTokenBudget(params: HarnessContextEngineAssemblyP
     1,
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
       Math.max(0, Math.floor(inputTokens)) -
-      estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt }),
+      estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt, fixedTokenPressure }),
   );
   return tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget);
 }
@@ -265,13 +284,8 @@ async function assembleHarnessContextEngineWithinSourceScope(
   const maxOutputTokens = params.promptBudget
     ? Math.max(0, Math.floor(params.promptBudget.reserveTokens))
     : params.maxOutputTokens;
-  // Append-only replay policies keep persisted carriers in the assembled window;
-  // dropping one here would change the prefix bound to later thinking signatures.
-  const projectedMessages = params.appendOnlyRuntimeContext
-    ? inputMessages
-    : stripRuntimeContextCustomMessages(inputMessages);
-  // Filtering already isolates the plugin's working array from authoritative history.
-  const messages = projectedMessages === inputMessages ? inputMessages.slice() : projectedMessages;
+  // The engine owns its working array; persisted history, including carriers, stays intact.
+  const messages = inputMessages.slice();
   const runtimeSettings = buildHarnessContextEngineRuntimeSettings(
     params,
     tokenBudget,
@@ -284,7 +298,7 @@ async function assembleHarnessContextEngineWithinSourceScope(
     modelId: params.modelId,
     tokenBudget,
   };
-  const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext);
+  const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
   const assemble = () =>
     contextEngine.assemble({
       sessionId: params.sessionId,
@@ -319,6 +333,7 @@ async function assembleHarnessContextEngineWithinSourceScope(
 }
 
 type PreparedHarnessContextEnginePrompt = {
+  estimateFixedRequest: ReturnType<typeof createFixedRequestTokenEstimator>;
   messages: AgentMessage[];
   systemPrompt: string;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
@@ -328,6 +343,7 @@ type PreparedHarnessContextEnginePrompt = {
 export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
+    activeTurn?: AgentMessage[];
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
     warn: (message: string) => void;
@@ -335,42 +351,47 @@ export async function prepareHarnessContextEnginePrompt(
 ): Promise<PreparedHarnessContextEnginePrompt> {
   clearContextEngineAssemblySnapshot();
   const initial: PreparedHarnessContextEnginePrompt = {
+    estimateFixedRequest: createFixedRequestTokenEstimator(),
     messages: params.messages,
     systemPrompt: params.promptBudget.systemPrompt,
     contextEnginePromptAuthority: "assembled",
   };
+  const repair = (messages: AgentMessage[]) =>
+    params.repairToolUseResultPairing
+      ? sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi)
+      : messages;
   const contextEngine = params.contextEngine;
   if (!contextEngine) {
-    return {
-      ...initial,
-      messages: params.repairToolUseResultPairing
-        ? sanitizeToolUseResultPairingForModel(initial.messages, params.isOpenAIResponsesApi)
-        : initial.messages,
-    };
+    return { ...initial, messages: repair(initial.messages) };
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
-    const tokenBudget = resolveAssemblyHistoryTokenBudget(params);
+    const tokenBudget = resolveAssemblyHistoryTokenBudget(
+      params,
+      initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
+    );
     // Windowing and replay hooks can leave orphaned results before assembly.
-    const pipelineMessages = params.repairToolUseResultPairing
-      ? sanitizeToolUseResultPairingForModel(params.messages, params.isOpenAIResponsesApi)
-      : params.messages;
-    const preassemblyMessages = pipelineMessages.slice();
+    const pipelineMessages = repair(params.messages);
+    const activeTurn = params.activeTurn && repair(params.activeTurn);
+    const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
     // Repair before the final byte bound: synthetic results also consume budget.
     // Keep both operations inside the retained source-authority fence.
-    const prepareAssembly = (assembled: AssembleResult) =>
-      boundContextEngineAssembly(
+    const prepareAssembly = (assembled: AssembleResult) => {
+      const history = activeTurn
+        ? assembled.messages.slice(
+            0,
+            historyLengthBeforeUser(assembled.messages, params.transcriptReadFence?.idempotencyKey),
+          )
+        : assembled.messages;
+      return boundContextEngineAssembly(
         {
           ...assembled,
-          messages: params.repairToolUseResultPairing
-            ? sanitizeToolUseResultPairingForModel(assembled.messages, params.isOpenAIResponsesApi)
-            : assembled.messages,
+          messages: repair(history),
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
-        undefined,
-        params.clearsTurnScopedSystemUpdates,
       );
+    };
     let bounded: AssembleResult;
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
@@ -387,7 +408,8 @@ export async function prepareHarnessContextEnginePrompt(
     }
     const authority = bounded.promptAuthority ?? "assembled";
     return {
-      messages: bounded.messages,
+      estimateFixedRequest: initial.estimateFixedRequest,
+      messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
       systemPrompt: bounded.systemPromptAddition
         ? prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt: initial.systemPrompt,
@@ -485,6 +507,7 @@ export async function finalizeHarnessContextEngineTurn(
       if (terminal) {
         record({
           boundary: { admission, terminal },
+          operatorSource: captureContextEngineTurnOperatorSource(params.runtimeContext, params),
           sessionIdUsed: params.sessionIdUsed,
           sessionKey: params.sessionKey,
           sessionTarget: params.sessionTarget,

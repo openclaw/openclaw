@@ -54,6 +54,13 @@ import type { ConfigProps } from "./view-types.ts";
 registerEnglishCatalog(registerSettingsEnglish);
 export type { ConfigProps } from "./view-types.ts";
 export function Config(props: ConfigProps) {
+  const loading = () => (
+    <ConfigReadLoading
+      message={t("common.loading")}
+      embedded={props.embeddedEditor}
+      title={props.sectionTitle}
+    />
+  );
   const plainIssues = () => <pre class="code-block">{JSON.stringify(props.issues, null, 2)}</pre>;
   let content: HTMLDivElement | undefined;
   function resetContentScroll() {
@@ -363,7 +370,7 @@ export function Config(props: ConfigProps) {
           </details>
         ) : null}
         <div class="settings-group">
-          <div class="settings-row settings-row--stacked">
+          <div class="settings-row settings-row--stacked" data-settings-info>
             <div class="config-raw-actions">
               {props.onOpenFile && props.openFileAllowed !== false ? (
                 <button class="btn btn--sm" disabled={busy()} onClick={() => void command("open")}>
@@ -404,25 +411,17 @@ export function Config(props: ConfigProps) {
                     <span class="settings-count">
                       {rawSecretsLabel(sensitiveCount(), view().rawRevealed, props.raw)}
                     </span>
-                    <openclaw-tooltip
-                      prop:content={t(
-                        view().rawRevealed
-                          ? "configView.hideSensitive"
-                          : "configView.revealSensitive",
-                      )}
+                    <button
+                      class={["btn btn--icon config-raw-toggle", { active: view().rawRevealed }]}
+                      aria-label={t("configView.toggleRawRedaction")}
+                      aria-pressed={view().rawRevealed ? "true" : "false"}
+                      onClick={() => {
+                        view().rawRevealed = !view().rawRevealed;
+                        refresh();
+                      }}
                     >
-                      <button
-                        class={["btn btn--icon config-raw-toggle", { active: view().rawRevealed }]}
-                        aria-label={t("configView.toggleRawRedaction")}
-                        aria-pressed={view().rawRevealed ? "true" : "false"}
-                        onClick={() => {
-                          view().rawRevealed = !view().rawRevealed;
-                          refresh();
-                        }}
-                      >
-                        <Icon name={view().rawRevealed ? "eye" : "eyeOff"} />
-                      </button>
-                    </openclaw-tooltip>
+                      <Icon name={view().rawRevealed ? "eye" : "eyeOff"} />
+                    </button>
                   </>
                 ) : null}
               </span>
@@ -612,6 +611,7 @@ export function Config(props: ConfigProps) {
         ref={(element) => (content = element)}
         id="config-section-panel"
         class="config-content"
+        tabindex={-1}
         role={state().showSectionTabs ? "tabpanel" : "region"}
         aria-busy={state().formMode === "form" && props.schemaLoading ? "true" : undefined}
         aria-labelledby={
@@ -621,7 +621,12 @@ export function Config(props: ConfigProps) {
         }
         aria-label={state().showSectionTabs ? undefined : t("common.settingsSections")}
       >
-        <ConfigReadBoundary config={props} displayReady={state().displayReady}>
+        <ConfigReadBoundary
+          config={props}
+          displayReady={state().displayReady}
+          fallback={loading()}
+          retryFocusRegion={() => content}
+        >
           {props.activeSection === "__appearance__" ? (
             state().includeVirtualSections ? (
               <AppearanceSection {...props} />
@@ -658,10 +663,7 @@ export function Config(props: ConfigProps) {
                   />
                 )}
               >
-                <Loading
-                  on={hasSchema() ? undefined : schemaRead()}
-                  fallback={<ConfigReadLoading message={t("common.loading")} />}
-                >
+                <Loading on={hasSchema() ? undefined : schemaRead()} fallback={loading()}>
                   <Show when={readSchemaReady()}>
                     {(message) => (
                       <ConfigReadError

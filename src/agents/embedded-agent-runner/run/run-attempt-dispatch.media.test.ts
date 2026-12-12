@@ -158,16 +158,25 @@ describe("plugin harness prompt media", () => {
   });
 
   it.each([
-    { name: "identity-less fact", media: [{ kind: "image" as const }] },
+    {
+      name: "identity-less fact",
+      media: [{ kind: "image" as const }],
+      reason: "no image available from source",
+    },
     {
       name: "sanitization after a suppressed fact",
       images: [{ ...image, data: "%%%" }],
       media: suppressedInlineImageFacts(),
+      reason: "invalid image payload",
     },
-  ])("surfaces inline hydration failure: $name", async ({ name: _name, ...input }) => {
+  ])("surfaces inline hydration failure: $name", async ({ name: _name, reason, ...input }) => {
     await expect(
       preparePluginHarnessPromptImages({ imageOrder: ["inline"], ...input }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+    ).rejects.toThrow(
+      new Error(
+        `failed to hydrate 1 structured image attachment(s) for plugin harness input (${reason})`,
+      ),
+    );
   });
 
   it("retains an intentionally non-hydrating remote-only image as a type-only fact", async () => {

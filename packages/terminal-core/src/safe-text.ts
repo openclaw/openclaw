@@ -1,4 +1,4 @@
-import { stripAnsi } from "./ansi.js";
+import { stripAnsi } from "./ansi-strip.js";
 
 /** Return whether text contains C0 or C1 terminal control characters. */
 export function hasTerminalControl(input: string): boolean {

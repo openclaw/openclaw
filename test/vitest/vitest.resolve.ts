@@ -199,6 +199,10 @@ export function createVitestResolveConfig(repoRoot: string) {
         ),
       },
       {
+        find: "@openclaw/ai/internal/session-resources",
+        replacement: path.join(repoRoot, "packages", "ai", "src", "session-resources.ts"),
+      },
+      {
         find: /^@openclaw\/ai\/internal\/(.+)$/,
         replacement: path.join(repoRoot, "packages", "ai", "src", "internal", "$1.ts"),
       },
@@ -378,6 +382,10 @@ export function createVitestResolveConfig(repoRoot: string) {
       sourcePackageAlias("openclaw-id-protocol", "testing"),
       sourcePackageAlias("openclaw-id-protocol"),
       ...sourcePackageAliasesFromExports("acp-core", acpCorePackageJson.exports),
+      {
+        find: "#test/session-transcript-lock-runtime",
+        replacement: path.join(repoRoot, "src", "plugin-sdk", "session-transcript-lock-runtime.ts"),
+      },
       ...sourcePluginSdkSubpaths.map((subpath) => ({
         find: `openclaw/plugin-sdk/${subpath}`,
         replacement: path.join(repoRoot, "src", "plugin-sdk", `${subpath}.ts`),

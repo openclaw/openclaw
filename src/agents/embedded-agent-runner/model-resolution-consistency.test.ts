@@ -6,6 +6,7 @@ const compactionSessionInput = () => ({
 });
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import {
   prepareModelRunCapabilities,
   resolvePreparedModelThinkingCompat,
@@ -391,6 +392,33 @@ describe("embedded model resolution consistency", () => {
       expect.stringContaining("outcome=failed reason=compaction_model_unresolved "),
     );
     expect(logWarnMock).not.toHaveBeenCalledWith(expect.stringContaining(" detail="));
+  });
+
+  it("logs a typed transcript conflict with a specific diagnostic reason", async () => {
+    const config = {};
+    const preparedModelRuntime = createPreparedModelRuntime(config);
+    const preparation = await prepareDirectCompactionAttempt({
+      config,
+      provider: PROVIDER,
+      model: STATIC_MODEL_ID,
+      ...compactionSessionInput(),
+      workspaceDir: preparedModelRuntime.workspaceDir,
+      preparedModelRuntime: preparedModelRuntime as never,
+    });
+    if (!preparation.ok) {
+      throw new Error("Expected prepared compaction");
+    }
+    const error = new Error("Worker failed", {
+      cause: new SqliteTranscriptMutationConflictError("private-session-id"),
+    });
+    const result = preparation.value.fail(error.message, error);
+    expect(result.reason).toContain("New messages arrived while compacting");
+    expect(result.reason).not.toContain("SQLite");
+    expect(logWarnMock).toHaveBeenCalledWith(
+      expect.stringContaining("outcome=failed reason=transcript_mutation_conflict "),
+    );
+    expect(JSON.stringify(logWarnMock.mock.calls)).not.toContain("private-session-id");
+    preparation.value.releaseSandbox();
   });
 
   it("returns compaction auth failure details without logging provider prose", async () => {

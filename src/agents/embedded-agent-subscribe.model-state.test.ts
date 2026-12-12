@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { onTestFinished, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as agentEvents from "../infra/agent-events.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./embedded-agent-runner/run/failover-retry-controller.js";
@@ -72,7 +73,7 @@ async function runUsageCalls(
   { emit, subscription }: ReturnType<typeof createSubscribedSessionHarness>,
   calls: UsageCall[],
   onEvent?: (event: AgentEvent) => void,
-): Promise<AssistantMessage[]> {
+): Promise<AssistantHistoryMessage[]> {
   const model = makeProviderModelFixture({
     id: "usage-model",
     name: "Usage Model",
@@ -82,7 +83,7 @@ async function runUsageCalls(
     contextWindow: 100_000,
     maxTokens: 8_000,
   });
-  const completed: AssistantMessage[] = [];
+  const completed: AssistantHistoryMessage[] = [];
   let callIndex = 0;
   await runAgentLoop(
     [{ role: "user", content: "First request.", timestamp: 0 }],
@@ -180,8 +181,7 @@ async function runUsageCalls(
 
 it("does not count a provider refusal as recovered model progress", () => {
   const recovery = createEmbeddedRunContextRecoveryState();
-  recovery.overflowCompactionAttempts = 2;
-  recovery.toolResultTruncationAttempted = true;
+  recovery.overflowRecoveryAttempted = true;
   const { emit, subscription } = createSubscribedSessionHarness({
     runId: "run-progress",
     onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -202,12 +202,10 @@ it("does not count a provider refusal as recovered model progress", () => {
 
   emit({ type: "message_end", message });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
   emit({ type: "turn_end", message, toolResults: [] });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
 });
 
 it.each(["error", "stop"] as const)(
@@ -216,7 +214,7 @@ it.each(["error", "stop"] as const)(
     let nowMs = Date.now();
     const now = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
     const recovery = createEmbeddedRunContextRecoveryState();
-    recovery.overflowCompactionAttempts = 2;
+    recovery.overflowRecoveryAttempted = true;
     const harness = createSubscribedSessionHarness({
       runId: "async-progress",
       onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -262,12 +260,12 @@ it.each(["error", "stop"] as const)(
           if (event.type === "message_end" && event.message.role === "assistant") {
             messages.push(event.message.stopReason);
             expect(harness.subscription.hasSuccessfulModelResponse()).toBe(false);
-            expect(recovery.overflowCompactionAttempts).toBe(2);
+            expect(recovery.overflowRecoveryAttempted).toBe(true);
           }
         },
       );
       expect(messages).toEqual(["toolUse", stopReason]);
-      expect(recovery.overflowCompactionAttempts).toBe(stopReason === "stop" ? 0 : 2);
+      expect(recovery.overflowRecoveryAttempted).toBe(stopReason !== "stop");
       controller.observeAttempt({
         providerRetryMaxRetries: 1,
         hasSuccessfulModelResponse: harness.subscription.hasSuccessfulModelResponse(),
@@ -287,7 +285,7 @@ it("accounts queued message_end delivery across a retry", async () => {
   const deliveryStarted = createDeferred();
   const releaseDelivery = createDeferred();
   const secondCompleted = createDeferred();
-  const admittedUsage: StreamUsage[] = [];
+  const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();
   const onModelUsage = vi.fn();
   const onBlockReplyFlush = vi.fn();
@@ -443,7 +441,7 @@ it.each([
       onContextAccountingEvent,
     });
     const { subscription } = harness;
-    let terminal: AssistantMessage | undefined;
+    let terminal: AssistantHistoryMessage | undefined;
     const [completed] = await runUsageCalls(harness, [call], (event) => {
       if (event.type === "message_end" && event.message.role === "assistant") {
         terminal = event.message;

@@ -8,19 +8,17 @@ import {
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
-import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
+import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import {
-  applyPluginDoctorCompatibilityMigrations,
   collectDoctorConfigRepairPluginIds,
-  listPluginDoctorLegacyConfigRules,
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
 } from "../../../plugins/doctor-contract-registry.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
 import {
   prepareDoctorConfigReferenceSource,
-  restoreDoctorConfigEnvRefs,
+  restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
 import { HISTORICAL_WEBHOOK_CHANNELS } from "./legacy-webhook-pins.js";
 import { inspectPluginMigrationAvailability } from "./plugin-migration-availability.js";
@@ -60,20 +58,33 @@ export async function preparePluginUpdateConfigMigration(params: {
         }
       }
       const selectedPending = pending.filter((entry) => selectedIds.has(entry.pluginId));
-      await preparePluginDoctorContractModules({
-        config: params.config,
-        pluginIds: [...selectedIds],
-        manifestRegistry: metadata.manifestRegistry,
-        surfaces: ["configRepair"],
-        assertCurrent: params.assertCurrent,
-      });
+      const unselected = collectDoctorConfigRepairPluginIds(params.config).filter(
+        (id) => !selectedIds.has(id),
+      );
+      const contracts = await withDeferredPluginDoctorMigrations(unselected, () =>
+        readPluginDoctorContracts({
+          config: params.config,
+          pluginIds: [...selectedIds],
+          manifestRegistry: metadata.manifestRegistry,
+          surface: "configRepair",
+          historicalWebhookListeners: HISTORICAL_WEBHOOK_CHANNELS.some((id) => selectedIds.has(id)),
+          assertCurrent: params.assertCurrent,
+        }),
+      );
       params.assertCurrent();
-      const inspected = new Map<string, boolean>();
-      const migrated = applyPluginDoctorCompatibilityMigrations(params.config, {
-        historicalWebhookListeners: HISTORICAL_WEBHOOK_CHANNELS.some((id) => selectedIds.has(id)),
-        config: params.config,
-        pluginIds: [...selectedIds],
-        manifestRegistry: metadata.manifestRegistry,
+      // A package with no Doctor contract or artifact has no config repair to inspect.
+      // A failed artifact load never reports, so it still refuses below.
+      const inspected = new Map(
+        metadata.plugins
+          .filter(
+            (plugin) =>
+              selectedIds.has(plugin.id) &&
+              !plugin.doctorContract &&
+              !resolvePluginDoctorContractArtifact(plugin),
+          )
+          .map((plugin) => [plugin.id, false]),
+      );
+      const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
       if (migrated.warnings?.length) {
@@ -93,22 +104,10 @@ export async function preparePluginUpdateConfigMigration(params: {
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
         return { config: params.config, selectedIds, selectedPending, inspected };
       }
-      const unselected = collectDoctorConfigRepairPluginIds(params.config).filter(
-        (id) => !selectedIds.has(id),
-      );
-      const config = withDeferredPluginDoctorMigrations(unselected, () =>
-        restoreDoctorConfigEnvRefs(
-          migrated.config,
-          prepareDoctorConfigReferenceSource(params.snapshot),
-          undefined,
-          {
-            // Policy migration must not send reference replay to the prior package generation.
-            pluginCompatibility: {
-              pluginIds: [...selectedIds],
-              manifestRegistry: metadata.manifestRegistry,
-            },
-          },
-        ),
+      const config = restoreDoctorConfigReferences(
+        contracts,
+        migrated.config,
+        prepareDoctorConfigReferenceSource(params.snapshot),
       );
       return { config, selectedIds, selectedPending, inspected };
     });
@@ -141,20 +140,17 @@ export async function preparePluginUpdateConfigMigration(params: {
         // Install owns enablement after normalization. Inspect state obligations against
         // that final policy; inactive owners retain their inputs without running state work.
         const resolvedPluginIds = await inspect(activationConfig, async (metadata) => {
-          await preparePluginDoctorContractModules({
+          const contracts = await readPluginDoctorContracts({
             config: activationConfig,
             pluginIds: [...selectedIds],
             manifestRegistry: metadata.manifestRegistry,
-            surfaces: ["configRepair", "stateMigrations"],
+            surface: "configRepair",
+            activeOnly: true,
+            deferredPluginMigrations: [],
             assertCurrent: params.assertCurrent,
           });
           params.assertCurrent();
-          const rules = listPluginDoctorLegacyConfigRules({
-            config: activationConfig,
-            pluginIds: [...selectedIds],
-            manifestRegistry: metadata.manifestRegistry,
-            activeOnly: true,
-          });
+          const rules = contracts.legacyConfigRules();
           const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules);
           if (legacyIssues.length > 0) {
             throw new Error(
@@ -168,7 +164,10 @@ export async function preparePluginUpdateConfigMigration(params: {
           const stateless = new Set(
             availability?.statelessPlugins.map(({ id }) => id).filter((id) => selectedIds.has(id)),
           );
-          listPluginDoctorStateMigrationEntries({
+          await readPluginDoctorContracts({
+            surface: "stateMigrations",
+            deferredPluginMigrations: [],
+            assertCurrent: params.assertCurrent,
             config: activationConfig,
             pluginIds: [...selectedIds],
             manifestRegistry: metadata.manifestRegistry,

@@ -4,7 +4,6 @@ import { defaultRuntime } from "../runtime.js";
 import { isImplicitLocalGatewayTargetFromCli } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
-/** Capture only this installation's observed local operator credential before removal. */
 export async function captureLocalOperatorTokenRemoval(
   opts: GatewayRpcOpts,
   deviceId: string,

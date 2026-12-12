@@ -5,16 +5,12 @@ import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
-import type {
-  ChatAttachment,
-  ChatQueueItem,
-  ChatReplyTarget,
-  HumanMention,
-} from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ChatDraftWithRecall } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
@@ -31,7 +27,9 @@ type ChatAgentsListSnapshot = Partial<Omit<AgentsListResult, "agents">> & {
 
 export type ChatHistorySessions = Pick<SessionCapability, "captureReconcile">;
 
-export type ChatHistoryHost = ChatState & { sessions: ChatHistorySessions };
+export type ChatHistoryHost = ChatState & {
+  sessions: ChatHistorySessions & Pick<SessionCapability, "reconcileMutation">;
+};
 
 export type SessionApprovalReplayState = {
   client: GatewayBrowserClient | null;
@@ -42,6 +40,7 @@ export type SessionApprovalReplayState = {
 };
 
 export type ChatState = StreamCausalBoundaryState & {
+  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
   uploadConfig?: ApplicationConfigCapability;
   client: GatewayBrowserClient | null;
   connected: boolean;
@@ -55,7 +54,6 @@ export type ChatState = StreamCausalBoundaryState & {
   connectionEpoch: number;
   /** Config changes retire preview tickets even when session permissions stay inherited. */
   mediaPolicyEpoch?: number;
-  sessionKey: string;
   currentSessionId?: string | null;
   reconnectResumeSessionId?: string | null;
   chatLoading: boolean;
@@ -72,16 +70,11 @@ export type ChatState = StreamCausalBoundaryState & {
   /** Pane-owned effective queue mode from this session's latest history response. */
   chatEffectiveQueueMode?: GatewaySessionRow["effectiveQueueMode"];
   chatSending: boolean;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
   chatAttachments: ChatAttachment[];
   chatQueue: ChatQueueItem[];
   chatRunId: string | null;
   /** Monotonic count of locally owned runs cleared by terminal reconciliation. */
   chatRunLifecycleGeneration?: number;
-  /** True when the active run was recovered from the embedded-run registry and
-   * Stop must use the session-owned abort path (sessions.abort), not chat.abort. */
-  chatRunSessionAbortable?: boolean;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   /** Producer-cumulative text; visible tails derive from the segment baseline. */
@@ -105,7 +98,11 @@ export type ChatState = StreamCausalBoundaryState & {
   hello: GatewayHelloOk | null;
   selfUser?: AuthenticatedUser | null;
   canvasPluginSurfaceUrl?: string | null;
-  settings?: { chatPersistCommentary?: boolean; gatewayUrl?: string | null };
+  settings?: {
+    chatPersistCommentary?: boolean;
+    chatInlineCommands?: boolean;
+    gatewayUrl?: string | null;
+  };
   sessions?: Partial<SessionCapability>;
   chatSessionMessageSubscriptionRequestedKey?: string | null;
   chatSessionMessageSubscription?: SessionMessageSubscription | null;
@@ -118,4 +115,5 @@ export type ChatState = StreamCausalBoundaryState & {
   transcriptLoadingChanged?: () => void;
   /** Reports transient read recovery to the shell connection indicator. */
   historyRecoveryChanged?: () => void;
-} & ToolStreamState;
+} & ToolStreamState &
+  ChatDraftWithRecall;

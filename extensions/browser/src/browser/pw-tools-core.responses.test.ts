@@ -1,12 +1,13 @@
 import { EventEmitter } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runWithBrowserObservationSource } from "./cdp-observation-source.js";
 import { responseBodyViaPlaywright } from "./pw-tools-core.responses.js";
 
 const mocks = vi.hoisted(() => ({ getPageForTargetId: vi.fn(), ensurePageState: vi.fn() }));
 vi.mock("./pw-session.js", () => mocks);
 
-const options = { cdpUrl: "http://127.0.0.1:18792", url: "**/api", timeoutMs: 500 };
+const options = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", url: "**/api", timeoutMs: 500 };
 const response = (body: () => Promise<Buffer>) => ({
   url: () => "https://example.com/api",
   status: () => 200,
@@ -30,6 +31,27 @@ afterEach(() => {
   }
 });
 const emitBody = (body: () => Promise<Buffer>) => page.emit("response", response(body));
+it.each([undefined, ["https://denied.example"], ["https://allowed.example"]])(
+  "checks the retained producing document before reading response bytes (%j)",
+  async (source) => {
+    const body = vi.fn(async () => Buffer.from("retained response"));
+    const check = vi.fn(async (url: string) => {
+      if (url === "https://denied.example") {
+        throw new Error("denied producer");
+      }
+    });
+    const result = responseBodyViaPlaywright({ ...options, assertCurrentUrlAllowed: check });
+    const permitted = source?.[0] === "https://allowed.example";
+    const outcome = permitted
+      ? expect(result).resolves.toMatchObject({ body: "retained response" })
+      : expect(result).rejects.toThrow(source ? "denied producer" : "producing document");
+    await vi.advanceTimersByTimeAsync(0);
+    runWithBrowserObservationSource({ kind: "response", source }, () => emitBody(body));
+    await outcome;
+    expect(body).toHaveBeenCalledTimes(permitted ? 1 : 0);
+    expect(check.mock.calls.map(([url]) => url)).toEqual(source ?? []);
+  },
+);
 it.each([false, true])("cleans up an interrupted body (cancel: %s)", async (cancel) => {
   const controller = new AbortController();
   const reason = new Error("response request cancelled");

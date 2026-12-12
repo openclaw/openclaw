@@ -9,6 +9,7 @@ import type {
   SessionWorkspaceGetResult,
   SessionWorkspaceListResult,
   SessionWorkspaceSetResult,
+  SessionWorkspaceStatResult,
 } from "../../api/types.ts";
 import { areUiSessionKeysEquivalent, normalizeAgentId } from "./session-key.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
@@ -47,7 +48,16 @@ export function preloadSessionMessageSubscriptions(): Promise<SubscriptionRuntim
 
 export function createSessionScopedOperations(host: SessionScopedOperationsHost) {
   const ownedSubscriptions = new Set<SessionMessageSubscription>();
+  const cleanupRetries = new Set<() => Promise<void>>();
   let disposed = false;
+
+  const retainFailedCleanup = (retry: () => Promise<void>) => {
+    cleanupRetries.add(retry);
+    if (disposed) {
+      void retry().catch(() => undefined);
+    }
+    return () => cleanupRetries.delete(retry);
+  };
 
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
     const scope = host.connection.capture();
@@ -78,6 +88,17 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       sessionKey: key,
       path,
       ...(options.messageEntryId ? { messageEntryId: options.messageEntryId } : {}),
+      ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
+    });
+
+  const statFiles = (
+    key: string,
+    files: { path: string; messageEntryId?: string }[],
+    options: { agentId?: string | null } = {},
+  ) =>
+    requestCurrent<SessionWorkspaceStatResult>("sessions.files.stat", {
+      sessionKey: key,
+      files,
       ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
     });
 
@@ -185,6 +206,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     listFiles,
     rewind,
     setFile,
+    statFiles,
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
@@ -208,7 +230,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const { mode, includeApprovals, initialHistory } = options;
+      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
@@ -222,9 +244,12 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           })
           .acquire(normalizedKey, {
             agentId,
-            ...(includeApprovals ? { includeApprovals: true } : {}),
-            ...(mode ? { mode } : {}),
-            ...(initialHistory ? { initialHistory } : {}),
+            includeApprovals,
+            includeLiveToolOutput,
+            mode,
+            initialHistory,
+            signal,
+            retainFailedCleanup,
           }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
@@ -243,9 +268,13 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
         subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(previousClient);
       }
       ownedSubscriptions.clear();
+      cleanupRetries.clear();
     },
     dispose: () => {
       disposed = true;
+      for (const retry of cleanupRetries) {
+        void retry().catch(() => undefined);
+      }
       for (const subscription of ownedSubscriptions) {
         void unsubscribeMessages(subscription).catch(() => undefined);
       }

@@ -18,7 +18,6 @@ import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   callGatewayTool,
   readGatewayCallOptions,
-  resolveGatewayOptions,
   resolveMessageActionAgentRuntimeIdentityToken,
 } from "./gateway.js";
 
@@ -90,7 +89,11 @@ function runAsCaller<T>(run: () => Promise<T>, localEmbedded = false) {
       ...source,
       operationalRunInstance,
       gatewayContextResolver: () => context,
-      receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+      receiptAuthority: () => {
+        if (!validateAgentRunDelegatedAuthority(authority)) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      },
     },
     run,
   );
@@ -127,33 +130,30 @@ describe("gateway tool defaults", () => {
     vi.unstubAllEnvs();
   });
 
-  it("parses allowlisted RPC options and scopes", async () => {
+  const retiredConnectionFields = {
+    gatewayUrl: "ws://127.0.0.1:18789",
+    gatewayToken: "model-supplied-token",
+    timeoutMs: "5000",
+  };
+
+  it("ignores per-call Gateway URL and token arguments", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fallback-token");
-    await callGatewayTool(
-      "health",
-      readGatewayCallOptions({
-        gatewayUrl: "ws://127.0.0.1:18789",
-        gatewayToken: "t",
-        timeoutMs: "5000",
-      }),
-      {},
-    );
-    expect(capturedGatewayCall()).toMatchObject({
-      method: "health",
-      params: {},
-      url: "ws://127.0.0.1:18789",
-      token: "t",
-      timeoutMs: 5000,
-      scopes: ["operator.read"],
-    });
+    mocks.config = {
+      gateway: { mode: "remote", remote: { url: "wss://gateway.example", token: "remote-token" } },
+    };
+    await callGatewayTool("health", readGatewayCallOptions(retiredConnectionFields), {});
+    const call = capturedGatewayCall();
+    expect(call).toMatchObject({ method: "health", timeoutMs: 5000, scopes: ["operator.read"] });
+    // callGateway resolves the configured connection itself.
+    expect(call.url).toBeUndefined();
+    expect(call.token).toBeUndefined();
   });
 
-  it("does not leak local credentials to remote overrides", () => {
-    vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "local-env-token");
-    mocks.config = {
-      gateway: { auth: { token: "local-config-token" }, remote: { url: "wss://gateway.example" } },
-    };
-    expect(resolveGatewayOptions({ gatewayUrl: "wss://gateway.example" }).token).toBeUndefined();
+  it("keeps hosted runs in process when arguments name a Gateway URL", async () => {
+    await runAsCaller(() =>
+      callGatewayTool("node.list", readGatewayCallOptions(retiredConnectionFields), {}),
+    );
+    expect(capturedHostedCall().req).toMatchObject({ method: "node.list" });
   });
 
   it("replays approvals with the persisted device", async () => {
@@ -210,19 +210,12 @@ describe("gateway tool defaults", () => {
 
   it("omits message action authority for untrusted destinations", async () => {
     await runAsCaller(async () => {
-      const params = { turnCapability: "unused", runId: "run-1", sessionId: "session-1" };
       expect(
         await resolveMessageActionAgentRuntimeIdentityToken({
-          ...params,
-          opts: {},
+          turnCapability: "unused",
+          runId: "run-1",
+          sessionId: "session-1",
           target: "remote",
-        }),
-      ).toBeUndefined();
-      expect(
-        await resolveMessageActionAgentRuntimeIdentityToken({
-          ...params,
-          opts: { gatewayToken: "explicit" },
-          target: "local",
         }),
       ).toBeUndefined();
     });
@@ -388,23 +381,6 @@ describe("gateway tool defaults", () => {
     await expect(waitForApproval()).rejects.toThrow(
       "remote approval gateway calls require a stable device identity",
     );
-    expect(mocks.callGateway).not.toHaveBeenCalled();
-  });
-
-  it("does not send local approval authority to explicit URL overrides", async () => {
-    await waitForApproval({ gatewayUrl: "ws://127.0.0.1:18789", gatewayToken: "t" });
-    const call = capturedGatewayCall();
-    expect(call.url).toBe("ws://127.0.0.1:18789");
-    expect(call).not.toHaveProperty("approvalRuntimeToken");
-  });
-
-  it("rejects non-allowlisted addresses and loopback ports before RPC", async () => {
-    await expect(
-      callGatewayTool("health", { gatewayUrl: "ws://127.0.0.1:8080", gatewayToken: "t" }, {}),
-    ).rejects.toThrow(/gatewayUrl override rejected/i);
-    await expect(
-      callGatewayTool("health", { gatewayUrl: "ws://169.254.169.254", gatewayToken: "t" }, {}),
-    ).rejects.toThrow(/gatewayUrl override rejected/i);
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 });
