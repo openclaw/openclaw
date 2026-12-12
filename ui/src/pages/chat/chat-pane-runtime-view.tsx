@@ -415,7 +415,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
       const historyPoll = useVisiblePoll(5_000, () => {
-        runtime.checkQuietRunHistory();
+        void runtime.checkQuietRunHistory();
         void runtime.pollCatalogSession();
       });
       const [providerReview, setProviderReview] = createSignal<ChatProviderReviewOwner>();

@@ -38,7 +38,7 @@ const completed = {
 };
 
 suite.define(() => {
-  it.each(["still visible", "returning to foreground"])(
+  it.each(["still visible", "returning to foreground", "status unavailable"])(
     "shows a saved answer without terminal events: %s",
     async (scene) => {
       await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
@@ -71,6 +71,15 @@ suite.define(() => {
           await tick();
         }
         expect(await historyReads()).toHaveLength(baseline);
+        if (scene === "still visible") {
+          for (let n = 0; n < 23; n++) {
+            await tick();
+          }
+          expect(await historyReads()).toHaveLength(baseline);
+        }
+        if (scene === "status unavailable") {
+          await gateway.deferNext("sessions.describe", { key: sessionKey });
+        }
         await gateway.setMethodResponse("chat.history", completed);
         await gateway.setSessionRow(idle);
         await gateway.deferNext("chat.history", { sessionKey });
@@ -93,7 +102,8 @@ suite.define(() => {
           });
           await page.clock.runFor(32);
         } else {
-          for (let n = 0; n < 10 && (await historyReads()).length === baseline; n++) {
+          const ticks = scene === "status unavailable" ? 14 : 10;
+          for (let n = 0; n < ticks && (await historyReads()).length === baseline; n++) {
             await tick();
           }
         }

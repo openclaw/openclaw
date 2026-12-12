@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
@@ -145,7 +146,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
   }
 
-  checkQuietRunHistory(): void {
+  async checkQuietRunHistory(): Promise<void> {
     const state = this.state;
     if (
       !state?.chatRunId ||
@@ -172,10 +173,40 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       previous.startup !== startup
     ) {
       this.quietRun = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
-    } else if (now >= previous.readAfter) {
-      this.quietRun = undefined;
-      void loadChatHistory(state, { deferBranches: true });
+      return;
     }
+    if (now < previous.readAfter || !state.client) {
+      return;
+    }
+    const { sessionKey, client } = state;
+    const agentId = resolveChatAgentId(state);
+    const ownsConnection = captureChatConnectionOwner(state);
+    previous.readAfter = Infinity;
+    const result = await this.context.sessions
+      .describe(
+        { key: sessionKey, agentId },
+        { client, refresh: true, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      )
+      .catch(() => undefined);
+    if (this.quietRun !== previous) {
+      return;
+    }
+    previous.readAfter = performance.now() + 30_000;
+    if (
+      result?.session?.activeRunIds?.includes(runId) ||
+      this.state !== state ||
+      !ownsConnection() ||
+      state.sessionKey !== sessionKey ||
+      resolveChatAgentId(state) !== agentId ||
+      state.chatRunId !== runId ||
+      state.chatRunStartup !== startup ||
+      (state.chatStream?.length ?? 0) !== streamLength ||
+      getChatHistoryLoadState(state) !== load ||
+      !this.secondarySessionReadsReady()
+    ) {
+      return;
+    }
+    void loadChatHistory(state, { deferBranches: true });
   }
 
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
