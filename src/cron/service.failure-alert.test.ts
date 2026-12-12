@@ -72,7 +72,7 @@ describe("CronService failure alerts", () => {
     { name: "replacement topic", replacement: 88, savedTopic: 88, sentTopic: 88 },
     {
       name: "global failure recipient",
-      failureTo: "-1003333333333",
+      failureTo: "channel:333333333333333333",
       savedTopic: 41,
       sentTopic: 41,
     },
@@ -101,7 +101,7 @@ describe("CronService failure alerts", () => {
           await runJob(job, 1, timeoutFailure);
           expectAlertFields(sendCronFailureAlert, { to: failureTo ?? to, threadId: sentTopic });
         },
-        failureTo ? { failureAlert: { enabled: true, channel: "telegram", to: failureTo } } : {},
+        failureTo ? { failureAlert: { enabled: true, channel: "discord", to: failureTo } } : {},
       ),
   );
 
