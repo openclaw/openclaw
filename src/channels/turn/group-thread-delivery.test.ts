@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
+import { notifyPreparedAgentRunStart } from "../../auto-reply/agent-run-start.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createReplyTurnLedger } from "../../auto-reply/reply/dispatch-from-config.turn-ledger.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
@@ -99,10 +100,13 @@ it.each([false, true])(
         MessageThreadId: 42,
       }),
       dispatchReplyFromConfig: async ({ ctx, dispatcher, replyOptions }) => {
-        replyOptions?.onAgentRunStart?.(
-          `run-${ctx.AgentId}`,
-          ctx.AgentId === "alice" ? token : undefined,
-        );
+        expect(replyOptions?.onAgentRunStart).toBeUndefined();
+        expect(replyOptions?.onPreparedAgentRunStart).toBeUndefined();
+        notifyPreparedAgentRunStart(replyOptions, {
+          runId: `run-${ctx.AgentId}`,
+          executionIdentityToken: ctx.AgentId === "alice" ? token : undefined,
+          transcriptStart: null,
+        });
         const payload = { text: `${ctx.AgentId} answer` };
         const plan = prepared
           ? expectDefined(createStructuredOutboundPayloadPlan([payload])[0], "expected final plan")
