@@ -652,7 +652,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     media?: readonly MediaFact[];
   }) => {
     const base = buildReplyPromptEnvelopeBase();
-    const generatedMedia = buildInboundMediaNoteProjection(ctx);
+    const generatedMedia = buildInboundMediaNoteProjection(ctx, params.unavailableMediaIndexes);
     const mediaNote = generatedMedia.text;
     const media = [...generatedMedia.media, ...normalizeMediaFacts(additions.media)];
     const prependMediaNote = (body: string): string =>

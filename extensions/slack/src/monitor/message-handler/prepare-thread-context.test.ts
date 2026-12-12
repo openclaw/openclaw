@@ -134,6 +134,7 @@ describe("resolveSlackThreadContextData", () => {
   const starterMedia = [
     {
       path: "/tmp/root.png",
+      size: 1,
       contentType: "image/png",
       placeholder: "[Slack file: root.png (fileId: FROOT)]",
     },

@@ -122,6 +122,7 @@ function fingerprintFile(
   pathname: string,
   verified: Map<string, SqliteFileFingerprint>,
   database = false,
+  seed?: SqliteFileFingerprint,
 ): SqliteFileFingerprint {
   const observedAtNs = BigInt(Date.now()) * 1_000_000n;
   const fd = fs.openSync(pathname, "r");
@@ -130,7 +131,7 @@ function fingerprintFile(
     if (!before.isFile()) {
       throw new Error("SQLite generation target must be a regular file");
     }
-    const previous = verified.get(pathname);
+    const previous = verified.get(pathname) ?? seed;
     if (
       previous &&
       canRetainDigest(before, observedAtNs) &&
@@ -198,13 +199,23 @@ function readOptionalFile(
   }
 }
 
-/** One observation owns its digests; every read still checks the complete family. */
-export function createSqliteFileGenerationReader() {
-  const verified = new Map<string, SqliteFileFingerprint>();
+/** A reader owns its family observations. An optional prior digest applies only to the main file. */
+export function createSqliteFileGenerationReader(
+  verified = new Map<string, SqliteFileFingerprint>(),
+  prior?: SqliteFileFingerprint,
+) {
+  let seed = prior;
   return (pathname: string): SqliteFileGeneration => {
-    const database = fingerprintFile(pathname, verified, true);
+    let database = fingerprintFile(pathname, verified, true, seed);
     const journal = readOptionalFile(`${pathname}-journal`, verified);
     const wal = readOptionalFile(`${pathname}-wal`, verified);
+    if (seed && (journal || wal)) {
+      // A sidecar can appear after the family stat. Even an empty WAL rules out a carried digest.
+      if (database === seed) {
+        database = fingerprintFile(pathname, verified, true);
+      }
+      seed = undefined;
+    }
     return {
       database,
       ...(journal ? { journal } : {}),

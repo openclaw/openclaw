@@ -281,12 +281,14 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+      GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
       GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
       GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS,
       GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -307,6 +309,33 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.scopes).toEqual([...CONTROL_UI_OPERATOR_SCOPES]);
   });
 
+  it("still receives full tool events from a Gateway that ignores the compact opt-in", async () => {
+    const onEvent = vi.fn();
+    const connection = await startConnect(createClient({ onEvent }));
+    expect(connection.connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    await acceptConnect(connection, { role: "operator", scopes: ["operator.read"] });
+    const frame = {
+      type: "event",
+      event: "agent",
+      seq: 1,
+      payload: {
+        sessionKey: "agent:main:main",
+        stream: "tool",
+        data: { phase: "update", partialResult: { text: "full output" } },
+      },
+    };
+    connection.ws.emitMessage(frame);
+    expect(onEvent).toHaveBeenCalledWith(frame);
+  });
+
+  it("does not advertise compact progress from browser-copilot", async () => {
+    const { connectFrame } = await startConnect(
+      createClient({ clientName: "openclaw-browser-copilot" }),
+    );
+    expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+  });
+
   it.each(["ios", "android"])(
     "does not offer agent UI commands from native %s",
     async (platform) => {
@@ -315,6 +344,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       });
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
+      expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_COMMANDS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS);
     },
@@ -333,6 +363,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     });
     const { connectFrame } = await startConnect(client);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
     expect(connectFrame.params.caps).not.toContain(
