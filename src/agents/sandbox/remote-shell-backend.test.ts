@@ -561,6 +561,20 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     }
   });
 
+  it.runIf(process.platform === "linux")("drains tar padding after remote extraction", async () => {
+    const upload = await uploadFixture("remote-shell-tar-padding-", "payload-bytes");
+    const session = sessionFor(upload.root, undefined, { ...process.env });
+    // Give GNU tar more end-of-archive padding than fits in the upload socket buffer.
+    vi.stubEnv("TAR_OPTIONS", "--blocking-factor=2048");
+    try {
+      await session.uploadDirectory(upload);
+      await expectText(path.join(upload.remoteDir, "payload"), "payload-bytes");
+    } finally {
+      vi.unstubAllEnvs();
+      await session.dispose();
+    }
+  });
+
   it("rejects an upload when the remote shell dies from a signal without a status", async () => {
     const upload = await uploadFixture("remote-shell-signal-", "payload-bytes");
     const session = sessionFor(upload.root, () => [
