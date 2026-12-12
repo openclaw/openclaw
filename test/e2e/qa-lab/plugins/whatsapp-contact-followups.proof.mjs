@@ -10,7 +10,9 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const fromWhatsApp = createRequire(resolve("extensions/whatsapp/package.json"));
-const { proto, initAuthCreds, BufferJSON } = await import(fromWhatsApp.resolve("baileys"));
+const { proto, initAuthCreds, BufferJSON, decodeBinaryNode } = await import(
+  fromWhatsApp.resolve("baileys")
+);
 const packets = new Map();
 // Crabline's admin endpoint accepts text or audio. Supply real protobufs instead
 // of text in its simulator process. The Gateway is a separate unmodified process.
@@ -19,17 +21,42 @@ globalThis.fixturePacket = (key) => {
   assert(packets.has(key));
   return packets.get(key);
 };
+globalThis.decodeGroupQuery = async (frame, decode) => {
+  try {
+    return await decode(frame);
+  } catch (error) {
+    if (!/^Unsupported WhatsApp (dictionary|single-byte) token: [0-9:]+\.$/.test(error.message))
+      throw error;
+    const node = await decodeBinaryNode(frame);
+    const query = node.content?.[0];
+    if (
+      node.tag !== "iq" ||
+      node.attrs.xmlns !== "w:g2" ||
+      query?.tag !== "query" ||
+      query.attrs.request !== "interactive"
+    )
+      throw error;
+    console.log("PROOF simulator group metadata query:", error.message);
+    return node;
+  }
+};
 const hook = registerHooks({
   load(url, context, next) {
     const result = next(url, context);
     if (!url.endsWith("/servers/whatsapp-baileys-websocket.js")) return result;
     const source = Buffer.from(result.source).toString();
     const original = "return encodePlaintextConversationMessage(message.conversation);";
-    assert(source.includes(original));
+    const decode = "decodeBinaryNode(this.#transport.decrypt(frame))";
+    assert(source.includes(original) && source.includes(decode));
     installed = true;
     return {
       ...result,
-      source: source.replace(original, "return globalThis.fixturePacket(message.conversation);"),
+      source: source
+        .replace(original, "return globalThis.fixturePacket(message.conversation);")
+        .replace(
+          decode,
+          "globalThis.decodeGroupQuery(this.#transport.decrypt(frame), decodeBinaryNode)",
+        ),
     };
   },
 });
@@ -164,8 +191,17 @@ for (const stream of [gw.stdout, gw.stderr])
 async function until(predicate, label, ms) {
   const end = Date.now() + ms;
   while (!predicate()) {
-    if (gw.exitCode !== null || gw.signalCode || Date.now() >= end)
-      throw new Error("Gateway failed during " + label + " exit=" + gw.exitCode);
+    if (gw.exitCode !== null || gw.signalCode)
+      throw new Error("Gateway exited during " + label + ": " + (gw.signalCode ?? gw.exitCode));
+    if (Date.now() >= end) {
+      const health = await fetch("http://127.0.0.1:" + port + "/healthz", {
+        signal: AbortSignal.timeout(3000),
+      }).then(
+        (res) => res.status,
+        () => "unreachable",
+      );
+      throw new Error("Timeout waiting for " + label + "; Gateway health=" + health);
+    }
     await delay(200);
   }
 }
@@ -180,8 +216,10 @@ async function send(chatJid, messageId, message) {
     body: JSON.stringify({ chatJid, senderJid, pushName: "Casey", messageId, text: messageId }),
     signal: AbortSignal.timeout(15000),
   });
-  await response.arrayBuffer();
   assert(response.ok, "simulated inbound HTTP " + response.status);
+  const { delivery } = await response.json();
+  console.log("PROOF inbound", messageId, delivery);
+  assert.equal(delivery, "delivered", "simulator did not deliver " + messageId);
 }
 try {
   await until(
@@ -193,7 +231,7 @@ try {
     "PROOF Gateway listening for WhatsApp via local Crabline WebSocket, requireMention=true, model requests captured on loopback",
   );
   const rows = [];
-  for (const [index, scenario] of ["control", "combined", "history", "quote"].entries()) {
+  for (const [index, scenario] of ["control", "quote", "combined", "history"].entries()) {
     const chat = "12036300000000000" + index + "@g.us";
     const id = "CARD0" + index;
     const name = "Robin Example " + index;
@@ -251,6 +289,11 @@ try {
     await delay(1000);
     assert.equal(requests.length, start + 1, "unexpected extra turn");
   }
+  console.log("PROOF Gateway", {
+    exit: gw.exitCode,
+    signal: gw.signalCode,
+    disconnects: log.split("Web connection closed").length - 1,
+  });
   const complete = (row) => row.name && row.phones === 2;
   for (const row of rows) {
     const { scenario } = row;
