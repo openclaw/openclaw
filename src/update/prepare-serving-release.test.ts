@@ -40,6 +40,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
 import * as installationIdentity from "./installation-identity.js";
@@ -776,7 +777,12 @@ it.each([false, true])(
       root: fixture.serving,
       version: targetVersion,
     });
-    vi.spyOn(installationIdentity, "detectUpdateInstall").mockResolvedValue({ kind: "package" });
+    const run = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      if (argv.includes("--git-common-dir") && argv.includes(fixture.serving))
+        return createCommandResult({ code: 1, stderr: "common checkout unavailable" });
+      return run(argv, options);
+    });
     const target = vi.spyOn(targets, "resolveTarget");
     const allocate = vi.spyOn(updateStore, "allocateStaging");
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
@@ -790,7 +796,7 @@ it.each([false, true])(
     });
     expect(outcome).toMatchObject({
       status: "failed",
-      reason: missingGit ? "git-version-unsupported" : "installation-mismatch",
+      reason: missingGit ? "git-version-unsupported" : "git-target-lookup-failed",
     });
     if (missingGit) expect(outcome).toMatchObject({ message: missingMessage });
     expect(target).not.toHaveBeenCalled();

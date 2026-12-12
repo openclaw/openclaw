@@ -22,6 +22,7 @@ import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
   resolveGitRepositoryMetadata,
+  resolveGitReleaseCheckout,
   type GitUpdateSourceHint,
 } from "./update-git-metadata.js";
 import { readBuiltRuntimeCommit, readGitRuntimeArtifactStatus } from "./update-git-runtime.js";
@@ -406,17 +407,20 @@ async function checkGitUpdateStatus(params: {
   fetch?: boolean;
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
+  sourceChannel?: Promise<UpdateChannel | null | undefined>;
 }): Promise<GitUpdateStatus> {
   const timeoutMs = params.timeoutMs ?? (params.fetch ? UPDATE_NETWORK_TIMEOUT_MS : 6000);
   const root = path.resolve(params.root);
-  const runGit = (...args: string[]) =>
-    runUpdateGitCommand(root, args, {
+  const runGitAt = (gitRoot: string, args: string[]) =>
+    runUpdateGitCommand(gitRoot, args, {
       timeoutMs,
       signal: params.signal,
       onGitProbeTimeout: params.onGitProbeTimeout,
     });
+  const runGit = (...args: string[]) => runGitAt(root, args);
+  let sourceRoot = root;
   const readGit = async (...args: string[]) => {
-    const result = await runGit(...args);
+    const result = await runGitAt(sourceRoot, args);
     if (result) {
       assertCompleteGitMetadata(result);
     }
@@ -457,8 +461,20 @@ async function checkGitUpdateStatus(params: {
     if (error) {
       return { ...base, ...identity, error };
     }
-    const trackingBranch =
-      branch === "HEAD"
+    const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
+    const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
+    const dirty = dirtyRes && dirtyRes.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
+    // These are serving-worktree facts even when selecting the source checkout fails.
+    Object.assign(base, { sha, commitAtMs, dirty });
+    const preparationSource = params.sourceChannel && (await params.sourceChannel) === "dev";
+    if (preparationSource) {
+      sourceRoot = await resolveGitReleaseCheckout(root, root, timeoutMs, (argv, options) =>
+        runCommandWithTimeout(argv, { ...options, signal: params.signal }),
+      );
+    }
+    const trackingBranch = preparationSource
+      ? DEV_BRANCH
+      : branch === "HEAD"
         ? params.useDetachedDevUpstream || params.gitSourceHint?.upstreamRef
           ? DEV_BRANCH
           : null
@@ -467,9 +483,10 @@ async function checkGitUpdateStatus(params: {
       ? await readGitUpdateFetchTarget(
           readGit,
           trackingBranch,
-          branch === "HEAD" && Boolean(params.useDetachedDevUpstream),
+          Boolean(preparationSource) ||
+            (branch === "HEAD" && Boolean(params.useDetachedDevUpstream)),
           {
-            root,
+            root: sourceRoot,
             sha,
             receipt: params.gitSourceHint ?? null,
             fetchRemote: Boolean(params.fetch),
@@ -477,10 +494,6 @@ async function checkGitUpdateStatus(params: {
         )
       : null;
 
-    const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
-    const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
-
-    const dirty = dirtyRes && dirtyRes.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
     let fetchOk: boolean | null = null;
     let fetchedCommit: string | null = null;
     if (params.fetch && fetchTarget) {
@@ -493,7 +506,7 @@ async function checkGitUpdateStatus(params: {
             .filter((refspec) => refspec.startsWith("^")) ?? [];
         // Select one source; Git retains configured destination/force policy. Explicit
         // exclusions and FETCH_HEAD prevent an unfetched old ref from looking fresh.
-        const fetched = await runGit(
+        const fetched = await runGitAt(sourceRoot, [
           "fetch",
           "--quiet",
           "--no-tags",
@@ -504,7 +517,7 @@ async function checkGitUpdateStatus(params: {
           fetchTarget.remote,
           fetchTarget.mergeRef,
           ...exclusions,
-        );
+        ]);
         fetchedCommit =
           fetched?.code === 0
             ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -696,6 +709,8 @@ export async function checkUpdateStatus(params: {
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
+  /** Keep serving observations local while dev source policy follows release preparation. */
+  usePreparationGitSource?: boolean;
   includeRegistry?: boolean;
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel | null;
 }): Promise<UpdateCheckResult> {
@@ -786,11 +801,10 @@ export async function checkUpdateStatus(params: {
         onGitProbeTimeout: params.onGitProbeTimeout,
       })
     : undefined;
-  const registryPromise = Promise.resolve(identity).then((git) => {
-    if (params.signal?.aborted) {
-      return undefined;
-    }
-    const registryChannel = params.resolveRegistryChannel?.({ installKind, git });
+  const sourceChannel = Promise.resolve(identity).then((git) =>
+    params.signal?.aborted ? null : params.resolveRegistryChannel?.({ installKind, git }),
+  );
+  const registryPromise = sourceChannel.then((registryChannel) => {
     return params.includeRegistry && registryChannel !== null
       ? registryChannel === "extended-stable" && isGit
         ? {
@@ -813,6 +827,7 @@ export async function checkUpdateStatus(params: {
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
           gitSourceHint: params.gitSourceHint,
+          sourceChannel: params.usePreparationGitSource ? sourceChannel : undefined,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),

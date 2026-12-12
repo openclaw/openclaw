@@ -27,6 +27,7 @@ import {
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
+import { resolveGitReleaseCheckout } from "../infra/update-git-metadata.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import type { UpdateInstallKind } from "../infra/update-install-kind.js";
@@ -417,7 +418,12 @@ export async function prepareUpdate(params: {
       });
       const install = missingGit
         ? ({ kind: "package" } as const)
-        : await detectUpdateInstall(runningRoot);
+        : params.admittedInstallKind === "git"
+          ? {
+              kind: "git" as const,
+              checkout: await resolveGitReleaseCheckout(runningRoot, runningRoot, remainingMs()),
+            }
+          : await detectUpdateInstall(runningRoot);
       if (params.admittedInstallKind === "git" && install.kind !== "git") {
         return await fail(
           missingGit ? "git-version-unsupported" : "installation-mismatch",

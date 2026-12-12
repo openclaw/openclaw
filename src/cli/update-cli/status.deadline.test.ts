@@ -312,3 +312,45 @@ it("caps serving discovery by the requested check timeout while history has its 
     message: "Update installation inspection timed out.",
   });
 });
+
+it("keeps serving identity but suppresses availability after a dev source failure", async () => {
+  mocks.context.mockResolvedValue({
+    root: "/fixture/serving",
+    installKind: "git",
+    currentVersion: "2026.12.1",
+    installation: undefined,
+  });
+  mocks.run.mockResolvedValue({ lastRun });
+  mocks.check.mockImplementationOnce(
+    async ({ resolveRegistryChannel, usePreparationGitSource }) => {
+      expect(usePreparationGitSource).toBe(true);
+      const git = {
+        root: "/fixture/serving",
+        sha: "a".repeat(40),
+        branch: "HEAD",
+        tag: null,
+        dirty: false,
+        identityKnown: true,
+      };
+      expect(resolveRegistryChannel({ installKind: "git", git })).toBe("dev");
+      return {
+        root: "/fixture/serving",
+        installKind: "git",
+        packageManager: "pnpm",
+        git: { ...git, error: "Source checkout unavailable" },
+        registry: { latestVersion: "2027.1.1" },
+      };
+    },
+  );
+  await updateStatusCommand({ json: true });
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+    currentVersion: "2026.12.1",
+    channel: { value: "dev" },
+    update: {
+      root: "/fixture/serving",
+      git: { sha: "a".repeat(40), dirty: false },
+      error: { message: "Source checkout unavailable" },
+    },
+    availability: { available: false },
+  });
+});

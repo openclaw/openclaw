@@ -20,6 +20,7 @@ import {
   resolveNpmChannelTag,
 } from "../../infra/update-check.js";
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
+import { resolveGitReleaseCheckout } from "../../infra/update-git-metadata.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
@@ -48,10 +49,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { readUpdateChannelContext } from "../../update/channel-context.js";
-import {
-  detectUpdateInstall,
-  readGitUpdateInstallation,
-} from "../../update/installation-identity.js";
+import { readGitUpdateInstallation } from "../../update/installation-identity.js";
 import {
   assertServingReleaseSettled,
   captureServingRelease,
@@ -327,10 +325,7 @@ export async function resolveUpdateCommandTarget(
         root = gitUpdateInstallation?.root ?? discoveredRoot;
         if (gitUpdateInstallation) {
           // Preparation selects from the common checkout, independently of the serving worktree.
-          const installation = await detectUpdateInstall(root);
-          if (installation.kind === "git") {
-            root = installation.checkout;
-          }
+          root = await resolveGitReleaseCheckout(root, root, updateStepTimeoutMs);
         }
         managedServiceRoot = undefined;
       }

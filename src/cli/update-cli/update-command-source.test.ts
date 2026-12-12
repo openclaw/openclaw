@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveStatusRegistryUpdateChannel } from "../../commands/status.update.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as updateCheck from "../../infra/update-check.js";
+import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
 import { resolvePrefix, switchLink } from "../../update/store.js";
@@ -85,6 +87,7 @@ it.each([
   { channel: "stable", ownerVersion: null },
   { channel: "stable", ownerVersion: null, selected: true },
   { channel: "dev", ownerVersion: "2026.9.1" },
+  { channel: "dev", ownerVersion: "2026.9.1", failCommon: true },
 ] as const)(
   "infers configless $channel from the serving Git installation (version=$ownerVersion)",
   async (scenario) => {
@@ -141,12 +144,64 @@ it.each([
     if (selected) {
       await switchLink(path.relative(resolvePrefix(), servingRoot));
     }
-    const opts = { dryRun: true };
+    const failCommon = "failCommon" in scenario;
+    const opts = {
+      dryRun: true,
+      ...(failCommon ? { sha: runGit("rev-parse", "HEAD").toString().trim() } : {}),
+    };
     const prepared = await prepareUpdateCommand(opts);
     const indexPath = path.join(root, ".git", "index");
     const index = fs.readFileSync(indexPath);
     const stale = new Date(1_234_567_890_000);
     fs.utimesSync(path.join(root, "package.json"), stale, stale);
+    if (failCommon) {
+      const run = processExec.runCommandWithTimeout;
+      const failed = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          if (argv.includes("--git-common-dir") && argv.includes(servingRoot))
+            return createCommandResult({ code: 1, stderr: "common checkout unavailable" });
+          return run(argv, options);
+        });
+      await expect(
+        resolveUpdateCommandTarget(
+          opts,
+          { triageTarget: { env: process.env } },
+          undefined,
+          prepared,
+          {
+            enter: async () => {
+              throw new Error("No mutation");
+            },
+          },
+          5000,
+        ),
+      ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+      expect(failed).toHaveBeenCalledWith(
+        expect.arrayContaining(["--git-common-dir"]),
+        expect.anything(),
+      );
+      const status = await updateCheck.checkUpdateStatus({
+        root: servingRoot,
+        timeoutMs: 5000,
+        fetchGit: true,
+        includeRegistry: false,
+        usePreparationGitSource: true,
+        resolveRegistryChannel: (identity) =>
+          resolveStatusRegistryUpdateChannel({ ...identity, currentVersion: ownerVersion }),
+      });
+      expect(status.git).toMatchObject({
+        root: servingRoot,
+        sha: runGit("rev-parse", "serving-dev").toString().trim(),
+        branch: "HEAD",
+        dirty: false,
+        identityKnown: true,
+        error: expect.stringContaining("common directory"),
+      });
+      expect(status.git?.upstreamSha).toBeNull();
+      expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+      return;
+    }
     const target = await resolveUpdateCommandTarget(
       opts,
       { triageTarget: { env: process.env } },
@@ -173,6 +228,23 @@ it.each([
     }
     expect(target?.selectedGitVersion).toBe(selected ? "2026.9.1" : undefined);
     if (ownerVersion !== undefined && channel === "dev") {
+      const status = await updateCheck.checkUpdateStatus({
+        root: servingRoot,
+        timeoutMs: 5000,
+        fetchGit: true,
+        includeRegistry: false,
+        usePreparationGitSource: true,
+        resolveRegistryChannel: (identity) =>
+          resolveStatusRegistryUpdateChannel({ ...identity, currentVersion: ownerVersion }),
+      });
+      expect(status.git).toMatchObject({
+        root: servingRoot,
+        branch: "HEAD",
+        sha: runGit("rev-parse", "serving-dev").toString().trim(),
+        upstreamSha: runGit("rev-parse", "main").toString().trim(),
+        behind: 1,
+        dirty: false,
+      });
       await expect(
         inspectGitDryRunTargetSchemaVersions({ root: target!.root, channel, timeoutMs: 5000 }),
       ).resolves.toMatchObject({

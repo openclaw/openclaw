@@ -33,6 +33,7 @@ import {
   channelToNpmTag,
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
+  type UpdateChannel,
 } from "../../infra/update-channels.js";
 import {
   checkUpdateStatus,
@@ -232,6 +233,7 @@ async function inspectUpdateStatus(
       : null;
 
   let updateInspectionError: string | undefined;
+  let resolvedChannel: UpdateChannel | null | undefined;
   let update: UpdateCheckResult = channelContext
     ? await inspect<UpdateCheckResult>(
         "installation",
@@ -241,19 +243,22 @@ async function inspectUpdateStatus(
             timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
             signal,
             fetchGit: true,
+            usePreparationGitSource: true,
             useDetachedDevUpstream: configChannel === "dev",
             includeRegistry: true,
             resolveRegistryChannel: (identity) => {
               const reconciled = reconcileUpdateChannelIdentity(channelContext, identity);
               if (reconciled.error) {
                 updateInspectionError = reconciled.error;
+                resolvedChannel = null;
                 return null;
               }
-              return resolveStatusRegistryUpdateChannel({
+              resolvedChannel = resolveStatusRegistryUpdateChannel({
                 configChannel,
                 currentVersion,
                 ...reconciled.identity,
               });
+              return resolvedChannel;
             },
           }),
         {
@@ -277,8 +282,10 @@ async function inspectUpdateStatus(
       };
     }
   }
-  if (updateInspectionError) {
-    update.error = { status: "failed", message: updateInspectionError };
+  const inspectionError =
+    updateInspectionError ?? (resolvedChannel === "dev" ? update.git?.error : undefined);
+  if (inspectionError) {
+    update.error = { status: "failed", message: inspectionError };
   }
   const git = update.git;
   const currentSha = git?.sha;
