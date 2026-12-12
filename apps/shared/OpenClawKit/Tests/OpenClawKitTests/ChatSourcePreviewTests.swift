@@ -398,6 +398,29 @@ struct ChatSourcePreviewTests {
         #expect(source.workPresentationParts.map(\.content) == [source.content])
     }
 
+    @Test @MainActor func `only messages with sources observe changes to live runs`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        let answer = self.answer("[Source](\(self.first))")
+        let changes = Mutex(0)
+        func observe() -> [ChatSourcePreview] {
+            withObservationTracking {
+                model.sourcePreviews(for: answer)
+            } onChange: { changes.withLock { $0 += 1 } }
+        }
+
+        model.replaceMessages([answer])
+        #expect(observe().isEmpty)
+        model.updateActiveSessionRunIDs([self.runID])
+        #expect(changes.withLock { $0 } == 0)
+        model.replaceMessages([self.search([self.row(self.first)]), answer])
+        #expect(changes.withLock { $0 } == 1)
+        #expect(observe().isEmpty)
+        model.retireTerminalRun(self.runID)
+        #expect(changes.withLock { $0 } == 2)
+        #expect(model.sourcePreviews(for: answer).first?.url.absoluteString == self.first)
+    }
+
     @Test @MainActor func `split presentation scopes cards to its own citations`() {
         let source = OpenClawChatMessage(role: "assistant", content: [
             .init(type: "toolCall", id: "first-call", name: "read"),
