@@ -106,8 +106,12 @@ export function appendCronRunInspectionLink(
   inspectionUrl: string | undefined,
   channel: string,
 ): ReplyPayload[] {
+  // WhatsApp announcements are conversational messages, not operator notices.
+  if (!inspectionUrl || channel === "whatsapp") {
+    return payloads;
+  }
   const index = payloads.findLastIndex((payload) => payload.text?.trim());
-  if (!inspectionUrl || index < 0) {
+  if (index < 0) {
     return payloads;
   }
   const payload = payloads[index]!;
