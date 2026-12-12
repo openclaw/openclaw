@@ -133,3 +133,47 @@ it.each(["release", "timeout"] as const)(
     }
   },
 );
+
+it("names the holders when an automatic reload defers on retained work", async () => {
+  const registry = createEmptyPluginRegistry();
+  const pluginRecord = createPluginRecord({ id: "fixture", status: "loaded" });
+  registry.plugins.push(pluginRecord);
+  const instance = new PluginInstance(pluginRecord.id, { record: pluginRecord, registry });
+  const release = withPluginRetentionOwner({ runId: "holder-run" }, () =>
+    instance.retainWork("prepared-generation-lease"),
+  );
+  const referenceId = instance.retentionSnapshot().references[0]!.referenceId;
+  const file = logPaths.nextPath();
+  setLoggerOverride({ level: "info", consoleLevel: "warn", consoleStyle: "compact", file });
+  const cleanup = createPluginReloadCleanup({
+    previousRegistry: registry,
+    changedPluginIds: new Set([pluginRecord.id]),
+    port: 0,
+    pluginWorkspaceDir: undefined,
+    getCron: () => {
+      throw new Error("cron must not be called by an automatic handoff check");
+    },
+    abortSignal: new AbortController().signal,
+    log: createSubsystemLogger("test/retention"),
+    recordCleanup: vi.fn(),
+    recordWarning: vi.fn(),
+    retainRetirement: vi.fn(),
+  });
+  expect(() => cleanup.assertResourceHandoff(new Set([pluginRecord.id]), true)).toThrow(
+    PluginAdmittedWorkDeferredError,
+  );
+  expect(instance.retainedWorkCount).toBe(1);
+  release();
+  await flushLogger();
+  const lines = fs
+    .readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line.includes("Plugin retained references (deferred)"));
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toMatchObject({
+    "1": {
+      instances: [{ references: [{ referenceId, owner: { runId: "holder-run" } }] }],
+    },
+  });
+});
