@@ -138,3 +138,35 @@ it("redacts the actual request credential from Google media errors", async () =>
   await expect(failure).rejects.toMatchObject({ status: 400, statusCode: 400 });
   await expect(failure).rejects.not.toThrow(credential);
 });
+
+it.each<{
+  query: Parameters<typeof transcribeGeminiAudio>[0]["query"];
+  expected: unknown;
+}>([
+  { query: undefined, expected: undefined },
+  { query: { unrelated: "x" }, expected: undefined },
+  { query: { thinkingLevel: " low " }, expected: { thinkingConfig: { thinkingLevel: "low" } } },
+  { query: { thinkingBudget: 0 }, expected: { thinkingConfig: { thinkingBudget: 0 } } },
+])("maps audio providerOptions $query to generationConfig", async ({ query, expected }) => {
+  const { fetchFn, getRequest } = createRequestCaptureJsonFetch(mediaResponse("ok"));
+  await transcribeGeminiAudio({ ...mediaRequest, fileName: "clip.wav", fetchFn, query });
+  const { init } = getRequest();
+  assert(typeof init?.body === "string", "Expected a JSON string request body");
+  expect(JSON.parse(init.body).generationConfig).toEqual(expected);
+});
+
+it("refuses audio providerOptions that set both thinkingLevel and thinkingBudget", async () => {
+  let fetched = false;
+  await expect(
+    transcribeGeminiAudio({
+      ...mediaRequest,
+      fileName: "clip.wav",
+      query: { thinkingLevel: "low", thinkingBudget: 0 },
+      fetchFn: async () => {
+        fetched = true;
+        return Response.json(mediaResponse("ok"));
+      },
+    }),
+  ).rejects.toThrow(/sets both thinkingLevel \("low"\) and thinkingBudget \(0\)/u);
+  expect(fetched).toBe(false);
+});
