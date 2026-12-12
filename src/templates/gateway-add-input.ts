@@ -19,6 +19,10 @@ type TemplateAgentConfig = TemplateAddPlan["agent"]["config"];
 export type PreparedAgentChat = (() => Promise<void>) & {
   assertCurrent?: () => Promise<void>;
   complete?: (templateSetup?: SessionEntry["templateSetup"]) => Promise<void>;
+  /** Release a pending marker whose Add failed without a resumable continuation. */
+  settle?: () => Promise<void>;
+  /** Drop the in-process ownership marker for this initialization. */
+  releaseInitialization?: () => void;
   checkpoint?: (
     initialization: NonNullable<SessionEntry["templateInitialization"]>,
   ) => Promise<void>;

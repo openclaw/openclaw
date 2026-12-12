@@ -173,7 +173,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       loadPlugins: "never",
     },
   },
-  ...["create", "validate", "build", "dev"].map((subcommand): CliCommandCatalogEntry => ({
+  ...["create", "validate", "build", "dev", "reset"].map((subcommand): CliCommandCatalogEntry => ({
     commandPath: ["templates", subcommand],
     exact: true,
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },

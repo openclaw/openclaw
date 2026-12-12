@@ -701,6 +701,7 @@ export async function applyTemplateAddForGateway(
     }
     throw error;
   } finally {
+    admitted?.chat.releaseInitialization?.();
     await prefetched?.discard();
   }
 }
