@@ -6,9 +6,11 @@ import type { CronConfig } from "../config/types.cron.js";
 import { resolveFailureDestination } from "./delivery-plan.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
+import { createNoopLogger } from "./service.test-harness.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
-import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service/failure-alerts.js";
 import { applyJobPatch } from "./service/jobs.js";
+import type { DeferredCronNotifications } from "./service/state.js";
 import { deliveryToJson } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob } from "./types.js";
 
@@ -95,6 +97,31 @@ describe("failure destination threads", () => {
       expect(alert({}, job)).toMatchObject({ to, threadId });
     },
   );
+
+  it("keeps a moved thread-only alert direct instead of requesting owner repair", () => {
+    const job = makeCronJob({
+      owner: { sessionKey: "agent:main:main" },
+      delivery: { ...primary, failureDestination: { threadId: 40 } },
+      failureAlert: { threadId: 41 },
+      state: { consecutiveErrors: 1 },
+    });
+    const to = "telegram:-1002222222222";
+    applyJobPatch(job, { delivery: { to, threadId: 77 } });
+    const deferredNotifications: DeferredCronNotifications = [];
+    finalizeCronFailureNotifications(
+      { deps: { nowMs: Date.now, log: createNoopLogger() } },
+      {
+        job,
+        alertConfig: alert({}, job),
+        result: { status: "error", startedAt: Date.now() },
+        completionStatus: "failed",
+        deferredNotifications,
+      },
+    );
+    expect(deferredNotifications).toMatchObject([
+      { kind: "failure-alert", route: { to, threadId: 77 } },
+    ]);
+  });
 
   it("normalizes, merges and persists explicit threads and clears", () => {
     const patch = normalizeCronJobPatch({ delivery: { failureDestination: { threadId: " 41 " } } });
