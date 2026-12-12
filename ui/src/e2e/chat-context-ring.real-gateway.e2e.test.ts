@@ -738,6 +738,9 @@ suite.define(() => {
           await chatControls(page).stop.waitFor();
           // The first read stays in flight while the run moves the token count.
           usage.state.mode = "hold";
+          const alphaRequests = () =>
+            usage.state.requests.filter((request) => request.key === alpha.key).length;
+          const alphaBefore = alphaRequests();
           await openRing(page);
           const opened = await header();
           const heldForAlpha = () => usage.state.held.filter((entry) => entry.key === alpha.key);
@@ -748,23 +751,20 @@ suite.define(() => {
           if (sample === 0) {
             await shot(page, "run-drift-held");
           }
-          // Only the first reply lands; any follow-up read stays held.
-          const alphaRequests = () =>
-            usage.state.requests.filter((request) => request.key === alpha.key).length;
-          const requestsAtRelease = alphaRequests();
+          // Both mounted consumers share one read across the token change; any follow-up stays held.
+          expect(alphaRequests()).toBe(alphaBefore + 1);
           record({
             sample,
             scenario: "run-drift-held",
             held: usage.state.held.map((entry) => [entry.id, entry.key ?? null]),
           });
-          // Both mounted consumers share one outstanding read across the token change.
           expect(heldForAlpha()).toHaveLength(1);
           const released = Date.now();
           const releasedId = usage.releaseOne(alpha.key);
-          // Its release starts exactly one coalesced follow-up for the moved count.
-          await expect.poll(alphaRequests).toBe(requestsAtRelease + 1);
+          // Its release starts exactly one coalesced follow-up while the next step stays gated.
+          await expect.poll(alphaRequests).toBe(alphaBefore + 2);
           await page.waitForTimeout(1_000);
-          expect(alphaRequests()).toBe(requestsAtRelease + 1);
+          expect(alphaRequests()).toBe(alphaBefore + 2);
           const delivered = usage.state.responses.findLast(
             (response) => response.key === alpha.key,
           );
