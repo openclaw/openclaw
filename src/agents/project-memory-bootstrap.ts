@@ -239,10 +239,14 @@ export async function prepareProjectMemoryBootstrap(
   if (params.activeProjectKeys.length === 0) {
     return [];
   }
-  // Bound prompt waiting; the read keeps the turn's authority and owns its late cleanup.
   const startedAt = Date.now();
   return await (params.budget ?? new ProjectMemoryBudget()).run((remainingMs) => {
+    const deadline = new AbortController();
+    const signal = params.context?.signal
+      ? AbortSignal.any([params.context.signal, deadline.signal])
+      : deadline.signal;
     const skip = () => {
+      deadline.abort();
       const endedAt = Date.now();
       emitTrustedDiagnosticEvent({
         type: "diagnostic.phase.completed",
@@ -262,7 +266,7 @@ export async function prepareProjectMemoryBootstrap(
       return [];
     };
     return remainingMs
-      ? raceWithTimeout(() => loadProjectMemoryBootstrap(params), remainingMs, skip, {
+      ? raceWithTimeout(() => loadProjectMemoryBootstrap(params, signal), remainingMs, skip, {
           signal: params.context?.signal,
           onAbort: () => [],
         })
@@ -270,7 +274,10 @@ export async function prepareProjectMemoryBootstrap(
   });
 }
 
-async function loadProjectMemoryBootstrap(params: ProjectMemoryBootstrapParams): Promise<string[]> {
+async function loadProjectMemoryBootstrap(
+  params: ProjectMemoryBootstrapParams,
+  signal: AbortSignal,
+): Promise<string[]> {
   using phases = observeDiagnosticsTimelinePhases("project-memory.select");
   // Only a native slot owner serves recall under caller authority. Classification reads
   // owners this process already loaded; legacy owners keep the loaded-runtime path.
@@ -290,11 +297,12 @@ async function loadProjectMemoryBootstrap(params: ProjectMemoryBootstrapParams):
   };
   const context: MemoryCallerContext = {
     authority: caller.authority,
-    signal: caller.signal,
+    signal,
     assertCurrent() {
       if (!active) {
         throw new Error("project memory request has ended");
       }
+      signal.throwIfAborted();
       assertCallerCurrent();
     },
   };

@@ -79,7 +79,24 @@ type ParsedFile = {
   record?: LoadedRecord;
   issue?: string;
 };
-type ScanTree = { stamp: string; rootStamp: string; directories: ScanDirectories };
+type ScanTree = {
+  stamp: string;
+  identity: string;
+  rootStamp: string;
+  directories: ScanDirectories;
+};
+type ScanEntryCache = {
+  tree: string;
+  evidence: Map<string, string>;
+  data: ScanResult;
+  installed?: { record: LoadedRecord; stamp: string };
+};
+type PublicationPreview = {
+  tree: ScanTree;
+  evidence: EvidenceInspector;
+  data: ScanResult;
+  record: LoadedRecord;
+};
 type ScanEntry = Omit<StampedScanEntry, "stamp" | "hardlinked"> & { stamp?: string };
 class ChangedScanFile extends Error {}
 /** Holds one scope's scan state. The owner (RealVault) keeps it across operations.
@@ -87,7 +104,9 @@ class ChangedScanFile extends Error {}
  * still has its stamp. `files` and `evidence` are per-file results, so a change
  * reparses and re-verifies only what changed. */
 export type ScanCache = {
-  entry?: { tree: string; evidence: Map<string, string>; data: ScanResult };
+  entry?: ScanEntryCache;
+  preview?: PublicationPreview;
+  published?: PublicationPreview & { stamp: string };
   files?: Map<string, ParsedFile>;
   evidence?: VerifiedEvidence;
 };
@@ -101,7 +120,7 @@ export function cachePublishedRecords(
   const files = (cache.files ??= new Map());
   for (const record of records) {
     const stamp = verified.get(record.path);
-    if (!stamp) {
+    if (!stamp || !settledStamp(stamp)) {
       continue;
     }
     const sources = recordSourceDependencies(record, (p) => descriptorBytes[p]!);
@@ -122,6 +141,111 @@ export function cachePublishedRecords(
     }
   }
 }
+export function settleCatalogPublication(
+  cache: ScanCache,
+  records: LoadedRecord[],
+  installed: Map<string, string>,
+  changedPaths: readonly string[],
+) {
+  const preview = cache.preview;
+  cache.preview = undefined;
+  if (!preview || records.length !== 1) {
+    return;
+  }
+  const [record] = records;
+  if (
+    record?.path !== preview.record.path ||
+    record.hash !== preview.record.hash ||
+    changedPaths.some((file) => file !== record.path)
+  ) {
+    return;
+  }
+  const stamp = installed.get(record.path);
+  if (stamp) {
+    cache.published = { ...preview, stamp };
+  }
+}
+
+function verifiesPublication(
+  current: ScanTree,
+  published: NonNullable<ScanCache["published"]>,
+): boolean {
+  const { tree, record, stamp } = published;
+  if (current.identity !== tree.identity || current.directories.size !== tree.directories.size) {
+    return false;
+  }
+  const parent = path.posix.dirname(record.path);
+  const parentDir = parent === "." ? "" : parent + "/";
+  let sawRecord = false;
+  for (const [dir, before] of tree.directories) {
+    const after = current.directories.get(dir);
+    if (!after) {
+      return false;
+    }
+    let oldIndex = 0;
+    for (const entry of after) {
+      const file = dir + entry.name;
+      const old = before[oldIndex];
+      if (file === record.path) {
+        if (!entry.isFile || entry.hardlinked || entry.stamp !== stamp) {
+          return false;
+        }
+        sawRecord = true;
+        if (old?.name === entry.name) {
+          ++oldIndex;
+        }
+        continue;
+      }
+      if (file === ".knowledge-history" && entry.isDirectory && old?.name !== entry.name) {
+        continue;
+      }
+      if (old?.name !== entry.name) {
+        return false;
+      }
+      ++oldIndex;
+      if (
+        entry.stamp !== old.stamp &&
+        !(
+          entry.isDirectory &&
+          old.isDirectory &&
+          (file + "/" === parentDir || file === "artifacts" || file === ".knowledge-history")
+        )
+      ) {
+        return false;
+      }
+    }
+    if (oldIndex !== before.length) {
+      return false;
+    }
+  }
+  return sawRecord;
+}
+
+function catalogWithLinks(data: ScanResult, published: boolean): ScanResult {
+  const navigable = eligible(data, undefined, false);
+  const readLinks = documentLinkReader(
+    linkTargets(data.records, navigable),
+    published ? data : undefined,
+  );
+  const issues = [...data.issues];
+  for (const record of navigable) {
+    for (const link of readLinks(record)) {
+      if (link.status !== "resolved") {
+        issues.push({
+          path: record.path,
+          code: `${link.status}-link`,
+          message: `Document link is ${link.status}: ${link.href}`.slice(0, 1000),
+        });
+      }
+    }
+  }
+  return {
+    ...data,
+    issues,
+    records: data.records.toSorted((a, b) => a.path.localeCompare(b.path)),
+  };
+}
+
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
@@ -142,6 +266,7 @@ export class VaultScanner {
       directories: ScanDirectories | undefined,
     ) => void,
     private readonly cache?: ScanCache,
+    private readonly assertCurrent?: () => void,
   ) {}
   private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>, stamp?: string) {
     const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
@@ -200,34 +325,116 @@ export class VaultScanner {
       }
     }
   }
-  /** Current catalog. Reuses the cached scan when no record, ontology or cited
-   * file changed; otherwise scans, observes and caches a frozen result. Overlay
-   * scans validate unpublished writes and are never cached. */
+  private async verifiesInstalledRecord({
+    record,
+    stamp,
+  }: NonNullable<ScanEntryCache["installed"]>) {
+    try {
+      const directory = await safeRoot(this.root);
+      return (await this.read(record.path, directory, stamp)) === record.raw;
+    } catch {
+      return false;
+    }
+  }
   async scan(overlay?: Overlay): Promise<ScanResult> {
-    if (overlay || !this.cache || this.empty) {
-      return (await this.load(overlay)).data;
+    if (!this.cache || this.empty) {
+      return catalogWithLinks((await this.load(overlay)).data, !overlay);
+    }
+    if (overlay) {
+      this.cache.preview = undefined;
+      const record = overlay.record;
+      const hit = this.cache.entry;
+      if (
+        !record ||
+        overlay.records?.length ||
+        Object.keys(overlay.artifacts).length ||
+        !hit ||
+        hit.installed
+      ) {
+        return catalogWithLinks((await this.load(overlay)).data, false);
+      }
+      const tree = this.treeStamp();
+      const verified = tree && tree.stamp === hit.tree && this.verifyDirectories(tree);
+      const { data, evidence } = await this.load(overlay, verified ? tree : undefined);
+      if (
+        verified &&
+        evidence.stamps.size === hit.evidence.size &&
+        [...evidence.stamps].every(([file, stamp]) => hit.evidence.get(file) === stamp)
+      ) {
+        this.cache.preview = { record, tree, data, evidence };
+      }
+      return catalogWithLinks(data, false);
     }
     // Stamp before reading so a change during the scan forces the next rescan.
     const tree = this.treeStamp(),
       hit = this.cache.entry,
+      published = this.cache.published,
       descriptorStamp = sourceDescriptorStamper(this.root);
-    if (
-      tree &&
-      hit?.tree === tree.stamp &&
-      [...hit.evidence].every(
-        ([file, stamp]) =>
+    const matchesEvidence = (evidence: Map<string, string>) =>
+      [...evidence].every(([file, stamp], index) => {
+        if (index % 256 === 0) {
+          this.assertCurrent?.();
+        }
+        return (
           settledStamp(stamp) &&
           (file.startsWith("artifacts/sources/")
             ? descriptorStamp(file)
-            : fileStamp(this.root, file)) === stamp,
-      )
-    ) {
-      return hit.data;
+            : fileStamp(this.root, file)) === stamp
+        );
+      });
+    if (tree && hit?.tree === tree.stamp && matchesEvidence(hit.evidence)) {
+      if (!hit.installed) {
+        return hit.data;
+      }
+      const settled = settledStamp(hit.installed.stamp);
+      if (await this.verifiesInstalledRecord(hit.installed)) {
+        if (settled) {
+          hit.installed = undefined;
+        }
+        return hit.data;
+      }
     }
     const verified = tree && this.verifyDirectories(tree) ? tree : undefined;
-    const { data, evidence } = await this.load(undefined, verified);
+    if (
+      verified &&
+      published &&
+      verifiesPublication(verified, published) &&
+      matchesEvidence(published.evidence.stamps)
+    ) {
+      const settled = settledStamp(published.stamp);
+      if (await this.verifiesInstalledRecord(published)) {
+        this.cache.published = undefined;
+        const files = this.cache.files;
+        const parsed = files?.get(published.record.path);
+        if (parsed && parsed.record?.hash !== published.record.hash) {
+          files?.delete(published.record.path);
+        }
+        this.observe?.(
+          published.data.records,
+          this.scope,
+          published.evidence,
+          files,
+          verified.directories,
+        );
+        const data = freeze(catalogWithLinks(published.data, true));
+        this.cache.entry = {
+          tree: verified.stamp,
+          evidence: published.evidence.stamps,
+          data,
+          installed: settled ? undefined : { record: published.record, stamp: published.stamp },
+        };
+        return data;
+      }
+    }
+    this.cache.published = undefined;
+    const loaded = await this.load(undefined, verified);
+    const data = catalogWithLinks(loaded.data, true);
     if (verified) {
-      this.cache.entry = { tree: verified.stamp, evidence: evidence.stamps, data: freeze(data) };
+      this.cache.entry = {
+        tree: verified.stamp,
+        evidence: loaded.evidence.stamps,
+        data: freeze(data),
+      };
     } else {
       this.cache.entry = undefined;
     }
@@ -271,6 +478,9 @@ export class VaultScanner {
       const children: StampedScanEntry[] = [];
       directories.set(dir, children);
       for (const name of names) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           return false;
         }
@@ -300,12 +510,15 @@ export class VaultScanner {
         return null;
       }
       const rootStamp = fileStatStamp(root);
+      const identity = `${root.dev}:${root.ino}`;
       return {
-        stamp: digest(`${root.dev}:${root.ino}\n${entries.join("\n")}`),
+        stamp: digest(`${identity}\n${entries.join("\n")}`),
+        identity,
         rootStamp,
         directories,
       };
     } catch {
+      this.assertCurrent?.();
       return null;
     }
   }
@@ -354,6 +567,9 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         visit();
         const file = dir + entry.name;
         if (entry.isSymbolicLink) {
@@ -527,6 +743,7 @@ export class VaultScanner {
         await walk();
       }
     } catch {
+      this.assertCurrent?.();
       throw new Error("Vault unavailable or scan limit exceeded; no partial catalog returned.");
     }
     // Forget files and citations that no longer exist, so state tracks the tree.
@@ -589,7 +806,10 @@ export class VaultScanner {
     for (const r of records) {
       byId.set(r.id, [...(byId.get(r.id) ?? []), r]);
     }
-    for (const r of records) {
+    for (const [index, r] of records.entries()) {
+      if (index % 256 === 0) {
+        this.assertCurrent?.();
+      }
       const m = r.metadata;
       const previouslyValidated = validatedMetadata.has(m);
       const installed = parsed?.get(r.path);
@@ -803,19 +1023,6 @@ export class VaultScanner {
       verifiedOccurrenceExcerpts,
       checkedAt: "",
     };
-    const navigable = eligible(data, undefined, false);
-    const readLinks = documentLinkReader(
-      linkTargets(records, navigable),
-      overlay ? undefined : data,
-    );
-    for (const r of navigable) {
-      for (const link of readLinks(r)) {
-        if (link.status !== "resolved") {
-          add(r.path, `${link.status}-link`, `Document link is ${link.status}: ${link.href}`);
-        }
-      }
-    }
-    records.sort((a, b) => a.path.localeCompare(b.path));
     if (this.cache?.evidence && !overlay) {
       for (const key of this.cache.evidence.keys()) {
         if (!evidence.used.has(key)) {
