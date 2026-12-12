@@ -716,13 +716,19 @@ suite.define(() => {
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
             runActive: await chatControls(page).stop.isVisible(),
           });
+          const provisional = await totalText(page);
+          usage.state.costScale += 1;
           gate.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
           usage.release();
           await settle(page);
+          await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(provisional);
+          await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toContain("≥");
           record({
             sample,
             scenario: "run-drift-settled",
+            provisional,
+            settledTotal: await totalText(page),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
           });
