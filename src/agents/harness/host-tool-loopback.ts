@@ -143,7 +143,8 @@ export async function openHarnessToolLoopback(params: {
     agentDir: resolveRuntimeAuthProfileAgentDir(attempt.agentDir),
     store,
   };
-  const releases: Array<() => void> = [];
+  const sandboxResources = new DisposableStack();
+  const releases: Array<() => void> = [() => sandboxResources.dispose()];
   const forGrant = async (sessionKey: string) => {
     const { memoryAudience, release } = await resolveCliMcpMemoryAudience(run, {
       agentId,
@@ -158,6 +159,10 @@ export async function openHarnessToolLoopback(params: {
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
       context,
+      resources: sandboxResources,
+      policySessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey,
+      policyAgentId: attempt.sandboxAgentId ?? agentId,
+      preparedSandbox: attempt.sandbox ?? undefined,
       runtimeToolsAllowPolicy: attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
       defaultMediatedToolNames: hostOwnedTools,
       scope: {
@@ -190,6 +195,7 @@ export async function openHarnessToolLoopback(params: {
       ...mcpGrant,
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
+      preparedSandbox: projection.preparedSandbox,
       ...(params.questionAnswerAuthority
         ? { bindQuestionAnswerAuthority: () => params.questionAnswerAuthority! }
         : {}),

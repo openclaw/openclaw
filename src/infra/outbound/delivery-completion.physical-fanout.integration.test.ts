@@ -5,7 +5,10 @@ import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pe
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
-import { matrixOutboundForQueueTest } from "./deliver.queue-integration.test-support.js";
+import {
+  drainMatrixReconnect,
+  matrixOutboundForQueueTest,
+} from "./deliver.queue-integration.test-support.js";
 import {
   installRecoveryHooks,
   markFinal,
@@ -85,7 +88,9 @@ it.each(
       });
     const recover = () => fixtures.recover(runDelivery);
     await fixtures.deliverPendingFinal(mode, context, payloads, completion, runDelivery);
-    const receipt = loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
+    const readReceipt = () =>
+      loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
+    const receipt = readReceipt();
     if (disposition === "complete") {
       expect(receipt).toMatchObject({
         resultCount: 2,
@@ -110,6 +115,10 @@ it.each(
           retryCount: 1,
         }),
       ]);
+      await drainMatrixReconnect({ deliver: runDelivery, stateDir: tmpDir });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+      expect(readReceipt()).toBeUndefined();
     } else {
       expect(pending).toEqual([]);
     }
