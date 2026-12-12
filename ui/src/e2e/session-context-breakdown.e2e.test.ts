@@ -297,14 +297,18 @@ suite.define(() => {
       expect(await run.textContent()).toMatch(/Latest run\s*88\.52%\s*—/);
       expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*≥ \$3,585\.73/);
       // Every cell of a row shares one line, and the value columns align across rows.
-      const cells = async (row: typeof run) =>
-        row.locator(":scope > *").evaluateAll((nodes) =>
-          nodes.map((node) => {
+      const table = summary.locator(".context-usage__usage");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await waitForControlUiFrameLayout([table]);
+      // Sample both rows in one browser task so repositioning cannot split the readings.
+      const [runCells, totalCells] = await table.evaluate((element) => {
+        const cells = (selector: string) =>
+          Array.from(element.querySelector(selector)!.children, (node) => {
             const box = node.getBoundingClientRect();
             return { top: Math.round(box.top), right: Math.round(box.right), height: box.height };
-          }),
-        );
-      const [runCells, totalCells] = [await cells(run), await cells(total)];
+          });
+        return [cells('[data-chat-usage-row="run"]'), cells('[data-chat-session-cost="true"]')];
+      });
       for (const row of [runCells, totalCells]) {
         expect(new Set(row.map((cell) => cell.top)).size).toBe(1);
         expect(Math.max(...row.map((cell) => cell.height))).toBeLessThan(20);
