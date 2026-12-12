@@ -20,6 +20,7 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import { isExactToolGrant, projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -38,8 +39,10 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
+import { isToolExecutionAllowed, copyToolGrant } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -88,6 +91,7 @@ import {
   bindHarnessNativeSpawnAuthority,
   retainHarnessSource,
 } from "./host-source-authority.js";
+import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { formatHarnessApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
@@ -108,6 +112,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const runGrant = copyToolGrant(readToolGrant(attempt));
+  const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -159,16 +165,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
   });
+  const userTurnEntryId = () =>
+    !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
+      ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+      : undefined;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     receiptAuthority: assertActive,
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
-    userTurnEntryId:
-      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
-        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
-        : undefined,
+    userTurnEntryId: userTurnEntryId(),
     runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
@@ -389,6 +396,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       observeResult,
       callerIdentity,
       hookContext: hookContextForOperation(options),
+      toolMetadata: lifetime.toolMetadata,
       abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
       workspaceReadiness: workspaceReadiness.readiness,
     });
@@ -418,6 +426,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     return {
       options: {
         ...effectiveOptions,
+        ...(isExactToolGrant(runGrant) && {
+          runtimeToolAllowlist: intersectRuntimeToolGrants(
+            runGrant,
+            effectiveOptions.runtimeToolAllowlist,
+          ),
+        }),
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,
@@ -478,6 +492,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return bindHarnessNativeSpawnAuthority(personalToolParticipants, assertActive);
     },
     ...(bindModelExecution ? { bindModelExecution } : {}),
+    cyberAccessPrograms: Object.freeze(
+      resolvePermittedOperatorCyberAccessPrograms(
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext),
+      ),
+    ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
     reportOutputTokens: (outputTokens) => {
@@ -560,6 +579,30 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
       return bindCreatedTools(sourceTools, bindingOptions);
     },
+    openToolLoopback: async (requested) => {
+      assertActive();
+      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const options = {
+        hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
+        excludedTools: excludedTools && [...excludedTools],
+      };
+      if (denyToolCalls || requiredWorkspace) {
+        return undefined;
+      }
+      await workspaceReadiness.capability?.waitUntilReady();
+      return await withCaller(() =>
+        openHarnessToolLoopback({
+          attempt: loopbackAttempt,
+          config,
+          assertActive,
+          signal: lifetime.bindAbortSignal(attemptSignal),
+          questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          skillsSnapshot,
+          userTurnEntryId: userTurnEntryId(),
+          options,
+        }),
+      );
+    },
     prepareMutableFileApproval: async (request) => {
       assertActive();
       const prepared = await prepareSystemRunMutableFileApproval(request);
@@ -607,6 +650,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
                   {
                     ...formatHarnessApprovalPresentation(request),
                     ...(request.detail !== undefined ? { detail: request.detail } : {}),
+                    ...(request.reviewEvidence !== undefined
+                      ? { reviewEvidence: request.reviewEvidence }
+                      : {}),
                     severity: request.severity,
                     toolName: request.toolName,
                     toolCallId: request.toolCallId,

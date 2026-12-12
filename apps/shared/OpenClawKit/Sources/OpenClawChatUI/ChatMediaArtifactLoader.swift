@@ -17,6 +17,7 @@ public enum OpenClawChatMediaArtifactLoader {
         response: ArtifactsDownloadResult,
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?,
+        ifNoneMatch: String? = nil,
         identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil,
         source: @Sendable (String) async throws -> Source) async throws -> OpenClawChatLoadedMedia
     {
@@ -45,6 +46,7 @@ public enum OpenClawChatMediaArtifactLoader {
         var request = URLRequest(url: source.url)
         request.timeoutInterval = kind == .video ? 60 : 20
         request.setValue(kind.acceptHeader, forHTTPHeaderField: "Accept")
+        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         if canStream {
             request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         }
@@ -70,6 +72,9 @@ public enum OpenClawChatMediaArtifactLoader {
                 url: source.url, mimeType: mimeType, sizeBytes: response.artifact.sizebytes))
         }
         guard data.count <= kind.maximumDownloadBytes else { throw LoadError.payloadTooLarge }
-        return .data(OpenClawChatMediaData(data: data, mimeType: mimeType))
+        return .data(OpenClawChatMediaData(
+            data: data,
+            mimeType: mimeType,
+            etag: http.value(forHTTPHeaderField: "ETag")))
     }
 }

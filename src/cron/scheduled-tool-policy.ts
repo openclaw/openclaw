@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 
 /** Closed, server-authored origin of an account-scoped scheduled tool cap. */
@@ -122,22 +123,33 @@ function resolveMatchingCronExecTarget(params: {
     : undefined;
 }
 
+function isCronExecName(name: string, exact: boolean | undefined): boolean {
+  return (exact ? name.trim().toLowerCase() : name) === "exec";
+}
+
+export function findCronPinnedExecGrantIndex(tools: readonly string[], exact: boolean): number {
+  const index = tools.findIndex((name) => isCronExecName(name, exact));
+  return index < 0 && !exact && tools.includes("*") ? 0 : index;
+}
+
 /** Removes a pinned exec grant from the generic persisted cap; the private envelope owns it. */
 export function stripCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
+  toolsAllowExact?: boolean;
   requirement?: unknown;
 }): string[] | undefined {
   if (!params.toolsAllow) {
     return undefined;
   }
   return normalizeCronToolsAllowExecTargetRequirement(params.requirement)
-    ? params.toolsAllow.filter((tool) => tool !== "exec")
+    ? params.toolsAllow.filter((tool) => !isCronExecName(tool, params.toolsAllowExact))
     : [...params.toolsAllow];
 }
 
 /** Rehydrates canonical exec only after the persisted grant and restriction agree. */
 export function restoreCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
+  toolsAllowExact?: boolean;
   requirement?: unknown;
   execTarget?: unknown;
 }): string[] | undefined {
@@ -145,11 +157,14 @@ export function restoreCronPinnedExecGrant(params: {
     return undefined;
   }
   const requirement = resolveMatchingCronExecTarget(params);
-  if (!requirement || params.toolsAllow.includes("exec") || params.toolsAllow.includes("*")) {
-    return [...params.toolsAllow];
-  }
   const restored = [...params.toolsAllow];
-  restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  if (
+    requirement &&
+    !restored.includes("exec") &&
+    (params.toolsAllowExact || !restored.includes("*"))
+  ) {
+    restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  }
   return restored;
 }
 
@@ -244,7 +259,7 @@ export function normalizeCronScheduledToolPolicy(
 
 /** Resolves trusted provenance only when it is consistent with the persisted job owner. */
 export function resolveCronScheduledToolPolicy(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   owner?: { sessionKey?: string; accountId?: string };
 }): CronScheduledToolPolicy | undefined {

@@ -29,6 +29,7 @@ import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-re
 import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
 import type { PluginJsonValue as SessionPluginJsonValue } from "../../plugins/host-hook-json.js";
 import type { SessionBoardFace } from "../../shared/session-types.js";
+import type { ExactToolGrant } from "../../shared/tool-grant.js";
 import type { SavedSkillPresentation } from "../../skills/library/authoring-presentation.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
@@ -468,6 +469,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** CLI backend whose native session must exist before media work detaches. */
       cliExecutionProvider?: string;
       toolsAllow?: string[];
+      exactToolGrant?: ExactToolGrant;
       toolsAllowIsDefault?: boolean;
       /** Exact server-stamped authority provenance copied from the owning cron job. */
       scheduledToolPolicy?: CronScheduledToolPolicy;
@@ -610,6 +612,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */

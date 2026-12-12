@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -172,6 +173,40 @@ describe("configured MCP servers on CLI turns", () => {
     clearRuntimeConfigSnapshot();
     resetCliRunnerPrepareTestDeps();
     cliBackendsTesting.resetDepsForTest();
+  });
+
+  it("keeps a CLI tool selected by two overlapping allowlists", async () => {
+    const { sessionTarget } = fixture.session;
+    const prepared = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      provider: "claude-cli",
+      config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
+      toolsAllow: intersectSessionEventToolsAllow(["r*"], ["*ead"]),
+    });
+    try {
+      const approved = mintGrant.mock.lastCall?.[0].context.toolsAllow;
+      expect(approved).toContain("read");
+      expect(approved).not.toContain("write");
+    } finally {
+      await prepared.preparedBackend.cleanup?.();
+    }
+  });
+
+  it("mints only literal MCP tool names for an exact CLI run", async () => {
+    const { sessionTarget } = fixture.session;
+    const prepared = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
+      provider: "claude-cli",
+      model: "opus",
+      config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
+      toolsAllow: { mode: "exact", allow: ["read", "bash"] },
+    });
+    try {
+      expect(mintGrant.mock.lastCall?.[0].context.toolsAllow).toEqual(["read"]);
+    } finally {
+      await prepared.preparedBackend.cleanup?.();
+    }
   });
 
   it.each(["config", "run"] as const)(

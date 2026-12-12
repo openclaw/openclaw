@@ -1,3 +1,4 @@
+import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { hashCliSessionText } from "../cli-session.js";
 import {
@@ -8,9 +9,11 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import { copyToolGrant } from "../tool-policy-shared.js";
+import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 /**
@@ -35,22 +38,25 @@ export async function resolveCliRuntimeToolPolicy(input: {
   skipsTurnPreparation: boolean;
 }): Promise<{
   params: RunCliAgentParams;
-  runtimeToolsAllowPolicy: string[] | undefined;
+  runtimeToolsAllowPolicy: ToolGrant | undefined;
   managedNativeTools: readonly string[];
 }> {
   let { params } = input;
-  let runtimeToolsAllowPolicy: string[] | undefined;
+  let runtimeToolsAllowPolicy: ToolGrant | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
+    if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
-      const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
+      runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
+      const cap = params.toolsAllow;
+      const exact = isExactToolGrant(cap);
+      const fallbackOpenClawTools = exact ? [...cap.allow] : expandToolGroups(cap);
       if (
+        !exact &&
         fallbackOpenClawTools.includes("write") &&
         !fallbackOpenClawTools.includes("apply_patch")
       ) {
@@ -211,25 +217,30 @@ export function resolveCliBootstrapFileAccess(input: {
   );
 }
 
-/** Apply a `before_prompt_build` tool cap to both native and mediated CLI tools. */
+/** Apply a `before_prompt_build` tool cap to native tools (by name or conferred capability) and mediated tools. */
 export function capCliToolAvailability(
   params: RunCliAgentParams,
   toolsAllow: string[] | undefined,
+  projectNativeToolAuthority?: ResolvedCliBackend["projectNativeToolAuthority"],
 ): RunCliAgentParams {
   const availability = params.cliToolAvailability;
   if (!availability || toolsAllow === undefined) {
     return params;
   }
-  const cap = (names: string[]) =>
+  const cap = (names: string[], aliases?: (tool: { name: string }) => readonly string[]) =>
     applyEmbeddedAttemptToolsAllow(
       names.map((name) => ({ name })),
       toolsAllow,
+      { toolAliases: aliases },
     ).map((tool) => tool.name);
   return {
     ...params,
     cliToolAvailability: {
       ...availability,
-      native: cap(availability.native),
+      native: cap(
+        availability.native,
+        projectNativeToolAuthority && ((tool) => projectNativeToolAuthority([tool.name])),
+      ),
       openClaw: cap(availability.openClaw),
     },
   };
@@ -239,17 +250,15 @@ export function capCliToolAvailability(
  * Keep an operator-managed native tool only while the run's tool policy allows every
  * capability it confers (WebSearch confers web_search), so profile, agent, group, sender,
  * sandbox, and session policy cover the native tool too. Native search also follows the
- * CLI web-search rule. A capability that OpenClaw's own catalog already serves (a
- * configured search provider lists web_search) keeps priority, so the native duplicate is
- * dropped. Capability-free selections never resolve the policy profile.
+ * CLI web-search rule; while it is kept, the turn's MCP catalog omits managed web_search.
+ * Capability-free selections never resolve the policy profile.
  */
 export async function retainPolicyAllowedManagedNativeTools(
-  projection: { params: RunCliAgentParams; tools: readonly { name: string }[] },
+  params: RunCliAgentParams,
   managedNativeTools: readonly string[],
   backend: Pick<ResolvedCliBackend, "bundleMcp" | "bundleMcpMode" | "projectNativeToolAuthority">,
   resolveCapabilityProfile: () => Promise<ResolvedConversationCapabilityProfile>,
 ): Promise<RunCliAgentParams> {
-  const { params } = projection;
   const conferred = managedNativeTools.map(
     (name) => [name, backend.projectNativeToolAuthority?.([name]) ?? []] as const,
   );
@@ -276,7 +285,6 @@ export async function retainPolicyAllowedManagedNativeTools(
           !capabilities.every(
             (capability) =>
               (capability !== "web_search" || nativeWebSearchEnabled) &&
-              !projection.tools.some((tool) => tool.name === capability) &&
               isConversationToolAllowed(profile, capability),
           ),
       )

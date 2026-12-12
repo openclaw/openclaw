@@ -30,7 +30,6 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -47,6 +46,7 @@ import { prepareChannelParticipantObservation } from "../../sessions/session-par
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type {
@@ -74,7 +74,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const loadDispatchAcpManagerRuntime = createLazyPromise(
@@ -453,13 +453,15 @@ export async function tryDispatchAcpReplyCore(
       auditTerminalOutcome = "blocked";
       throw dispatchPolicyError;
     }
-    const { ctx, cfg: config } = params;
     if (
       (params.toolsAllow !== undefined &&
-        !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
-      toolPolicyRestrictsTools(
-        resolveInboundConversationToolPolicy({ ctx, config, sessionKey: params.sessionKey }),
-      )
+        (isExactToolGrant(params.toolsAllow) ||
+          !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*"))) ||
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
     ) {
       auditTerminalOutcome = "blocked";
       throw new AcpRuntimeError(
@@ -581,13 +583,17 @@ export async function tryDispatchAcpReplyCore(
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
     const onElicitation = createLazyAcpElicitationHandler({
-      channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
       outerRequestId: requestId,
       agentId: acpAgentId,
       runId: auditRunId,
-      delivery,
+      delivery: {
+        channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
+        onBlockReply: async (payload) => {
+          await delivery.deliver("block", payload);
+        },
+      },
       isActive: () =>
         params.abortSignal?.aborted !== true &&
         admittedRunContext === turnAdmission &&

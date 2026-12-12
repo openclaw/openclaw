@@ -107,9 +107,7 @@ export const PluginControlUiDescriptorSchema = closedObject({
   requiredScopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-export const PluginsUiDescriptorsParamsSchema = closedObject({
-  methodOwners: Type.Optional(Type.Literal(true)),
-});
+export const PluginsUiDescriptorsParamsSchema = closedObject({});
 
 export const ControlUiPluginTabSchema = closedObject({
   pluginId: NonEmptyString,
@@ -136,7 +134,6 @@ export const PluginsUiDescriptorsResultSchema = closedObject({
   descriptors: Type.Array(PluginControlUiDescriptorSchema),
   generation: Type.Optional(Type.Integer({ minimum: 0 })),
   methods: Type.Optional(Type.Array(NonEmptyString)),
-  methodOwners: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
   controlUiTabs: Type.Optional(Type.Array(ControlUiPluginTabSchema)),
   controlUiWidgetKinds: Type.Optional(Type.Array(ControlUiPluginWidgetKindSchema)),
   controlUiLinkReaders: Type.Optional(Type.Array(ControlUiLinkReaderDescriptorSchema)),
@@ -179,7 +176,7 @@ export const PluginsControlUiReloadParamsSchema = closedObject({
 });
 export const PluginsControlUiCatalogSchema = closedObject({
   revision: NonEmptyString,
-  plugins: Type.Array(PluginControlUiModuleSchema, { maxItems: 64 }),
+  plugins: Type.Array(PluginControlUiModuleSchema),
   inlineViews: Type.Optional(
     Type.Array(
       closedObject({
@@ -190,7 +187,7 @@ export const PluginsControlUiCatalogSchema = closedObject({
       }),
     ),
   ),
-  diagnostics: Type.Array(PluginControlUiDiagnosticSchema, { maxItems: 64 }),
+  diagnostics: Type.Array(PluginControlUiDiagnosticSchema),
 });
 export const PluginsControlUiChangedEventSchema = closedObject({ revision: NonEmptyString });
 const PluginControlUiActivationSchema = closedObject({
@@ -200,7 +197,7 @@ const PluginControlUiActivationSchema = closedObject({
   error: Type.Optional(Type.String({ maxLength: 512 })),
 });
 export const PluginsControlUiReportParamsSchema = closedObject({
-  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1, maxItems: 64 }),
+  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1 }),
 });
 export const PluginsControlUiStatusParamsSchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
@@ -209,7 +206,7 @@ export const PluginsControlUiStatusResultSchema = closedObject({
   clients: Type.Array(
     closedObject({
       connId: NonEmptyString,
-      activations: Type.Array(PluginControlUiActivationSchema, { maxItems: 64 }),
+      activations: Type.Array(PluginControlUiActivationSchema),
     }),
     { maxItems: 128 },
   ),
@@ -326,6 +323,23 @@ export const PluginsListResultSchema = closedObject({
   plugins: Type.Array(PluginCatalogEntrySchema),
   diagnostics: Type.Array(Type.Unknown()),
   mutationAllowed: Type.Boolean(),
+});
+
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
+});
+
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
+  ),
 });
 
 /** Request payload for inspecting one plugin's declared capability surface. */
@@ -629,6 +643,10 @@ const PluginInstallOptions = {
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  /** Dictation effects disclosed alongside this Install button. */
+  acknowledgeDictation: Type.Optional(
+    closedObject({ provider: NonEmptyString, download: Type.Boolean() }),
+  ),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 
@@ -775,6 +793,8 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
 export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;

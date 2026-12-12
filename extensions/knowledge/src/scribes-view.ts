@@ -335,8 +335,6 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   });
 }
 
-// A drafted scribe's Set up first reads its source's skills and asks whether they hold anything
-// worth learning: yes opens the start dialog with the recipe, no says so and saves nothing.
 async function setUpDraft(
   ui: Page,
   snapshot: ScribeSnapshot,
@@ -783,6 +781,9 @@ function detail(
         : t("knowledge.scribes.skill", { skill: scribe.skill }),
     ]);
   }
+  if (scribe.supplied && Array.isArray(job?.payload?.toolsAllow)) {
+    facts.push([t("knowledge.scribes.facts.tools"), job.payload.toolsAllow.join(", ")]);
+  }
   const readiness = neededPluginState(scribe, detection);
   if (scribe.plugin && readiness) {
     const value = el("span", undefined, "scribe-status");
@@ -826,7 +827,7 @@ function detail(
   if (job && needsUpgrade(snapshot)) {
     root.append(upgradeNotice(ui, snapshot, job, agentId));
   } else if (job && snapshot.runMessage?.state === "differs") {
-    root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
+    root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage));
   }
   root.append(
     grid,

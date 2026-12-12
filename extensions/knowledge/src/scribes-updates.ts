@@ -5,7 +5,7 @@ import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
 import { isDrafted } from "./scribe-suggestions.js";
 import { needsUpdate, setScribePaused, updateScribe } from "./scribes-actions.js";
-import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
+import { sameTools, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
 
 /**
  * Per Gateway, by its Control UI base path (the page gets a new host on every reconnect): the
@@ -123,35 +123,49 @@ export function messageDiff(before: string, after: string) {
   return diff;
 }
 
-/**
- * The notice for a run message that differs from what this version generates and still carries
- * replaced wording: it is kept until the owner replaces it with the new one.
- */
 export function updateNotice(
   ui: Page,
   snapshot: ScribeSnapshot,
   job: ScribeJob,
   agentId: string,
-  next: string,
+  next: { current: string; toolsAllow?: readonly string[] },
 ) {
   const { scribe } = snapshot;
+  const saved = job.payload?.message ?? "";
+  const granted = Array.isArray(job.payload?.toolsAllow) ? job.payload.toolsAllow.join(", ") : "";
+  const sameNames = next.toolsAllow && sameTools(job.payload?.toolsAllow, next.toolsAllow);
+  const changes = [
+    next.current !== saved &&
+      `Later runs of ${scribe.title} follow the new run message. These lines change; the saved message is not kept.`,
+    next.toolsAllow &&
+      (sameNames
+        ? `Later runs can use only ${next.toolsAllow.join(", ")}.`
+        : `Later runs can use ${next.toolsAllow.join(", ")}${granted ? `, instead of ${granted}` : ""}.`),
+  ].filter(Boolean);
   const notice = el("div", undefined, "knowledge-notice scribe-update");
   notice.append(
     el(
       "span",
-      `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
+      sameNames
+        ? `New run instructions available. The tools saved for ${scribe.title} were changed outside Knowledge, so runs may use more than the ones listed; they are kept until you replace them.`
+        : next.toolsAllow
+          ? `New run instructions available. The plugin that supplies ${scribe.title} changed the tools its runs can use; the saved ones are kept until you replace them.`
+          : `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
     ),
   );
-  const diff = messageDiff(job.payload?.message ?? "", next);
+  const diff = next.current === saved ? undefined : messageDiff(saved, next.current);
   const replace = button(
     "Replace with new…",
     () => {
       openConfirmDialog(
         "Replace with the new run instructions?",
-        `Later runs of ${scribe.title} follow the new run message. These lines change; the saved message is not kept.`,
+        changes.join(" "),
         "Replace with new",
         async () => {
-          await updateScribe(ui.s.context.host, snapshot, job, agentId, { runMessage: next });
+          await updateScribe(ui.s.context.host, snapshot, job, agentId, {
+            runMessage: next.current,
+            toolsAllow: next.toolsAllow,
+          });
           ui.announce(`${scribe.title}: run message replaced.`);
           void ui.load();
         },

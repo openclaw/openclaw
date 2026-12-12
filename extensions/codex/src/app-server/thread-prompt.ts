@@ -71,6 +71,7 @@ export type CodexThreadPromptContext = Pick<
   | "pluginHarnessToolPolicySafeDeniedTools"
   | "requireWorkspaceOnly"
   | "toolsAllow"
+  | "exactToolGrant"
   | "sourceReplyDeliveryMode"
   | "promptMode"
   | "extraSystemPrompt"
@@ -365,7 +366,7 @@ export function buildDeveloperInstructions(
     params.promptMode === "none" || isCodexRingZeroThread(params, options.hostSystemAgentActive);
   const delegationGuidanceAvailable =
     params.disableTools !== true &&
-    params.toolsAllow?.length !== 0 &&
+    (params.exactToolGrant?.allow ?? params.toolsAllow)?.length !== 0 &&
     params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
   const deferredToolDiscoveryGuidance = (

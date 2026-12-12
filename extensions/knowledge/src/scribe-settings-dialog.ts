@@ -129,10 +129,7 @@ export function settingsValue(
   const { scribe, runMessage } = snapshot;
   const host = ui.s.context.host;
   const value = el("span", undefined, "scribe-status");
-  const options =
-    runMessage?.state === "current" || runMessage?.state === "outdated"
-      ? runMessage.options
-      : undefined;
+  const options = runMessage && "options" in runMessage ? runMessage.options : undefined;
   // The run message keeps the automation's schedule and time zone; only the settings change.
   const save = (next: AnyScribeOptions) =>
     updateScribe(host, snapshot, job, agentId, {

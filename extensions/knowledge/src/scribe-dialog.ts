@@ -479,7 +479,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       "checkbox",
       "scribe-memory-daily",
       t("knowledge.scribeDialog.memory.daily"),
-      t("knowledge.scribeDialog.memory.dailyHint"),
+      t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
       true,
@@ -677,6 +677,7 @@ export function openStartDialog(input: StartDialogInput) {
   }
   shownMode = mode();
   prompt.sync();
+  prompt.node.open = Boolean(scribe.supplied);
   frame.body.append(prompt.node, effectSlot, permission);
   // Start once with the prompt shown; keep the dialog and its text when the Gateway rejects it.
   async function run() {

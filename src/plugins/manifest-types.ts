@@ -188,6 +188,7 @@ export type PluginManifestActivation = {
   onProviders?: string[];
   /** Agent harness runtime ids that should include this plugin in activation/load plans. */
   onAgentHarnesses?: string[];
+  agentHarnessesUseProviderId?: true;
   /** Command ids that should include this plugin in activation/load plans. */
   onCommands?: string[];
   /** Channel ids that should include this plugin in activation/load plans. */
@@ -419,6 +420,13 @@ export type PluginManifestTranscriptSource = {
   >;
 };
 
+export type PluginManifestRecipe = {
+  kind: string;
+  version: number;
+  id: string;
+  spec: Record<string, unknown>;
+};
+
 /** Declarative backup ownership rooted at host-managed state or each configured agent. */
 export type PluginManifestBackupResource = {
   disposition: "include" | "regenerable";
@@ -601,6 +609,7 @@ export type PluginManifest = {
   decisionModels?: PluginManifestDecisionModel[];
   /** Setup descriptors keyed by ids owned in contracts.transcriptSourceProviders. */
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
+  recipes?: PluginManifestRecipe[];
   /** Cheap media-understanding provider defaults without importing plugin runtime. */
   mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   /** Cheap image-generation provider auth metadata without importing plugin runtime. */

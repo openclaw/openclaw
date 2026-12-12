@@ -8,6 +8,7 @@ import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-h
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { transformProviderSystemPrompt } from "../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { toolGrantPolicy } from "../../shared/tool-grant.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
@@ -32,6 +33,7 @@ import { resolveExecConfigState } from "../exec-defaults.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { getPreparedModelRuntimeAuthStore } from "../prepared-model-runtime-auth.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../prompt-surface.js";
 import { resolveRuntimeChannelPromptContext } from "../runtime-capabilities.js";
@@ -59,6 +61,7 @@ import { resolveCompactionContextTokenBudget } from "./compaction-runtime-contex
 import type { DirectCompactionPreparation } from "./direct-compaction-preparation.js";
 import { applyFinalEffectiveToolPolicy } from "./effective-tool-policy.js";
 import { log } from "./logger.js";
+import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
 import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
@@ -88,6 +91,7 @@ export async function buildPreparedCompactionRuntime(
     runtimeModel,
     apiKeyInfo,
     runtimeApiKey,
+    runtimeAuthProfileStore,
     resolvedRuntimeAuthPlan,
     hasRuntimeAuthExchange,
     resolvedWorkspace,
@@ -223,6 +227,17 @@ export async function buildPreparedCompactionRuntime(
       providerRuntimeHandle,
     );
     const reuseFullRuntimePlan = params.runtimePlan?.auth === resolvedRuntimeAuthPlan;
+    const accessPrograms = reuseFullRuntimePlan
+      ? undefined
+      : await prepareAttemptAccessPrograms({
+          preparedModelRuntime: params.preparedModelRuntime,
+          authProfileId: apiKeyInfo.profileId,
+          authProfileStore: runtimeAuthProfileStore,
+          provider,
+          modelId,
+          auth: resolvedRuntimeAuthPlan,
+          runtimeId: preparedHarnessRuntime,
+        });
     const preparedRuntimePlan =
       (reuseFullRuntimePlan ? params.runtimePlan : undefined) ??
       buildAgentRuntimePlan({
@@ -243,6 +258,10 @@ export async function buildPreparedCompactionRuntime(
         agentDir,
         agentId: sessionAgentId,
         thinkingLevel: mapThinkingLevelForProvider(thinkLevel, effectiveModel),
+        cyberAccessPrograms: accessPrograms?.(),
+        permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
+          params.pluginExecutionAuthority,
+        ),
       });
     const runtimePlan = reuseFullRuntimePlan
       ? preparedRuntimePlan
@@ -407,7 +426,7 @@ export async function buildPreparedCompactionRuntime(
     const allowedToolNames = collectAllowedToolNames({
       tools: effectiveTools.filter(isAgentToolExecutionAvailable),
     });
-    const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
+    const promptPolicyRestricted = toolPolicyRestrictsTools(toolGrantPolicy(params.toolsAllow));
     // Compaction execution retains its existing tool objects. Only the model-visible endpoint
     // prompt is narrowed to the caller's policy so private capability guidance cannot leak.
     const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {

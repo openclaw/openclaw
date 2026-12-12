@@ -5,8 +5,9 @@
 The sole approval gate is the normal GitHub Actions `npm-release` environment,
 reviewed by an eligible npm release manager. No Firebase service, chat/group
 approval, approval URL or manually supplied approver/time is required. Agents
-must not approve the environment using a human's token. Preparation and scoped
-dispatch do not require a separate chat decision.
+never approve a fast-track run's initial gate; other gates follow the
+[gate rule](../../release-openclaw-maintainer/SKILL.md#approve-workflow-gates-promptly).
+Preparation and scoped dispatch do not require a separate chat decision.
 
 Pass exception evidence with `--fast-track-request <packet.json>` to
 `pnpm release:publish-preflight`, forwarded as `fast_track_request`. Preserve

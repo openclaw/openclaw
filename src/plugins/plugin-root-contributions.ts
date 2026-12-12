@@ -14,6 +14,29 @@ export function* iteratePluginRootContributions(params: {
   /** Availability is checked after activation and before claiming a memory slot. */
   isAvailable?: (record: PluginManifestRecord) => boolean;
 }): IterableIterator<{ record: PluginManifestRecord; roots: string[] }> {
+  const rootsOf = (record: PluginManifestRecord) =>
+    params.contribution === "agentSkillsDir"
+      ? record.agentSkillsDir
+        ? [record.agentSkillsDir]
+        : []
+      : (record[params.contribution] ?? []);
+  for (const record of iterateActivePluginRecords({
+    ...params,
+    contributes: (candidate) => rootsOf(candidate).length > 0,
+    // Skill roots honor manifest defaults; hook roots leave that activation input unset.
+    enabledByDefault: params.contribution !== "hooks",
+  })) {
+    yield { record, roots: rootsOf(record) };
+  }
+}
+
+export function* iterateActivePluginRecords(params: {
+  metadataSnapshot: Pick<PluginMetadataSnapshot, "manifestRegistry" | "normalizePluginId">;
+  config?: OpenClawConfig;
+  contributes: (record: PluginManifestRecord) => boolean;
+  enabledByDefault: boolean;
+  isAvailable?: (record: PluginManifestRecord) => boolean;
+}): IterableIterator<PluginManifestRecord> {
   const normalizedPlugins = normalizePluginsConfigWithResolverCore(
     params.config?.plugins,
     params.metadataSnapshot.normalizePluginId,
@@ -21,13 +44,7 @@ export function* iteratePluginRootContributions(params: {
   const memorySlot = normalizedPlugins.slots.memory;
   let selectedMemoryPluginId: string | null = null;
   for (const record of params.metadataSnapshot.manifestRegistry.plugins) {
-    const roots =
-      params.contribution === "agentSkillsDir"
-        ? record.agentSkillsDir
-          ? [record.agentSkillsDir]
-          : []
-        : record[params.contribution];
-    if (!roots || roots.length === 0) {
+    if (!params.contributes(record)) {
       continue;
     }
     const activationState = resolvePluginActivationStateShared({
@@ -36,8 +53,7 @@ export function* iteratePluginRootContributions(params: {
       channelIds: record.channels,
       config: normalizedPlugins,
       rootConfig: params.config,
-      // Skill roots honor manifest defaults; hook roots leave that activation input unset.
-      ...(params.contribution !== "hooks" ? { enabledByDefault: record.enabledByDefault } : {}),
+      ...(params.enabledByDefault ? { enabledByDefault: record.enabledByDefault } : {}),
     });
     if (!activationState.activated || (params.isAvailable && !params.isAvailable(record))) {
       continue;
@@ -54,6 +70,6 @@ export function* iteratePluginRootContributions(params: {
     if (memoryDecision.selected && hasKind(record.kind, "memory")) {
       selectedMemoryPluginId = record.id;
     }
-    yield { record, roots };
+    yield record;
   }
 }

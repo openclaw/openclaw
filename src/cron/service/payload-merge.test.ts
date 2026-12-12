@@ -80,8 +80,47 @@ const mergeCases = [
     agent,
     { ...agent, ...defaultTools },
   ],
+  [
+    "keeps exact mode when the same tools are echoed without it",
+    { ...agent, toolsAllow: ["exec", "skills_read"], toolsAllowExact: true },
+    { kind: "agentTurn", toolsAllow: ["skills_read", "exec", "exec"] },
+    { ...agent, toolsAllow: ["skills_read", "exec", "exec"], toolsAllowExact: true },
+  ],
+  [
+    "keeps exact mode when an edit replaces the tool list",
+    { ...agent, toolsAllow: ["exec"], toolsAllowExact: true },
+    { kind: "agentTurn", toolsAllow: ["Exec", "web_fetch"] },
+    { ...agent, toolsAllow: ["Exec", "web_fetch"], toolsAllowExact: true },
+  ],
+  [
+    "clears creator-default provenance when changing the matching mode",
+    { ...agent, ...defaultTools, toolsAllowExact: true },
+    { kind: "agentTurn", ...tools, toolsAllowExact: false },
+    { ...agent, ...tools },
+  ],
 ] satisfies MergeCase[];
 
 it.each(mergeCases)("%s", (_label, existing, patch, expected) => {
   expect(mergeCronPayload(structuredClone(existing), structuredClone(patch))).toEqual(expected);
+});
+
+it("requires explicit ordinary matching before moving an exact grant to another payload kind", () => {
+  const exact = { ...agent, toolsAllow: ["write"], toolsAllowExact: true } satisfies CronPayload;
+  const target = { kind: "systemEvent", text: "now", toolsAllow: ["write"] } as const;
+  expect(() => mergeCronPayload(exact, { ...target, toolsAllow: ["write"] })).toThrow(
+    /before changing its payload kind/,
+  );
+  const ordinary = mergeCronPayload(exact, {
+    kind: "agentTurn",
+    toolsAllow: ["write"],
+    toolsAllowExact: false,
+  });
+  expect(mergeCronPayload(ordinary, { kind: "systemEvent", text: "now" })).toEqual(target);
+});
+
+it.each([true, false])("requires a tool list when switching exact mode to %s", (exact) => {
+  const saved = { ...agent, toolsAllow: ["write"], toolsAllowExact: !exact };
+  expect(() => mergeCronPayload(saved, { kind: "agentTurn", toolsAllowExact: exact })).toThrow(
+    "requires toolsAllow",
+  );
 });

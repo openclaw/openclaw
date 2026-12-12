@@ -1,6 +1,7 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
+import { exactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
@@ -24,6 +25,9 @@ export function cronJobUsesToolRuntime(job: {
 /** Stamps an explicit unrestricted cap without changing jobs that already carry one. */
 export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
+    if (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true) {
+      throw new TypeError("An exact tool grant requires toolsAllow. Use [] to allow no tools.");
+    }
     job.payload.toolsAllow = ["*"];
   }
 }
@@ -45,8 +49,16 @@ export function resolveCronRunToolsAllow(
     | "runtimeAuthority"
     | "runtimeAuthorityRecoveryRequired"
   >,
-): string[] | undefined {
-  return job.payload.kind === "agentTurn" &&
+): ToolGrant | undefined {
+  if (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true) {
+    return exactToolGrant(
+      (job.payload.toolsAllow ?? [])
+        .map((name) => name.trim().toLowerCase())
+        .filter((name) => name && !name.includes("*") && !name.startsWith("group:")),
+    );
+  }
+  if (
+    job.payload.kind === "agentTurn" &&
     job.payload.toolsAllowIsDefault === true &&
     !job.trigger?.script.trim() &&
     !job.runtimeAuthority &&
@@ -56,8 +68,10 @@ export function resolveCronRunToolsAllow(
       scheduledToolPolicy: job.scheduledToolPolicy,
       owner: job.owner,
     })
-    ? ["*"]
-    : job.payload.toolsAllow;
+  ) {
+    return ["*"];
+  }
+  return job.payload.toolsAllow;
 }
 
 /** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */

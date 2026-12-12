@@ -2,7 +2,6 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { draftedTools, isDrafted, offersReading } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -82,6 +81,7 @@ type Declaration = {
   saved?: ReturnType<typeof savedOptions>;
   /** Set it on or off; left out, an automation kept stays as it is and a replaced pause carries over. */
   enabled?: boolean;
+  toolsAllow?: readonly string[];
 };
 
 /**
@@ -111,7 +111,6 @@ async function declareScribe(
     await turnOffScribe(host, job);
   }
   const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
-  const tools = isDrafted(scribe) && offersReading(scribe) && { toolsAllow: draftedTools(scribe) };
   const definition = {
     name: scribeAutomationName(scribe),
     ...(scribe.supplied && {
@@ -122,12 +121,20 @@ async function declareScribe(
     enabled,
     schedule: declaration.schedule,
   };
+  const approvedGrant = declaration.toolsAllow && {
+    toolsAllow: declaration.toolsAllow,
+    toolsAllowExact: true,
+  };
   const result = keep
     ? await host.request("cron.update", {
         id: keep.id,
         patch: {
           ...definition,
-          payload: { kind: "agentTurn", message: declaration.runMessage, ...tools },
+          payload: {
+            kind: "agentTurn",
+            message: declaration.runMessage,
+            ...approvedGrant,
+          },
         },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
       })
@@ -138,12 +145,13 @@ async function declareScribe(
         ...definition,
         agentId,
         declarationKey: scribeDeclarationKey(scribe.id),
-        // An explicit cap records the administrator's authority for the runs' tools, channel
-        // reads included; a saved cap replaces it.
         payload: {
-          toolsAllow: ["*"],
           ...declaration.saved?.payload,
-          ...tools,
+          ...(approvedGrant ??
+            declaration.saved?.grant ??
+            (scribe.supplied
+              ? { toolsAllow: scribe.supplied.tools, toolsAllowExact: true }
+              : { toolsAllow: ["*"] })),
           kind: "agentTurn",
           message: declaration.runMessage,
         },
@@ -242,19 +250,20 @@ export async function repairScribe(
   });
 }
 
-// Payload fields the page sets itself, or the scheduler derives; the rest are run options.
-// An explicit tool list (not a generated default) is a saved option too: it caps the runs.
-const DECLARED_PAYLOAD = new Set(["kind", "message", "toolsAllowIsDefault"]);
-
-/** Options saved on the automation that a replacement would drop unless passed again. */
 function savedOptions(job: ScribeJob) {
-  const payload: Record<string, unknown> = {};
-  for (const [field, value] of Object.entries(job.payload ?? {})) {
-    const generatedTools = field === "toolsAllow" && job.payload?.toolsAllowIsDefault === true;
-    if (!DECLARED_PAYLOAD.has(field) && !generatedTools && value !== undefined) {
-      payload[field] = value;
-    }
-  }
+  const savedPayload: Record<string, unknown> = job.payload ?? {};
+  const {
+    kind: _kind,
+    message: _message,
+    toolsAllow,
+    toolsAllowExact,
+    toolsAllowIsDefault,
+    ...payload
+  } = savedPayload;
+  const grant =
+    toolsAllow !== undefined && (toolsAllowExact === true || toolsAllowIsDefault !== true)
+      ? { toolsAllow, ...(toolsAllowExact === true && { toolsAllowExact }) }
+      : undefined;
   const saved: Record<string, unknown> = {};
   for (const field of [
     "activeHours",
@@ -268,7 +277,7 @@ function savedOptions(job: ScribeJob) {
       saved[field] = job[field];
     }
   }
-  return { payload, job: saved };
+  return { grant, payload, job: saved };
 }
 
 // What a refused run means for the operator, by the scheduler's reason.
@@ -340,20 +349,18 @@ export function needsUpdate(snapshot: ScribeSnapshot) {
   );
 }
 
-/**
- * Bring the scribe's automation up to date: an administrator's automation in its conversation,
- * each run in a fresh session, with `runMessage` (the job's own message by default, an unedited
- * earlier one becoming the current one), or moved to `schedule` with the run message that
- * schedule takes. A disabled automation stays disabled.
- */
 export async function updateScribe(
   host: ScribeHost,
   snapshot: ScribeSnapshot,
   job: ScribeJob,
   agentId: string,
-  change: { runMessage?: string; schedule?: ScribeJob["schedule"] } = {},
+  change: {
+    runMessage?: string;
+    schedule?: ScribeJob["schedule"];
+    toolsAllow?: readonly string[];
+  } = {},
 ) {
-  const { schedule } = change;
+  const { schedule, toolsAllow } = change;
   const saved = job.payload?.message;
   const runMessage =
     change.runMessage ??
@@ -364,6 +371,7 @@ export async function updateScribe(
     schedule: schedule ?? job.schedule,
     runMessage,
     saved: savedOptions(job),
+    toolsAllow,
   });
 }
 

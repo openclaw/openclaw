@@ -1,3 +1,4 @@
+import { toolGrantNames } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
@@ -13,6 +14,7 @@ type ScriptFixture = Omit<
 > & {
   script: string;
   state: unknown;
+  toolsAllowExact?: true;
   streamBatch?: string;
   timeoutSeconds?: number;
   toolBudget?: number;
@@ -29,7 +31,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
-      payload: { ...payload, toolsAllow: params.toolsAllow },
+      payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"
         ? {
@@ -49,7 +51,11 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
       runtime.evaluateTrigger({
         occurrence: params.occurrence ?? TEST_SCHEDULED_OCCURRENCE,
         deliveryAttemptFence: params.deliveryAttemptFence ?? null,
-        job: job(params, { kind: "agentTurn", message: "condition payload" }),
+        job: job(params, {
+          kind: "agentTurn",
+          message: "condition payload",
+          toolsAllowExact: params.toolsAllowExact,
+        }),
         script: params.script,
         state: params.state,
         streamBatch: params.streamBatch,

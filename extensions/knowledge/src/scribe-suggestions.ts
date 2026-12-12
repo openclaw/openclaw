@@ -73,17 +73,13 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
+      tools: [...DRAFTED_TOOLS, ...tools.map((tool) => tool.id)],
     },
   };
 }
 
 export const offersReading = ({ drafted }: ScribeDefinition) =>
   !drafted || drafted.skills.length > 0 || drafted.tools.length > 0;
-
-export const draftedTools = (scribe: ScribeDefinition) => [
-  ...DRAFTED_TOOLS,
-  ...(scribe.drafted?.tools.map((tool) => tool.id) ?? []),
-];
 
 export function assessedScribe(
   scribe: ScribeDefinition & { drafted: NonNullable<ScribeDefinition["drafted"]> },

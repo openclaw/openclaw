@@ -11,10 +11,11 @@ import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js"
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { type ToolGrant, toolGrantPolicy } from "../shared/tool-grant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { resolveEffectiveToolPolicy, resolveTrustedGroupId } from "./agent-tools.policy.js";
+import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "./requester-origin.js";
@@ -105,7 +106,7 @@ export type ConversationCapabilityProfileParams = {
   cwd?: string;
   spawnWorkspaceDir?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
-  runtimeToolAllowlist?: string[];
+  runtimeToolAllowlist?: ToolGrant;
   /** Persist the runtime allowlist as real parent authority on spawned children. */
   inheritRuntimeToolAllowlist?: boolean;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -147,11 +148,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
       senderIsOwner,
       authority: params.operatorAuthority,
     });
-  const trustedGroup = resolveTrustedGroupId(params);
-  // Group channel/space labels have no session-bound counterpart to verify
-  // against; mask them whenever the trust check dropped the caller group id.
-  const trustedGroupChannel = trustedGroup.dropped ? null : params.groupChannel;
-  const trustedGroupSpace = trustedGroup.dropped ? null : params.groupSpace;
   const isOwnerInternalSession = isInternalOwnerRequester(params);
   const subagentSessionKey = params.sandboxSessionKey ?? params.sessionKey;
   const callerContext = resolveScheduledToolCallerContext({
@@ -167,9 +163,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     messageProvider: callerContext.local
       ? (messageProvider ?? params.messageChannel)
       : callerContext.channel,
-    groupId: trustedGroup.groupId,
-    groupChannel: trustedGroupChannel,
-    groupSpace: trustedGroupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
     senderPolicyMode: params.scheduledToolPolicy || isOwnerInternalSession ? "never" : "always",
     groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
@@ -201,9 +194,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sandboxToolPolicy,
     subagentPolicy,
   ];
-  const runtimeToolPolicy = params.runtimeToolAllowlist
-    ? { allow: params.runtimeToolAllowlist }
-    : undefined;
+  const runtimeToolPolicy = toolGrantPolicy(params.runtimeToolAllowlist);
   const runtimeToolPolicyForInheritance =
     params.inheritRuntimeToolAllowlist === true ? runtimeToolPolicy : undefined;
   const runtimeToolAlsoAllowlist = uniqueStrings(
@@ -236,7 +227,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     operatorAuthority: params.pluginExecutionAuthority,
     sessionKey: params.sessionKey,
     subagentSessionKey,
-    trustedGroup,
     profilePolicy,
     providerProfilePolicy,
     profileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.profileAlsoAllow),
@@ -270,16 +260,9 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
 
 export function resolveConversationCapabilityProfile(params: ConversationCapabilityProfileParams) {
   const policy = resolveConversationCapabilityPolicy(params);
-  const { trustedGroup } = policy;
-  const trustedGroupChannel = trustedGroup.dropped ? null : params.groupChannel;
-  const trustedGroupSpace = trustedGroup.dropped ? null : params.groupSpace;
+  const groupId = params.requesterOrigin?.groupId;
   return {
-    requesterOrigin: captureRequesterOrigin({
-      ...params,
-      groupId: trustedGroup.groupId,
-      groupChannel: trustedGroupChannel,
-      groupSpace: trustedGroupSpace,
-    }),
+    requesterOrigin: captureRequesterOrigin({ ...params, groupId }),
     agentId: policy.agentId,
     serviceIdentity: {
       accountId: params.agentAccountId,
@@ -296,9 +279,9 @@ export function resolveConversationCapabilityProfile(params: ConversationCapabil
       messageProvider: params.messageProvider,
       messageChannel: params.messageChannel,
       questionInputMode: resolveConversationQuestionInputMode(params),
-      groupId: trustedGroup.groupId,
-      groupChannel: trustedGroupChannel,
-      groupSpace: trustedGroupSpace,
+      groupId,
+      groupChannel: params.groupChannel,
+      groupSpace: params.groupSpace,
       spawnedBy: params.spawnedBy,
     },
     sender: {

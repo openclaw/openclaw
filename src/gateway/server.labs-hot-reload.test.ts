@@ -206,13 +206,13 @@ it("hot-applies Labs and the native UI opt-out through config.patch without rest
             }),
           ],
     );
-    const descriptors = await gateway.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {
-      methodOwners: true,
-    });
+    const descriptors = await gateway.request<PluginsUiDescriptorsResult>(
+      "plugins.uiDescriptors",
+      {},
+    );
     expect(descriptors.controlUiWidgetKinds?.some((entry) => entry.pluginId === PLUGIN_ID)).toBe(
       enabled,
     );
-    expect(descriptors.methodOwners?.["labsFixture.identity"]).toBe(PLUGIN_ID);
   };
   const observeHost = () =>
     gateway.request<{ wsPath: string; transport: string; auth: string }>("desktop.observe", {

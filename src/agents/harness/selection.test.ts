@@ -37,6 +37,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -88,7 +89,7 @@ import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import { createTurnLease } from "./context-engine-turn.test-support.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import {
@@ -1831,6 +1832,7 @@ describe("runAgentHarnessAttempt", () => {
       pluginHarnessToolPolicyRestricted: boolean | undefined;
       pluginHarnessToolPolicyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
       toolsAllow: string[] | undefined;
+      exactToolGrant?: { mode: "exact"; allow: string[] };
     }> = [];
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attempt) => {
       received.push({
@@ -1838,6 +1840,7 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted,
         pluginHarnessToolPolicyScope: attempt.pluginHarnessToolPolicyScope,
         toolsAllow: attempt.toolsAllow,
+        exactToolGrant: attempt.exactToolGrant,
       });
       return createAttemptResult("codex");
     });
@@ -1848,11 +1851,11 @@ describe("runAgentHarnessAttempt", () => {
       runAttempt,
     });
 
-    for (const toolsAllow of [undefined, ["Read", "Bash"]]) {
+    for (const toolsAllow of [undefined, ["Read", "Bash"], exactToolGrant(["read"])]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },
-        toolsAllow,
+        ...projectToolGrant(toolsAllow),
       });
     }
 
@@ -1868,6 +1871,13 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: true,
         pluginHarnessToolPolicyScope: "turn",
         toolsAllow: ["Read", "Bash"],
+      },
+      {
+        conversationToolPolicy: { deny: ["exec"] },
+        pluginHarnessToolPolicyRestricted: true,
+        pluginHarnessToolPolicyScope: "turn",
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
       },
     ]);
   });
@@ -2024,7 +2034,9 @@ describe("runAgentHarnessAttempt", () => {
         sessionKey: testCase.sessionKey,
         swarmCollector: testCase.swarmCollector,
       };
-      nativeRestrictions.push(await prepareAgentHarnessNativeToolPolicyRestricted(params, harness));
+      nativeRestrictions.push(
+        (await prepareAgentHarnessNativeToolPolicies(params, harness)).toolPolicyRestricted,
+      );
       await runAgentHarnessAttempt(params);
     }
 
@@ -2052,27 +2064,41 @@ describe("runAgentHarnessAttempt", () => {
     expect(nativeRestrictions).toEqual(received);
   });
 
-  it("rejects restrictive policy before an unsupported plugin harness runs", async () => {
-    const policy = { conversationToolPolicy: { deny: ["exec"] } };
-    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("other"));
-    registerHarness({
-      id: "other",
-      label: "Other runtime",
-      supports: (ctx) =>
-        ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt,
-    });
+  it.each([
+    {
+      name: "chat",
+      sessionKey: undefined,
+      text: "Other runtime cannot block `exec`, which this chat's tool policy denies. Use the embedded runtime or allow `exec`.",
+    },
+    {
+      name: "subagent",
+      sessionKey: "agent:main:subagent:child",
+      text: "Other runtime can't run as a subagent with a restricted tool policy: it cannot block `exec`. Use the embedded runtime or allow `exec`.",
+    },
+  ])(
+    "names the blocked tool before an unsupported plugin harness runs a $name turn",
+    async ({ sessionKey, text }) => {
+      const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
+        createAttemptResult("other"),
+      );
+      registerHarness({
+        id: "other",
+        label: "Other runtime",
+        supports: (ctx) =>
+          ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+        runAttempt,
+      });
 
-    await expect(
-      runAgentHarnessAttempt({
-        ...createAttemptParams(),
-        ...policy,
-      }),
-    ).rejects.toThrow(
-      "Other runtime cannot enforce this conversation's tool policy. Use the embedded runtime",
-    );
-    expect(runAttempt).not.toHaveBeenCalled();
-  });
+      await expect(
+        runAgentHarnessAttempt({
+          ...createAttemptParams(),
+          ...(sessionKey ? { sessionKey } : {}),
+          conversationToolPolicy: { deny: ["exec"] },
+        }),
+      ).rejects.toMatchObject({ message: text, userMessage: text });
+      expect(runAttempt).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     {

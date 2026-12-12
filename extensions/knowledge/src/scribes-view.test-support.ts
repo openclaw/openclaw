@@ -42,32 +42,24 @@ export function fixture(world: {
   canAdmin?: boolean;
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
-  supplied?: Record<string, unknown>;
-  owners?: Record<string, string>;
-  reowned?: Record<string, string>;
-  /** plugins.list rows, by plugin id their plugins.inspect components, and skills.status rows. */
+  supplied?: unknown[];
   plugins?: unknown[];
   components?: Record<string, unknown>;
   skills?: unknown[];
   effective?: unknown[];
-  assess?: (input: { source: string; skills: { name: string; content: string }[] }) => unknown;
+  assess?: (input: {
+    source: string;
+    skills: { name: string; content: string }[];
+    tools: { id: string; description: string }[];
+  }) => unknown;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
-  let described = 0;
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
-    if (world.supplied && Object.hasOwn(world.supplied, method)) {
-      return world.supplied[method];
-    }
     switch (method) {
-      case "plugins.uiDescriptors":
-        return {
-          methodOwners:
-            (described++ > 0 ? world.reowned : undefined) ??
-            world.owners ??
-            Object.fromEntries(Object.keys(world.supplied ?? {}).map((m) => [m, m.split(".")[0]])),
-        };
+      case "plugins.recipes":
+        return { recipes: world.supplied ?? [] };
       case "cron.list":
         return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
       case "sessions.list": {

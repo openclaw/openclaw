@@ -42,7 +42,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
   "plugins.uiDescriptors": defineValidatedGatewayHandler(
     "plugins.uiDescriptors",
     validatePluginsUiDescriptorsParams,
-    ({ params, respond, client, context }) => {
+    ({ respond, client, context }) => {
       const methods = context.getGatewayMethodRegistry?.();
       if (!methods) {
         respondError(
@@ -58,14 +58,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         generation: getPluginRegistryVersion(getPluginRegistryForContext()),
         descriptors: listControlUiPluginDescriptors(scopes),
         methods: methods.listAdvertisedMethods(),
-        ...(params.methodOwners && {
-          methodOwners: Object.fromEntries(
-            methods.listAdvertisedMethods().flatMap((name) => {
-              const owner = methods.getDescriptor(name)?.owner;
-              return owner?.kind === "plugin" ? [[name, owner.pluginId]] : [];
-            }),
-          ),
-        }),
         controlUiTabs: listControlUiPluginTabs(scopes, {
           requireGatewayAuthGrant: context.getRuntimeConfig().gateway?.auth?.mode !== "none",
         }),

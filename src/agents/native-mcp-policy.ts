@@ -2,6 +2,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import type { PreparedNativeMcpPolicy, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -47,7 +48,7 @@ export async function prepareNativeMcpPolicy(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
-  runtimeToolsAllow?: string[];
+  runtimeToolsAllow?: ToolGrant;
   warn: (message: string) => void;
 }): Promise<PreparedNativeMcpPolicy> {
   params.runtime.markUsed();

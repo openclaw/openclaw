@@ -40,6 +40,7 @@ export type SuppliedScribe = {
   counts: string;
   schedule: string;
   settings: readonly SuppliedSetting[];
+  tools: readonly string[];
 };
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
@@ -99,7 +100,6 @@ export type ScribeDefinition = {
   modes: readonly ScribeMode[];
   requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
   supplied?: SuppliedScribe;
-  /** Installed source Knowledge drafts this scribe for, and the skill files Set up reads. */
   drafted?: {
     source: string;
     skills: readonly { name: string; file: string }[];
@@ -370,7 +370,7 @@ const SLACK_DM_WORDS = {
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
   "memory-md": "MEMORY.md",
-  "daily-notes": "daily notes (memory/YYYY-MM-DD.md)",
+  "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
 
@@ -805,7 +805,12 @@ export type RunMessageCheck =
   | { state: "current"; options: AnyScribeOptions }
   | { state: "outdated"; current: string; options: AnyScribeOptions }
   | { state: "custom" }
-  | { state: "differs"; current: string };
+  | {
+      state: "differs";
+      current: string;
+      toolsAllow?: readonly string[];
+      options?: AnyScribeOptions;
+    };
 
 /** The part of an automation's schedule a run message check reads. */
 export type RunSchedule = { kind: string; expr?: string };
@@ -856,14 +861,17 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  // A differing message keeps its settings when it still names a generated settings line.
-  // Matched by its source settings alone, so a message from before run amounts keeps them.
-  const lines = new Set(message.split("\n"));
-  const named = choices.find((options) =>
-    workSettings(ongoingSetup(scribe, options), {
+  const block =
+    message
+      .split("\n\n")
+      .find((part) => part.startsWith("Settings:\n"))
+      ?.split("\n") ?? [];
+  const named = choices.find((options) => {
+    let at = 0;
+    return workSettings(ongoingSetup(scribe, options), {
       access: CURRENT_WORDING.access,
-    }).every((line) => lines.has(`- ${line}`)),
-  );
+    }).every((line) => (at = block.indexOf(`- ${line}`, at) + 1) > 0);
+  });
   const target = named ?? scheduled ?? defaultOptions(scribe);
   if (scribe.supplied) {
     return { state: "differs", current: generate(target) };

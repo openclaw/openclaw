@@ -149,6 +149,17 @@ describe("cron tool creator cap", () => {
     });
   });
 
+  it("keeps the saved exact grant when adding a condition", () => {
+    const patch = { trigger: { script: "return {fire:false}" } };
+    expect(
+      readyPatch({
+        patch,
+        creatorToolAllowlist: ["read"],
+        currentJob: { payload: { ...agentPayload, toolsAllow: ["*"], toolsAllowExact: true } },
+      }),
+    ).toEqual(patch);
+  });
+
   it("preserves explicit narrower and default caps through canonical payload merge", () => {
     const storedNarrowerPayload = {
       kind: "agentTurn" as const,

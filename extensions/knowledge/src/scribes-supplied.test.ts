@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it } from "vitest";
-import { parseScribesAnswer } from "./scribe-contributions.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { parseScribeRecipe } from "./scribe-contributions.js";
 import { DRAFTED_TOOLS } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
@@ -23,6 +23,7 @@ const scribe = (work = WORK, extra: Record<string, unknown> = {}) => ({
   work,
   counts: "notes read and claims written",
   schedule: "0 * * * *",
+  tools: ["exec"],
   settings: [
     {
       id: "since",
@@ -36,11 +37,17 @@ const scribe = (work = WORK, extra: Record<string, unknown> = {}) => ({
   ],
   ...extra,
 });
-const answer = (plugin: string, ...scribes: unknown[]) => ({
-  version: 1,
-  plugin: { name: plugin },
-  scribes,
-});
+const recipes = (plugin: string, ...scribes: Record<string, unknown>[]) =>
+  scribes.map(({ id, ...spec }) => ({
+    pluginId: plugin === "Notes B" ? "notes-b" : "notes-a",
+    pluginName: plugin,
+    kind: "knowledge.scribe",
+    version: 1,
+    id,
+    spec,
+  }));
+const parse = (plugin: string, entry: Record<string, unknown>) =>
+  parseScribeRecipe(recipes(plugin, entry)[0]);
 const rows = (view: HTMLElement, title: string) =>
   [...view.querySelectorAll(".scribe-row")].filter((node) => node.textContent?.includes(title));
 const writes = (calls: [string, Record<string, unknown>?][]) =>
@@ -48,37 +55,40 @@ const writes = (calls: [string, Record<string, unknown>?][]) =>
 
 it("sets up a supplied scribe as an automation keyed by its plugin, and nothing it can't read", async () => {
   const { render, page, calls } = fixture({
-    supplied: {
-      "notes-a.knowledgeScribes.v1": answer(
-        "Notes A",
-        scribe(),
-        scribe(WORK, { id: "constructor", title: "Prototype" }),
-        scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
-        scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
-        scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
-        scribe(WORK, {
-          id: "same",
-          title: "Same words",
-          settings: [
-            {
-              id: "since",
-              label: "Starting from",
-              line: "Notes",
-              choices: [
-                { value: "recent", label: "Recent notes", words: "every note" },
-                { value: "all", label: "All notes", words: "every note" },
-              ],
-            },
-          ],
-        }),
-      ),
-    },
+    supplied: recipes(
+      "Notes A",
+      scribe(),
+      scribe(WORK, { id: "constructor", title: "Prototype" }),
+      scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
+      scribe(WORK, { id: "everything", title: "Every tool", tools: ["*"] }),
+      scribe(WORK, { id: "group", title: "Tool group", tools: ["group:fs"] }),
+      scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
+      scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
+      scribe(WORK, {
+        id: "same",
+        title: "Same words",
+        settings: [
+          {
+            id: "since",
+            label: "Starting from",
+            line: "Notes",
+            choices: [
+              { value: "recent", label: "Recent notes", words: "every note" },
+              { value: "all", label: "All notes", words: "every note" },
+            ],
+          },
+        ],
+      }),
+    ),
   });
   const view = await render();
   expect(view.querySelectorAll(".scribe-row")).toHaveLength(9);
   buttonNamed(rows(view, "Daily notes")[0]!, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
+  expect(dialog.textContent).toContain("daily-notes skill · ships with Notes A");
+  expect(dialog.textContent).toContain("Can useknowledge_status, skills_read, exec");
+  expect(dialog.querySelector("details")!.open).toBe(true);
   const since = dialog.querySelector("select")!;
   since.value = "all";
   since.dispatchEvent(new Event("change"));
@@ -91,13 +101,17 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     description: "Follows the daily-notes skill from Notes A.",
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
+  expect(add.payload).toMatchObject({
+    toolsAllow: ["knowledge_status", "skills_read", "exec"],
+    toolsAllowExact: true,
+  });
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- Notes: every note.");
   expect(message).toContain(WORK);
 });
 
 it("keeps each plugin's automation its own through removal and offers newer instructions", async () => {
-  const [a] = parseScribesAnswer(answer("Notes A", scribe()), "notes-a");
+  const a = parse("Notes A", scribe());
   const job = {
     id: "job-a",
     name: "Knowledge scribe · Daily notes",
@@ -117,12 +131,12 @@ it("keeps each plugin's automation its own through removal and offers newer inst
       { role: "assistant", timestamp: 4000, content: "Scribe status: on — 3 notes read." },
     ],
   };
-  const pluginB = { "notes-b.knowledgeScribes.v1": answer("Notes B", scribe()) };
+  const pluginB = recipes("Notes B", scribe());
   const both = fixture({
     jobs: [job],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()), ...pluginB },
+    supplied: [...recipes("Notes A", scribe()), ...pluginB],
   });
   const [ownA, freeB] = rows(await both.render(), "Daily notes");
   expect(ownA!.textContent).not.toContain("Set up…");
@@ -143,7 +157,7 @@ it("keeps each plugin's automation its own through removal and offers newer inst
     jobs: [job],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe("Read every note.")) },
+    supplied: recipes("Notes A", scribe("Read every note.")),
   });
   newer.ui.s.scribe = "notes-a:daily";
   expect((await newer.render()).textContent).toContain("New run instructions available");
@@ -163,42 +177,17 @@ it("keeps each plugin's automation its own through removal and offers newer inst
     ],
     sessions,
     history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
+    supplied: recipes("Notes A", scribe()),
   });
   older.ui.s.scribe = "notes-a:daily";
   expect((await older.render()).textContent).toContain("New run instructions available");
-
-  const taken = fixture({
-    jobs: [job],
-    sessions,
-    history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe()) },
-    owners: { "notes-a.knowledgeScribes.v1": "notes-c" },
-  });
-  const [heldA, freeC] = rows(await taken.render(), "Daily notes");
-  expect(heldA!.textContent).toContain("Its plugin isn’t available");
-  expect(freeC!.textContent).toContain("Set up…");
-
-  const reloaded = fixture({
-    jobs: [job],
-    sessions,
-    history,
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe("Read every note.")) },
-    reowned: { "notes-a.knowledgeScribes.v1": "notes-c" },
-  });
-  reloaded.ui.s.scribe = "notes-a:daily";
-  const reloadedDetail = (await reloaded.render()).textContent;
-  expect(reloadedDetail).toContain("isn’t available right now");
-  expect(reloadedDetail).not.toContain("New run instructions available");
 
   const late = fixture({ jobs: [job], sessions, history, supplied: pluginB });
   late.ui.s.scribe = "notes-a:missing";
   late.ui.live = () => false;
   await late.render();
   expect(late.ui.s.scribe).toBe("notes-a:missing");
-  expect(
-    [both, onlyB, newer, older, taken, reloaded, late].flatMap((world) => writes(world.calls)),
-  ).toEqual([]);
+  expect([both, onlyB, newer, older, late].flatMap((world) => writes(world.calls))).toEqual([]);
 });
 
 it("keeps a saved choice whose words begin with another choice's when the instructions change", () => {
@@ -213,16 +202,149 @@ it("keeps a saved choice whose words begin with another choice's when the instru
       ],
     },
   ];
-  const [saved] = parseScribesAnswer(answer("Notes A", scribe(WORK, { settings })), "notes-a");
-  const [next] = parseScribesAnswer(
-    answer("Notes A", scribe("Read every note.", { settings })),
-    "notes-a",
-  );
+  const saved = parse("Notes A", scribe(WORK, { settings }));
+  const next = parse("Notes A", scribe("Read every note.", { settings }));
   const message = runPrompt(
     ongoingSetup(saved!, { choices: { notes: "archived" }, schedule: "0 * * * *" }),
   );
   const check = checkRunMessage(next!, message, { kind: "cron", expr: "0 * * * *" });
   expect(check.state === "differs" && check.current).toContain("Include archived notes");
+});
+
+it("keeps each saved choice when two settings share a line and the instructions change", () => {
+  const setting = (id: string, choices: [string, string][]) => ({
+    id,
+    label: id,
+    line: "Notes",
+    choices: choices.map(([value, words]) => ({ value, label: value, words })),
+  });
+  const settings = [
+    setting("dates", [
+      ["all", "all dates"],
+      ["recent", "recent dates"],
+    ]),
+    setting("who", [
+      ["everyone", "all dates"],
+      ["mine", "only my notes"],
+    ]),
+  ];
+  const saved = parse("Notes A", scribe(WORK, { settings }));
+  const next = parse("Notes A", scribe("Read every note.", { settings }));
+  const options = { choices: { dates: "all", who: "mine" }, schedule: "0 * * * *" };
+  const check = checkRunMessage(next!, runPrompt(ongoingSetup(saved!, options)), {
+    kind: "cron",
+    expr: "0 * * * *",
+  });
+  expect(check.state === "differs" && check.current).toBe(runPrompt(ongoingSetup(next!, options)));
+});
+
+const savedJob = (
+  saved: NonNullable<ReturnType<typeof parse>>,
+  toolsAllow: string[],
+  toolsAllowExact = true,
+) => ({
+  id: "job-a",
+  name: "Knowledge scribe · Daily notes",
+  declarationKey: scribeDeclarationKey(saved.id),
+  enabled: true,
+  sessionKey: "s-a",
+  sessionTarget: "current",
+  schedule: { kind: "cron", expr: "0 * * * *" },
+  payload: {
+    kind: "agentTurn",
+    message: runPrompt(ongoingSetup(saved, defaultOptions(saved))),
+    toolsAllow,
+    ...(toolsAllowExact && { toolsAllowExact }),
+  },
+  state: {},
+});
+
+it.each([false, true])(
+  "repairs a supplied scribe with its saved tools (exact: %s)",
+  async (exact) => {
+    const saved = parse("Notes A", scribe())!;
+    const prior = savedJob(saved, ["read"], exact);
+    const job = {
+      ...prior,
+      payload: { ...prior.payload, ...(exact && { toolsAllowIsDefault: true }) },
+    };
+    const world = fixture({
+      jobs: [{ ...job, scheduledToolPolicy: { mode: "account" } }],
+      supplied: recipes("Notes A", scribe()),
+    });
+    world.ui.s.scribe = "notes-a:daily";
+    buttonNamed(await world.render(), "Repair…").click();
+    buttonNamed(world.page.querySelector("dialog")!, "Repair").click();
+    await vi.waitFor(() =>
+      expect(writes(world.calls).some(([method]) => method === "cron.add")).toBe(true),
+    );
+    const created = writes(world.calls).find(([method]) => method === "cron.add")![1]!;
+    expect(created.payload).toEqual({
+      kind: "agentTurn",
+      message: job.payload.message,
+      toolsAllow: ["read"],
+      ...(exact && { toolsAllowExact: true }),
+    });
+  },
+);
+
+it("keeps a saved grant current when the recipe lists the same tools in another order", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const world = fixture({
+    jobs: [savedJob(saved, saved.supplied!.tools.toReversed())],
+    supplied: recipes("Notes A", scribe()),
+  });
+  world.ui.s.scribe = "notes-a:daily";
+  expect((await world.render()).textContent).not.toContain("Replace with new");
+});
+
+it("asks to restore a saved grant that is no longer exact", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const tools = [...saved.supplied!.tools];
+  const sessions = { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } };
+  const world = fixture({
+    jobs: [savedJob(saved, tools, false)],
+    sessions,
+    supplied: recipes("Notes A", scribe()),
+  });
+  world.ui.s.scribe = "notes-a:daily";
+  buttonNamed(await world.render(), "Replace with new…").click();
+  const confirm = [...world.page.querySelectorAll("dialog")].at(-1)!;
+  expect(confirm.textContent).toContain(`Later runs can use only ${tools.join(", ")}.`);
+  buttonNamed(confirm, "Replace with new").click();
+  await flush();
+  const update = writes(world.calls).find(([method]) => method === "cron.update")![1]!;
+  expect((update.patch as { payload: unknown }).payload).toMatchObject({
+    toolsAllow: tools,
+    toolsAllowExact: true,
+  });
+});
+
+it.each([
+  ["only its tools", WORK],
+  ["its tools and instructions", "Read every note."],
+])("asks before a recipe that changes %s replaces the saved grant", async (_change, work) => {
+  const saved = parse("Notes A", scribe())!;
+  const job = savedJob(saved, [...saved.supplied!.tools]);
+  const sessions = { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } };
+  const next = scribe(work, { tools: ["exec", "web_fetch"] });
+  const world = fixture({ jobs: [job], sessions, supplied: recipes("Notes A", next) });
+  world.ui.s.scribe = "notes-a:daily";
+  const view = await world.render();
+  if (work === WORK) {
+    expect(view.textContent).not.toContain("edited by hand");
+  }
+  buttonNamed(view, "Replace with new…").click();
+  const confirm = [...world.page.querySelectorAll("dialog")].at(-1)!;
+  expect(confirm.textContent).toContain("web_fetch");
+  expect(confirm.querySelector("pre") === null).toBe(work === WORK);
+  buttonNamed(confirm, "Replace with new").click();
+  await flush();
+  const update = writes(world.calls).find(([method]) => method === "cron.update")![1]!;
+  expect((update.patch as { payload: unknown }).payload).toMatchObject({
+    toolsAllow: parse("Notes A", next)!.supplied!.tools,
+    toolsAllowExact: true,
+  });
 });
 
 const FILE_OR_ANY = new Set(["*", "read", "exec", "write", "knowledge_attach_file"]);
@@ -231,7 +353,7 @@ const clawhub = { status: "linked", valid: true };
 
 it("suggests installed sources this agent can read; Set up asks whether each is worth learning from", async () => {
   const { render, page, calls, ui } = fixture({
-    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
+    supplied: recipes("Notes A", scribe()),
     plugins: [
       { id: "notes-a", name: "Notes A", enabled: true, origin: "global" },
       { id: "field.notes", name: "Field Notes", enabled: true, origin: "global" },
@@ -304,10 +426,10 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
   }
   ui.s.scribe = "";
   const dialogs = page.querySelectorAll("dialog").length;
-  const recipes = rows(await render(), "Learn from recipes")[0]!;
-  buttonNamed(recipes, "Set up…").click();
+  const cooking = rows(await render(), "Learn from recipes")[0]!;
+  buttonNamed(cooking, "Set up…").click();
   await flush();
-  expect(recipes.textContent).toContain(
+  expect(cooking.textContent).toContain(
     "Nothing to learn from recipes. It only sets a cooking style.",
   );
   expect(page.querySelectorAll("dialog")).toHaveLength(dialogs);
@@ -319,6 +441,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
   ]);
   for (const add of adds) {
     const { toolsAllow } = add.payload as { toolsAllow: string[] };
+    expect(add.payload).toMatchObject({ toolsAllowExact: true });
     expect(toolsAllow).toContain("skills_read");
     expect(toolsAllow.filter((tool) => FILE_OR_ANY.has(tool))).toEqual([]);
   }

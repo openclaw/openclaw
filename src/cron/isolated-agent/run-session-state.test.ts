@@ -1,8 +1,10 @@
 // Run session state tests cover persisted session state for isolated cron agents.
 import crypto from "node:crypto";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   appendTranscriptMessage,
@@ -18,7 +20,9 @@ import {
 } from "../../config/sessions/session-mcp-store-admission.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import { exactToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -404,7 +408,7 @@ describe("createPersistCronSessionEntry", () => {
       runSessionKey,
       createdActor: { type: "human", source: "profile", id: "profile-ada" },
       thinkingLevel: "high",
-      toolsAllow,
+      toolsAllow: exactToolGrant(toolsAllow),
       toolsAllowIsDefault: true,
       scheduledToolPolicy: {
         version: 1,
@@ -463,7 +467,8 @@ describe("createPersistCronSessionEntry", () => {
       cronRunContinuation: {
         lifecycleRevision,
         phase: "running",
-        toolsAllow: ["image_generate", "write"],
+        toolsAllow: [],
+        exactToolGrant: exactToolGrant(["image_generate", "write"]),
         toolsAllowIsDefault: true,
       },
     });
@@ -507,7 +512,25 @@ describe("createPersistCronSessionEntry", () => {
     expect(persisted?.cronRunContinuation).toMatchObject({
       phase: "ready",
       basePersisted: true,
+      toolsAllow: [],
+      exactToolGrant: exactToolGrant(["image_generate", "write"]),
     });
+    const target = resolveSqliteTargetFromSessionStorePath(storePath);
+    using db = openNodeSqliteDatabase(target.path, { readOnly: true });
+    const select = db.prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?");
+    const storedMarker = () =>
+      safeParseJsonRecord(String(select.get(runSessionKey)?.entry_json))?.cronRunContinuation;
+    const marker = storedMarker();
+    expect(marker).toMatchObject({
+      lifecycleRevision,
+      exact: { phase: "ready", toolsAllow: ["image_generate", "write"] },
+    });
+    expect(marker).not.toHaveProperty("phase");
+    expect(marker).not.toHaveProperty("toolsAllow");
+    await replaceSessionEntry(scope, { ...persisted!, label: "saved again" });
+    expect(storedMarker()).toEqual(marker);
+    const allows = createRuntimeToolMatcher(readToolGrant(read()?.cronRunContinuation));
+    expect(["write", "apply_patch"].filter(allows)).toEqual(["write"]);
     cronSession.sessionEntry.model = "newer-owner-model";
     await expect(continuation.sync()).rejects.toBeInstanceOf(CronSessionLifecycleClaimError);
     expect(read()?.model).toBe("claude-opus-4-8");
