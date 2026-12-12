@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runExtraParamsPayloadCase } from "./embedded-agent-runner-extraparams.test-support.js";
 import { testing as extraParamsTesting } from "./embedded-agent-runner/extra-params.test-support.js";
 
+const READ_TOOL = { type: "function", function: { name: "read" } };
+
 function createReadToolCallHistory() {
   return [
     {
@@ -131,6 +133,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
         payload: {
           model: modelId,
           messages: createReadToolCallHistory(),
+          tools: [READ_TOOL],
         },
         cfg: moonshotConfig(modelId, {
           thinking: { type: "disabled", keep: "all" },
@@ -169,6 +172,7 @@ describe("applyExtraParamsToAgent Moonshot", () => {
       payload: {
         model: "kimi-k3",
         messages: createReadToolCallHistory(),
+        tools: [READ_TOOL],
       },
       cfg: moonshotConfig("kimi-k3", {
         thinking: { type: "disabled", keep: "all" },
