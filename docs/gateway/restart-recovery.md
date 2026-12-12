@@ -24,6 +24,10 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+Once the Gateway commits to draining for a stop or restart, it stops starting or
+automatically restarting channels, before it begins closing resources. This does
+not change how running channels clean up or how accepted replies settle.
+
 During startup, the Gateway logs an outcome for each recovery candidate under
 `restart-resume`. The summary counts resumed, skipped, and parked sessions after
 the Gateway has processed their restart markers. A resumed outcome means the
