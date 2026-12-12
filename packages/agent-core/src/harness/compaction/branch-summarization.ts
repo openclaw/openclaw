@@ -1,8 +1,13 @@
+import type { Model, ModelRequestHeaders, StreamFn } from "@openclaw/llm-core";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
-import { consumeAgentCoreStream, resolveAgentCoreCompleteFn } from "../../runtime-deps.js";
+import {
+  type AgentCoreCompletionRuntimeDeps,
+  consumeAgentCoreStream,
+  resolveAgentCoreCompleteFn,
+} from "../../runtime-deps.js";
 import type { AgentMessage } from "../../types.js";
 import { convertToLlm } from "../messages.js";
 import { projectSessionEntryMessage } from "../session/session.js";
@@ -14,7 +19,6 @@ import {
   ok,
   type Result,
 } from "../types.js";
-import type { SummarizationCompletionParams } from "./summarization-completion.js";
 import {
   createSummarizationContext,
   SUMMARIZATION_SYSTEM_PROMPT,
@@ -125,6 +129,9 @@ Summary of that exploration:
 
 `;
 
+const BRANCH_SUMMARY_OUTPUT_TOKENS = 2048;
+const REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS = 8192;
+
 const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
   introduction:
     "Create a structured summary of this conversation branch for context when returning later.",
@@ -140,10 +147,12 @@ const BRANCH_SUMMARY_PROMPT = buildSummaryCheckpointPrompt({
 /** Generate a summary for abandoned branch entries. */
 export async function generateBranchSummary(
   entries: SessionTreeEntry[],
-  options: Pick<
-    SummarizationCompletionParams,
-    "model" | "headers" | "runtime" | "streamFn" | "customInstructions"
-  > & {
+  options: {
+    model: Model;
+    headers?: ModelRequestHeaders;
+    runtime?: AgentCoreCompletionRuntimeDeps;
+    streamFn?: StreamFn;
+    customInstructions?: string;
     apiKey: string;
     signal: AbortSignal;
     /** Replace the default prompt with custom instructions instead of appending them. */
@@ -173,10 +182,13 @@ export async function generateBranchSummary(
       CHARS_PER_TOKEN_ESTIMATE,
   );
   const contextWindow = model.contextWindow || 128000;
+  const defaultSummaryOutputTokens = model.reasoning
+    ? REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS
+    : BRANCH_SUMMARY_OUTPUT_TOKENS;
   const maxSummaryOutputTokens = Math.min(
-    2048,
+    defaultSummaryOutputTokens,
     Math.max(1, Math.floor(contextWindow / 4)),
-    model.maxTokens > 0 ? model.maxTokens : 2048,
+    model.maxTokens > 0 ? model.maxTokens : defaultSummaryOutputTokens,
   );
   // Preserve usable caller reservations; only an impossible reservation may
   // fall back before its nonpositive budget disables history bounds entirely.

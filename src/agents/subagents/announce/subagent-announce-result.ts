@@ -195,6 +195,7 @@ export type ChildCompletionRow = Pick<
   "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
 > & {
   announceResult?: string;
+  leftoverCommands?: string;
   turnTainted?: true;
   execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
@@ -277,6 +278,9 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
           truncationMarker: "…",
         }),
         `status: ${truncateUtf16WithEllipsis(outcome, MAX_CHILD_COMPLETION_FIELD_CHARS)}`,
+        ...(child.leftoverCommands
+          ? [wrapPromptDataBlock({ label: "Commands left behind", text: child.leftoverCommands })]
+          : []),
       ].join("\n"),
     });
   }

@@ -14,6 +14,7 @@ import {
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
@@ -68,6 +69,7 @@ import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
+import { stageChatSelectionComment } from "./components/chat-selection-attachment.ts";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import {
   getTranscriptState,
@@ -82,6 +84,9 @@ import {
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
+
+// Hosts pass one object per explicit attach, so a remounted pane never stages it twice.
+const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
@@ -108,7 +113,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       },
       pending: this.pendingPanelToggles,
       updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
-      onOpenPanel: (slot) => this.navigateMobileHost({ area: "panels", slot }),
+      onOpenPanel: (slot, source) => this.navigateMobileHost({ area: "panels", slot }, source),
     });
 
     const syncLaunch = createChatPaneMcpApps({
@@ -140,6 +145,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.selected && this.presented) {
       this.composerPresentation?.claim();
       this.adoptCreatedComposer();
+      this.adoptWorkContextAttachment();
     }
   }
 
@@ -202,6 +208,17 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.onFocusPane?.(this.paneId);
   };
 
+  stageSelectionComment(annotation: ChatSelectionAnnotation): boolean {
+    const state = this.state;
+    return Boolean(
+      state &&
+      stageChatSelectionComment(
+        { ...annotation, destinationSessionKey: state.sessionKey },
+        this.chatState.attachmentInputProps(state),
+      ),
+    );
+  }
+
   /** Receives one complete browser annotation without mixing generated context into the user's draft. */
   protected receiveBrowserAnnotation(event: Event): void {
     const state = this.state;
@@ -225,6 +242,39 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       composer: () => getChatComposerState(this.presentationId).composerTextarea,
       updateComplete: this.awaitDomCommit(),
     });
+  }
+
+  /** Each supplied reference joins the composer once; sending or removing it consumes it.
+   * It waits for composer custody and the saved draft so neither replaces it or is replaced. */
+  protected adoptWorkContextAttachment(): void {
+    const context = this.workContextAttachment;
+    const state = this.state;
+    if (
+      !context ||
+      !state ||
+      !this.selected ||
+      !this.presented ||
+      adoptedWorkContextAttachments.has(context)
+    ) {
+      return;
+    }
+    adoptedWorkContextAttachments.add(context);
+    void (async () => {
+      await this.chatState.composerPersistence.restoring;
+      const { createChatWorkContextAttachment } =
+        await import("./components/chat-work-context-attachment.ts");
+      if (this.state !== state || this.workContextAttachment !== context) {
+        adoptedWorkContextAttachments.delete(context);
+        return;
+      }
+      this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+      this.chatState
+        .attachmentInputProps(state)
+        .onAttachmentsChange([
+          ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+          createChatWorkContextAttachment(context),
+        ]);
+    })();
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -326,8 +376,11 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
         void refreshChatMetadata(pageState);
-        this.resumeDeferredSessionHydration();
-        this.markSessionRead(selectedChatSessionRow(pageState));
+        const row = selectedChatSessionRow(pageState);
+        if (!this.resumeDeferredSessionHydration()) {
+          this.catchUpPresentedRun(pageState, row);
+        }
+        this.markSessionRead(row);
       } else {
         this.retireTranscriptReads(true);
       }
@@ -633,6 +686,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     this.syncSessionReactions();
     this.syncRetainedBoardSession(this.resolveBoardView());
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);

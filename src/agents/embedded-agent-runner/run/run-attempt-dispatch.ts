@@ -3,6 +3,7 @@ import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { copyExplicitSkillSelectionFileHost } from "../../../skills/discovery/skill-command-provenance.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
@@ -10,8 +11,13 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
-import { resolveTurnCyberAccessProgram } from "../../model-catalog-access-programs.js";
+import {
+  resolveTurnCyberAccessProgram,
+  resolveCyberAccessProgramForProvider,
+  resolveOperatorCompatibleCyberAccessProgram,
+} from "../../model-catalog-access-programs.js";
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../../operator-access-program.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
@@ -42,9 +48,14 @@ import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.j
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  NativeAwareEmbeddedRunAttemptParams,
+} from "./types.js";
 
 // Internal turns publish the session's last human skill authoring shape with an expired grant.
 const resolveStableEmbeddedSkillAuthoring = createStableSkillAuthoring();
@@ -86,6 +97,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
+  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.workspace);
@@ -100,13 +114,27 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   });
   const attemptFastMode = resolveAttemptFastModeParam();
   // Each candidate, including fallbacks and live switches, applies Access to its own provider.
-  const attemptAccessProgram = resolveTurnCyberAccessProgram({
-    program: params.cyberAccessProgram,
-    provider,
-    model: modelId,
-    noticeScope: `log:${resolvedSessionKey ?? params.sessionId}`,
-    notify: (notice) => log.info(notice),
-  });
+  const requestedAccessProgram =
+    nativeModelOwned && runtime.agentHarness.id === "codex"
+      ? params.cyberAccessProgram
+      : resolveTurnCyberAccessProgram({
+          program: params.cyberAccessProgram,
+          provider,
+          model: modelId,
+          noticeScope: `log:${resolvedSessionKey ?? params.sessionId}`,
+          notify: (notice) => log.info(notice),
+        });
+  const cyberAccessPrograms = nativeModelOwned
+    ? undefined
+    : await readDispatchAccessPrograms(input, runtime, requestedAccessProgram);
+  const attemptAccessProgram =
+    requestedAccessProgram === undefined
+      ? undefined
+      : resolveOperatorCompatibleCyberAccessProgram(
+          runAdmission.readRunOperatorAuthority(params),
+          cyberAccessPrograms,
+          requestedAccessProgram,
+        );
   const selectedPromptTarget = { ...sessionPromptState.sessionTarget };
   const resolvedSessionTarget = await resolveAttemptDispatchSessionTarget({
     agentId: workspaceResolution.agentId,
@@ -139,9 +167,15 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     workspaceDir,
     agentDir,
     agentId: workspaceResolution.agentId,
-    thinkingLevel: mapThinkingLevelForProvider(runtime.thinkLevel, effectiveModel),
+    thinkingLevel:
+      runtime.thinking.kind === "native"
+        ? undefined
+        : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
-    cyberAccessPrograms: await readDispatchAccessPrograms(input, runtime, attemptAccessProgram),
+    cyberAccessPrograms,
+    permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
+      runAdmission.readRunOperatorAuthority(params),
+    ),
   });
   if (!params.admittedRunContext) {
     throw new Error("embedded attempt reached dispatch without an admitted run context");
@@ -283,6 +317,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         })
       : undefined;
   const pluginSandbox = placement?.sandbox ?? pluginWorkspace?.sandbox;
+  const currentInboundContext = await appendWorkspaceDependencyNotice(
+    params.currentInboundContext,
+    pluginSandbox,
+  );
   if (params.permissionMode) {
     // Attempts narrow this shared run-owned policy before recovery can reuse it.
     params.execOverrides ??= {};
@@ -382,11 +420,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const attemptParams: EmbeddedRunAttemptInternalParams & {
-    agentId: string;
-    sessionKey: string;
-    agentHarnessId: string;
-  } = {
+  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
+  const attemptBase = {
+    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
@@ -431,7 +467,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: params.toolBindings,
+    toolBindings: memoryScribe
+      ? {
+          ...params.toolBindings,
+          knowledge_memory_import_progress: memoryScribe.observe,
+          knowledge_memory_import_report: memoryScribe.formatReport,
+        }
+      : params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -492,9 +534,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     // the accepted candidate boundary to that owner.
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
+    afterRepetition,
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
-    currentInboundContext: params.currentInboundContext,
+    currentInboundContext,
     explicitSkillSelections: params.explicitSkillSelections?.map((selection) =>
       copyExplicitSkillSelectionFileHost(selection, {
         ...selection,
@@ -516,17 +559,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessId: runtime.agentHarness.id,
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
-    ...(nativeSessionRuntime
-      ? {
-          expectedSessionRuntimeOwnership: {
-            model: "native",
-            auth: nativeSessionRuntime.auth,
-            ...(nativeSessionRuntime.auth === "host"
-              ? { modelRef: nativeSessionRuntime.modelRef }
-              : {}),
-          },
-        }
-      : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
@@ -550,19 +582,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ),
     resolvedApiKey: resolvedAttemptApiKey,
     authProfileId: runtime.lastProfileId,
-    authProfileIdSource: params.authProfileBinding
-      ? params.authProfileIdSource
-      : explicitAuthProfile
-        ? "user"
-        : "auto",
-    authProfileBinding: params.authProfileBinding,
+    authProfileIdSource: explicitAuthProfile ? "user" : "auto",
     initialReplayState: input.replayState,
     authStorage,
     authProfileStore,
     toolAuthProfileStore,
     modelRegistry,
     agentId: workspaceResolution.agentId,
-    thinkLevel: runtime.thinkLevel,
     thinkingExplicit: params.thinkingExplicit,
     cyberAccessProgram: attemptAccessProgram,
     onToolOutcome: input.observeToolOutcome,
@@ -600,6 +626,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     shouldEmitToolOutput: params.shouldEmitToolOutput,
     onPartialReply: params.onPartialReply,
     onAssistantMessageStart: params.onAssistantMessageStart,
+    onCommentaryText: params.onCommentaryText,
     onBlockReply: params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
     blockReplyBreak: params.blockReplyBreak,
@@ -687,7 +714,47 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     privateCompletion: params.privateCompletion,
     ...continuationRetryCount.capability,
+  } satisfies Omit<
+    EmbeddedRunAttemptInternalParams,
+    "thinkLevel" | "expectedSessionRuntimeOwnership"
+  > & {
+    agentId: string;
+    sessionKey: string;
+    agentHarnessId: string;
   };
+  const attemptParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
+    agentId: string;
+    sessionKey: string;
+    agentHarnessId: string;
+  } =
+    runtime.thinking.kind === "native"
+      ? {
+          ...attemptBase,
+          expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+          ...(runtime.thinking.requestedLevel === undefined
+            ? {}
+            : { thinkLevel: runtime.thinking.requestedLevel }),
+        }
+      : {
+          ...attemptBase,
+          thinkLevel: runtime.thinking.level,
+          ...(runtime.pluginHarnessOwnsTransport &&
+          params.thinkLevel !== undefined &&
+          params.thinkingExplicit !== false
+            ? { requestedThinkLevel: params.thinkLevel }
+            : {}),
+          ...(nativeSessionRuntime
+            ? {
+                expectedSessionRuntimeOwnership: {
+                  model: "native",
+                  auth: nativeSessionRuntime.auth,
+                  ...(nativeSessionRuntime.auth === "host"
+                    ? { modelRef: nativeSessionRuntime.modelRef }
+                    : {}),
+                },
+              }
+            : {}),
+        };
   // Recovery changes execution IDs without changing the original admitted input source.
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;
@@ -715,6 +782,36 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     }
   }
 
+  const originalAccessProgram =
+    params.cyberAccessProgram ??
+    readAccessProgramFallback(runtimePlan.transport.extraParams)?.previous;
+  const effectiveAccessProgram =
+    rawAttempt.cyberAccessProgram ??
+    resolveCyberAccessProgramForProvider(
+      originalAccessProgram,
+      rawAttempt.runtimeModelSelection?.provider ?? provider,
+    ).program;
+  if (originalAccessProgram !== undefined && effectiveAccessProgram !== undefined) {
+    rawAttempt.cyberAccessProgramFallback =
+      effectiveAccessProgram === originalAccessProgram
+        ? undefined
+        : { previous: originalAccessProgram, program: effectiveAccessProgram };
+  }
+  if (
+    params.cyberAccessProgram !== undefined &&
+    params.cyberAccessProgram ===
+      resolveCyberAccessProgramForProvider(
+        params.cyberAccessProgram,
+        rawAttempt.runtimeModelSelection?.provider ?? provider,
+      ).program &&
+    rawAttempt.cyberAccessProgram !== undefined &&
+    rawAttempt.cyberAccessProgram !== params.cyberAccessProgram
+  ) {
+    rawAttempt.cyberAccessProgramRepair = {
+      previous: params.cyberAccessProgram,
+      program: rawAttempt.cyberAccessProgram,
+    };
+  }
   if (pluginWorkspace?.sandboxRuntime) {
     rawAttempt.sandboxRuntime = pluginWorkspace.sandboxRuntime;
   }

@@ -59,7 +59,7 @@ sidebarTitle: "Setup"
         check without requiring it to be loaded already.
       </Step>
       <Step title="Select a model">
-        Both modes accept Ollama addresses like `localhost:11434` (HTTP) or explicit HTTPS, including with `--custom-base-url`. Use **Ollama Cloud** for `ollama.com`. Setup inspects installed models, lists `gemma4:latest` once, and asks before pulling a recommended tool-capable model if none qualifies. `Cloud + Local` also checks the host’s cloud sign-in.
+        Both modes accept Ollama addresses like `localhost:11434` (HTTP) or explicit HTTPS, including with `--custom-base-url`. Use **Ollama Cloud** for `ollama.com`. If `/api/tags` fails, retry the address or cancel without saving. After a successful listing, setup shows `gemma4:latest` once and asks before pulling a recommended tool-capable model if none qualifies. `Cloud + Local` also checks the host’s cloud sign-in.
 
         If the picker downloads a suggested model, setup saves image support when the Ollama host reports vision for that download.
       </Step>
@@ -78,6 +78,11 @@ sidebarTitle: "Setup"
       --custom-base-url "http://ollama-host:11434" \
       --custom-model-id "qwen3.5:27b"
     ```
+
+    If Ollama cannot list installed models at `/api/tags`, unattended setup stops
+    without requesting a download or saving the configuration. Check the Ollama
+    address and retry. If the list succeeds but the requested local model is
+    missing, setup can download it.
 
     `--custom-base-url` and `--custom-model-id` are optional. Omitting the base URL
     uses the local default host. Without a model ID, setup prefers an installed

@@ -23,6 +23,7 @@ import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NotificationPackageFilterMode
 import ai.openclaw.app.SensitiveFeatureConfig
+import ai.openclaw.app.TalkLaunchRoute
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.appLanguageRowSubtitle
 import ai.openclaw.app.appearanceAccentPalette
@@ -32,6 +33,8 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gatewayExecApprovalTextForDisplay
 import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
@@ -72,6 +75,7 @@ import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.design.badgeInitials
 import ai.openclaw.app.uppercaseFirstGraphemeOrNull
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
 import android.Manifest
@@ -774,6 +778,27 @@ private fun VoiceSettingsScreen(
       }
       Text(text = nativeString("Talk Provider Setup"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
+      Text(text = nativeString("Status chimes"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+      SettingsTogglePanel(
+        rows =
+          TalkChime.entries.map { cue ->
+            val checked by viewModel.talkChimeEnabled(cue).collectAsState()
+            val (title, subtitle) =
+              when (cue) {
+                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk first opens the microphone.")
+                TalkChime.CallEnd -> nativeString("Call end") to nativeString("When a call ends normally.")
+                TalkChime.ReadyForReply -> nativeString("Ready for reply") to nativeString("After a spoken reply in turn-based Talk. Realtime Talk is always listening.")
+              }
+            SettingsToggleRow(
+              title = title,
+              subtitle = subtitle,
+              icon = Icons.AutoMirrored.Filled.VolumeUp,
+              checked = checked,
+              onCheckedChange = { viewModel.setTalkChimeEnabled(cue, it) },
+              enabled = cue != TalkChime.ReadyForReply || talkSetupReadiness.talkLaunchRoute != TalkLaunchRoute.Realtime,
+            )
+          },
+      )
       Text(text = nativeString("Microphone"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupActionRow(
         title = nativeString("Dictation"),
@@ -1618,8 +1643,12 @@ private fun GatewaySettingsScreen(
   var showDiscovery by rememberSaveable { mutableStateOf(false) }
   var showManual by rememberSaveable { mutableStateOf(false) }
   var showSetupCodeHelp by remember { mutableStateOf(false) }
+  var pendingGatewayReview by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingSetupResetPlan by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingForgetStableId by remember { mutableStateOf<String?>(null) }
+  var pendingProxyStableId by remember { mutableStateOf<String?>(null) }
+  var proxySaving by remember { mutableStateOf(false) }
+  var proxySaveFailure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
   var pendingRenameStableId by rememberSaveable { mutableStateOf<String?>(null) }
   val renameScope = rememberCoroutineScope()
   val transport =
@@ -1630,10 +1659,62 @@ private fun GatewaySettingsScreen(
       )
     }
 
+  pairedGateways.firstOrNull { it.stableId == pendingProxyStableId }?.let { entry ->
+    val endpoint =
+      GatewayEndpoint(
+        stableId = entry.stableId,
+        name = entry.displayName,
+        host = entry.host.orEmpty(),
+        port = entry.port ?: 443,
+        tlsEnabled = entry.tls,
+        contextPath = entry.contextPath,
+      )
+
+    fun saveProxyLogin(credentials: GatewayProxyCredentials?) {
+      proxySaving = true
+      proxySaveFailure = null
+      renameScope.launch {
+        val result = viewModel.saveGatewayProxyCredentials(endpoint, credentials)
+        proxySaving = false
+        if (result == GatewayProxySaveResult.SAVED) pendingProxyStableId = null else proxySaveFailure = result
+      }
+    }
+    val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
+    GatewayProxyCredentialDialog(
+      endpoint = endpoint,
+      username = principal?.username.orEmpty(),
+      configured = viewModel.hasGatewayProxyCredentials(endpoint.stableId),
+      onCancel = { pendingProxyStableId = null },
+      onSave = ::saveProxyLogin,
+      onRemove = { saveProxyLogin(null) },
+      saveLabel = nativeString("Save"),
+      saving = proxySaving,
+      error =
+        when (proxySaveFailure) {
+          GatewayProxySaveResult.ACCOUNT_LOCKED -> gatewayProxyAccountLockedMessage()
+          GatewayProxySaveResult.FAILED -> nativeString("Could not save proxy login. Try again.")
+          GatewayProxySaveResult.SAVED, null -> null
+        },
+      usernameLocked = principal?.locked == true,
+    )
+  }
+
   fun saveAndConnect(plan: GatewayConnectPlan) {
     setupValidationText = null
     manualValidationText = null
-    viewModel.saveGatewayConfigAndConnect(plan)
+    pendingGatewayReview = plan
+  }
+
+  pendingGatewayReview?.let { plan ->
+    GatewayProxyConnectionReview(
+      viewModel = viewModel,
+      plan = plan,
+      onCancel = { pendingGatewayReview = null },
+      onConnect = { confirmed ->
+        pendingGatewayReview = null
+        viewModel.saveGatewayConfigAndConnect(confirmed)
+      },
+    )
   }
 
   pendingSetupResetPlan?.let { plan ->
@@ -1859,7 +1940,16 @@ private fun GatewaySettingsScreen(
                 { viewModel.switchToGateway(entry.stableId) }
               },
           )
+          Text(
+            if (viewModel.hasGatewayProxyCredentials(entry.stableId)) nativeString("Proxy authentication: HTTP Basic") else nativeString("Proxy authentication: None"),
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.textMuted,
+          )
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = {
+              proxySaveFailure = null
+              pendingProxyStableId = entry.stableId
+            }) { Text(nativeString("Edit")) }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
           }

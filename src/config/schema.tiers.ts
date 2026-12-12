@@ -21,7 +21,6 @@ bindings commands messages session
 acp.allowedAgents
 agents.defaults.elevatedDefault agents.defaults.embeddedAgent.projectSettingsPolicy
 agents.defaults.fastModeDefault
-agents.defaults.compaction.model
 agents.defaults.imageModel.primary agents.defaults.model
 agents.defaults.mediaModels agents.defaults.model.primary agents.defaults.modelPolicy.allow
 agents.defaults.pdfModel.primary agents.defaults.sandbox.browser.enabled
@@ -176,6 +175,7 @@ const ADVANCED_TUNING_PATHS = new Set([
   "agents.entries.*.tools.github.allowInSandbox",
   "agents.entries.*.tools.github.app",
   "session.maintenance.preserveRecent",
+  "session.maintenance.trajectoryArchiveGuard",
   "tools.github.app",
   "tools.sessions.allowThreadTargets",
 ]);

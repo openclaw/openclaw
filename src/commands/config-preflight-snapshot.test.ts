@@ -22,6 +22,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteReadOnlyWorkerError } from "../infra/sqlite-readonly-worker-protocol.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { readBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import {
   createInstalledPluginIndex,
@@ -127,6 +128,25 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
         stderr.mockRestore();
       }
     });
+  });
+});
+
+it("plans a new build's automations without staging a copy of the current state database", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    writeConfig(home, { gateway: { mode: "local" }, plugins: { enabled: false } });
+    await retiredDatabase(true);
+    const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+    try {
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(stage).not.toHaveBeenCalled();
+    } finally {
+      stage.mockRestore();
+    }
   });
 });
 

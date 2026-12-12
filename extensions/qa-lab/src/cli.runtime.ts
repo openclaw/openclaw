@@ -26,7 +26,11 @@ import {
   type QaGatewayChildCommand,
 } from "./gateway-child-command.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
-import { renderJsonlReplayMarkdownReport, runJsonlReplay } from "./jsonl-replay.js";
+import {
+  JSONL_REPLAY_NOT_RUN,
+  inspectJsonlReplayFixtures,
+  renderJsonlReplayMarkdownReport,
+} from "./jsonl-replay.js";
 import { startQaLabServer } from "./lab-server.js";
 import { runQaManualLane } from "./manual-lane.runtime.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
@@ -1054,18 +1058,18 @@ export async function runQaJsonlReplayCommand(opts: {
   const transcriptDir = path.resolve(repoRoot, opts.transcripts ?? "qa/scenarios/jsonl-replay");
   const outputDir = resolveQaCommandOutputDir(repoRoot, opts.outputDir, "jsonl-replay");
   await fs.mkdir(outputDir, { recursive: true });
-  const result = await runJsonlReplay(transcriptDir);
+  const result = await inspectJsonlReplayFixtures(transcriptDir);
   await writeQaCliReport(
     outputDir,
     "qa-jsonl-replay",
     renderJsonlReplayMarkdownReport({
       generatedAt: new Date().toISOString(),
-      providerMode,
-      runtimePair: [runtimePair[0], runtimePair[1]],
       transcripts: result.transcripts,
     }),
     result,
   );
+  process.stderr.write(`${JSONL_REPLAY_NOT_RUN}\n`);
+  process.exitCode = 1;
 }
 
 export async function runQaCharacterEvalCommand(opts: {

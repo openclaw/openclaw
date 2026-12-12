@@ -117,6 +117,38 @@ describe("ollama setup", () => {
     expect(result.config.models?.providers?.ollama?.baseUrl).toBe(baseUrl);
   });
 
+  it("cancels setup without offering a pull when the address has no Ollama inventory endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({ confirm: vi.fn().mockResolvedValue(false) });
+
+    await expect(promptAndConfigureOllama({ cfg: {}, prompter })).rejects.toThrow("cancelled");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("/api/tags (HTTP 404)"),
+      "Ollama",
+    );
+    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/tags"]);
+  });
+
+  it("selects the installed model after retrying an unavailable inventory", async () => {
+    const fetchMock = createOllamaFetchMock({ tags: ["qwen3:4b"], show: { "qwen3:4b": 32768 } });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({
+      confirm: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+    });
+
+    const result = await promptAndConfigureOllama({ cfg: {}, prompter });
+    expect(result.defaultModel).toBe("ollama/qwen3:4b");
+    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
+      "/api/tags",
+      "/api/tags",
+      "/api/show",
+    ]);
+  });
+
   it("reports the configured host when the retry is still unreachable", async () => {
     const prompter = createLocalPrompter();
     prompter.confirm = vi.fn().mockResolvedValueOnce(true);
@@ -124,14 +156,14 @@ describe("ollama setup", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(promptAndConfigureOllama({ cfg: {}, prompter })).rejects.toThrow(
-      "Ollama is still not reachable at http://127.0.0.1:11434",
+      "Could not list installed Ollama models on http://127.0.0.1:11434",
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    { alias: "team-alias", ids: ["gemma4", "llama3:8b"] },
+    { alias: "team-alias", ids: ["llama3:8b"] },
     { alias: "gemma4:latest", ids: ["llama3:8b"] },
   ])("excludes $alias when the host is signed out", async ({ alias, ids }) => {
     const { result, prompter } = await configureInteractive(
@@ -183,7 +215,6 @@ describe("ollama setup", () => {
       );
 
       expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toEqual([
-        "gemma4",
         "gpt-oss:120b-cloud",
         "qwen3:0.6b",
       ]);
@@ -234,7 +265,22 @@ describe("ollama setup", () => {
       contextWindow: 131072,
       compat: { supportsTools: true },
     });
+    expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toEqual([
+      "llama3:8b",
+      "gemma4:e4b",
+    ]);
     expect(result.defaultModel).toBe("ollama/gemma4:e4b");
+  });
+
+  it("keeps the local suggestion for a signed-in Cloud + Local host", async () => {
+    const { result } = await configureInteractive(
+      { tags: ["gemma4:e4b"], capabilities: { "gemma4:e4b": ["tools"] } },
+      { select: vi.fn().mockResolvedValueOnce("cloud-local") },
+    );
+
+    expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toContain(
+      "gemma4",
+    );
   });
 
   it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {
@@ -423,6 +469,81 @@ describe("ollama setup", () => {
       });
     });
 
+    it.each([
+      {
+        override: true,
+        installedOnA: false,
+        installedOnB: true,
+        expectedA: [],
+        expectedB: ["gemma4"],
+      },
+      {
+        override: true,
+        installedOnA: true,
+        installedOnB: false,
+        expectedA: ["gemma4"],
+        expectedB: ["gemma4"],
+      },
+      {
+        override: false,
+        installedOnA: false,
+        installedOnB: true,
+        expectedA: ["gemma4"],
+        expectedB: ["gemma4"],
+      },
+    ])(
+      "installs only on the selected server (override=$override, A=$installedOnA, B=$installedOnB)",
+      async ({ override, installedOnA, installedOnB, expectedA, expectedB }) => {
+        const inventories = new Map([
+          ["server-a", installedOnA ? ["gemma4"] : []],
+          ["server-b", installedOnB ? ["gemma4"] : []],
+        ]);
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = new URL(requestUrl(input));
+            const models = inventories.get(url.hostname);
+            if (!models) {
+              throw new Error(`Unexpected server: ${url.hostname}`);
+            }
+            if (url.pathname === "/api/tags") {
+              return jsonResponse({ models: models.map((name) => ({ name })) });
+            }
+            if (url.pathname === "/api/pull") {
+              const { model } = JSON.parse(requestBodyText(init?.body)) as { model: string };
+              models.push(model);
+              return new Response('{"status":"success"}\n');
+            }
+            throw new Error(`Unexpected request: ${url.href}`);
+          }),
+        );
+        const config = {
+          models: {
+            providers: {
+              ollama: {
+                baseUrl: "http://server-a:11434",
+                models: [
+                  {
+                    ...buildOllamaModelDefinition("gemma4"),
+                    ...(override ? { baseUrl: "http://server-b:11434" } : {}),
+                  },
+                ],
+              },
+            },
+          },
+        };
+        await ensureOllamaModelPulled({
+          config,
+          model: "ollama/gemma4",
+          prompter: createLocalPrompter({
+            progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+          }),
+        });
+        expect(inventories.get("server-a")).toEqual(expectedA);
+        expect(inventories.get("server-b")).toEqual(expectedB);
+      },
+    );
+
     it("skips pull when an untagged model is available as latest", async () => {
       const prompter = {} as unknown as WizardPrompter;
 
@@ -589,6 +710,24 @@ describe("ollama setup", () => {
         "/api/me",
         "/api/show",
       ]);
+    },
+  );
+
+  it.each([
+    [404, "GET /api/tags (HTTP 404)"],
+    [503, "GET /api/tags (HTTP 503)"],
+    [200, "GET /api/tags"],
+  ] as const)(
+    "does not pull after an invalid inventory response (HTTP %i)",
+    async (status, detail) => {
+      const { configure, fetchMock, nextConfig } = startNonInteractive({});
+      fetchMock.mockResolvedValueOnce(new Response("{}", { status }));
+
+      await expect(configure({ customModelId: "qwen3:4b" })).rejects.toThrow(detail);
+      expect(fetchMock.mock.calls.map(([url]) => requestUrl(url))).toEqual([
+        "http://127.0.0.1:11434/api/tags",
+      ]);
+      expect(nextConfig).toEqual({});
     },
   );
 

@@ -193,7 +193,6 @@ export async function executeNodeClaudeRun(params: {
         ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
         ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
-        ...(contextParams.nativeAuthOnly ? { nativeAuthOnly: true } : {}),
         ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
         ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
         ...(approval

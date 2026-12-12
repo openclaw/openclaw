@@ -10,6 +10,7 @@ import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
+import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -40,6 +41,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "senderIsOwner"
   | "memoryAudience"
   | "memoryFlush"
+  | "getCurrentUserMessages"
   | "conversationReadOrigin"
   | "requesterAgentIdOverride"
   | "sessionId"
@@ -68,7 +70,10 @@ export type OpenClawPluginToolOptions = Pick<
 
 /** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
-  Pick<OpenClawPluginToolOptions, "recordedInputProvenance">;
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance"> & {
+    /** Names owned by tools assembled before this factory. */
+    existingToolNames?: ReadonlySet<string>;
+  };
 
 export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
 
@@ -112,6 +117,7 @@ export function resolveOpenClawPluginToolInputs(params: {
     threadId: options?.agentThreadId,
   });
 
+  const getCurrentUserMessages = options?.getCurrentUserMessages;
   const forkSource = readSessionForkSource(options?.inputProvenance);
   return {
     context: {
@@ -165,7 +171,12 @@ export function resolveOpenClawPluginToolInputs(params: {
       requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
-      memoryFlush: options?.memoryFlush,
+      memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
+      resolveUserMessageExcerpt: options?.memoryFlush
+        ? options.memoryFlush.resolveUserMessageExcerpt
+        : getCurrentUserMessages &&
+          ((excerpt: string) =>
+            captureUserMessageExcerptResolver(getCurrentUserMessages())(excerpt)),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

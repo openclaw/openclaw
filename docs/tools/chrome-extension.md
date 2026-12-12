@@ -338,7 +338,8 @@ The daemon's stricter v2-only default is compatible with Gateway's default.
 
 - **All tabs** exposes every eligible ordinary tab in that Chrome profile,
   except tabs paused for the current browser session. Use **Pause on this tab**
-  and **Allow on this tab** in the popup.
+  and **Allow on this tab** in the popup. Pauses survive extension reloads and
+  updates, and end when you restart Chrome.
 - **Selected tabs** uses the **OpenClaw** tab group as the access-control
   boundary. Moving a tab into the group grants access. Moving it out revokes
   access.
@@ -611,6 +612,11 @@ authorization header.
 cannot use Browser Relay Authentication v2. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
+
+Replacing or removing the host's relay key retires connections authenticated
+with that key. Re-pair the extension and reconnect CDP clients with the current
+key before sending more commands. For a suspected compromise, follow
+[Operator incident response](/gateway/security/operator-incident-response).
 
 ## Permissions
 

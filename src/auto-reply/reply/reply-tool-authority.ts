@@ -23,7 +23,11 @@ import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import {
+  resolveRunSessionSandboxGrant,
+  resolveSandboxRuntimeStatus,
+  type SandboxExecutionGrant,
+} from "../../agents/sandbox/runtime-status.js";
 import {
   prepareSessionCapabilityRead,
   type SessionCapabilityStore,
@@ -53,6 +57,7 @@ import {
   type ReplyMessageJoinObservation,
 } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
@@ -294,6 +299,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
   entry: SessionEntry | undefined,
   narrow?: ReplyToolAuthorityNarrow,
   preparedSessionCapabilityStore?: SessionCapabilityStore,
+  grant?: SandboxExecutionGrant,
 ) {
   const sandbox = resolveSandboxRuntimeStatus({
     cfg: input.run.config,
@@ -301,6 +307,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
     sessionKey: input.run.sessionKey,
     classificationSessionKey: input.run.runtimePolicySessionKey ?? input.run.sessionKey,
     preparedSessionEntry: entry ?? null,
+    grant,
   });
   const preparedInput = narrow?.(input, sandbox) ?? input;
   return resolveFollowupRunToolAuthorityFingerprint(
@@ -386,6 +393,7 @@ export function prepareReplyToolAuthority(
   const memoryCapabilities = memory?.capabilities;
   let captured: CapturedReplyToolAuthoritySession | undefined;
   let capturedReadPlan: GatewaySessionEntryReadPlan | undefined;
+  let grantRead: { grant?: SandboxExecutionGrant } | undefined;
   const releases = new Set<() => void>();
   let closed = false;
   const assertOpen = () => {
@@ -441,6 +449,7 @@ export function prepareReplyToolAuthority(
         readMemoryEntry ? readMemoryEntry() : entry,
         narrow,
         memoryCapabilities,
+        grantRead?.grant,
       );
     }).catch((error: unknown) => {
       assertEntry?.release();
@@ -489,8 +498,22 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  const prepare = (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) =>
-    memory
+  // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
+  const readGrant = async () =>
+    (grantRead ??= {
+      grant: await resolveRunSessionSandboxGrant(
+        {
+          cfg: snapshot.run.config,
+          agentId: snapshot.run.agentId,
+          sessionKey: snapshot.run.sessionKey,
+          classificationSessionKey: sessionKey,
+        },
+        { env, cwd: process.cwd(), assertCurrent: assertOpen },
+      ),
+    }).grant;
+  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
+    await readGrant();
+    return memory
       ? prepareFresh(input, route)
       : withReplyToolAuthorityCohort({
           reader: resolveReader?.(),
@@ -501,6 +524,7 @@ export function prepareReplyToolAuthority(
           prepare: () => prepareFresh(input, route),
           consume: (entry) => prepareEntry(input, route, entry),
         });
+  };
   type PreparedFingerprint = Awaited<ReturnType<typeof prepare>>;
   let fingerprintRead: PreparedFingerprint | undefined;
   let projectionRead: PreparedFingerprint | undefined;
@@ -528,6 +552,14 @@ export function prepareReplyToolAuthority(
   const result = {
     close,
     requesterPrincipalKey,
+    // Only genuine human channel ingress opts into strict native answers. The
+    // delivery route can point at a channel even for a Gateway client turn.
+    questionAnswerPrincipalKey:
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel) &&
+      snapshot.run.config?.messages?.queue?.allowCollaborativeSteering === false
+        ? (requesterPrincipalKey ?? null)
+        : undefined,
     personalToolOwner: {
       operatorAuthority: snapshot.operatorAuthority,
       requesterOrigin: captureRequesterOrigin({
@@ -602,6 +634,7 @@ export function prepareReplyToolAuthority(
             assertIssuedOperatorAuthority(participant.operatorAuthority);
           }
         };
+        const grant = await readGrant();
         assertCallerCurrent();
         if (readMemoryEntry) {
           const policy = await prepareSessionCapabilityRead(() => {
@@ -615,6 +648,7 @@ export function prepareReplyToolAuthority(
                     readMemoryEntry(),
                     undefined,
                     memoryCapabilities,
+                    grant,
                   ) === expected,
               )
             ) {
@@ -662,7 +696,14 @@ export function prepareReplyToolAuthority(
           }
           for (const input of policyInputs) {
             if (
-              resolvePreparedReplyToolAuthorityFingerprint(input, route, entry, narrow) !== expected
+              resolvePreparedReplyToolAuthorityFingerprint(
+                input,
+                route,
+                entry,
+                narrow,
+                undefined,
+                grant,
+              ) !== expected
             ) {
               throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
             }

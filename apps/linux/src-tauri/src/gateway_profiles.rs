@@ -452,7 +452,15 @@ fn canonical_request(
                 .as_deref()
                 .ok_or("Enter the SSH host running your Gateway.")?,
         )?;
-        let target = match port.filter(|port| *port != 22) {
+        let (user, host) = target
+            .split_once('@')
+            .map_or((None, target.as_str()), |(user, host)| (Some(user), host));
+        let target = if host.contains(':') {
+            user.map_or_else(|| format!("[{host}]"), |user| format!("{user}@[{host}]"))
+        } else {
+            target
+        };
+        let target = match port {
             Some(port) => format!("{target}:{port}"),
             None => target,
         };
@@ -831,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_identity_does_not_depend_on_local_forwarding_port() {
+    fn ssh_identity_preserves_explicit_port_and_ignores_local_forwarding_port() {
         let vault = MemoryCredential::default();
         let profiles = store(&vault);
         let mut ssh = request("ws://127.0.0.1:49801", Some("original"));
@@ -840,10 +848,56 @@ mod tests {
         let first = profiles.save("Studio", None, ssh.clone()).unwrap();
         ssh.url = Some("ws://127.0.0.1:49802".to_string());
         ssh.remote_port = Some(18789);
-        ssh.ssh_target = Some("operator@studio.example".to_string());
-        let second = profiles.save("Studio", None, ssh).unwrap();
+        let second = profiles.save("Studio", None, ssh.clone()).unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(profiles.list().unwrap().len(), 1);
+        ssh.ssh_target = Some("operator@studio.example".to_string());
+        let inherited = profiles.save("Studio alias", None, ssh).unwrap();
+        assert_ne!(first.id, inherited.id);
+    }
+
+    #[test]
+    fn saved_ssh_targets_reopen_with_the_original_host_and_port() {
+        for (target, host, port) in [
+            ("operator@studio.example", "operator@studio.example", None),
+            (
+                "operator@studio.example:22",
+                "operator@studio.example",
+                Some(22),
+            ),
+            (
+                "operator@studio.example:2200",
+                "operator@studio.example",
+                Some(2200),
+            ),
+            ("operator@2001:db8::beef", "operator@2001:db8::beef", None),
+            ("operator@[2001:db8::beef]", "operator@2001:db8::beef", None),
+            (
+                "operator@[2001:db8::beef]:22",
+                "operator@2001:db8::beef",
+                Some(22),
+            ),
+            (
+                "operator@[2001:db8::beef]:2222",
+                "operator@2001:db8::beef",
+                Some(2222),
+            ),
+            ("::1", "::1", None),
+            ("2001:db8::22", "2001:db8::22", None),
+        ] {
+            let vault = MemoryCredential::default();
+            let mut ssh = request("ws://127.0.0.1:49801", None);
+            ssh.transport = "ssh".into();
+            ssh.ssh_target = Some(target.into());
+            let saved = store(&vault).save("Studio", None, ssh).unwrap();
+            let restored = store(&vault).get(&saved.id).unwrap().request;
+            assert_eq!(
+                remote_gateway::validate_ssh_target(restored.ssh_target.as_deref().unwrap())
+                    .unwrap(),
+                (host.into(), port),
+                "{target}",
+            );
+        }
     }
 
     #[test]

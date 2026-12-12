@@ -196,7 +196,7 @@ async function resetSessionEntryLifecycleForMaintenance(
           const databaseIdentity = runOpenClawAgentWriteTransaction(
             (transactionDb) => {
               params.commitGuard?.();
-              applySessionResetInDatabase(transactionDb, {
+              const { nextEntry: committedEntry } = applySessionResetInDatabase(transactionDb, {
                 agentId: resolved.agentId,
                 target: params.target,
                 prepared: targetSnapshot,
@@ -204,6 +204,7 @@ async function resetSessionEntryLifecycleForMaintenance(
                 creationOperation: params.creationOperation,
                 resetBoundary: params.resetBoundary,
               });
+              mutation.nextEntry = structuredClone(committedEntry);
               recordCommit(transactionDb);
               // Reset only advances the live entry and route. Historical rows stay searchable;
               // disk-budget cleanup owns durable extraction before reclaiming them.
@@ -334,6 +335,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
     execution &&
     !params.archiveTranscript &&
     !params.deleteTranscriptWithoutArchive &&
+    !params.reclaimColdWithoutArchive &&
     !allowLockedEntryRemoval &&
     !expectedPluginOwnerId &&
     params.expectedEntry &&
@@ -520,6 +522,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
               kind: "entry",
               materializedPlans,
               preparedTargetSnapshot: prepared.targetSnapshot,
+              ...("purgeOwnedGenerationIds" in prepared && {
+                purgeOwnedGenerationIds: prepared.purgeOwnedGenerationIds,
+              }),
             };
             const onWorkerResult = (_result: unknown, databaseIdentity: string | symbol) => {
               committedDatabaseIdentity = databaseIdentity;
@@ -527,6 +532,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             // Empty state needs no reclamation connection; the writer still validates its snapshots.
             const reclaimed =
               execution &&
+              !params.reclaimColdWithoutArchive &&
               materializedPlans.every(
                 ({ snapshot }) =>
                   snapshot.lastSeq === null &&
