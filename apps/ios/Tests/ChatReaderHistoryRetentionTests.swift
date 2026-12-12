@@ -70,6 +70,17 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         other.isTransientNarration = true
         let known = ChatReaderHistorySnapshot(messages: [first, live, other, next], deletionRevision: 0)
         XCTAssertEqual(known.presentation(current: pair, deletionRevision: 0, previous: recent), [edited] + pair)
+        let tail = ChatReaderHistorySnapshot(messages: [first, live], deletionRevision: 0)
+        for previous in [[edited, live], [edited, note]] {
+            for page in [[note], [note, next]] {
+                let rows = tail.presentation(current: page, deletionRevision: 0, previous: previous)
+                XCTAssertEqual(rows, [edited] + page)
+            }
+        }
+        XCTAssertEqual(tail.presentation(current: [note], deletionRevision: 0, previous: [edited]), [note])
+        var otherRun = note
+        otherRun.transcriptRunID = "other"
+        XCTAssertEqual(tail.presentation(current: [otherRun], deletionRevision: 0, previous: projected), [otherRun])
     }
 
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {

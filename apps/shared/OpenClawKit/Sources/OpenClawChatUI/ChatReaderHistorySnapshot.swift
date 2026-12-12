@@ -5,17 +5,32 @@ struct ChatReaderHistorySnapshot: Equatable {
     let messages: [OpenClawChatMessage]
     let deletionRevision: UInt64
 
+    private func overlap(in current: [OpenClawChatMessage]) -> (Int, Int)? {
+        lazy var positions = Dictionary(
+            self.messages.indices.lazy.map { (self.messages[$0].id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        var adopted: (Int, Int)?
+        for (index, row) in current.enumerated() where !row.isTransientNarration {
+            guard let segment = row.streamSegmentID else {
+                return self.messages.firstIndex { $0.id == row.id }.map { (index, $0) } ?? adopted
+            }
+            guard let prior = positions[row.id] else { continue }
+            let captured = self.messages[prior]
+            guard captured.isTransientNarration else { return (index, prior) }
+            guard captured.streamSegmentID == segment, let run = captured.transcriptRunID,
+                  run == row.transcriptRunID ?? row.streamFallback?.runId else { return nil }
+            if adopted == nil { adopted = (index, prior) }
+        }
+        return adopted
+    }
+
     func presentation(
         current: [OpenClawChatMessage],
         deletionRevision: UInt64,
         previous: @autoclosure () -> [OpenClawChatMessage]? = nil) -> [OpenClawChatMessage]
     {
-        lazy var durableIDs = Set(self.messages.lazy.filter { !$0.isTransientNarration }.map(\.id))
         guard self.deletionRevision == deletionRevision,
-              let start = current.firstIndex(where: {
-                  !$0.isTransientNarration && ($0.streamSegmentID == nil || durableIDs.contains($0.id))
-              }),
-              let overlap = self.messages.firstIndex(where: { $0.id == current[start].id }), overlap > 0
+              let (start, overlap) = self.overlap(in: current), overlap > 0
         else { return current }
         var matched = 0
         var firstInsertion = current.endIndex
