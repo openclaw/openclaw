@@ -538,6 +538,22 @@ it("narrows an issued handle and its inherited operations without removing defin
   await expect(invoke()).resolves.toMatchObject({ details: { list: true, read: false } });
 });
 
+it("filters launch names in candidate order against current handles and turn authority", async () => {
+  const { runtime, revoke } = await issued([
+    markAgentToolExecutionUnavailable(tool("shared")),
+    tool("shared"),
+    tool("refused"),
+    tool("extra"),
+    tool("first"),
+  ]);
+  const names = new Set(["first", "missing", "shared", "refused"]);
+  expect([...runtime.filterCallableToolNames(names)]).toEqual(["first", "shared", "refused"]);
+  runtime.applyPromptToolsAllow(["first", "shared", "extra"]);
+  expect([...runtime.filterCallableToolNames(names)]).toEqual(["first", "shared"]);
+  revoke();
+  expect(() => runtime.filterCallableToolNames(names)).toThrow("turn authority lost");
+});
+
 it("answers a prompt-hook refusal of a placement tool at the Gateway", async () => {
   const execute = vi.fn<AnyAgentTool["execute"]>();
   const exec = tool("exec", execute);

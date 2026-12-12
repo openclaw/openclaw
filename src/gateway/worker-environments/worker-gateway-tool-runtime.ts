@@ -148,6 +148,22 @@ export function createWorkerGatewayToolRuntime(params: {
         ...additionalInheritedToolNames,
       ];
     },
+    filterCallableToolNames(names) {
+      assertCurrent();
+      const available = new Set<string>();
+      for (const tool of issuedTools?.values() ?? []) {
+        if (names.has(tool.name) && isAgentToolExecutionAvailable(tool)) {
+          available.add(tool.name);
+        }
+      }
+      const result = new Set<string>();
+      for (const name of names) {
+        if (available.has(name)) {
+          result.add(name);
+        }
+      }
+      return result;
+    },
     isToolCallable(name) {
       assertCurrent();
       return [...(issuedTools?.values() ?? [])].some(
