@@ -940,7 +940,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "ordinary Stop joins late adoption and can retry each failed child after the turn ends",
+  "ordinary Stop joins late non-retained adoption and can retry each failed child after the turn ends",
   async () => {
     const cwd = tempDirs.make("exec-stop-retry-");
     const identity = { sessionKey: "agent:main:stop-retry" };
@@ -954,7 +954,7 @@ it.skipIf(process.platform === "win32")(
         }
         return kill(pid, signal);
       });
-      const spawn = supervisor.spawn.bind(supervisor);
+      const spawnRun = supervisor.spawn.bind(supervisor);
       const retry = async (first: boolean) => {
         const stop = captureExecRequestCancellation(identity);
         expect(stop.cancel()).toBe(first);
@@ -964,7 +964,9 @@ it.skipIf(process.platform === "win32")(
       let settlement: Promise<void> | undefined;
       using spawnSpy = vi.spyOn(supervisor, "spawn");
       spawnSpy.mockImplementationOnce(async (input) => {
-        const run = await spawn(input);
+        const run = await spawnRun(
+          input.mode === "child" ? { ...input, retainOwnerOnRootExit: undefined } : input,
+        );
         const wait = run.waitForExtinction!;
         run.waitForExtinction = async () => {
           const result = await wait();
@@ -1008,7 +1010,7 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
     await withEnvAsync(testEnv(cwd, "access-loss-survivor"), async () => {
       let selectedStop: ReturnType<typeof captureExecRequestCancellation> | undefined;
       const launch = async (profileId: string) => {
-        const result = await withExecRequestTurn(
+        const turnResult = await withExecRequestTurn(
           {
             identity: {
               runId: profileId,
@@ -1037,7 +1039,7 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
             return result;
           },
         );
-        return firstPid(aggregated(result.details));
+        return firstPid(aggregated(turnResult.details));
       };
       const selected = await launch("selected");
       const unrelated = await launch("unrelated");
@@ -1113,7 +1115,7 @@ setInterval(() => {}, 1000);
     );
     await withEnvAsync(testEnv(cwd, "retained-group"), async () => {
       let cancellation: ReturnType<typeof captureExecRequestCancellation> | undefined;
-      const result = await withExecRequestTurn(
+      const turnResult = await withExecRequestTurn(
         { identity: { runId: "retained", sessionId: "physical", sessionKey: scopeKey } },
         async () => {
           const result = await createExecTool({
@@ -1132,8 +1134,11 @@ setInterval(() => {}, 1000);
           return result;
         },
       );
-      expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
-      const initial = JSON.parse(aggregated(result.details)) as { parent: number; child?: number };
+      expect(turnResult.details).toMatchObject({ status: "completed", exitCode: 0 });
+      const initial = JSON.parse(aggregated(turnResult.details)) as {
+        parent: number;
+        child?: number;
+      };
       started.push(initial.parent, ...(initial.child ? [initial.child] : []));
       expect(
         runningIn(scopeKey)
