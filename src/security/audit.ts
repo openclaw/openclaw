@@ -1054,7 +1054,7 @@ export async function runSecurityAuditCore(
     ...(await auditNonDeep.collectAttackSurfaceSummaryFindings(cfg, openInboundPolicies)),
   );
   findings.push(...collectAgentRosterFindings(context.sourceConfig));
-  findings.push(...auditNonDeep.collectSyncedFolderFindings({ stateDir, configPath }));
+  findings.push(...auditNonDeep.collectSyncedFolderFindings({ cfg, env, stateDir, configPath }));
 
   findings.push(
     ...collectGatewayConfigFindings(cfg, context.sourceConfig, env, {

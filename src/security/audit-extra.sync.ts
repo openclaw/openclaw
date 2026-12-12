@@ -3,7 +3,7 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
@@ -321,6 +321,8 @@ function collectToolExposureContexts(cfg: OpenClawConfig): {
 }
 
 export function collectSyncedFolderFindings(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
   stateDir: string;
   configPath: string;
 }): SecurityAuditFinding[] {
@@ -333,6 +335,21 @@ export function collectSyncedFolderFindings(params: {
       detail: `stateDir=${params.stateDir}, configPath=${params.configPath}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
       remediation: `Keep OPENCLAW_STATE_DIR on a local-only volume and re-run "${formatCliCommand("openclaw security audit --fix")}".`,
     });
+  }
+  for (const agent of listAgentEntries(params.cfg)) {
+    if (!agent.agentDir?.trim()) {
+      continue;
+    }
+    const agentDir = resolveEffectiveAgentDir(params.cfg, agent.id, params);
+    if (isProbablySyncedPath(agentDir)) {
+      findings.push({
+        checkId: "fs.synced_dir",
+        severity: "warn",
+        title: "Agent directory looks like a synced folder",
+        detail: `agents.entries.${agent.id}.agentDir=${agentDir}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
+        remediation: "Move the agent directory to a local-only volume and update its agentDir.",
+      });
+    }
   }
   return findings;
 }

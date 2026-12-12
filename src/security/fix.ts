@@ -3,7 +3,11 @@ import path from "node:path";
 import { createIcaclsResetCommand, formatIcaclsResetCommand } from "@openclaw/fs-safe/advanced";
 import { modeBits } from "@openclaw/fs-safe/permissions";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
-import { listAgentIds, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import {
+  listAgentIds,
+  resolveEffectiveAgentDir,
+  tryResolveDefaultAgentId,
+} from "../agents/agent-scope-config.js";
 import { resolveAuthProfileDatabaseFilePaths } from "../agents/auth-profiles/sqlite.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { createConfigIO, replaceConfigFile } from "../config/config.js";
@@ -204,17 +208,22 @@ async function collectSecurityPermissionTargets(params: {
 
   for (const normalizedAgentId of ids) {
     const agentRoot = path.join(params.stateDir, "agents", normalizedAgentId);
-    const agentDir = path.join(agentRoot, "agent");
+    const agentDir = resolveEffectiveAgentDir(params.cfg, normalizedAgentId, params);
     const sessionsDir = path.join(agentRoot, "sessions");
 
     targets.push({ path: agentRoot, mode: 0o700, require: "dir" });
     targets.push({ path: agentDir, mode: 0o700, require: "dir" });
 
-    for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
-      targets.push({ path: databasePath, mode: 0o600, require: "file" });
+    const customAgentDirIsSymlink =
+      agentDir !== path.join(agentRoot, "agent") &&
+      (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
+    if (!customAgentDirIsSymlink) {
+      for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
+        targets.push({ path: databasePath, mode: 0o600, require: "file" });
+      }
+      const authPath = path.join(agentDir, "auth-profiles.json");
+      targets.push({ path: authPath, mode: 0o600, require: "file" });
     }
-    const authPath = path.join(agentDir, "auth-profiles.json");
-    targets.push({ path: authPath, mode: 0o600, require: "file" });
 
     targets.push({ path: sessionsDir, mode: 0o700, require: "dir" });
 
