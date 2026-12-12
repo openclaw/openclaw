@@ -33,6 +33,7 @@ it("resolves disabled Google thinking floors without initializing the Google SDK
     await import("./internal/google-model-family.js");
   const m = { api: "google-interactions", id: "gemini-4-hydrogen", reasoning: true } as const;
   expect(resolveGoogleDisabledThinkingBudgetLevel(m)).toBe("low");
+  expect("resolveGoogleDisabledThinkingLevel" in (await import("./transports.js"))).toBe(false);
 });
 
 it("loads generic runtime helpers without initializing provider reasoning parsing", async () => {
