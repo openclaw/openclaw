@@ -407,7 +407,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     const { _willUpdate: updateVirtualizer } = this.virtualizer;
     updateVirtualizer();
     this.#rowRefs.observeConnected();
-    this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
+    this.searchReturn.commitSearchReturn(() => {
+      if (this.callbacks.onRequestEnd) {
+        this.callbacks.onRequestEnd({ smooth: false });
+      } else {
+        this.#followEnd();
+      }
+    });
     this.#position.queueReconcile();
     if (!this.initialRange.pending || (this.layout.ready && this.#rowKeys.length === 0)) {
       applyPendingScrollOffset(this.#scrollRestoreHost);

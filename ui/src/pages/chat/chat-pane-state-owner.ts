@@ -452,7 +452,7 @@ export abstract class ChatPaneStateOwner {
     hasPendingScrollCommand: () =>
       this.state !== undefined && hasPendingManualChatScroll(this.state),
     onReaderScroll: (towardEnd) => this.state && handleChatScrollTakeover(this.state, towardEnd),
-    onRequestEnd: () => this.state?.scrollToBottom({ smooth: true }),
+    onRequestEnd: (options = { smooth: true }) => this.state?.scrollToBottom(options),
     onNativeScroll: (event) => this.handleTranscriptScroll(event),
   });
   protected get progressCards() {
