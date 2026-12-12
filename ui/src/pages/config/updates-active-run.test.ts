@@ -129,9 +129,11 @@ describe("running update status", () => {
         expect(restartStep).not.toContain("Offline");
         expect(restartStep).not.toContain("Waiting to restart");
       } else {
+        // The step opened at scheduling, so its age would overstate the downtime.
         expect(current.dataset.tone).toBe("warn");
         expect(title).toBe("Gateway is restarting");
-        expect(restartStep).toContain("Offline");
+        expect(restartStep).toContain("Gateway offline");
+        expect(restartStep).not.toContain("so far");
         expect(restartStep).not.toContain("Waiting to restart");
       }
     },

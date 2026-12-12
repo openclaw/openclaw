@@ -220,13 +220,14 @@ export function UpdateSteps(props: {
       if (restart && props.restartScheduled) {
         return t("updates.run.waitingToRestart");
       }
-      const offline = restart && props.connected !== true;
+      // The restart step opens when the restart is scheduled, so its age is not downtime.
+      if (restart && props.connected !== true) {
+        return t("updates.history.step.gatewayOffline");
+      }
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt
-        ? t(offline ? "updates.history.step.offlineSoFar" : "updates.history.step.soFar", {
-            duration: duration(now - step.openAt),
-          })
-        : t(offline ? "updates.history.step.gatewayOffline" : "updates.history.step.gatewayUp");
+        ? t("updates.history.step.soFar", { duration: duration(now - step.openAt) })
+        : t("updates.history.step.gatewayUp");
     }
     if (step.status === "done") {
       const downtime = props.run.downtimeMs;

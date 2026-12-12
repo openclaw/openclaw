@@ -333,7 +333,7 @@ it.each([
 it("names a silent Git build and shows how long it has been running", () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const startedAtMs = 1_000_000 - 331_500;
-  const { element, output, summary } = mount({
+  const { element, output, summary, setConnected } = mount({
     target: { kind: "git", sha: "target" },
     steps: [
       makeStep("requested"),
@@ -358,6 +358,22 @@ it("names a silent Git build and shows how long it has been running", () => {
   );
   expect(element.querySelector('[data-step="staging"]')?.textContent).toContain(
     "In progress · 6m 17s",
+  );
+
+  // A retained run may have ended while disconnected: stop claiming live progress.
+  setConnected(false);
+  vi.advanceTimersByTime(30_000);
+  flush();
+  expect(output()).toBe("No step details recorded yet.");
+  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).not.toContain("·");
+  expect(element.querySelector('[data-step="staging"]')?.textContent).not.toContain("·");
+
+  setConnected(true);
+  vi.advanceTimersByTime(1000);
+  flush();
+  expect(output()).toBe("Running for 6m 3s. This step has not recorded any output.");
+  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).toContain(
+    "In progress · 6m 3s",
   );
 });
 

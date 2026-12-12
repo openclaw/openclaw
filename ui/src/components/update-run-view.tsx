@@ -117,11 +117,13 @@ export function UpdateRunView(props: {
   restartScheduled?: boolean;
   serving?: UpdateRunServingIdentity;
 }) {
-  const [nowMs, setNowMs] = createSignal(Date.now());
+  const [clock, setClock] = createSignal(Date.now());
   onSettled(() => {
-    const timer = setInterval(() => props.run?.status === "running" && setNowMs(Date.now()), 1000);
+    const timer = setInterval(() => props.run?.status === "running" && setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   });
+  // A retained run may have ended while disconnected; only a live connection keeps time.
+  const nowMs = () => (props.connected ? clock() : undefined);
   const waitingToRestart = () =>
     props.restartScheduled === true &&
     props.connected &&
@@ -231,8 +233,8 @@ export function UpdateRunView(props: {
                 {current().details ||
                   (current().detailStep === "updater-runtime-retention"
                     ? t("updates.run.prepareUpdaterDetails")
-                    : current().detailRunning
-                      ? formatSilentStep(current().detailRunning?.startedAtMs, nowMs())
+                    : current().detailRunning && props.connected
+                      ? formatSilentStep(current().detailRunning?.startedAtMs, clock())
                       : t("updates.run.noDetails"))}
               </pre>
             </details>
