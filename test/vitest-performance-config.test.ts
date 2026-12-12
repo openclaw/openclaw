@@ -525,26 +525,34 @@ await withContext({}, { plugins: [plugin] }, async ctx => {
       `
 ${generationHelpers}
 fs.writeFileSync(path.join(root, "first.js"), "export const value = 1;");
-fs.writeFileSync(path.join(root, "next.js"), 'export const value = 2; export const version = "__DEPENDENCY_VERSION__";');
+fs.writeFileSync(path.join(root, "next.ts"), 'export const value = 2;\\nexport const version = "__DEPENDENCY_VERSION__";\\nexport function fail(): never {\\n  throw new Error("UTF-8: café 🦞");\\n}\\n');
 const overrides = {
-  plugins: [versionPlugin("fixture-clear-generation", root, { "next.js": null })],
+  plugins: [versionPlugin("fixture-clear-generation", root, { "next.ts": null })],
 };
+const assertErrorStack = subject => assert.throws(() => subject.fail(), error => {
+  assert.equal(error.message, "UTF-8: café 🦞");
+  assert.match(error.stack, /UTF-8: café 🦞/u);
+  assert.match(error.stack, /next\\.ts:4:9/u);
+  return true;
+});
 await withContext({}, overrides, async ctx => {
   assert.equal((await ctx.import("./first.js")).value, 1);
   assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 1);
   await ctx.waitForTestRunEnd();
   await ctx.clearCache();
   assert.equal(fs.existsSync(cacheConfig.fsModuleCachePath), false);
-  const next = await ctx.import("./next.js");
+  const next = await ctx.import("./next.ts");
   assert.equal(next.value, 2);
   assert.equal(next.version, "1.0.0");
+  assertErrorStack(next);
   assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 0);
 });
 transitionLock("2.0.0");
 await withContext({}, overrides, async ctx => {
-  const current = await ctx.import("./next.js");
+  const current = await ctx.import("./next.ts");
   assert.equal(current.value, 2);
   assert.equal(current.version, "2.0.0", "post-clear entries must use the current generation after restart");
+  assertErrorStack(current);
 });
 `,
     );

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { type as osType } from "node:os";
 import path, { sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -21,6 +22,18 @@ declare const __vitest_mocker__: {
     };
   };
 };
+
+function observeFetch(id: string, onFetch: () => void) {
+  const { transport } = __vitest_mocker__.moduleRunner.vitestOptions;
+  const fetchModule = transport.fetchModule.bind(transport);
+  return vi.spyOn(transport, "fetchModule").mockImplementation((...args) => {
+    const result = fetchModule(...args);
+    if (args[0] === id) {
+      onFetch();
+    }
+    return result;
+  });
+}
 
 afterEach(async () => {
   vi.doUnmock("node:path");
@@ -63,13 +76,10 @@ it("waits for an in-flight unmock before another import reads its registry", asy
   vi.doMock("node:path", () => ({ sep: "mocked" }));
   expect((await import("node:path")).sep).toBe("mocked");
   const mocker = __vitest_mocker__;
-  const transport = mocker.moduleRunner.vitestOptions.transport;
   const resolveId = mocker.resolveId;
-  const fetchModule = transport.fetchModule;
   const resolving = createDeferred();
   const release = createDeferred();
   const fetching = createDeferred();
-  let observeFetch = false;
   mocker.resolveId = async (id, importer) => {
     if (id === "node:path") {
       resolving.resolve();
@@ -77,19 +87,12 @@ it("waits for an in-flight unmock before another import reads its registry", asy
     }
     return resolveId.call(mocker, id, importer);
   };
-  transport.fetchModule = (...args) => {
-    const result = fetchModule.apply(transport, args);
-    if (observeFetch && args[0] === "node:path") {
-      fetching.resolve();
-    }
-    return result;
-  };
   vi.doUnmock("node:path");
   const first = import("node:os");
   let second: Promise<string> | undefined;
   try {
     await resolving.promise;
-    observeFetch = true;
+    using _ = observeFetch("node:path", fetching.resolve);
     let completed = false;
     second = import("node:path").then((module) => {
       completed = true;
@@ -102,10 +105,22 @@ it("waits for an in-flight unmock before another import reads its registry", asy
     release.resolve();
     await Promise.allSettled([first, second]);
     mocker.resolveId = resolveId;
-    transport.fetchModule = fetchModule;
   }
   await expect(first).resolves.toBeDefined();
   await expect(second).resolves.toBe(sep);
+});
+
+it("applies a replacement queued while the first import resolves", async () => {
+  const mocker = __vitest_mocker__;
+  const resolveId = mocker.resolveId.bind(mocker);
+  using resolver = vi.spyOn(mocker, "resolveId");
+  resolver.mockImplementationOnce(async (id, importer) => {
+    const resolved = await resolveId(id, importer);
+    vi.doMock("node:path", () => ({ sep: "latest" }));
+    return resolved;
+  });
+  vi.doMock("node:path", () => ({ sep: "first" }));
+  expect((await import("node:path")).sep).toBe("latest");
 });
 
 it("allows a mock factory to import actual exports and register another mock", async () => {
@@ -118,7 +133,7 @@ it("allows a mock factory to import actual exports and register another mock", a
   expect((await import("node:path")).sep).toBe(`${sep}:nested`);
 });
 
-it("reports a failed resolution without poisoning the next caller's mock", async () => {
+it.each(["real", "mocked"])("isolates a failed mock from a %s import", async (mode) => {
   const mocker = __vitest_mocker__;
   const resolveId = mocker.resolveId;
   const resolving = createDeferred();
@@ -137,14 +152,96 @@ it("reports a failed resolution without poisoning the next caller's mock", async
   let second: Promise<typeof import("node:os")> | undefined;
   try {
     await resolving.promise;
-    vi.doMock("node:os", () => ({ type: () => "recovered" }));
+    if (mode === "mocked") {
+      vi.doMock("node:os", () => ({ type: () => "recovered" }));
+    }
+    using _ = observeFetch("node:os", release.resolve);
     second = import("node:os");
-    release.resolve();
     expect(await first).toMatchObject({ name: "Error", message: failure.message });
-    expect((await second).type()).toBe("recovered");
+    expect((await second).type()).toBe(mode === "mocked" ? "recovered" : osType());
   } finally {
     release.resolve();
     await Promise.allSettled([first, second]);
     mocker.resolveId = resolveId;
+  }
+});
+
+it("rejects the affected import when an unrelated import starts registration", async () => {
+  const resolving = createDeferred();
+  const release = createDeferred();
+  const failure = new Error("node:path registration failed");
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockImplementationOnce(async () => {
+    resolving.resolve();
+    await release.promise;
+    throw failure;
+  });
+  vi.doMock("node:path", () => ({ sep: "mocked" }));
+  const os = import("node:os");
+  await resolving.promise;
+  using _ = observeFetch("node:path", release.resolve);
+  const [, affected] = await Promise.allSettled([os, import("node:path")]);
+  expect(affected).toMatchObject({ status: "rejected", reason: { message: failure.message } });
+  expect((await os).type()).toBe(osType());
+});
+
+it("reports a failed in-flight registration to cleanup joining with an empty queue", async () => {
+  const mocker = __vitest_mocker__;
+  const failure = new Error("mock registration failed during cleanup");
+  using resolver = vi.spyOn(mocker, "resolveId");
+  resolver.mockRejectedValueOnce(failure);
+  vi.doMock("node:path", () => ({ sep: "mocked" }));
+  const results = await Promise.allSettled([mocker.resolveMocks(), mocker.resolveMocks()]);
+  expect(results).toEqual([
+    { status: "rejected", reason: failure },
+    { status: "rejected", reason: failure },
+  ]);
+});
+
+it.each(["unmock", "replacement"])("recovers via a root-relative %s", async (action) => {
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("relative mock failed"));
+  vi.doMock("../helpers/promise.ts");
+  try {
+    expect((await import("node:os")).type()).toBe(osType());
+    await expect(import("../helpers/promise.ts")).rejects.toThrow("relative mock failed");
+    if (action === "unmock") {
+      vi.doUnmock("/test/helpers/promise.ts");
+      const actual = await import("../helpers/promise.ts");
+      expect(actual.createDeferred().promise).toBeInstanceOf(Promise);
+    } else {
+      vi.doMock("/test/helpers/promise.ts", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../helpers/promise.ts")>()),
+        createDeferred: () => "replaced",
+      }));
+      expect((await import("../helpers/promise.ts")).createDeferred()).toBe("replaced");
+    }
+    await __vitest_mocker__.resolveMocks();
+  } finally {
+    vi.doUnmock("../helpers/promise.ts");
+  }
+});
+
+it("reports and clears a failed JavaScript mock through its TypeScript path", async () => {
+  const mocker = __vitest_mocker__;
+  using resolver = vi.spyOn(mocker, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("alias failed"));
+  vi.doMock("../helpers/promise.js");
+  await expect(mocker.resolveMocks()).rejects.toThrow("alias failed");
+  await expect(import("../helpers/promise.js")).rejects.toThrow("alias failed");
+  await expect(import("../helpers/promise.ts")).rejects.toThrow("alias failed");
+  vi.doUnmock("/test/helpers/promise.ts");
+  await mocker.resolveMocks();
+});
+
+it("rejects a computed import of a failed aliased mock", async () => {
+  const specifier = "zod";
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("zod registration failed"));
+  vi.doMock("zod");
+  try {
+    await expect(import(specifier)).rejects.toThrow("zod registration failed");
+  } finally {
+    vi.doUnmock("zod");
   }
 });

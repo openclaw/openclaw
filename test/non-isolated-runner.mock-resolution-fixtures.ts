@@ -6,7 +6,7 @@ it("joins a later resolution pass before resetting mocks", async () => {
   const mocker = globalThis.__vitest_mocker__;
   const resolveId = mocker.resolveId;
   const reset = mocker.reset;
-  const state = globalThis.__resolutionCleanup = { first: false, late: false, reset: false };
+  const state = globalThis.__resolutionCleanup = { first: false, late: false, queued: false, reset: false };
   let entered;
   const started = new Promise(resolve => { entered = resolve; });
   let release;
@@ -15,18 +15,21 @@ it("joins a later resolution pass before resetting mocks", async () => {
     if (id === "./01-dep.js") {
       entered();
       await gate;
-      vi.doMock("./01-mid.js", () => ({ describeFlavor: () => "leaked" }));
     }
     if (id === "./09-redirect-dep.js") {
       await new Promise(setImmediate);
+      vi.doMock("./01-mid.js", () => ({ describeFlavor: () => "leaked" }));
     }
-    return resolveId.call(this, id, importer);
+    const resolved = await resolveId.call(this, id, importer);
+    if (id === "./01-mid.js") state.queued = true;
+    return resolved;
   };
   mocker.reset = function () {
     mocker.resolveId = resolveId;
     mocker.reset = reset;
     expect(state.first).toBe(true);
     expect(state.late).toBe(true);
+    expect(state.queued).toBe(true);
     state.reset = true;
     return reset.call(this);
   };
@@ -47,7 +50,7 @@ it("joins a later resolution pass before resetting mocks", async () => {
 import { flavor } from "./01-dep.js";
 import { describeFlavor } from "./01-mid.js";
 it("starts after every native resolution has settled and the registry is reset", () => {
-  expect(globalThis.__resolutionCleanup).toEqual({ first: true, late: true, reset: true });
+  expect(globalThis.__resolutionCleanup).toEqual({ first: true, late: true, queued: true, reset: true });
   expect(flavor()).toBe("real");
   expect(describeFlavor()).toBe("flavor:real");
   delete globalThis.__resolutionCleanup;

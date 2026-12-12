@@ -91,36 +91,39 @@ the fixed filesystem expectations for sync/async discovery, CJS/ESM, both output
 formats, ancestor patterns, exclusions, and literal POSIX backslashes. The native
 watch cases also require the paired Vitest behavior below.
 
-`vitest@5.0.5` has one approved exact-version pnpm patch. Vitest 5 bundles the
-runner, and `@vitest/runner@5.0.0` is not published, so no standalone runner
-dependency or patch remains. The published package integrity is
-`sha512-cPODOMF8YnkiiYtDdHo6n4wWmBrOBBbOIYH2d33M4l3CdNn72h+qMmO6uXffUN6A5AZFXNND/d+krS9mgkXRfg==`.
+`vitest@5.1.2` has one approved exact-version pnpm patch. Vitest 5 bundles the
+runner, so no standalone runner dependency or patch remains. The published
+package integrity is
+`sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==`.
 The patch SHA-256 is
-`1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609`
+`7dd98e19446900c0e193b2054752147c1cfb628d3bab24de20cbd5e494f082d7`
 and it changes exactly these eleven published files:
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
-| `dist/chunks/cac.CLrZKo1g.js` | `cbe6e023d5b1e5c8de648da0d43242e660d88676b172a022d2b95f22a88b78c0` | `5c429f733a64ee9a0de35db6fe15f5ee10d03ae784f664faf0afe940896ad7fb` |
-| `dist/chunks/cli-api.De07GUeT.js` | `8b75d08fd468ac1428ef5562e43883e2cf1953c8953a7eab95da17b30ed97945` | `39173bec8f75564cd8db538593973cdf101a8321fd2a9c26d9d5edfa6ac3af53` |
-| `dist/chunks/index.1TqnEahn.js` | `4e311af8b4db378a5c3d4e768b5210b0779d2ae0d0ec05f81a72378dbaf25412` | `5c7d2ee840007b1c20122d3712daccbd3614674f2562934bc769a3eaf3082c09` |
-| `dist/chunks/index.CK-t0WMg.js` | `4712d1e9acaefca5d215c21f53007eeae30904768d45a10cd1fd09c01c6fd46e` | `605c675633a59166e5ca9b04108f4b34ca9f3cf2e3cc41a292f8277ec64aaa99` |
-| `dist/chunks/index.aTZaPVhf.js` | `381472b0170386acbc3f7d05b68ef05b3da53dcaa1058d2750d138648cd2933a` | `9fed49edda9cac115628ff4203ca307200ff721786925654044fbe4076be5ad9` |
-| `dist/chunks/init.PvxYpuCm.js` | `c0f37bd5e2230b47784675ecdb4d915a7df0a2100eadcc80fca99dab30013148` | `d844ad0dc35cc54bcad3041fa894fbc101de2c0d75193fb5dc4ce9842102c7f7` |
-| `dist/chunks/init-forks.CRxIPOJR.js` | `ef3f4026f3bc661f0542e379186637000cd2e6721e78733a4d5b5e9d3de46a64` | `03632dcb32e05236d984c58f2c8aed1a3eac7cb945594e9e0bd8bb32b2a18316` |
-| `dist/chunks/plugin.d.C8mmycim.d.ts` | `e1eae7448953ae3951958097b083af35b50f3adc39f0a922baa14de48324ac2f` | `59aed92bfefac4243398514cd6b274dab1ddc8841ed834d63eef6ff29d625bb7` |
-| `dist/chunks/run.BPv-BBRv.js` | `6353810fdd2b6370386dfb80ec4d1415b2a12d83e00f3ebee83cc0304d6e4c6b` | `0d1eb0c41c32a0e3040d108efc634fc405b1a2c437ca3414a284d84929c59199` |
-| `dist/module-evaluator.js` | `1390c7d62f1174924bdae333d59734acd065983b9f9580bdd24b07b52e430a50` | `dbb389c28c3595144ecf462a3b8e0b572780ed59caa5be3695e4d2e8c7c1ce47` |
-| `dist/node.d.ts` | `3cbd85d6dc3f7c97d2ced382172f12a115d46352af8d2a71fec05f9b185baf90` | `0b5cd4c6333b41b11f948f96c1b56809beb07d256ac1b24eab644a197dd033ec` |
+| `dist/chunks/cac.DnNTZKhD.js` | `aa4bac4020e4a3865bd2d84141a43e1278c4e1da69ccc59a5060ad502ebb9c99` | `59c45ccb054f66c39fd71f66a2267f0a17d8867b4580f7c8ad2f6934d57cfe40` |
+| `dist/chunks/cli-api.9v9AxcPO.js` | `ec71037bf16a77c400fa6d0226c00d98f1960fb4de80930793c1fafeb70483ac` | `bba9e15e002650b481d5ea2b2df69859a803350ba5ece044c03d9ba39cf47432` |
+| `dist/chunks/index.6pLw0FLK.js` | `cc5776f799b5b26a95ba1c203b5f5a4f5a1dfd3cc6a7c1ea9227bc8a16c53477` | `e2c7a6963e917e33a726bfb1fef837a72557522b9c3afd1566aabb5231b7b9c6` |
+| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `ad67ee743dbd1e10efa2a038947bd5b32e8904a8c166fa9a53eaa9577594bab6` |
+| `dist/chunks/index.D5jWOaqm.js` | `4f7bf24ce16cc35efc5a5fdd463d4357049d8af142f3e9c10c38f28d59063654` | `25f01c20fd3054d180f7d73d1cd927c067af5f9a8b4924d19c6477dfc565caa8` |
+| `dist/chunks/init-forks.q4IoGYZe.js` | `e665b8262cd16ddb31f68db362673004939fbd052bc2c9890366b575468090ee` | `017cd6d236ad5314d4ac022ed6cfebae5cd2487fb0dc036e6bdfa7dd6089ee65` |
+| `dist/chunks/init.dGO4K2C0.js` | `13ec59ab69989fb154d1f27eec5822d6156e2f9223fd082dd592e10b5484511b` | `9013e2ebb557e84ab05bbfa471d4481b6c4d0ed9e03f4dc61ddddd1a8dc6fccd` |
+| `dist/chunks/plugin.d.Bx2wJglX.d.ts` | `c18be758e743a735f2c0cd62c440e7436f4e4030c7db7297ffce317c3ca1a27f` | `de64b1c61789bfd3feab4a58aa3e94742a26aaa7695f54b8eaa061aedd1dcd5f` |
+| `dist/chunks/run.zBhXlcZQ.js` | `3cf30b3ae8d799767b7e5a5aaf911378957535ca486c55942819ee2de50d7125` | `7cac81778ba64be044c9869c47b67b9b53d66b93c689e045a87764c98801d8b1` |
+| `dist/module-evaluator.js` | `867e43808cbe26b9f0becebd6369ff53c8b4b4ea0677d37cd8a4636f9577af6e` | `5f009960fc30d96d518b9ff3015531882d80b7bedb45b6e4582b3fc6d5d1a25b` |
+| `dist/node.d.ts` | `42e6e145748e664e54d3c89beea04221cabdf6cc0a29e8f0482391a79c0ef4b7` | `ff8cb1299a525c2a2ad9d6dd04c4608fdb717e7f73b24900663af683d8a3910a` |
 
-Vitest 5.0.5 writes replacement cache metadata upstream; the patch uses that
+Vitest 5.1.2 writes replacement cache metadata upstream; the patch uses that
 `writeMetadata` owner and retains the remaining generation and invalidation
 repairs. The split runtime keeps cache integrity initialization with upstream
 `VitestCache._load()`, moved before reporter imports so persisted reporter transforms
 share the checked generation. The patch does not reintroduce the retired `_fsCache` owner.
+Vitest 5.1.2 decodes cached source as UTF-8, serializes mock registrations,
+and clears consumed task-update timers. The patch retains the exact-deadline
+repair and extends the native mock resolver.
 The patch owns these temporary invariants and removal gates:
 
-- **Watch discovery coordinates (`index.1TqnEahn.js`):** new-file matching uses
+- **Watch discovery coordinates (`index.6pLw0FLK.js`):** new-file matching uses
   absolute module paths for absolute patterns and discovery-directory-relative
   paths for relative patterns across include, exclude, and includeSource.
   Cached test admission, exclusion precedence, and lazy source inspection stay
@@ -128,15 +131,16 @@ The patch owns these temporary invariants and removal gates:
   native watch cases in `test/scripts/native-glob-coordinates.test.ts`: create
   files after watcher readiness, then edit and unlink/recreate them while
   preserving exact ordinary, isolated, and Docker project ownership.
-- **Mock resolution (`index.CK-t0WMg.js`):** module fetches join the mocker's
-  serialized resolution before reading its registry, even after the pending-id
-  queue is emptied by an in-flight pass. Resolution drains ids queued during a
-  pass; failed callers retain their errors without poisoning later callers.
-  Shared-worker cleanup joins the native completion tail. Remove this hunk when
-  stock Vitest passes `test/scripts/vitest-mock-resolution.test.ts` and the
-  original cold Gateway CI group containing
-  `authenticated-request-dispatch.lifetime.test.ts`.
-- **Current environment deletion (`init.PvxYpuCm.js`, `dist/module-evaluator.js`):**
+- **Mock registration (`index.C7Nn66Gy.js`):** `resolveMocks()` drains replacements
+  queued during resolution before the import reads the registry. A failed
+  registration rejects imports of that module until a replacement, unmock,
+  or file reset. Vitest checks failures by URL and again by resolved module ID
+  so a computed import through an alias also receives the original error.
+  Other mocks still register in queue order. Shared-worker cleanup
+  reports failures even when it joins a registration with an empty queue.
+  Remove this hunk when stock Vitest passes `test/scripts/vitest-mock-resolution.test.ts`
+  and the cross-file checks in `test/non-isolated-runner.test.ts`.
+- **Current environment deletion (`init.dGO4K2C0.js`, `dist/module-evaluator.js`):**
   string-key deletion and membership resolve the current `process.env`, just as
   existing reads and writes do. This includes `vi.stubEnv(key, undefined)` and
   `vi.unstubAllEnvs()` restoring an originally absent key after an environment
@@ -148,24 +152,20 @@ The patch owns these temporary invariants and removal gates:
   captured keys, but do not promise the replacement's key set. Remove these
   hunks when a Vitest release forwards `deleteProperty` for this proxy and
   `test/scripts/vitest-import-meta-env.test.ts` passes unpatched.
-- **CLI validation (`cac.CLrZKo1g.js`):** public `parseCLI` validates unknown
+- **CLI validation (`cac.DnNTZKhD.js`):** public `parseCLI` validates unknown
   options, required values, and required arguments without executing a command.
   Help/version and `allowUnknownOptions` retain native semantics. Remove this
   hunk when stock Vitest passes the native validation cases in
   `test/scripts/run-vitest-profile.test.ts` and
   `test/scripts/vitest-report-owner.test.ts`.
-- **Filesystem cache generations (`cli-api.De07GUeT.js`, `index.1TqnEahn.js`):** persistence remains
+- **Filesystem cache generations (`cli-api.9v9AxcPO.js`, `index.6pLw0FLK.js`):** persistence remains
   disabled until lockfile integrity completes; generation participates in cache
   keys; lock transitions rewrite metadata and reset retained roots, keys, and
   transform temporary markers; invalidation covers the root and selected
   projects. Remove these hunks when stock Vitest passes the five cache-generation
   and invalidation regressions in `test/vitest-performance-config.test.ts`.
-- **Cached-source decoding (`index.1TqnEahn.js`):** decode transform-cache files as
-  UTF-8 before splitting their source maps. Remove this hunk when the published
-  dependency reads cached source as text and passes the cache-generation
-  regressions in `test/vitest-performance-config.test.ts`.
-- **Graceful fork shutdown (`index.1TqnEahn.js`,
-  `init-forks.CRxIPOJR.js`, `plugin.d.C8mmycim.d.ts`, `dist/node.d.ts`):**
+- **Graceful fork shutdown (`index.6pLw0FLK.js`,
+  `init-forks.q4IoGYZe.js`, `plugin.d.Bx2wJglX.d.ts`, `dist/node.d.ts`):**
   built-in fork workers flush a `willExit` response, exit explicitly, and are
   joined before run completion. Deadline and abnormal-exit paths still fail and
   terminate the worker; custom transports remain parent-owned unless they opt
@@ -173,8 +173,8 @@ The patch owns these temporary invariants and removal gates:
   `test/scripts/vitest-fork-shutdown.test.ts`,
   `test/scripts/run-vitest-state-cleanup.test.ts`, and
   `test/scripts/run-vitest-profile.test.ts`.
-- **File-backed report projects (`index.1TqnEahn.js`,
-  `plugin.d.C8mmycim.d.ts`):** a Vitest-owned
+- **File-backed report projects (`index.6pLw0FLK.js`,
+  `plugin.d.Bx2wJglX.d.ts`):** a Vitest-owned
   `{ config, root?, namePrefix? }` descriptor loads its config exactly once,
   keeps the file-owned root when omitted, preserves the explicit root when
   supplied, and derives its final name after Vite hooks. A replayed prefix
@@ -184,15 +184,15 @@ The patch owns these temporary invariants and removal gates:
   `test/scripts/vitest-report-owner.test.ts` without pre-resolving configs or
   injecting captured names and `test/vitest-ui-package-config.test.ts` without
   losing omitted or explicit project roots.
-- **Trailing task updates (`run.BPv-BBRv.js`):** the bundled runner accepts the
+- **Trailing task updates (`run.zBhXlcZQ.js`):** the bundled runner accepts the
   exact batching deadline and clears a consumed timer before re-entering the
   throttle, so an early callback can rearm without losing the trailing update.
   Remove this hunk when stock Vitest passes
   `test/scripts/vitest-runner-task-updates.test.ts`.
-- **Fake timer heap order (`index.aTZaPVhf.js`):** refresh removes a timer from
+- **Fake timer heap order (`index.D5jWOaqm.js`):** refresh removes a timer from
   the heap before mutating its ordering key, then reinserts it. Remove this hunk
   when stock Vitest passes `test/scripts/vitest-fake-timers.test.ts` and
-  `extensions/telegram/src/probe.response-body-timeout.test.ts`.
+  `extensions/telegram/src/probe.response-body-timeout.integration.test.ts`.
 
 Generate and register dependency patches through pnpm; never edit installed
 dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
