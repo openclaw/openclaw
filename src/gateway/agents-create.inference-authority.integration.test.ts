@@ -238,10 +238,10 @@ it(
           };
           try {
             await server.startupSettled;
-            const allowedIntroFinished = createDeferredCore();
+            const allowedIntroFinished = createDeferredCore<unknown>();
             observation.detachedChatSettled = (options) => {
-              if ((options.params as { agentId?: string }).agentId === "bot-allowed") {
-                allowedIntroFinished.resolve();
+              if (options.params.agentId === "bot-allowed") {
+                allowedIntroFinished.resolve(options.params.idempotencyKey);
               }
             };
             const candidateObserved = createDeferredCore();
@@ -305,10 +305,16 @@ it(
                 }),
               ]),
             );
-            await withinTest(allowedIntroFinished.promise, signal);
-            await vi.waitFor(() => expect(requests.length).toBeGreaterThan(beforeAllowed + 1), {
-              timeout: 10_000,
-            });
+            const allowedIntroRunId = await withinTest(allowedIntroFinished.promise, signal);
+            const terminal = await withinTest(
+              client.request("agent.wait", { runId: allowedIntroRunId, timeoutMs: 45_000 }),
+              signal,
+            );
+            expect(terminal).toMatchObject({ status: "ok" });
+            expect(requests.slice(beforeAllowed)).toEqual([
+              { method: "POST", url: "/v1/responses" },
+              { method: "POST", url: "/v1/responses" },
+            ]);
             observation.detachedChatSettled = () => {};
 
             const readOnly = await connectDevice("read-only", ["operator.read"]);

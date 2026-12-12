@@ -2764,6 +2764,7 @@ describe("test selector native source facts", () => {
         for (const file of [
           "node-runtime-env.mjs",
           "node-version.mjs",
+          "cli-root-options.mjs",
           "runtime-process-scripts.generated.mjs",
           "scripts/lib/test-selector-source-facts.mts",
           "scripts/lib/test-selector-source-facts.worker.mts",

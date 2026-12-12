@@ -612,6 +612,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */

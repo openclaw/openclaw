@@ -526,6 +526,47 @@ describe("agents_wait", () => {
     );
   });
 
+  it("does not return collected answers after cancellation during hydration", async () => {
+    const announceOutput = await import("../subagents/announce/subagent-announce-output.js");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const read = vi
+      .spyOn(announceOutput, "readSubagentRunFinalAnswerEvidence")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return { text: "complete answer" };
+      });
+    const ids = Array.from({ length: 17 }, (_, index) => `hydrating-${index}`);
+    for (const id of ids) {
+      addRun(
+        id,
+        { status: "done" },
+        {
+          execution: { status: "terminal", outcome: { status: "ok" } },
+          completion: {
+            required: false,
+            terminalReply: { disposition: "visible", text: "preview…" },
+          },
+        },
+      );
+    }
+    const controller = new AbortController();
+    const waiting = observe(executeWait(ids, 0, controller.signal));
+    try {
+      await entered.promise;
+      controller.abort();
+      release.resolve();
+      expect(await waiting).toEqual({
+        error: expect.objectContaining({ message: "agents_wait aborted." }),
+      });
+    } finally {
+      release.resolve();
+      await waiting;
+      read.mockRestore();
+    }
+  });
+
   it("is idempotent and returns per-id ownership and unknown errors", async () => {
     const done = collectorRun("done", "agent:worker:subagent:owner", { status: "done" });
     done.swarmWaitOwnerSessionKeys = ["agent:worker:subagent:owner", MAIN];

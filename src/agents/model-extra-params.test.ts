@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasAuthoredProviderRequestParams,
   resolveConfiguredCyberAccessProgram,
+  resolveModelExtraParamSources,
 } from "./model-extra-params.js";
 
 const modelKey = "openai/fixture-model";
@@ -36,6 +37,43 @@ function classify(config: OpenClawConfig) {
     modelId: "fixture-model",
   });
 }
+it("keeps repetition recovery local to the selected model and agent, outside provider parameters", () => {
+  const read = (config: OpenClawConfig, id = "fixture-model", agentId = "fixture") =>
+    resolveModelExtraParamSources({ config, provider: "openai", modelId: id, agentId });
+  for (const source of sources) {
+    for (const value of ["continue-once", "stop", true, null]) {
+      const config = configuration(source, { repetitionRecovery: value });
+      expect(classify(config)).toBe(false);
+      const { continueAfterRepetition, ...providerSources } = read(config);
+      expect(continueAfterRepetition).toBe(
+        (source === "model" || source === "agent-model") && value === "continue-once",
+      );
+      for (const params of Object.values(providerSources)) {
+        expect(params ?? {}).not.toHaveProperty("repetitionRecovery");
+      }
+      expect(classify(configuration(source, { repetitionRecovery: value, temperature: 0.4 }))).toBe(
+        true,
+      );
+    }
+  }
+  expect(
+    read(configuration("model", { repetitionGuard: "aggressive" })).continueAfterRepetition,
+  ).toBe(false);
+  for (const override of ["stop", "invalid", null]) {
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: { models: { [modelKey]: { params: { repetitionRecovery: "continue-once" } } } },
+        entries: {
+          fixture: { models: { [modelKey]: { params: { repetitionRecovery: override } } } },
+        },
+      },
+    };
+    expect(read(config).continueAfterRepetition).toBe(false);
+    expect(read(config, "fixture-model", "other").continueAfterRepetition).toBe(true);
+    expect(read(config, "fallback-model", "other").continueAfterRepetition).toBe(false);
+  }
+});
+
 it("does not broaden default or agent-wide typed control exemptions", () => {
   for (const source of sources) {
     expect(classify(configuration(source, { fastMode: true }))).toBe(
@@ -43,6 +81,16 @@ it("does not broaden default or agent-wide typed control exemptions", () => {
     );
   }
 });
+
+it.each([undefined, "standard", "aggressive", "agressive", true, null])(
+  "keeps local repetition policy out of provider routing at every scope: %s",
+  (repetitionGuard) => {
+    for (const source of sources) {
+      expect(classify(configuration(source, { repetitionGuard }))).toBe(false);
+      expect(classify(configuration(source, { repetitionGuard, temperature: 0.4 }))).toBe(true);
+    }
+  },
+);
 
 it("resolves inherited access configuration without merging objects or inventing defaults", () => {
   const defaultModel: AgentModelEntryConfig = {};

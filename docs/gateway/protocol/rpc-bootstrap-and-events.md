@@ -588,12 +588,20 @@ legacy payloads once before dispatching any event listener. A missing or invalid
 base discards the event and reconnects through the normal subscription recovery.
 
 First delivery, changed generation, eviction, or a patch no smaller than its full
-wrapper sends `full`. Both ends retain at most 1,024 rows in delivery-order LRU.
-The server also bounds its field-hash vectors to 2 MiB per connection; `retain:
-false` on a full wrapper instructs both ends to discard that baseline. No row-byte
-charge is sent. Subscription changes, ordinary fact updates (including broad
-notifications) and hidden ancestors invalidate ancestor certification but preserve
-wire baselines. For clients negotiating row deltas, list reads preserve ancestor
+wrapper sends `full`. Both ends retain at most 1,024 rows in least-recently-used
+order, based on successful delivery. The server also bounds its field-hash
+vectors to 2 MiB per connection. At either limit, new rows can use a full
+wrapper with `retain: false`, which discards that baseline on both ends.
+A repeated primary row can replace the oldest baseline if that baseline has
+stayed idle since the first miss. This preserves active baselines during a
+scan through more rows than the connection can retain.
+
+The server releases a vector when the session is deleted or an exact-only
+viewer removes its last observer for that session. It can keep the slot's
+position until the client can safely reuse it. A roster subscription still
+receives the session's events after an exact unsubscribe. Subscription changes,
+ordinary fact updates, and hidden ancestors invalidate ancestor certification.
+For clients negotiating row deltas, list reads preserve ancestor
 certification too: replies cannot replace the socket's retained event rows. Before
 referencing an unchanged ancestor, the server checks that its wire baseline is
 still retained; eviction or `retain: false` requires a full ancestor again.

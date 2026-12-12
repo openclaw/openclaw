@@ -29,6 +29,8 @@ export type AcpPendingPrompt = {
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
   toolEventSeq?: Map<string, number>;
+  /** IDs already reported to this client, including tools that finished before a disconnect. */
+  seenToolCallIds?: Set<string>;
 };
 
 export type AcpPendingApprovalRelay = {
@@ -47,7 +49,7 @@ type AcpPendingToolCall = {
 };
 
 export type AcpAgentWaitResult = {
-  status?: "ok" | "error" | "timeout";
+  status?: "ok" | "error" | "timeout" | "pending";
   endedAt?: number;
   stopReason?: string;
   error?: string;
