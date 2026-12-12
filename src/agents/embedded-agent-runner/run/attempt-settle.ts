@@ -52,18 +52,19 @@ type SettledPhaseInput = EmbeddedAttemptExecutionPhaseInput & {
 
 type OneShotExecution = {
   work: AsyncWorkScope;
+  signal: AbortSignal;
   timeoutOutcome?: EmbeddedRunAttemptWithReceiptEvidence["promptTimeoutOutcome"];
 };
 
 export async function runEmbeddedAttemptSettledPhase(
   input: SettledPhaseInput,
 ): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
-  if (!input.attempt.oneShotCliRun) {
+  const signal = input.preparedStreamRuntime.timeout.oneShotStopSignal;
+  if (!signal) {
     return runSettledPhase(input);
   }
-  const execution: OneShotExecution = { work: new AsyncWorkScope() };
+  const execution: OneShotExecution = { work: new AsyncWorkScope(), signal };
   const retainWork = captureAsyncWorkTracker();
-  const signal = input.runAbortController.signal;
   const recordExecTimeout = () => {
     if (
       projectAgentRunAttemptTerminal(input.state.terminal).timedOutByRunBudget &&
@@ -316,17 +317,19 @@ async function runSettledPhase(
             const assistant =
               settledStream.currentAttemptCompletedAssistant ??
               settledStream.currentAttemptAssistant;
+            const terminal = readTerminal();
             if (
-              state.terminal.kind === "ok" &&
-              assistant?.stopReason !== "error" &&
-              assistant?.stopReason !== "aborted"
+              (terminal.cleanupYieldAborted && !terminal.failed) ||
+              (state.terminal.kind === "ok" &&
+                assistant?.stopReason !== "error" &&
+                assistant?.stopReason !== "aborted")
             ) {
               await waitForAbortSignal(
-                input.runAbortController.signal,
+                execution.signal,
                 AsyncWorkScope.runWhenAllIdle(
                   () => [execution.work],
                   () =>
-                    input.runAbortController.signal.aborted
+                    execution.signal.aborted
                       ? undefined
                       : waitForInFlightExec(attempt.sessionKey?.trim() || attempt.sessionId),
                 ),

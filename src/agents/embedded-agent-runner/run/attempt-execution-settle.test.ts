@@ -98,6 +98,7 @@ import {
   createFixture,
   createPersistedImageNoteFixture,
 } from "./attempt-execution-settle.test-support.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import { runEmbeddedAttemptSettledPhase as settle } from "./attempt-settle.js";
 import { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js";
 
@@ -223,6 +224,8 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     "compaction deadline",
     "collector deadline",
     "exec exit",
+    "yield exit",
+    "yield deadline",
     "provider error",
   ] as const)("settles late-started one-shot exec work on %s", async (ending) => {
     const { input, state } = createFixture(mocks);
@@ -246,12 +249,19 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     const streamSettlement = createDeferredCore();
     const delayedSettlement = ending === "deadline before join" || ending === "collector deadline";
     const compacting = ending === "compaction deadline";
-    const execTimeout = ending === "deadline" || ending === "deadline before join" || compacting;
+    const yielded = ending === "yield exit" || ending === "yield deadline";
+    const exited = ending === "exec exit" || ending === "yield exit";
+    const execTimeout = !exited && ending !== "collector deadline" && ending !== "provider error";
     let executionSignal: AbortSignal | undefined;
     const runPrompt = mocks.runPrompt.getMockImplementation()!;
     mocks.runPrompt.mockImplementationOnce(async (...args) => {
       executionSignal = getAsyncWorkSignal();
-      if (ending === "collector deadline") {
+      if (yielded) {
+        addSession(process);
+        input.runAbortController.abort(SESSIONS_YIELD_ABORT_REASON);
+        state.terminal = { kind: "aborted", source: "yield_cleanup" };
+        args[1].yieldAborted = true;
+      } else if (ending === "collector deadline") {
         void trackAsyncWork(() => transcriptWrite.promise);
       } else {
         void trackInFlightExecWork(async () => {
@@ -346,7 +356,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       } else {
         expect(completed).toBe(false);
         expect(mocks.agentEnd).not.toHaveBeenCalled();
-        if (ending === "exec exit") {
+        if (exited) {
           markExited(process, 0, null, "completed");
         }
       }
@@ -367,7 +377,9 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       expect(settled.terminal).toMatchObject(
         execTimeout || ending === "collector deadline"
           ? { kind: "timeout", source: "run_budget" }
-          : { kind: "ok" },
+          : yielded
+            ? { kind: "aborted", source: "yield_cleanup" }
+            : { kind: "ok" },
       );
       if (execTimeout) {
         expect(settled.terminal).toMatchObject({
@@ -385,7 +397,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       if (ending !== "provider error") {
         expect(mocks.agentEnd).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            event: expect.objectContaining({ success: ending === "exec exit" }),
+            event: expect.objectContaining({ success: exited }),
           }),
         );
       }

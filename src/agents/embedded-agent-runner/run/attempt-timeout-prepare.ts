@@ -5,6 +5,7 @@ import { monotonicNow } from "../../../shared/monotonic-time.js";
 import { observeAgentRunApprovalWait } from "../../agent-run-approval-wait.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { log } from "../logger.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import {
   resolveRunTimeoutDuringCompaction,
   shouldFlagCompactionTimeout,
@@ -24,7 +25,13 @@ type ExecutionDeadline =
 
 type EmbeddedAttemptTimeoutParams = Pick<
   EmbeddedRunAttemptParams,
-  "onAttemptDeadlineChanged" | "onAttemptTimeoutArmed" | "runId" | "sessionId" | "timeoutMs"
+  | "abortSignal"
+  | "oneShotCliRun"
+  | "onAttemptDeadlineChanged"
+  | "onAttemptTimeoutArmed"
+  | "runId"
+  | "sessionId"
+  | "timeoutMs"
 >;
 
 export function prepareEmbeddedAttemptTimeout(input: {
@@ -44,26 +51,40 @@ export function prepareEmbeddedAttemptTimeout(input: {
   let abortWarnTimer: NodeJS.Timeout | undefined;
   const deadlineChanged = createChangeListeners();
   const approvalWait = observeAgentRunApprovalWait(attempt);
+  const oneShotStop = attempt.oneShotCliRun ? new AbortController() : undefined;
+  const onRunAbort = () => {
+    if (oneShotStop && runAbortSignal.reason === SESSIONS_YIELD_ABORT_REASON) {
+      return;
+    }
+    oneShotStop?.abort(runAbortSignal.reason);
+    clearTimers();
+  };
   const clearTimers = () => {
     deadline = { kind: "closed" };
     approvalWait.dispose();
-    runAbortSignal.removeEventListener("abort", clearTimers);
+    runAbortSignal.removeEventListener("abort", onRunAbort);
     clearTimeout(abortTimer);
     clearTimeout(abortWarnTimer);
     deadlineChanged.publish();
     deadlineChanged.clear();
   };
   const timeout = {
+    ...(oneShotStop && {
+      oneShotStopSignal: attempt.abortSignal
+        ? AbortSignal.any([oneShotStop.signal, attempt.abortSignal])
+        : oneShotStop.signal,
+    }),
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
     onRunAbortDeadlineChanged: deadlineChanged.subscribe,
     clearTimers,
   };
   if (runAbortSignal.aborted) {
+    oneShotStop?.abort(runAbortSignal.reason);
     clearTimers();
     return timeout;
   }
-  runAbortSignal.addEventListener("abort", clearTimers, { once: true });
+  runAbortSignal.addEventListener("abort", onRunAbort, { once: true });
 
   const scheduleAbortTimer = (delayMs: number, compactionGraceUsed: boolean) => {
     const monotonicDeadlineMs = monotonicNow() + Math.max(1, delayMs);
@@ -120,6 +141,7 @@ export function prepareEmbeddedAttemptTimeout(input: {
         }
         // Settlement revalidates timeout ownership before publishing partial output.
         input.markTimedOutByRunBudget();
+        oneShotStop?.abort();
         input.abortRun(true);
       },
       Math.max(1, delayMs),

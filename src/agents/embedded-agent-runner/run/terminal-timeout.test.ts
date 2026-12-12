@@ -192,6 +192,18 @@ it("keeps a completed answer from masking a final tool-execution timeout", async
   expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
 });
 
+it("reports a final compaction timeout even when a child owes a completion", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+    promptTimeoutOutcome: { replayInvalid: true },
+    acceptedSessionSpawns: [child(true)],
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(result.meta.timeoutPhase).toBeUndefined();
+});
+
 it("reports the run tool summary in timeout metadata", async () => {
   const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
