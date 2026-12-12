@@ -408,6 +408,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let mismatch = error as? NewerStateSchemaError {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
         }
+        if let invalidConfig = error as? InvalidStartupConfigError {
+            return (
+                String(localized: "OpenClaw configuration could not be read"),
+                invalidConfig.localizedDescription)
+        }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
         {
@@ -431,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if error is NewerStateSchemaError,
+            if error is NewerStateSchemaError || error is InvalidStartupConfigError,
                let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
             {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
