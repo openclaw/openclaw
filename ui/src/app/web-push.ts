@@ -1,3 +1,4 @@
+import type { WebPushCompletion } from "../../../src/shared/web-push-completion.js";
 import { isIosBrowserPlatform } from "../lib/browser-platform.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -87,6 +88,19 @@ export function createWebPushCapability(
   });
   return {
     snapshot,
+    viewed(completion: WebPushCompletion, stillPresented: () => boolean) {
+      const client = gateway.snapshot.client;
+      const profileId = gateway.snapshot.selfUser?.id;
+      void runtime?.then((runtimeOwner) => {
+        if (
+          gateway.snapshot.client === client &&
+          gateway.snapshot.selfUser?.id === profileId &&
+          stillPresented()
+        ) {
+          runtimeOwner?.viewed(completion, stillPresented);
+        }
+      });
+    },
     subscribe(listener: () => void) {
       render = listener;
       return () => {

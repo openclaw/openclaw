@@ -135,8 +135,9 @@ export function projectChatTerminalMessage(params: {
   timestamp: number;
   canvasBlocks: ChatCanvasBlock[];
   idempotencyKey?: string;
+  messageId?: string;
 }) {
-  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
+  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey, messageId } = params;
   return appendChatCanvasBlocksToMessage(
     {
       role: "assistant",
@@ -150,7 +151,15 @@ export function projectChatTerminalMessage(params: {
               canvasBlocks,
             ),
           }),
-      ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+      ...(idempotencyKey || messageId
+        ? {
+            __openclaw: {
+              runId,
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+              ...(messageId ? { id: messageId } : {}),
+            },
+          }
+        : {}),
     },
     canvasBlocks,
   );

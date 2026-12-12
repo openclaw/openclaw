@@ -36,7 +36,10 @@ import {
   extractChatToolResultCanvasPreview,
 } from "./chat-display-projection.canvas.js";
 import { shouldSuppressAssistantEventForLiveChat } from "./live-chat-projector.js";
-import { captureNotificationRunFacts, markMediaReply } from "./notification-run-facts.js";
+import {
+  captureNotificationRunFacts,
+  completeNotificationRunFacts,
+} from "./notification-run-facts.js";
 import type {
   GatewayBroadcastFn,
   GatewayBroadcastOpts,
@@ -428,6 +431,14 @@ export function createAgentEventHandler({
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data?.assistantTranscriptIdempotencyKey,
           );
+          const terminalAssistantTranscriptMessageId = readStringValue(
+            evt.data?.assistantTranscriptMessageId,
+          );
+          const terminalCompletionMessageId = terminalAssistantTranscriptIdempotencyKey
+            ? `key:${terminalAssistantTranscriptIdempotencyKey}`
+            : terminalAssistantTranscriptMessageId
+              ? `id:${terminalAssistantTranscriptMessageId}`
+              : undefined;
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
@@ -467,6 +478,7 @@ export function createAgentEventHandler({
                     timestamp,
                     canvasBlocks,
                     idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    messageId: terminalAssistantTranscriptMessageId,
                   })
                 : undefined;
             if (terminalState !== "error") {
@@ -486,11 +498,12 @@ export function createAgentEventHandler({
               }
               sendLivePayload("chat", terminalSessionKey, payload, {
                 ...terminalDelivery,
-                notificationRun: markMediaReply(
+                notificationRun: completeNotificationRunFacts(
                   notificationRun,
                   !payload.message &&
                     terminalState === "done" &&
                     Boolean(run?.managedMediaUrls?.size),
+                  terminalCompletionMessageId,
                 ),
               });
               return;

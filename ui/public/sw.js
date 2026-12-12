@@ -657,6 +657,7 @@ self.addEventListener("push", (event) => {
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
+      ...(data.completion ? { completion: data.completion } : {}),
     },
   };
 

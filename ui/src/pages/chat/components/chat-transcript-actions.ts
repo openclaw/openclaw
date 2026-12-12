@@ -134,6 +134,7 @@ export function createTranscriptMessageOptions(
     replyNavigationId: props.replyMessageAccess?.navigationId,
     onOpenSidebar: actions.onOpenSidebar,
     sessionKey: props.sessionKey,
+    transcriptVisible: props.transcriptVisible,
     skillCommands: props.skillCommands,
     boardProvider: props.boardProvider,
     widgetLayout: props.widgetLayout,

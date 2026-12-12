@@ -217,6 +217,7 @@ export async function clearBoundWebPushSubscription(params: {
 }
 
 type WebPushPayload = {
+  completion?: import("../shared/web-push-completion.js").WebPushCompletion & { profileId: string };
   title: string;
   body?: string;
   renotify?: boolean;
@@ -262,6 +263,14 @@ export async function prepareWebPushNotificationSender(
           if (payload.icon && Buffer.byteLength(encodedPayload) > 3_993) {
             const { icon: _icon, ...withoutIcon } = payload;
             encodedPayload = JSON.stringify(withoutIcon);
+          }
+          if (payload.completion && Buffer.byteLength(encodedPayload) > 3_993) {
+            const { completion: _completion, ...withoutCompletion } = payload;
+            encodedPayload = JSON.stringify(withoutCompletion);
+            if (withoutCompletion.icon && Buffer.byteLength(encodedPayload) > 3_993) {
+              const { icon: _icon, ...withoutIcon } = withoutCompletion;
+              encodedPayload = JSON.stringify(withoutIcon);
+            }
           }
           // Refresh hourly, with 11–12 hours remaining for push-service clock skew.
           const expiration = (Math.floor(Date.now() / 3_600_000) + 12) * 3_600;

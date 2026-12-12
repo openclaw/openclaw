@@ -13,6 +13,7 @@ export type AgentRunTerminalReceipt = {
   successfulToolNames: string[];
   /** Exact saved assistant occurrence, independent of attempt terminal ownership. */
   assistantTranscriptIdempotencyKey?: string;
+  assistantTranscriptMessageId?: string;
   /** A final reply was delivered to the external source conversation. */
   sourceReplyDelivered?: true;
   rerouted: boolean;

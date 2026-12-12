@@ -148,6 +148,7 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     finishing(terminal, {
       error: "first failure",
       assistantTranscriptIdempotencyKey: "saved-A",
+      assistantTranscriptMessageId: "saved-row-A",
     });
     terminal.capture("error", new Error("first failure"));
     expect(emitAgentEvent).not.toHaveBeenCalled();
@@ -158,6 +159,7 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
     const { data } = emitted();
     expect(data.assistantTranscriptIdempotencyKey).toBe(retry ? undefined : "saved-A");
+    expect(data.assistantTranscriptMessageId).toBe(retry ? undefined : "saved-row-A");
     expect(data.error).toBe(retry ? "preparation failed" : "first failure");
     expect(data.executionSettled).toBe(true);
   });

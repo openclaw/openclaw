@@ -721,6 +721,8 @@ async function runEmbeddedAgentForSession(
             ? {
                 assistantTranscriptIdempotencyKey:
                   result.meta.agentMeta.terminalReceipt.assistantTranscriptIdempotencyKey,
+                assistantTranscriptMessageId:
+                  result.meta.agentMeta.terminalReceipt.assistantTranscriptMessageId,
               }
             : {}),
         });

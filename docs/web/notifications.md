@@ -100,6 +100,16 @@ On iPhone and iPad, Web Push is available only after two steps. First, install t
 
 Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
 
+When you view a final reply in the foreground, the browser dismisses its matching completion alert.
+Opening a session or loading history alone does not count. Unseen replies, other profiles,
+and older alerts without matching message identity remain untouched.
+If matching metadata would exceed the push service’s payload limit, the Gateway sends
+the alert without it. That alert needs manual dismissal.
+
+Only alerts already delivered when the browser checks are dismissed. A push that arrives afterward
+may need manual dismissal; the page does not retain read acknowledgments or retry on delivery.
+This does not synchronize dismissal across devices or change other notification categories.
+
 The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay. Subscription endpoints must be public HTTPS hosts: the Gateway refuses loopback, private-network and link-local endpoints at registration and again at delivery, including names that resolve to them. The `198.18.0.0/15` range used by fake-IP proxies stays allowed. When the Gateway reaches the internet through an HTTP proxy (`NODE_USE_ENV_PROXY` or its managed proxy), Web Push still goes through that proxy.
 
 ### Receive human mention alerts

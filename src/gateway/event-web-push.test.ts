@@ -309,6 +309,53 @@ describe("event Web Push classification", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it("preserves involving-me delivery without completion dismissal metadata", async () => {
+    setCompletionSession();
+    setRecipients(makeSubscription("involved-device", PROFILE, { sessionScope: "involving-me" }));
+    mocks.readCapabilityEntry.mockReturnValue({
+      entry: {
+        sessionId: "session-1",
+        createdActor: { type: "human", source: "profile", id: PROFILE },
+      },
+    });
+    finishAgent(undefined, { sessionKey: "agent:research:thread.1" }, researchContext);
+    await authorityCompleted.promise;
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0]?.[0].payload).not.toHaveProperty("completion");
+  });
+
+  it.each(["run-1", "ticket-42:user"])(
+    "binds canonical completion identity to each profile (%s)",
+    async (runId) => {
+      const alice = makeSubscription("alice-device", "alice");
+      const bob = makeSubscription("bob-device", "bob");
+      setRecipients(alice, bob);
+      finishAgent(
+        undefined,
+        {
+          sessionKey: "agent:research:thread.1",
+          runId,
+          message: {
+            role: "assistant",
+            content: "Done",
+            __openclaw: { runId, idempotencyKey: "final-1" },
+          },
+        },
+        researchContext,
+      );
+      await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+      for (const [call] of mocks.send.mock.calls) {
+        expect(call.payload.completion).toEqual({
+          agentId: "research",
+          sessionKey: "agent:research:thread.1",
+          runId: runId === "ticket-42:user" ? "ticket-42" : runId,
+          messageId: "key:final-1",
+          profileId: call.subscriptions[0].userProfileId,
+        });
+      }
+    },
+  );
+
   it("includes the selected avatar only for identified agent notifications", async () => {
     const identified = makeSubscription("identified");
     const privateTarget = makeSubscription("private", PROFILE, { detailLevel: "private" });
