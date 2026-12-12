@@ -170,6 +170,13 @@ describe("remote model catalog overlay", () => {
     },
   );
 
+  it("reuses the published snapshot when stored bytes are unchanged", async () => {
+    const published = expectDefined(await prepareStartup(), "startup catalog");
+
+    expect(await readUpdate({})).toBe(published);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["invalid JSON", "{", SyntaxError],
     ["invalid pricing", { pricing: { "openai/gpt-external": { input: -1, output: 2 } } }, ZodError],
