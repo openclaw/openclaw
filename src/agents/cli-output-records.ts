@@ -601,23 +601,6 @@ export function parseClaudeCliJsonlResult(params: {
   };
 }
 
-// A tool-split turn streams pre-tool answer text the terminal result envelope
-// omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content. The result
-// must match the complete final streamed message: a bare suffix match inside a
-// single divergent message defers to the authoritative result envelope.
-export function preferStreamedClaudeTextOverResult(params: {
-  streamedText: string;
-  finalMessageText: string;
-  resultText: string;
-}): boolean {
-  return (
-    Boolean(params.resultText) &&
-    params.streamedText !== params.resultText &&
-    params.finalMessageText === params.resultText
-  );
-}
-
 // Assistant-message boundaries join with one blank line; add only the missing
 // newlines so messages that already end or start with breaks are not
 // double-spaced.
