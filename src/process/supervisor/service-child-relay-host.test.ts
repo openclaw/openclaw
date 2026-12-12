@@ -1320,6 +1320,41 @@ it("retries an uncertain retained Stop without releasing custody", async () => {
   adapter.dispose();
 });
 
+it("forwards only an accepted uncertain target retry after whole Stop begins", async () => {
+  const { stub, frames, emit, adapter } = await startRetainedRelay("darwin");
+  const target = { pid: 1236, startTime: 100, ownedBySupervisor: true };
+  const sibling = { pid: 1237, startTime: 101, ownedBySupervisor: true };
+  emit({ type: "root-result", code: 0, signal: null });
+  emit({ type: "survivors", survivors: [target, sibling] });
+  stub.stdout.end();
+  stub.stderr.end();
+  await adapter.wait();
+  await adapter.waitForSurvivors!();
+  const first = adapter.stopTarget!(target);
+  adapter.kill("SIGTERM");
+  const uncertain = { status: "uncertain" as const, reason: "target KILL denied" };
+  emit({ type: "stop-result", outcome: uncertain });
+  await expect(adapter.waitForStop!()).resolves.toEqual(uncertain);
+  await expect(first).resolves.toEqual(uncertain);
+  const retry = adapter.stopTarget!(target);
+  expect(adapter.stopTarget!(target)).toBe(retry);
+  await expect(adapter.stopTarget!(sibling)).resolves.toEqual(uncertain);
+  await nextTurn();
+  const requests = frames().filter((frame) => frame.type === "target-stop");
+  expect(requests).toHaveLength(2);
+  expect(requests.map((request) => request.target)).toEqual([target, target]);
+  expect(frames().filter((frame) => frame.type === "cancel")).toHaveLength(1);
+  emit({
+    type: "target-stop-result",
+    requestSequence: requests[1].sequence,
+    outcome: { status: "stopped" },
+  });
+  await expect(retry).resolves.toEqual({ status: "stopped" });
+  closeStub(stub);
+  await adapter.waitForExtinction().catch(() => {});
+  adapter.dispose();
+});
+
 it.each(["stopped", "uncertain"] as const)(
   "keeps accepted target cleanup across a %s one-shot handoff",
   async (status) => {
