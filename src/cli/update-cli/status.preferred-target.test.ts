@@ -219,6 +219,7 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       await expectTarget(channel, "v2026.9.2", nextSha);
     }
+    const servingBranch = await git(serving, "rev-parse", "--abbrev-ref", "HEAD");
     const launcher = await writeLauncher(resolvePrefix());
     const marker = path.join(serving, ".openclaw-launcher");
     await fs.writeFile(marker, `${launcher}\n`);
@@ -232,7 +233,7 @@ it.each(["checkout", "linked", "bare"] as const)(
         git: {
           root: serving,
           sha,
-          branch: "serving-attached",
+          branch: servingBranch,
           dirty: true,
           error: expect.stringContaining("forwarding marker"),
         },
