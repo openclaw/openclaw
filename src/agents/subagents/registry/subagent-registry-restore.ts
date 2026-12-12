@@ -1,5 +1,4 @@
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { restoreSavedChildStatuses } from "../completion/subagent-completion-admission.store.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   restoreSubagentRunsFromDisk,
@@ -53,13 +52,9 @@ export function createSubagentRegistryRestorer(config: {
 
   return {
     restoreOnce,
-    async activate(): Promise<void> {
+    activate(): Promise<void> {
       config.ensureListener();
-      const context = captureOpenClawStateWorkerContext();
-      const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(context);
-      await restoreOnce(true, context);
-      await restoreSavedChildStatuses(config.runs, { context, assertCurrent });
-      assertCurrent();
+      return restoreOnce(true);
     },
     reset() {
       restored = false;
