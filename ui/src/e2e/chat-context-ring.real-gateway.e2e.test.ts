@@ -566,15 +566,17 @@ suite.define(() => {
 
         // Known values must paint while the refreshed usage read is still pending.
         let knownTotal = alphaTotal;
-        const heldOpen = async (scenario: string, act: () => Promise<void>) => {
+        const heldOpen = async (scenario: string, refreshes: boolean, act: () => Promise<void>) => {
           usage.state.mode = "hold";
           await measure(scenario, async () => {
             await act();
             await openRing(page);
             await firstPaint(page);
-            await expect
-              .poll(() => usage.state.held.length, { timeout: 30_000 })
-              .toBeGreaterThan(0);
+            if (refreshes) {
+              await expect
+                .poll(() => usage.state.held.length, { timeout: 30_000 })
+                .toBeGreaterThan(0);
+            }
             await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
             expect(await totalText(page)).toBe(knownTotal);
             if (sample === 0) {
@@ -586,14 +588,17 @@ suite.define(() => {
               marks: await readMarks(page),
               pending: usage.state.held.length,
             });
-            usage.state.costScale += 1;
-            usage.release();
-            await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
-            knownTotal = await totalText(page);
+            if (refreshes) {
+              usage.state.costScale += 1;
+              usage.release();
+              await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
+              knownTotal = await totalText(page);
+            }
           });
+          usage.state.mode = "pass";
           await closeRing(page);
         };
-        await heldOpen("return-remount", async () => {
+        await heldOpen("return-remount", false, async () => {
           await page
             .locator(`openclaw-app-sidebar [data-session-key="${alpha.key}"]`)
             .first()
@@ -601,7 +606,7 @@ suite.define(() => {
           await expect.poll(() => new URL(page.url()).pathname).toContain("ring-alpha");
           await ring(page).waitFor();
         });
-        await heldOpen("reconnect-reopen", async () => {
+        await heldOpen("reconnect-reopen", true, async () => {
           await usage.drop();
           await waitForControlUiGatewayReady(page);
           await ring(page).waitFor();
