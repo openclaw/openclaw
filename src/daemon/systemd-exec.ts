@@ -160,7 +160,7 @@ function isSystemdUnitAlreadyMissingOrInactive(detail: string, unitName: string)
   const escapedUnitName = escapeRegExp(normalizeLowercaseStringOrEmpty(unitName));
   return new RegExp(
     `^(?:failed to (?:disable unit|stop\\s+${escapedUnitName}):\\s*)?` +
-      `(?:unit file\\s+${escapedUnitName}\\s+does not exist|` +
+      `(?:unit(?: file)?\\s+${escapedUnitName}\\s+does not exist|` +
       `unit\\s+${escapedUnitName}(?:\\s+is)?\\s+` +
       `(?:inactive|not\\s+active|not\\s+loaded|not-found|could not be found))[.!]?$`,
     "u",
