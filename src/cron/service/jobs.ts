@@ -25,7 +25,12 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
 } from "../types.js";
-import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import {
+  canKeepRecipientThread,
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+} from "./delivery-merge.js";
+import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -449,7 +454,25 @@ export function applyJobPatch(
   });
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
-    job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
+    const delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
+    if (
+      job.failureAlert &&
+      job.failureAlert.threadId !== undefined &&
+      (delivery?.to !== job.delivery?.to || delivery?.channel !== job.delivery?.channel)
+    ) {
+      const context = { deps: opts ?? {} };
+      const before = resolveFailureAlert(context, job);
+      const after = resolveFailureAlert(context, { ...job, delivery });
+      if (
+        before?.to &&
+        (!after?.to ||
+          before.channel !== after.channel ||
+          !canKeepRecipientThread(before.to, after.to, after.channel))
+      ) {
+        job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId: null });
+      }
+    }
+    job.delivery = delivery;
   }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);

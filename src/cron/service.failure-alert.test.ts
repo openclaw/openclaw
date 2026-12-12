@@ -68,6 +68,44 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 
 describe("CronService failure alerts", () => {
   it.each([
+    { name: "inherited recipient", savedTopic: undefined, sentTopic: 77 },
+    { name: "replacement topic", replacement: 88, savedTopic: 88, sentTopic: 88 },
+    {
+      name: "global failure recipient",
+      failureTo: "channel:333333333333333333",
+      savedTopic: 41,
+      sentTopic: 41,
+    },
+    {
+      name: "same recipient with a prefix",
+      to: "telegram:-1001111111111",
+      savedTopic: 41,
+      sentTopic: 41,
+    },
+  ])(
+    "routes an edited announcement's alert with $name",
+    ({ replacement, failureTo, to = "-1002222222222", savedTopic, sentTopic }) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+          const job = await addJob("weekly report", {
+            delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
+            failureAlert: { after: 1, threadId: 41 },
+          });
+          await cron.update(job.id, {
+            delivery: { to, threadId: 77 },
+            ...(replacement !== undefined ? { failureAlert: { threadId: replacement } } : {}),
+          });
+
+          const alert = (await cron.readJob(job.id))?.failureAlert;
+          expect.soft(alert && alert.threadId).toBe(savedTopic);
+          await runJob(job, 1, timeoutFailure);
+          expectAlertFields(sendCronFailureAlert, { to: failureTo ?? to, threadId: sentTopic });
+        },
+        failureTo ? { failureAlert: { enabled: true, channel: "discord", to: failureTo } } : {},
+      ),
+  );
+
+  it.each([
     [true, "This run sent a message to Telegram."],
     [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
     [false, "No message from this run reached Telegram."],
