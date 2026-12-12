@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   GatewayErrorDetailCodes,
   errorShape,
@@ -556,7 +560,9 @@ export async function applyTemplateAddForRequest(
         },
       }),
   );
-  return greetingPending && result.status === "complete"
+  return greetingPending &&
+    result.status === "complete" &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING)
     ? { ...result, greetingPending: true }
     : result;
 }
