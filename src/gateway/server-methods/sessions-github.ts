@@ -42,10 +42,7 @@ import {
   GitHubToolRebaseParamsSchema,
   type GitHubToolRebaseParams,
 } from "../github-publication-rebase.js";
-import {
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-} from "../github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
 import { readSharedGitHubPublication } from "../github-publication-shared-read.js";
 import { prepareGitHubPublicationTaskWorkspace } from "../github-publication-task-workspace.js";
 import { WRITE_SCOPE, authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
@@ -298,7 +295,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         sessionKey: loaded.canonicalKey,
         agentId: caller?.agentId ?? loaded.agentId,
       };
-      const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+      const admitted = await admitGitHubPublicationRequester(session, { request: options });
       using _ = { [Symbol.dispose]: () => admitted.release() };
 
       if (params.workspacePath !== undefined && admitted.requester.snapshot.participation) {
@@ -398,17 +395,16 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
       }
       if (task) {
         const runId = caller?.workspacePublicationRunId ?? caller?.operationalRunInstance?.runId;
-        const taskRequester = await prepareGitHubPublicationTaskRequester(
-          admitted.requester,
-          task,
-          {
+        const taskRequester = await admitGitHubPublicationRequester(task, {
+          transfer: admitted.requester,
+          origin: {
             ...session,
             sessionId: loaded.entry.sessionId,
             lifecycleRevision: loaded.entry.lifecycleRevision ?? null,
             ...(runId ? { runId } : {}),
           },
-          context.getCommittedRuntimeConfig ?? context.getRuntimeConfig,
-        );
+          getCommittedRuntimeConfig: context.getCommittedRuntimeConfig ?? context.getRuntimeConfig,
+        });
         using taskLifetime = {
           requester: taskRequester.requester,
           [Symbol.dispose]: taskRequester.release,

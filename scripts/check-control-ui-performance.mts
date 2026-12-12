@@ -120,7 +120,9 @@ const controlUiPerformanceBudgets = {
   // allow +500 B for observed merge-ref drift, with no added headroom.
   // Opening-socket error retry (#218104): measured 829,348 B (+15 B over paired base 2e3b88a8)
   // plus 64 B headroom.
-  newBootJsGzipBytes: 831_010,
+  // Inactive-agent unread from the shared roster window (#217699): measured 830,492 B
+  // (+364 B over paired base 97601790) plus 64 B headroom.
+  newBootJsGzipBytes: 831_353,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
