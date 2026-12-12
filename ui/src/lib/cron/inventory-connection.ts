@@ -32,7 +32,16 @@ export type Entry<Row> = {
     subscribers: Set<Subscriber>;
   };
 };
+export type CardJob = Pick<
+  CronJob,
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+> & {
+  schedule?: CronJob["schedule"];
+  payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
+};
+
 export type Inventory = {
+  cardJobs?: Map<string, CardJob>;
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -88,6 +97,7 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
     return;
   }
   owner.version += 1;
+  owner.cardJobs = undefined;
   owner.runtime.clear();
   if (!owner.debounce) {
     const { promise, resolve } = Promise.withResolvers<void>();

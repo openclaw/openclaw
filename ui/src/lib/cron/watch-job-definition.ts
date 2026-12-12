@@ -4,13 +4,32 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
 import { canManageCronJob } from "./human-owner.ts";
-import { getCronInventory, isCronInventoryInvalidation } from "./inventory-connection.ts";
+import {
+  getCronInventory,
+  isCronInventoryInvalidation,
+  type CardJob,
+} from "./inventory-connection.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 
-type CardJob = Pick<
-  CronJob,
-  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
-> & { schedule?: CronJob["schedule"]; payloadSource?: CronJob["payloadSource"] };
+function rememberCardJob(jobs: Map<string, CardJob>, job: CronJob) {
+  const { id, name, displayName, enabled, schedule, configRevision, ownerProfileId, updatedAtMs } =
+    job;
+  jobs.set(id, {
+    id,
+    name,
+    displayName,
+    enabled,
+    schedule,
+    configRevision,
+    ownerProfileId,
+    updatedAtMs,
+    payloadSource: job.payloadSource && { kind: job.payloadSource.kind },
+  });
+  if (jobs.size > 128) {
+    jobs.delete(jobs.keys().next().value!);
+  }
+}
+
 export type CronJobObservation = {
   job?: CardJob;
   loading: boolean;
@@ -26,6 +45,7 @@ export function watchCronJobDefinition(
   gateway: ApplicationGateway,
   id: string,
   publish: (state: CronJobObservation) => void,
+  options: { reuseForChat?: boolean } = {},
 ) {
   let state: CronJobObservation = { loading: true, writable: false };
   let generation = 0;
@@ -60,6 +80,12 @@ export function watchCronJobDefinition(
       update({ loading: false, writable: false });
       return;
     }
+    const inventory = getCronInventory(source);
+    const jobs =
+      options.reuseForChat && inventory.hello === hello
+        ? (inventory.cardJobs ??= new Map())
+        : undefined;
+    jobs?.delete(id);
     const request = new AbortController();
     reader = request;
     update({
@@ -69,7 +95,7 @@ export function watchCronJobDefinition(
     });
     try {
       // The connection owner coalesces bursts of definition/visibility invalidations.
-      const debounce = debounced && getCronInventory(source).debounce;
+      const debounce = debounced && inventory.debounce;
       if (debounce) {
         await debounce.promise;
         request.signal.throwIfAborted();
@@ -83,6 +109,9 @@ export function watchCronJobDefinition(
         return;
       }
       awaitingWriteReconciliation = false;
+      if (jobs) {
+        rememberCardJob(jobs, job);
+      }
       update({ job, loading: false, writable: writable(job), error: state.error });
     } catch (error) {
       if (!request.signal.aborted) {
@@ -119,7 +148,13 @@ export function watchCronJobDefinition(
       void read(true);
     }
   });
-  void read();
+  const inventory = client && options.reuseForChat && getCronInventory(client);
+  const saved = inventory && inventory.hello === hello && inventory.cardJobs?.get(id);
+  if (saved) {
+    update({ job: saved, loading: false, writable: writable(saved) });
+  } else {
+    void read();
+  }
   return {
     retry: read,
     setEnabled(enabled: boolean) {
@@ -135,6 +170,7 @@ export function watchCronJobDefinition(
         return false;
       }
       const scope = generation;
+      getCronInventory(client).cardJobs?.delete(id);
       awaitingWriteReconciliation = true;
       reader?.abort();
       update({ job, loading: false, writable: false, saving: enabled });
