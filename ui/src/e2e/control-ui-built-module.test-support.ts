@@ -1,6 +1,7 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
+import type { Manifest } from "vite";
 import { inject } from "vitest";
 import { selectControlUiRoutePreloads } from "../../../src/gateway/control-ui-route-preloads.ts";
 import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
@@ -64,7 +65,8 @@ export function controlUiE2eBuiltModuleRequest(
 ): RegExp {
   const { assetsDir } = buildPaths(buildRoot);
   const sourceSuffix = `/${modulePath.replaceAll("\\", "/")}`;
-  const chunks = readdirSync(assetsDir).filter((file) => {
+  const files = readdirSync(assetsDir);
+  const chunks = files.filter((file) => {
     if (!file.endsWith(".js.map")) {
       return false;
     }
@@ -73,6 +75,14 @@ export function controlUiE2eBuiltModuleRequest(
     );
     return sourceMap.sources.some((source) => source.replaceAll("\\", "/").endsWith(sourceSuffix));
   });
+  const manifestPath = path.join(assetsDir, "../.vite/manifest.json");
+  if (chunks.length === 0 && existsSync(manifestPath)) {
+    const manifest: Manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const entry = manifest[sourceSuffix.replace(/^\/ui\//u, "")];
+    if (entry?.isDynamicEntry) {
+      chunks.push(...files.filter((file) => `assets/${file}` === `${entry.file}.map`));
+    }
+  }
   if (chunks.length !== 1) {
     throw new Error(`Expected one built chunk for ${modulePath}, found ${chunks.length}`);
   }

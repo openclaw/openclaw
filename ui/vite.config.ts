@@ -940,6 +940,7 @@ export default function controlUiViteConfig(
         // Explicit groups do not absorb each other's dependencies. These settings
         // preserve execution order while keeping the startup chunks bounded.
         preserveEntrySignatures: "allow-extension",
+        optimization: { inlineConst: true },
         output: {
           codeSplitting: controlUiCodeSplitting,
           strictExecutionOrder: true,
