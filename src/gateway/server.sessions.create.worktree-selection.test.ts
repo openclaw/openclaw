@@ -116,6 +116,7 @@ test.for([
     catalogTarget: undefined,
     parentEntry: {
       ...parentSelection.expectedEntry,
+      agentRuntimeOverrideSource: "user" as const,
       modelOverrideSource: "user" as const,
       authProfileOverrideSource: "user" as const,
     },

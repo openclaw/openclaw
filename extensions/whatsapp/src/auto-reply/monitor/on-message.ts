@@ -226,21 +226,11 @@ export function createWebOnMessageHandler(params: {
 
       return { self, inboundPolicy };
     };
-    const snapshotHistory = (edit?: AdmittedWebInboundMessage) =>
-      snapshotGroupHistory(
-        params.groupHistories,
-        groupHistoryKey,
-        admission.ingress.admission === "dispatch",
-        edit,
-        account.authDir,
-      );
-    if (
-      msg.event.revision === "revoke" ||
-      (msg.event.revision === "edit" && msg.wasMentioned === false)
-    ) {
-      const messageId = msg.event.id;
+    const revisionId = msg.event.revision ? msg.event.id : undefined;
+    let groupConfig = cfg;
+    if (msg.event.revision) {
       if (
-        !messageId ||
+        !revisionId ||
         conversationKind !== "group" ||
         admission.ingress.admission !== "dispatch"
       ) {
@@ -250,52 +240,55 @@ export function createWebOnMessageHandler(params: {
         (await resolveWhatsAppAdmissionChannelIngress(admission, {
           agentId: route.agentId,
           sessionKey: route.sessionKey,
-          messageId,
+          messageId: revisionId,
           inboundEventKind: "user_request",
         })) ?? admission.channelIngress;
-      if (
-        (access?.ingress ?? admission.ingress).admission !== "dispatch" ||
-        !resolveGroupAccess(params.loadConfig?.() ?? cfg)
-      ) {
+      if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
         return;
       }
-      const pending = editGroupHistory(
+      groupConfig = params.loadConfig?.() ?? cfg;
+    }
+    const groupAccess = conversationKind === "group" ? resolveGroupAccess(groupConfig) : undefined;
+    if (conversationKind === "group" && !groupAccess) {
+      return;
+    }
+    let edit: ReturnType<typeof editGroupHistory>;
+    if (revisionId) {
+      const revoked = msg.event.revision === "revoke";
+      edit = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,
         getSenderIdentity(msg, account.authDir),
-        messageId,
-        msg.event.revision === "revoke" ? null : msg.payload.body,
+        revisionId,
+        revoked ? null : msg.payload.body,
       );
-      if (pending) {
-        cacheInboundMessageEdit(
-          admission.accountId,
-          msg.platform.chatJid,
-          messageId,
-          msg.event.revision === "revoke"
-            ? null
-            : {
-                body: msg.payload.body,
-                participant: msg.platform.senderJid,
-              },
-        );
-      }
-      return;
-    }
-    const groupAccess = conversationKind === "group" ? resolveGroupAccess(cfg) : undefined;
-    if (conversationKind === "group" && !groupAccess) {
-      return;
-    }
-    using editHistory = msg.event.revision === "edit" ? snapshotHistory(msg) : undefined;
-    if (msg.event.revision === "edit") {
-      if (!editHistory || !msg.event.id) {
+      if (!edit) {
         return;
       }
-      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
-        body: msg.payload.body,
-        participant: msg.platform.senderJid,
-      });
+      cacheInboundMessageEdit(
+        admission.accountId,
+        msg.platform.chatJid,
+        revisionId,
+        revoked
+          ? null
+          : {
+              body: msg.payload.body,
+              participant: msg.platform.senderJid,
+            },
+      );
+      if (revoked || msg.wasMentioned === false) {
+        return;
+      }
     }
+    const snapshotHistory = () =>
+      snapshotGroupHistory(
+        params.groupHistories,
+        groupHistoryKey,
+        admission.ingress.admission === "dispatch",
+        edit,
+      );
+    using editHistory = edit ? snapshotHistory() : undefined;
 
     // Share one transcript across broadcast agents, after DM or group admission.
     // Null records a completed attempt; undefined permits a later preflight.
@@ -407,7 +400,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        if (msg.event.revision === "edit") {
+        if (msg.event.revision) {
           return { shouldProcess: false } as const;
         }
         const senderIdentity = groupSender;
