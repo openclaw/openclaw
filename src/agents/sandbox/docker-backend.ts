@@ -53,12 +53,13 @@ import {
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
+import type { PreparedTemporarySkills } from "./workspace-layout.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
 export type PreparedDockerSandbox = {
   target?: DockerPersistentExecTarget;
-  syncSkills?: () => Promise<void>;
+  temporarySkills?: PreparedTemporarySkills;
 };
 
 const dockerSandboxReadiness = new WeakMap<
@@ -100,7 +101,7 @@ async function createContainerSandboxBackend(
     {
       engine: configuredEngine,
       ...(dockerTarget ? { dockerTarget } : {}),
-      syncSkills: preparedDocker?.syncSkills,
+      temporarySkills: preparedDocker?.temporarySkills,
       scopeKey: params.scopeKey,
       workspaceDir: params.workspaceDir,
       workspaceSource: params.workspaceSource,

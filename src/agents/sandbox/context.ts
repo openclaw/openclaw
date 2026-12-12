@@ -380,7 +380,7 @@ async function resolveSandboxContextWithAuthority(
               operatorAuthority,
               githubIdentity,
               guard,
-              preparedDocker && { ...preparedDocker, syncSkills: layout.syncSkills },
+              preparedDocker && { ...preparedDocker, temporarySkills: layout.temporarySkills },
             );
           };
 

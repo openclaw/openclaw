@@ -21,7 +21,7 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
-import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
@@ -48,8 +48,9 @@ import {
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, protectsTemporarySkills, slugifySessionKey } from "./shared.js";
+import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import type { PreparedTemporarySkills } from "./workspace-layout.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -99,7 +100,7 @@ type EnsureSandboxContainerParams = {
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
   dockerTarget?: DockerPersistentExecTarget;
-  syncSkills?: () => Promise<void>;
+  temporarySkills?: PreparedTemporarySkills;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -226,30 +227,21 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.mount_prepare");
-  const mountPlan = await prepareSandboxMountPlan({
-    engine,
-    workspaceDir: params.workspaceDir,
-    workspaceSource: params.workspaceSource,
-    assertCurrent: params.assertCurrent,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    skillsWorkspaceDir: params.skillsWorkspaceDir,
-    workdir: params.cfg.docker.workdir,
-    workspaceAccess: params.cfg.workspaceAccess,
-    binds: params.cfg.docker.binds,
-    tmpfs: params.cfg.docker.tmpfs,
-    readOnlyResourceMounts: params.readOnlyResourceMounts,
-  });
-  if (
-    params.syncSkills &&
-    params.skillsWorkspaceDir &&
-    !protectsTemporarySkills(
-      mountPlan,
-      params.cfg.docker.workdir,
-      Boolean(await resolveDockerSourceNamespace(engine)),
-    )
-  ) {
-    throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
-  }
+  const mountPlan =
+    params.temporarySkills?.mountPlan ??
+    (await prepareSandboxMountPlan({
+      engine,
+      workspaceDir: params.workspaceDir,
+      workspaceSource: params.workspaceSource,
+      assertCurrent: params.assertCurrent,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      skillsWorkspaceDir: params.skillsWorkspaceDir,
+      workdir: params.cfg.docker.workdir,
+      workspaceAccess: params.cfg.workspaceAccess,
+      binds: params.cfg.docker.binds,
+      tmpfs: params.cfg.docker.tmpfs,
+      readOnlyResourceMounts: params.readOnlyResourceMounts,
+    }));
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
     docker: params.cfg.docker,
@@ -275,7 +267,7 @@ async function ensureSandboxContainerLifecycle<T>(
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
   const state = await containerState(engine, containerName, {
-    strict: needsSetupReservation || Boolean(params.syncSkills),
+    strict: needsSetupReservation || Boolean(params.temporarySkills),
   });
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
@@ -295,7 +287,7 @@ async function ensureSandboxContainerLifecycle<T>(
     hashMismatch = !currentHash || currentHash !== expectedHash;
     if (
       !hashMismatch &&
-      params.syncSkills &&
+      params.temporarySkills &&
       (await compareSandboxMountPlan({
         engine,
         containerName: containerId,
@@ -380,9 +372,9 @@ async function ensureSandboxContainerLifecycle<T>(
       }
     }
   }
-  if (params.syncSkills) {
+  if (params.temporarySkills) {
     params.assertCurrent?.();
-    await params.syncSkills();
+    await params.temporarySkills.sync();
     params.assertCurrent?.();
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");

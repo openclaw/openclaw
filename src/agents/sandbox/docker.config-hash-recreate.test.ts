@@ -649,28 +649,26 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
-  it("checks writable aliases after translating skills to Docker host paths", async () => {
-    const skillsWorkspaceDir = fs.realpathSync(tempDirs.make("openclaw-skills-"));
-    fs.mkdirSync(path.join(skillsWorkspaceDir, "skills"));
-    resolveDockerSourceNamespace.mockResolvedValue([
-      { type: "bind", source: "/host/work", destination: workspaceDir, writable: true },
-      { type: "bind", source: "/host/state/slot", destination: skillsWorkspaceDir, writable: true },
-    ]);
-    cfg.docker.binds = ["/host/state:/extra:rw"];
-    cfg.docker.dangerouslyAllowExternalBindSources = true;
-    const syncSkills = vi.fn(async () => {});
-    prepareCreation(true);
-    await expect(ensure({ skillsWorkspaceDir, syncSkills })).rejects.toThrow("writable mounts");
-    expect(syncSkills).not.toHaveBeenCalled();
-    expectNoMutation();
-  });
+
+  async function prepareTemporarySkills(sync: () => Promise<void>) {
+    const { prepareSandboxMountPlanFilesystem } = await import("./mount-plan.prepare.js");
+    const mountPlan = await prepareSandboxMountPlanFilesystem({
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      workdir: cfg.docker.workdir,
+      workspaceAccess: cfg.workspaceAccess,
+      tmpfs: cfg.docker.tmpfs,
+    });
+    return { mountPlan, sync };
+  }
 
   it("leaves temporary skills intact when Docker cannot inspect the existing container", async () => {
     const marker = path.join(workspaceDir, "marker");
     fs.writeFileSync(marker, "previous");
     const syncSkills = vi.fn(async () => fs.promises.unlink(marker));
     spawnState.inspectError = "permission denied";
-    await expect(ensure({ syncSkills })).rejects.toThrow("Unable to inspect Docker sandbox");
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    await expect(ensure({ temporarySkills })).rejects.toThrow("Unable to inspect Docker sandbox");
     expect(syncSkills).not.toHaveBeenCalled();
     expect(fs.readFileSync(marker, "utf8")).toBe("previous");
     expectNoMutation();
@@ -680,19 +678,21 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     const syncSkills = vi.fn(async () => {});
     prepareCreation(true);
     cfg.docker.tmpfs = ["/tmp:size=32m"];
-    await ensure({ syncSkills });
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    const first = await ensure({ temporarySkills });
+    expect(first.mountPlan).toBe(temporarySkills.mountPlan);
     expect(syncSkills).toHaveBeenCalledOnce();
     spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
     spawnState.tmpfs = { "/tmp": "size=32m" };
     cfg.docker.tmpfs = ["/tmp:size=64m"];
-    await ensure({ syncSkills });
+    await ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) });
     expect(syncSkills).toHaveBeenCalledTimes(2);
     cfg.docker.tmpfs = ["/tmp:size=32m"];
     spawnState.mounts = JSON.stringify([
       mount(workspaceDir, "/workspace"),
       mount("/data", "/alias"),
     ]);
-    await expect(ensure({ syncSkills })).rejects.toThrow("Sandbox mounts changed");
+    await expect(ensure({ temporarySkills })).rejects.toThrow("Sandbox mounts changed");
     expect(syncSkills).toHaveBeenCalledTimes(2);
     expect(calls("create")).toHaveLength(1);
   });

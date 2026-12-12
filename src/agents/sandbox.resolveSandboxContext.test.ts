@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { pinRuntimePaths } from "../config/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
-import { captureNamespacedStateLeaseProcessOwner } from "../infra/state-lease-process-owner.js";
+import * as processOwners from "../infra/state-lease-process-owner.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/backend.js";
@@ -594,7 +594,7 @@ describe("resolveSandboxContext", () => {
     15_000,
   );
 
-  it.each(["private alias", "translated alias", "read-only parent"])(
+  it.each(["private alias", "translated alias", "read-only parent", "custom bind"])(
     "checks temporary paths on the Docker host (%s)",
     async (scenario) => {
       const alias = scenario === "private alias";
@@ -615,7 +615,7 @@ describe("resolveSandboxContext", () => {
       if (!alias) {
         dockerNamespace.push({
           type: "bind",
-          source: "/srv/jobs/state",
+          source: scenario === "custom bind" ? "/srv/state" : "/srv/jobs/state",
           destination: stateDir,
           writable: true,
         });
@@ -634,13 +634,19 @@ describe("resolveSandboxContext", () => {
       pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
       try {
         syncSkillsToWorkspaceMock.mockClear();
-        const prepare = prepareTemporaryLayout(workspaceDir, dockerNamespace);
+        const prepare = prepareTemporaryLayout(
+          workspaceDir,
+          dockerNamespace,
+          scenario === "custom bind" ? ["/srv/state:/extra:rw"] : undefined,
+        );
         if (alias) {
           await expect(prepare).rejects.toThrow("writable mount");
         } else {
           const result = await prepare;
           expect(result.skillsWorkspaceDir).toContain(scratch);
-          expect(result.syncSkills).toBeDefined();
+          expect(result.temporarySkills?.mountPlan.binds).toContainEqual(
+            expect.stringMatching(/^\/srv\/tmp\/.+:\/job\/\.openclaw\/sandbox-skills\/skills:ro,/u),
+          );
           await expect(fs.stat(path.join(parent, "skills-workspaces"))).rejects.toMatchObject({
             code: "ENOENT",
           });
@@ -675,7 +681,7 @@ describe("resolveSandboxContext", () => {
       syncSkillsToWorkspaceMock.mockClear();
       const initial = await prepare();
       expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
-      await initial.syncSkills!();
+      await initial.temporarySkills!.sync();
       expect(syncSkillsToWorkspaceMock).toHaveBeenCalledOnce();
       const directory = path.join(initial.skillsWorkspaceDir, "skills");
       const marker = path.join(directory, "marker");
@@ -685,24 +691,34 @@ describe("resolveSandboxContext", () => {
       expect(await fs.readFile(marker, "utf8")).toBe("first");
       await first.disposeAsync();
       expect(await fs.readdir(directory)).toEqual([]);
-      const local = captureNamespacedStateLeaseProcessOwner();
+      const local = processOwners.captureNamespacedStateLeaseProcessOwner();
+      const namespace = (boot: string, machine: string) =>
+        JSON.stringify(["linux", boot, "pid:[1]", machine.repeat(64)]);
+      const current = namespace("00000000-0000-4000-8000-000000000001", "a");
+      const previousBoot = "00000000-0000-4000-8000-000000000002";
+      using _ = vi
+        .spyOn(processOwners, "captureNamespacedStateLeaseProcessOwner")
+        .mockReturnValue({ ...local, namespace: current });
       const lockPath = `${directory}.lock`;
-      const dead = { ...local, pid: 2147483647 };
-      const foreign = JSON.stringify({ ...dead, namespace: "foreign" });
+      const payload = (pid: number, owner: string) =>
+        JSON.stringify({ pid, namespace: owner, host: local.host, starttime: local.startedAt });
+      const deadPid = 2147483647;
+      const foreign = payload(deadPid, namespace(previousBoot, "b"));
       await fs.writeFile(lockPath, foreign);
-      await expect(prepare()).rejects.toThrow("Another agent exec");
+      await expect(prepare()).rejects.toThrow("Cannot verify the sandbox skills lock owner");
       expect(await fs.readFile(lockPath, "utf8")).toBe(foreign);
-      if (local.namespace) {
-        await fs.writeFile(lockPath, JSON.stringify(dead));
-      } else {
-        await fs.unlink(lockPath);
-      }
+      await fs.writeFile(lockPath, payload(deadPid, current));
+      await prepare();
+      await next.disposeAsync();
+      await using retry = new AsyncDisposableStack();
+      enter(retry, "retry");
+      await fs.writeFile(lockPath, payload(local.pid, namespace(previousBoot, "a")));
       const second = await prepare();
       expect(second.skillsWorkspaceDir).toBe(initial.skillsWorkspaceDir);
       const failure = new Error("cannot remove .openclaw-sync.json");
       syncSkillsToWorkspaceMock.mockRejectedValueOnce(failure);
-      await expect(second.syncSkills!()).rejects.toBe(failure);
-      await second.syncSkills!();
+      await expect(second.temporarySkills!.sync()).rejects.toBe(failure);
+      await second.temporarySkills!.sync();
     } finally {
       await first.disposeAsync();
       pinRuntimePaths();
