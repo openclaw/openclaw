@@ -83,6 +83,11 @@ export async function deferHookEvent(
 export function createHookWakeDispatcher(
   reportFailure: (outcome: SessionEventOutcome) => void,
   deferHookWake?: DeferredHookWake,
+  /**
+   * The HTTP request has no Gateway scope. Queue the wake inside this Gateway's, so
+   * chat.abort and sessions.abort select its turn like any other turn in the chat.
+   */
+  runInGatewayScope: <T>(run: () => T) => T = (run) => run(),
 ) {
   const pendingReceipts = new Map<string, SessionEventReceipt>();
   const defaultWakes = new KeyedAsyncQueue();
@@ -174,16 +179,20 @@ export function createHookWakeDispatcher(
     let ownsReceipt = false;
     try {
       if (!receipt) {
-        const submitted = enqueueSessionEventForHost(value.text, {
-          agentId: target.agentId,
-          sessionKey: target.eventSessionKey,
-          source: "hook",
-          occurrences: [occurrence],
-          ...(eventOutcome === "coalesced" ? { preserveOccurrenceOnRejection: true as const } : {}),
-          expectedTarget,
-          createIfMissing: true,
-          assertAcceptanceCurrent,
-        });
+        const submitted = runInGatewayScope(() =>
+          enqueueSessionEventForHost(value.text, {
+            agentId: target.agentId,
+            sessionKey: target.eventSessionKey,
+            source: "hook",
+            occurrences: [occurrence],
+            ...(eventOutcome === "coalesced"
+              ? { preserveOccurrenceOnRejection: true as const }
+              : {}),
+            expectedTarget,
+            createIfMissing: true,
+            assertAcceptanceCurrent,
+          }),
+        );
         receipt = submitted;
         ownsReceipt = true;
         pendingReceipts.set(submitted.id, submitted);

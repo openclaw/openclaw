@@ -31,6 +31,7 @@ import { validateExplicitMessageAccountSelection } from "../../infra/outbound/me
 import { redactToolPayloadText } from "../../logging/redact.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -239,12 +240,16 @@ export function createGatewayHookDispatcher(params: {
   const loadIsolatedAgentModule = () =>
     (isolatedAgentModulePromise ??= import("../../cron/isolated-agent.js"));
 
-  const dispatchWakeHook = createHookWakeDispatcher((outcome) => {
-    logHooks.warn(
-      "hook wake failed",
-      sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
-    );
-  }, params.deferHookWake);
+  const dispatchWakeHook = createHookWakeDispatcher(
+    (outcome) => {
+      logHooks.warn(
+        "hook wake failed",
+        sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
+      );
+    },
+    params.deferHookWake,
+    (run) => withPluginRuntimeGatewayContextResolver(scheduledGatewayContextResolver, run),
+  );
 
   const dispatchAgentHook = async (
     value: HookAgentDispatchPayload,

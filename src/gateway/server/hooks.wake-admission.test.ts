@@ -18,9 +18,13 @@ import {
   peekSystemEventEntries,
   peekSystemEvents,
 } from "../../infra/system-events.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createMockServerResponse } from "../../test-utils/mock-http-response.js";
 import { resolveHooksConfig } from "../hooks.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
+import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 
 const mocks = vi.hoisted(() => ({
   capture:
@@ -184,6 +188,30 @@ describe("authenticated immediate hook wake admission", () => {
     expect(mocks.capture).not.toHaveBeenCalled();
     expect(mocks.enqueue).not.toHaveBeenCalled();
     expect(peekSystemEvents(sessionKey)).toEqual([]);
+  });
+
+  it("queues the wake's turn under this Gateway so chat and session Stop can select it", async () => {
+    const context = {} as GatewayRequestContext;
+    const resolveGatewayContext = () => context;
+    context.resolveGatewayContext = resolveGatewayContext;
+    // The session mailbox binds each new input to the scope it was submitted in.
+    const submittedInput = {};
+    mocks.enqueue.mockImplementationOnce(() => {
+      bindGatewayContextResolver(
+        submittedInput,
+        getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+      );
+      return receipt();
+    });
+    const dispatcher = createGatewayHookDispatcher({
+      deps: {} as never,
+      logHooks: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() } as never,
+      resolveGatewayContext,
+    });
+    expectWake(await post(fixture(dispatcher).handler), 200, { ok: true, eventOutcome: "queued" });
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    // chat.abort and sessions.abort select only inputs and turns owned by their Gateway.
+    expect(captureGatewayScopeMatcher(resolveGatewayContext)(submittedInput)).toBe(true);
   });
 
   it("accepts a body over the former 256 KiB bound", async () => {
