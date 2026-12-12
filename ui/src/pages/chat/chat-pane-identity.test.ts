@@ -709,7 +709,7 @@ describe("chat pane message cuts", () => {
         state.sessionKey = "global";
       }
       const pending = pane.forkFromMessage("user-entry");
-      expect(forkAtMessage).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(forkAtMessage).toHaveBeenCalledOnce());
       if (change === "agent selection") {
         state.assistantAgentId = "work";
       } else if (change === "reconnect") {
@@ -740,7 +740,8 @@ describe("chat pane message cuts", () => {
     "publishes only a current fork error when $presentation",
     async ({ stale, returnToSource }) => {
       const forked = createDeferred<never>();
-      const { pane, state } = createForkPane(vi.fn(() => forked.promise));
+      const forkAtMessage = vi.fn(() => forked.promise);
+      const { pane, state } = createForkPane(forkAtMessage);
       const leaveAndReturn = () => {
         pane.presented = false;
         if (returnToSource) {
@@ -751,6 +752,7 @@ describe("chat pane message cuts", () => {
         leaveAndReturn();
       }
       const pending = pane.forkFromMessage("user-entry");
+      await vi.waitFor(() => expect(forkAtMessage).toHaveBeenCalledOnce());
       if (stale) {
         leaveAndReturn();
       }

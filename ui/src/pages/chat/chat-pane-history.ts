@@ -1,4 +1,5 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
@@ -20,11 +21,6 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import {
-  restoreChatEditorDraft,
-  rewindChatHistory,
-  switchChatHistoryBranch,
-} from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   fetchStagedOlderHistoryPage,
@@ -630,21 +626,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     });
   }
 
-  protected async rewindToMessage(entryId: string): Promise<boolean> {
-    const state = this.state;
-    if (!state) {
-      return false;
-    }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
-      this.showIncompleteEditorRestore(),
-    );
-    return Boolean(result);
-  }
-
-  protected async forkFromMessage(entryId: string): Promise<void> {
+  private async loadHistoryAction() {
     const scope = this.captureConnectionScope();
     if (!scope) {
-      return;
+      return null;
     }
     const state = scope.state;
     const sourceKey = state.sessionKey;
@@ -653,6 +638,41 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.ownsHeaderOutcomeScope(scope) &&
       visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
+      const actions = await retryControlUiImport(() => import("./chat-history-actions.ts"));
+      return { actions, state, sourceKey, agentParams, isCurrent };
+    } catch (error) {
+      if (isCurrent()) {
+        state.chatError = formatUiError(error);
+      }
+      return null;
+    }
+  }
+
+  protected async rewindToMessage(entryId: string): Promise<boolean> {
+    let edited = false;
+    const stop = this.chatState.composerDraft.subscribe(() => {
+      edited = true;
+    });
+    const action = await this.loadHistoryAction().finally(stop);
+    if (!action?.isCurrent() || edited) {
+      return false;
+    }
+    const result = await action.actions.rewindChatHistory(
+      action.state,
+      entryId,
+      this.chatState.attachmentReads,
+      () => this.showIncompleteEditorRestore(),
+    );
+    return Boolean(result);
+  }
+
+  protected async forkFromMessage(entryId: string): Promise<void> {
+    const action = await this.loadHistoryAction();
+    if (!action?.isCurrent()) {
+      return;
+    }
+    const { state, sourceKey, agentParams, isCurrent, actions } = action;
+    try {
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
       if (!isCurrent()) {
         return;
@@ -660,7 +680,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
-      const draft = restoreChatEditorDraft(result);
+      const draft = actions.restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
         draft: draft.draft,
@@ -678,11 +698,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected async switchToBranch(leafEntryId: string): Promise<void> {
-    const state = this.state;
-    if (!state) {
-      return;
+    const action = await this.loadHistoryAction();
+    if (action?.isCurrent()) {
+      await action.actions.switchChatHistoryBranch(action.state, leafEntryId);
     }
-    await switchChatHistoryBranch(state, leafEntryId);
   }
 
   protected readonly handleCommandPaletteSlashCommand = (command: string) => {

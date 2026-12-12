@@ -70,7 +70,7 @@ it("keeps a 6 MiB PDF and a compact video when both cannot fit inline", () =>
       saveMediaBuffer(video, "video/mp4", "inbound"),
       saveMediaBuffer(document, "application/pdf", "inbound", document.length),
     ]);
-    const reply = await prepareMessageCutEditorReply({
+    const options = {
       requestId: "cut",
       allowStoredVideo: true,
       acceptsWarnings: true,
@@ -83,7 +83,8 @@ it("keeps a 6 MiB PDF and a compact video when both cannot fit inline", () =>
           contentType: index === 0 ? "video/mp4" : "application/pdf",
         })),
       },
-    });
+    };
+    const reply = await prepareMessageCutEditorReply(options);
     expect(reply.finish("source", "rewind01").editorAttachments).toEqual([
       expect.objectContaining({
         sizeBytes: video.length,
@@ -91,4 +92,22 @@ it("keeps a 6 MiB PDF and a compact video when both cannot fit inline", () =>
       }),
       { mimeType: "application/pdf", data: document.toString("base64") },
     ]);
+    // The PDF fits alone, but leaves too little space for a later video reference.
+    const large = Buffer.alloc(6 * 1024 * 1024);
+    video.copy(large);
+    const saved = await saveMediaBuffer(large, "video/mp4", "inbound", large.length);
+    const crowded = await prepareMessageCutEditorReply({
+      ...options,
+      editor: {
+        editorText: "x".repeat(730),
+        editorMediaRefs: [
+          options.editor.editorMediaRefs[1]!,
+          { path: `media://inbound/${saved.id}`, contentType: "video/mp4" },
+        ],
+      },
+    });
+    expect(crowded.finish("source", "rewind02")).toMatchObject({
+      editorAttachmentsIncomplete: true,
+      editorAttachments: [{ storedVideo: { mediaId: saved.id } }],
+    });
   }));

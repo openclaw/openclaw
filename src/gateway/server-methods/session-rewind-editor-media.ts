@@ -61,23 +61,16 @@ export async function prepareMessageCutEditorReply(options: {
       : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
-  let remainingWireBytes = maxFrameBytes - envelopeBytes;
+  // Charge one separator per item, then credit the absent first comma.
+  let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: Attachment[] = [];
   const metadataBytes = (attachment: { mimeType: string; fileName?: string }) =>
-    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + (attachments.length ? 1 : 0);
+    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + 1;
   let incomplete = Boolean(editor.editorAttachmentsIncomplete);
   let inlineSendRemaining = options.inlineSendMaxBytes ?? Infinity;
-  for (const attachment of editor.editorAttachments ?? []) {
-    const size = estimateBase64DecodedBytes(attachment.data);
-    const cost = metadataBytes(attachment) + attachment.data.length;
-    if (cost > remainingWireBytes || size > maxMediaBytes || !isValidBase64(attachment.data)) {
-      incomplete = true;
-      continue;
-    }
-    attachments.push(attachment);
-    remainingWireBytes -= cost;
-    inlineSendRemaining -= size;
-  }
+  // Reserve the mandatory references before any optional image or document.
+  // Replay the plan in source order so omitted files never reorder the survivors.
+  const files = [];
   const seen = new Set<string>();
   for (const ref of editor.editorMediaRefs ?? []) {
     let inbound: ReturnType<typeof parseInboundMediaUri>;
@@ -109,7 +102,7 @@ export async function prepareMessageCutEditorReply(options: {
     };
     if (video && options.allowStoredVideo) {
       const file = await resolveMediaBufferPath(id, "inbound")
-        .then((file) => stat(file))
+        .then((filePath) => stat(filePath))
         .catch(() => undefined);
       if (!file?.isFile() || !file.size) {
         throw new MessageCutEditorCarryoverError("video-unavailable");
@@ -126,17 +119,35 @@ export async function prepareMessageCutEditorReply(options: {
           ...(!forkKey ? { rewindControlId: "00000000" } : {}),
         },
       };
-      remainingWireBytes -=
-        Buffer.byteLength(JSON.stringify(attachment)) + (attachments.length ? 1 : 0);
+      remainingWireBytes -= Buffer.byteLength(JSON.stringify(attachment)) + 1;
       if (remainingWireBytes < 0) {
         throw new MessageCutEditorCarryoverError("too-large");
       }
-      attachments.push(attachment);
+      files.push({ attachment });
+    } else {
+      files.push({ id, metadata, video });
+    }
+  }
+  for (const attachment of editor.editorAttachments ?? []) {
+    const size = estimateBase64DecodedBytes(attachment.data);
+    const cost = metadataBytes(attachment) + attachment.data.length;
+    if (cost > remainingWireBytes || size > maxMediaBytes || !isValidBase64(attachment.data)) {
+      incomplete = true;
       continue;
     }
+    attachments.push(attachment);
+    remainingWireBytes -= cost;
+    inlineSendRemaining -= size;
+  }
+  for (const file of files) {
+    if (file.attachment) {
+      attachments.push(file.attachment);
+      continue;
+    }
+    const { id, metadata, video } = file;
     const overhead = metadataBytes(metadata);
     const limit = Math.min(
-      mediaKindFromMime(ref.contentType) === "document" ? maxDocumentBytes : maxMediaBytes,
+      mediaKindFromMime(metadata.mimeType) === "document" ? maxDocumentBytes : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {
