@@ -42,9 +42,9 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
       ? { label: t("githubPublication.confirm"), run: view.confirm }
       : { label: t("githubPublication.confirm") };
   }
-  // The receipt's link is the whole outcome; a new publication needs a new opportunity.
+  // The receipt's link is the whole outcome and the action; a new publication needs a new opportunity.
   if (result?.status === "published") {
-    return null;
+    return { label: t("chat.pullRequests.openPublishedPr"), href: result.url };
   }
   if (!source || (source === "personal" && !view.personalReady)) {
     return shared || personal ? { label: publishLabel ?? t("chat.pullRequests.publishPr") } : null;
@@ -85,8 +85,6 @@ function statusLine(view: GitHubPublicationView) {
       return { text: t("githubPublication.statusRequested") };
     case "publishing":
       return { text: t("githubPublication.statusPublishing") };
-    case "published":
-      return { text: "", url: result.url };
     case "needs_confirmation":
       return {
         text: confirmation
@@ -148,18 +146,29 @@ export function GitHubPublication(props: {
       <div class="chat-pr__publication-actions">
         <Show when={action()}>
           {(value) => (
-            <button
-              class="chat-pr__create"
-              type="button"
-              aria-busy={value().busy ? "true" : undefined}
-              disabled={!value().run}
-              onClick={() => value().run?.()}
+            <Show
+              when={value().href}
+              fallback={
+                <button
+                  class="chat-pr__create"
+                  type="button"
+                  aria-busy={value().busy ? "true" : undefined}
+                  disabled={!value().run}
+                  onClick={() => value().run?.()}
+                >
+                  <Show when={value().busy}>
+                    <span class="btn__spinner" aria-hidden="true" />
+                  </Show>
+                  {value().label}
+                </button>
+              }
             >
-              <Show when={value().busy}>
-                <span class="btn__spinner" aria-hidden="true" />
-              </Show>
-              {value().label}
-            </button>
+              {(href) => (
+                <a class="chat-pr__create" href={href()} target="_blank" rel="noopener noreferrer">
+                  {value().label}
+                </a>
+              )}
+            </Show>
           )}
         </Show>
         <Show when={accounts().length > 1}>
@@ -207,15 +216,9 @@ export function GitHubPublication(props: {
           <p
             class="chat-pr__publication-status"
             role={line().alert ? "alert" : "status"}
-            title={line().text || undefined}
+            title={line().text}
           >
-            <Show when={line().url} fallback={line().text}>
-              {(url) => (
-                <a href={url()} target="_blank" rel="noopener noreferrer">
-                  {t("chat.pullRequests.openPublishedPr")}
-                </a>
-              )}
-            </Show>
+            {line().text}
           </p>
         )}
       </Show>

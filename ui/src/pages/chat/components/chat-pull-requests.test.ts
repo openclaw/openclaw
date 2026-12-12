@@ -214,7 +214,7 @@ describe("ChatPullRequests", () => {
     draw({
       result: published("publication-1", "https://github.com/openclaw/openclaw/pull/125200"),
     });
-    expect(query(".chat-pr__publication-status a")?.getAttribute("href")).toBe(
+    expect(query("a.chat-pr__create")?.getAttribute("href")).toBe(
       "https://github.com/openclaw/openclaw/pull/125200",
     );
     expect(text(".chat-pr__branch")).toBe(branch.branch);

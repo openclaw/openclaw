@@ -19,11 +19,12 @@ function render(view = publication()) {
   const mounted = mountSolid(GitHubPublication, { publication: view });
   document.body.append(mounted.container);
   const button = () => mounted.container.querySelector<HTMLButtonElement>("button.chat-pr__create");
+  const link = () => mounted.container.querySelector<HTMLAnchorElement>("a.chat-pr__create");
   const status = () => mounted.container.querySelector<HTMLElement>(".chat-pr__publication-status");
-  return { ...mounted, button, status };
+  return { ...mounted, button, link, status };
 }
 
-it("publishes with one button and then shows only the published PR link", () => {
+it("publishes with one button and then makes the published PR link the action", () => {
   const publish = vi.fn();
   const view = render(publication({ publish }));
   expect(view.button()?.textContent).toBe("Publish PR");
@@ -45,10 +46,10 @@ it("publishes with one button and then shows only the published PR link", () => 
       },
     }),
   });
-  const link = view.status()?.querySelector("a");
-  expect(link?.getAttribute("href")).toBe("https://github.com/openclaw/openclaw/pull/42");
-  expect(link?.textContent).toBe("Open PR");
+  expect(view.link()?.getAttribute("href")).toBe("https://github.com/openclaw/openclaw/pull/42");
+  expect(view.link()?.textContent).toBe("Open PR");
   expect(view.button()).toBeNull();
+  expect(view.status()).toBeNull();
 });
 
 it("offers no account choice beside a published PR link", () => {
@@ -78,7 +79,7 @@ it("offers no account choice beside a published PR link", () => {
       },
     }),
   );
-  expect(view.status()?.querySelector("a")?.textContent).toBe("Open PR");
+  expect(view.link()?.textContent).toBe("Open PR");
   expect(view.button()).toBeNull();
   expect(view.container.querySelector(".chat-pr__actions-trigger")).toBeNull();
 });

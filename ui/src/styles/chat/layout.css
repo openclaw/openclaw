@@ -2308,6 +2308,7 @@ openclaw-chat-ci-details {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+  text-decoration: none;
   white-space: nowrap;
 }
 
