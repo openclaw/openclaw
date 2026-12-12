@@ -604,6 +604,14 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var participantCount: Int?
     public var visibility: SessionVisibility?
     public var sharingRole: SessionSharingRole?
+    public var invitedAccess: OpenClawChatSessionAccess?
+
+    var usesSuggestionComposer: Bool {
+        guard self.sharingRole == .member || self.sharingRole == .viewer else { return false }
+        if let invitedAccess { return invitedAccess == .suggest }
+        return self.sharingRole == .viewer && self.visibility == .suggest
+    }
+
     public var hiddenFromInvolvingMe: Bool?
     public var incognito: Bool?
     public var archivedBy: CreatedActor?

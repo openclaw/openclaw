@@ -330,12 +330,36 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           result: readSessionArchivePruningInWorker(request),
         };
       }
+      if (request.kind === "session-maintenance-usage") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { readSessionEntryCount } =
+          await import("./session-accessor.sqlite-entry-inventory.js");
+        const count = withOpenClawAgentDatabaseReadOnly(
+          (database) => readSessionEntryCount(database, { includeArchived: false }),
+          { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+        );
+        if (!count.found) {
+          throw new Error("Session maintenance usage could not read the database");
+        }
+        const diskBytes = request.measureDisk
+          ? (
+              await (
+                await import("./disk-budget-files.js")
+              ).readSessionPhysicalDiskUsage(request.storePath)
+            ).totalBytes
+          : undefined;
+        return { kind: request.kind, unarchived: count.value, diskBytes };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
-          : { kind: request.kind, ...cold.readSessionColdStorageInventoryInWorker(options) };
+          : {
+              kind: request.kind,
+              ...cold.readSessionColdStorageInventoryInWorker(options, request.detachPreview),
+            };
       }
       if (request.kind === "session-target-prepare" || request.kind === "session-store-target") {
         const { readSessionStoreTargetWorkerRequest } =
@@ -575,33 +599,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
         );
         return { kind: "conversation-delivery", record: result.found ? result.value : undefined };
-      }
-      if (request.kind === "goal-operation-receipt") {
-        const { withOpenClawAgentDatabaseReadOnly } =
-          await import("../../state/openclaw-agent-db-readonly.js");
-        const { readSessionGoalOperationInDatabase } =
-          await import("./goals-operation-receipts.js");
-        const { SessionGoalOperationError } = await import("./goals-operations.types.js");
-        const { assertSessionGoalOperationTime } = await import("./goals-operation-policy.js");
-        try {
-          assertSessionGoalOperationTime(request.operation, Date.now());
-          const result = withOpenClawAgentDatabaseReadOnly(
-            (database) => readSessionGoalOperationInDatabase(database, request),
-            { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
-          );
-          return {
-            kind: "goal-operation-receipt",
-            result: { receipt: result.found ? result.value : undefined },
-          };
-        } catch (error) {
-          if (!(error instanceof SessionGoalOperationError)) {
-            throw error;
-          }
-          return {
-            kind: "goal-operation-receipt",
-            result: { error: { code: error.code, message: error.message } },
-          };
-        }
       }
       if (request.kind === "session-progress-card") {
         const { withOpenClawAgentDatabaseReadOnly } =

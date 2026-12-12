@@ -5,6 +5,10 @@ import {
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import {
+  CUSTODIAN_PANEL_TOGGLE_EVENT,
+  HOME_PANEL_TOGGLE_EVENT,
+} from "../components/panel-toggle-contract.ts";
+import {
   controlUiSessionUrl,
   installMockGateway,
   type ControlUiMockGatewayScenario,
@@ -178,22 +182,88 @@ suite.define(() => {
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
       await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
-      await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
-      expect(await background(".assistant-panel-header")).toBe(
-        await background(".assistant-panel"),
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
       );
+      await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
     });
   });
 
-  it("names the phone sheet button by what it does", async () => {
+  it("remembers separate Home and Ask widths and ignores old bottom requests", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      const { panel } = await openHome(page, custodianScenario);
+      const sheet = panel.locator(".assistant-panel");
+      const width = async () => (await sheet.boundingBox())?.width;
+      const divider = sheet.getByRole("separator", { name: "Resize assistant sidebar" });
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await divider.press("Home");
+      await expect.poll(width).toBe(480);
+      await page.reload();
+      await expect.poll(width).toBe(480);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await page.reload();
+      await panel.getByText("Channel repaired.").waitFor();
+      await expect.poll(width).toBe(360);
+      for (const [event, expected] of [
+        [HOME_PANEL_TOGGLE_EVENT, 480],
+        [CUSTODIAN_PANEL_TOGGLE_EVENT, 360],
+      ] as const) {
+        await page.evaluate(
+          (name) =>
+            window.dispatchEvent(new CustomEvent(name, { detail: { open: true, dock: "bottom" } })),
+          event,
+        );
+        await expect.poll(width).toBe(expected);
+        expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
+      }
+    });
+  });
+
+  it("fills the phone with either built-in sheet without resizing the desktop sidebar", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
-      await page.setViewportSize({ width: 390, height: 844 });
       const sheet = panel.locator(".assistant-panel");
-      await panel.getByRole("button", { name: "Collapse assistant sidebar", exact: true }).click();
-      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--bottom");
-      await panel.getByRole("button", { name: "Expand assistant sidebar", exact: true }).click();
-      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--right");
+      await page.setViewportSize({ width: 560, height: 844 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
+      await expect
+        .poll(() => page.locator("main.content").evaluate((el) => getComputedStyle(el).marginRight))
+        .toBe("0px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      expect(await panel.getByRole("button", { name: "Collapse assistant sidebar" }).count()).toBe(
+        0,
+      );
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: /(?:Collapse|Expand) assistant sidebar/ }).count(),
+      ).toBe(0);
+      expect(await sheet.getByRole("separator", { name: "Resize assistant sidebar" }).count()).toBe(
+        0,
+      );
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
     });
   });
 

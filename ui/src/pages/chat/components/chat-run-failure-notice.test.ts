@@ -236,6 +236,7 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
+      model: () => ["openai", "gpt-6.2-sol"],
       onStartNewSession: (failureSummary) =>
         createHarnessUpdateSession(
           {

@@ -189,7 +189,7 @@ export async function preparePluginSetupModuleLoader(
       prepared = await preparePluginGenerationArtifact(
         capture ??
           (options.stateOperations === false
-            ? { rootDir, source: rootDir, standalone: true }
+            ? { rootDir, source: [source, rootDir], standalone: true }
             : { rootDir, source }),
       );
       assertCurrent();
