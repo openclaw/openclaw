@@ -49,7 +49,7 @@ flow:
                 - mimeType: image/png
                   fileName: red-top-blue-bottom.png
                   content:
-                    expr: imageUnderstandingValidPngBase64
+                    expr: imageUnderstandingLargePngBase64
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 45000)
         - call: waitForOutboundMessage
