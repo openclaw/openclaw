@@ -28,13 +28,13 @@ export async function resolveEditorMediaAttachments(
   },
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
   const { client, acceptsWarnings, envelopeBytes } = recipient;
-  const appleClient =
-    client?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
-    client?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
-    client?.id === GATEWAY_CLIENT_IDS.WATCHOS_APP;
-  const maxFrameBytes = appleClient ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
-  const maxMediaBytes =
-    appleClient && !recipient.isBrowser ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
+  const nativeApple =
+    !recipient.isBrowser &&
+    (client?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
+      client?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
+      client?.id === GATEWAY_CLIENT_IDS.WATCHOS_APP);
+  const maxFrameBytes = nativeApple ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
+  const maxMediaBytes = nativeApple ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
   const maxDocumentBytes =
     acceptsWarnings && isControlUiClient(client)
       ? maxFrameBytes

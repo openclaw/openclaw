@@ -640,9 +640,13 @@ describe("session message-cut methods", () => {
     expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual(["notes.pdf"]);
   });
 
-  it("keeps the 5 MiB image for the Mac dashboard and the decimal limit for native chat", async () => {
+  it("uses browser limits for a 5 MiB image and 12 MiB PDF in the Mac dashboard", async () => {
     const bytes = Buffer.alloc(5 * 1024 * 1024);
-    await appendEditorMessage([{ name: "lake.png", bytes }]);
+    const document = Buffer.alloc(12 * 1024 * 1024, 65);
+    await appendEditorMessage([
+      { name: "lake.png", bytes },
+      { name: "notes.pdf", bytes: document },
+    ]);
     const client = editorWarningClient({ id: "openclaw-macos", mode: "ui", platform: "darwin" });
     const native = await invoke("sessions.fork", "editor-entry", { client });
     expectReplyFields(native, { editorAttachmentsIncomplete: true });
@@ -655,6 +659,8 @@ describe("session message-cut methods", () => {
     expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
     const image = expectDefined(payload.editorAttachments?.[0], "restored image");
     expect(Buffer.from(image.data, "base64").equals(bytes)).toBe(true);
+    const pdf = expectDefined(payload.editorAttachments?.[1], "restored PDF");
+    expect(Buffer.from(pdf.data, "base64").equals(document)).toBe(true);
   });
 
   it("keeps the stored image bound when restoring a document of the same size", async () => {
