@@ -79,6 +79,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
+  const pendingLinks = new Set<string>();
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
@@ -211,6 +212,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
+    pendingLinks.delete(id);
     const row = rows.get(id);
     if (row) {
       childRows.remove(row);
@@ -235,14 +237,26 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dirty.delete(id);
   }
   function put(row: records.Row) {
-    const previous = rows.get(records.identity(row));
+    const id = records.identity(row);
+    const previous = rows.get(id);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
-      transcriptUpdates.remove(records.identity(row));
+      transcriptUpdates.remove(id);
     }
-    rows.set(records.identity(row), row);
+    rows.set(id, row);
+    const sharing = row.sharingEntry;
+    if (
+      sharing &&
+      sharing !== row.storedEntry &&
+      (sharing.parentSessionKey !== row.storedEntry?.parentSessionKey ||
+        sharing.spawnedBy !== row.storedEntry?.spawnedBy)
+    ) {
+      pendingLinks.add(id);
+    } else if (pendingLinks.size) {
+      pendingLinks.delete(id);
+    }
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
@@ -462,6 +476,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rows,
       byParent,
       dirty,
+      pendingLinks,
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
@@ -644,7 +659,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     for (const unsubscribe of stop) {
       unsubscribe();
     }
-    [rows, stores, byStore, byAgent, byParent, byKey, dirty].forEach((map) => map.clear());
+    [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
+      map.clear(),
+    );
     rowFacts.clear();
     creators.dispose();
     archive.clear();
