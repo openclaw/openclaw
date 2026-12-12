@@ -8,9 +8,15 @@ struct GatewayConnectFailureBackoff {
     private var normalChallengeDeadline: ContinuousClock.Instant?
     private var silentChallengeRetryAt: ContinuousClock.Instant?
 
-    func canBorrowCooldown(challengeSeconds: Double, handshakeSeconds: Double) -> Bool {
+    func canBorrowCooldown(
+        challengeSeconds: Double,
+        handshakeSeconds: Double,
+        pendingDeviceTokenRetry: Bool = false) -> Bool
+    {
+        // A readiness wake could abandon a borrowing handshake, so the one stored-device-token
+        // retry never borrows; record() already gives that retry its own short delay.
         // Even a late nonce followed by a full handshake must fit the previous retry slot.
-        self.recoveringFromKeepalive && handshakeSeconds > challengeSeconds &&
+        !pendingDeviceTokenRetry && self.recoveringFromKeepalive && handshakeSeconds > challengeSeconds &&
             self.milliseconds / 1000 >= handshakeSeconds
     }
 
@@ -22,9 +28,11 @@ struct GatewayConnectFailureBackoff {
     mutating func beginChallenge(
         timeoutSeconds: Double,
         handshakeTimeoutSeconds: Double,
+        allowBorrowing: Bool = true,
         now: ContinuousClock.Instant = .now) -> Double
     {
-        guard self.canBorrowCooldown(challengeSeconds: timeoutSeconds, handshakeSeconds: handshakeTimeoutSeconds)
+        guard allowBorrowing,
+              self.canBorrowCooldown(challengeSeconds: timeoutSeconds, handshakeSeconds: handshakeTimeoutSeconds)
         else { return timeoutSeconds }
         let delaySeconds = self.milliseconds / 1000
         self.normalChallengeDeadline = now.advanced(by: .seconds(timeoutSeconds))

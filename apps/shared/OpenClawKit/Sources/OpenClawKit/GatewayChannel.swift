@@ -96,8 +96,6 @@ public actor GatewayChannelActor {
     /// Frames admitted by the receive loop; the keepalive treats any inbound frame as liveness.
     private var inboundFrameCount: UInt64 = 0
     private var pendingDeviceTokenRetry = false
-    /// Socket generation whose connect frame carries the stored-device-token retry but has not left.
-    private var unsentDeviceTokenRetryGeneration: UInt64?
     private var deviceTokenRetryBudgetUsed = false
     private var receivedDeviceAuthRoles = Set<String>()
     private var persistedDeviceAuthRoles = Set<String>()
@@ -499,9 +497,6 @@ public actor GatewayChannelActor {
                 self.acceptedHTTPBearer = nil
                 self.disconnectedConnectionGeneration = connectionGeneration
             }
-            // The Gateway never saw this retry, so the replacement attempt still owns it.
-            if self.unsentDeviceTokenRetryGeneration == connectionGeneration { self.pendingDeviceTokenRetry = true }
-            self.unsentDeviceTokenRetryGeneration = nil
             throw RetryAfterRecoveryWake()
         } catch {
             if let response = connectTask.response as? HTTPURLResponse {
@@ -694,8 +689,6 @@ public actor GatewayChannelActor {
             method: "connect",
             params: ProtoAnyCodable(params))
         let data = try self.encoder.encode(frame)
-        // From here the Gateway may see the retry, so a readiness wake can no longer return it.
-        self.unsentDeviceTokenRetryGeneration = nil
         try await task.send(.data(data))
         try self.requireCurrentConnection(connectionGeneration)
         do {
@@ -773,7 +766,6 @@ extension GatewayChannelActor {
            selectedAuth.authDeviceToken != nil || selectedAuth.suppressedDeviceTokenRetry
         {
             self.pendingDeviceTokenRetry = false
-            if selectedAuth.authDeviceToken != nil { self.unsentDeviceTokenRetryGeneration = connectionGeneration }
         }
         self.lastAuthSource = selectedAuth.authSource
         let authBinding = selectedAuth.makeAuthBinding(key: self.authBindingKey, deviceId: deviceId)
@@ -1251,7 +1243,9 @@ extension GatewayChannelActor {
     private func connectHandshake(task: WebSocketTaskBox, connectionGeneration: UInt64) async throws -> HelloOk {
         let seconds = self.connectTimeoutSeconds
         let canBorrow = self.connectFailureBackoff.canBorrowCooldown(
-            challengeSeconds: self.connectChallengeTimeoutSeconds, handshakeSeconds: seconds)
+            challengeSeconds: self.connectChallengeTimeoutSeconds,
+            handshakeSeconds: seconds,
+            pendingDeviceTokenRetry: self.pendingDeviceTokenRetry)
         // Install the readiness handle before either racer runs. Keep it through a late hello.
         let deadline = canBorrow ? Task { try await Task.sleep(for: .seconds(seconds)) } : nil
         self.recoveryHandshakeDeadline = deadline
@@ -1279,8 +1273,12 @@ extension GatewayChannelActor {
         connectionGeneration: UInt64) async throws -> GatewayConnectChallenge
     {
         let normal = self.connectChallengeTimeoutSeconds
+        // Reuse connectHandshake's decision. Auth selection may have spent the retry since then,
+        // and borrowing without its readiness handle would wait the full handshake.
         let total = self.connectFailureBackoff.beginChallenge(
-            timeoutSeconds: normal, handshakeTimeoutSeconds: self.connectTimeoutSeconds)
+            timeoutSeconds: normal,
+            handshakeTimeoutSeconds: self.connectTimeoutSeconds,
+            allowBorrowing: self.recoveryHandshakeDeadline != nil)
         return try await AsyncTimeout.withTimeout(
             seconds: normal,
             sleep: { seconds in
