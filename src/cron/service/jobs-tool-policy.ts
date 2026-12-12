@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText, operatorRefusalTypeError } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -182,6 +182,9 @@ export function reconcileCronOperatorSource(params: {
     params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
       ? params.captured
       : undefined;
+  if (params.captured && !captured) {
+    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+  }
   const previous = previousJob?.operatorSource;
   if (
     job.requiresOperatorSource &&
@@ -207,16 +210,24 @@ export function reconcileCronOperatorSource(params: {
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
+  const previousExecutionRevision =
+    previousJob && resolveCronOperatorExecutionRevision(previousJob);
+  if (!captured && previous && previous.executionRevision !== previousExecutionRevision) {
+    if (!job.enabled && executionRevision === previousExecutionRevision) {
+      job.operatorSource = previous;
+      return;
+    }
+    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+  }
+  const retained =
+    previous &&
+    previousJob &&
+    previous.executionRevision === previousExecutionRevision &&
+    (previousJob.requiresOperatorSource || job.name === previousJob.name) &&
+    previousExecutionRevision === resolveCronScriptCopyEditRevision(previousJob, job);
   if (source?.kind === "gateway") {
-    if (
-      !captured &&
-      previous?.executionRevision !== executionRevision &&
-      (!previousJob?.requiresOperatorSource ||
-        previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
-    ) {
-      throw new TypeError(
-        "This automation needs current authenticated source authority for an executable edit.",
-      );
+    if (!captured && !retained) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
@@ -226,7 +237,7 @@ export function reconcileCronOperatorSource(params: {
   }
   if (
     source &&
-    (captured || previous?.executionRevision === executionRevision) &&
+    (captured || retained) &&
     (job.payload.kind === "agentTurn" ||
       (source.snapshot.openclawIdPrincipal !== undefined &&
         (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&

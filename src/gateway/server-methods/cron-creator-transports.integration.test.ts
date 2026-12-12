@@ -7,6 +7,7 @@ import {
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -16,6 +17,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -232,6 +234,7 @@ it("edits the requester’s personal automations from any conversation without b
     work: (tools: CreatorTransportTools) => Promise<void>,
     transport: "embedded" | "cli" = "embedded",
     incognito = false,
+    canRefresh = true,
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
@@ -244,13 +247,16 @@ it("edits the requester’s personal automations from any conversation without b
       }),
       "signed-in operator",
     );
+    const authority = canRefresh
+      ? source.authority
+      : createTestOperatorAuthority({ ...source.authority, recoverySnapshot: undefined });
     const runId = "personal-" + ++sequence;
     const options = {
       runId,
       resolvedSessionKey: session.sessionKey,
       client,
-      grant: source.authority.grant,
-      operatorAuthority: source.authority,
+      grant: authority.grant,
+      operatorAuthority: authority,
       spawnedBy: session.entry.spawnedBy,
       hasExplicitOrigin: false,
       hasRestoredCronContinuation: session.entry.cronRunContinuation !== undefined,
@@ -298,7 +304,7 @@ it("edits the requester’s personal automations from any conversation without b
                 }
               }
             }),
-            source.authority,
+            authority,
             { sessionKey: session.sessionKey, operatorProfileId: profileId },
             session,
           ),
@@ -479,7 +485,76 @@ it("edits the requester’s personal automations from any conversation without b
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
+  const storePath = fixture.context.cronStorePath;
+  for (const [jobId, canRefresh] of [
+    [uiJob.id, false],
+    [uiJob.id, true],
+    [original.id, false],
+    [original.id, true],
+  ] as const) {
+    const staleStore = await loadCronStore(storePath);
+    const staleJob = expectDefined(
+      staleStore.jobs.find((job) => job.id === jobId),
+      "saved job",
+    );
+    const staleSource = expectDefined(staleJob.operatorSource, "saved sign-in");
+    expect(staleSource.source.kind === "gateway").toBe(jobId === uiJob.id);
+    staleJob.enabled = true;
+    staleSource.executionRevision = "retained-stale-execution";
+    await saveCronStore(storePath, staleStore);
+    await turn(
+      alice,
+      byBob,
+      async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId,
+          job: { enabled: false },
+        });
+      },
+      "embedded",
+      false,
+      canRefresh,
+    );
+    const paused = await fixture.read();
+    expect(paused.find((job) => job.id === jobId)).toMatchObject({
+      enabled: false,
+      operatorSource: staleSource,
+    });
+    await turn(
+      alice,
+      byBob,
+      async (tools) => {
+        const update = (job: Record<string, unknown>) =>
+          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job });
+        await expect(update({ enabled: true })).rejects.toThrow(
+          /did not change.*sign-in.*Automations/i,
+        );
+        await expect(update({ schedule: { kind: "every", everyMs: 7_200_000 } })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
+        expect(await fixture.read()).toEqual(paused);
+      },
+      "embedded",
+      false,
+      false,
+    );
+    await turn(alice, byBob, async (tools) => {
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId,
+        job: {
+          enabled: true,
+          payload: { kind: "agentTurn", message: "Reauthorized watch", toolsAllow: [] },
+        },
+      });
+    });
+    const reauthorized = (await fixture.read()).find((job) => job.id === jobId);
+    expect(reauthorized?.enabled).toBe(true);
+    expect(reauthorized?.operatorSource?.executionRevision).not.toBe(staleSource.executionRevision);
+  }
   // A transfer does not erase the creator or lend the new owner's credentials.
+  await cronService.update(original.id, { enabled: false });
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {

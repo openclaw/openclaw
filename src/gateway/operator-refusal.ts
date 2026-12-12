@@ -130,6 +130,11 @@ const refusalCauses = {
     why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
     nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
+  "automation-edit-sign-in": {
+    why: "I can’t confirm the sign-in used to run this automation.",
+    nextStep:
+      "Sign in with that account and choose Edit on the Automations page. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
+  },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
     nextStep:
@@ -160,6 +165,10 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
+}
+
+export function operatorRefusalTypeError(cause: OperatorRefusalCause, action: string): TypeError {
+  return Object.assign(new TypeError(operatorRefusalText(cause, action)), { code: cause });
 }
 
 /**

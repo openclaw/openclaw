@@ -4,6 +4,7 @@ import { iconButtonClass, ROW_GLYPH_STROKE } from "../../components/solid/icon-b
 import { Icon, sessionIcon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { LearnMoreLink } from "../../components/solid/settings-ui.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -11,7 +12,9 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
 
 registerCronEnglish();
-export function ErrorBanner(props: Pick<CronProps, "error" | "statusError" | "reads">) {
+export function ErrorBanner(
+  props: Pick<CronProps, "error" | "errorLearnMoreUrl" | "statusError" | "reads">,
+) {
   const modelRequest = createMemo(() => props.reads?.modelRequest());
   return (
     <>
@@ -19,7 +22,17 @@ export function ErrorBanner(props: Pick<CronProps, "error" | "statusError" | "re
         {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
       </Show>
       {props.error ? (
-        <InlineAlert tone="danger">{props.error}</InlineAlert>
+        <InlineAlert tone="danger">
+          {props.error}
+          <Show when={props.errorLearnMoreUrl}>
+            {(url) => (
+              <>
+                {" "}
+                <LearnMoreLink url={url()} />
+              </>
+            )}
+          </Show>
+        </InlineAlert>
       ) : props.reads ? (
         <Loading on={modelRequest()}>
           <Errored

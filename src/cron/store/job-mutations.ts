@@ -20,6 +20,7 @@ import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
   finalizeUpdatedJob,
+  isCronDisableOnlyPatch,
 } from "../service/jobs-mutation.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
@@ -92,7 +93,10 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const options = mutation.options;
+    const options: typeof mutation.options =
+      mutation.kind === "update" && isCronDisableOnlyPatch(mutation.patch)
+        ? { captured: false, watchedCommandExited: mutation.options.watchedCommandExited }
+        : mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
@@ -335,7 +339,7 @@ export function planCronJobMutation(
       prepareDelivery?.(previousJob, nextJob);
       // Fresh source consent names the requested definition. Cadence anchors are produced below
       // by this owner; the source seal records the final committed definition afterward.
-      if (options.operatorSource) {
+      if (options.operatorSourceCaptured) {
         requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       }
       applyCronStreamOperatorSource({
@@ -393,12 +397,12 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    // A transferred job stays held until this request captures a fresh operator source (an
-    // owner or admin reauthorization) or native runtime authority. An ordinary edit, or one
-    // that keeps or retains the job's stored source, does not clear it.
     if (
       mutation.kind === "update" &&
-      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
+      !options.bindSourceConversation &&
+      (options.runtimeAuthority ||
+        (options.operatorSourceCaptured &&
+          options.operatorSource?.snapshot.profileId === nextJob.ownerProfileId))
     ) {
       delete nextJob.ownerTransferPending;
     }
@@ -440,7 +444,10 @@ export function planCronJobMutation(
       reconcileCronOperatorSource({
         job: nextJob,
         previousJob,
-        captured: options.operatorSource,
+        captured:
+          mutation.kind === "add" || options.operatorSourceCaptured
+            ? options.operatorSource
+            : undefined,
         requestedExecutionRevision,
         capturedExecutionRevision:
           mutation.kind === "add"

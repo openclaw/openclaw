@@ -146,6 +146,7 @@ it("persists the account for the effective failure alert channel", async () => {
         { failureAlert: patch },
         {
           operatorSource,
+          operatorSourceCaptured: true,
           operatorSourceExecutionRevision: revision,
         },
       );
@@ -205,7 +206,7 @@ it("persists primary and both failure account changes with the authorized defini
       await fixture.cron.update(
         job.id,
         { delivery: { ...patch, failureDestination: patch }, failureAlert },
-        { operatorSource, operatorSourceExecutionRevision: revision },
+        { operatorSource, operatorSourceCaptured: true, operatorSourceExecutionRevision: revision },
       );
       const stored = await readJob(fixture, job.id);
       expect.soft(stored?.delivery).toEqual(expected);

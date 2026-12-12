@@ -135,6 +135,7 @@ it("restores an exit watch's requester at each start and retains its Stop custod
               sourceRunId: "watch-reauthorization",
               snapshot,
             },
+            operatorSourceCaptured: true,
             operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(stored()),
           },
         );

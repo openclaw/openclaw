@@ -21,6 +21,10 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 
+export function isCronDisableOnlyPatch(patch: CronJobPatch): boolean {
+  return patch.enabled === false && Object.keys(patch).length === 1;
+}
+
 /** Keep the harness-owned immutable envelope intact when copying mutable job fields. */
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
   const { runtimeAuthority, ...mutableJob } = job;

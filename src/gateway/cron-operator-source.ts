@@ -17,7 +17,7 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { operatorRefusalText } from "./operator-refusal.js";
+import { operatorRefusalText, operatorRefusalTypeError } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -198,7 +198,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       params.patch.schedule.kind === "stream" ||
       ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
         !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
-  // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
     !params.job.requiresOperatorSource &&
     !processDefinition &&
@@ -208,8 +207,8 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !participantControl &&
-    (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
+    previous.source.kind !== "gateway" &&
+    (!fresh || !previous.source.snapshot.openclawIdPrincipal)
   ) {
     return params.capture;
   }
@@ -261,6 +260,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     };
   }
   if (!controlOnly) {
+    if (!fresh) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    }
     throw new TypeError(
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
     );

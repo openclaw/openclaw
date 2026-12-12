@@ -21,6 +21,7 @@ import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.j
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
+import { isCronDisableOnlyPatch } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   resolveCronOperatorExecutionRevision,
@@ -210,7 +211,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = false;
+    let keepExecutionSource = isCronDisableOnlyPatch(patch);
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -270,6 +271,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
     let processSource: CronStoredJob["streamOperatorSource"];
+    const sealed = currentJob.operatorSource;
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
@@ -408,9 +410,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      capture =
+        currentJob.requiresOperatorSource || keepExecutionSource
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
@@ -453,7 +456,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
-      const sealed = currentJob.operatorSource;
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
         sealed?.source.kind === "gateway" ||
@@ -461,12 +463,31 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const scriptCopyResave =
+        currentJob.requiresOperatorSource &&
+        Object.keys(patch).some(
+          (key) =>
+            ![
+              "name",
+              "description",
+              "displayName",
+              "schedule",
+              "enabled",
+              "deleteAfterRun",
+              "pacing",
+              "activeHours",
+              "idleOnly",
+              "ownerProfileId",
+            ].includes(key),
+        );
       const captureSource =
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-            resolveCronOperatorExecutionRevision(currentJob)
+          ? (scriptCopyResave &&
+              sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
+            resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+              resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
             (!sealed &&
               (patch.enabled === true ||
@@ -486,6 +507,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        const editor = client?.internal?.operatorRunAuthority;
+        const cannotRefresh =
+          !takingOwnership &&
+          sealed?.source.kind === "gateway" &&
+          editor &&
+          !editor.recoverySnapshot;
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -495,7 +522,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
-            retainExecutionSource: keepExecutionSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource || cannotRefresh ? true : undefined,
             scriptExecutionUnchanged:
               currentJob.operatorSource &&
               !takingOwnership &&
@@ -508,9 +535,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             // the verified human’s own bounded Gateway source.
             captureIndependentOperatorSource:
               takingOwnership ||
-              (personalEdit &&
-                !currentJob.owner?.sessionKey &&
-                client?.internal?.operatorRunAuthority?.recoverySnapshot)
+              (personalEdit && !currentJob.owner?.sessionKey && editor?.recoverySnapshot)
                 ? true
                 : undefined,
           },
@@ -546,7 +571,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondInvalidCronParams(respond, "cron.update", err);
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
@@ -562,24 +587,20 @@ export const cronHandlers: GatewayRequestHandlers = {
         modelJobPolicy: { config: cfg, jobId, patch },
       },
     );
-    const operatorSource = keepExecutionSource
-      ? currentJob.operatorSource?.source
-      : operatorCapture?.operatorSource;
-    // A timing edit by another requester retains the stored source; that is not a fresh capture.
+    const operatorSource = keepExecutionSource ? sealed?.source : operatorCapture?.operatorSource;
     const operatorSourceCaptured =
-      operatorCapture?.operatorSource !== undefined &&
-      operatorCapture.operatorSource !== currentJob.operatorSource?.source;
+      operatorSource !== undefined && operatorSource !== sealed?.source;
     const updateOptions: CronUpdateOptions = {
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
-      ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
+      ...(operatorSourceCaptured
+        ? { operatorSource, operatorSourceExecutionRevision, operatorSourceCaptured: true }
+        : {}),
       ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
         ? { sourceConversation: operatorCapture.sourceConversation }
         : {}),
-      // Only a source captured by this request reauthorizes a transferred job.
-      ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,
@@ -720,7 +741,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         throw err;
       }
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondInvalidCronParams(respond, "cron.update", err);
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();

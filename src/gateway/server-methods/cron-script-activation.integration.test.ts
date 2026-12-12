@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -10,6 +11,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -88,8 +91,9 @@ it("runs a script copy only with the cloner’s authority across another operato
       }),
     });
     const scheduler = createTestGatewayScheduler();
+    const storePath = path.join(stateDir, "cron", "jobs.json");
     const cron = new CronService({
-      storePath: path.join(stateDir, "cron", "jobs.json"),
+      storePath,
       scheduler,
       cronEnabled: false,
       defaultAgentId: "main",
@@ -183,7 +187,37 @@ it("runs a script copy only with the cloner’s authority across another operato
         await expect(rpc(manager, "cron.update", { id, patch })).rejects.toThrow(refusal);
       }
       expect(await cron.readJob(id)).toEqual(saved);
-      let expectedSource = source;
+      const staleStore = await loadCronStore(storePath);
+      const stale = expectDefined(
+        staleStore.jobs.find((job) => job.id === id),
+        "script copy",
+      );
+      expectDefined(stale.operatorSource, "cloner source").executionRevision =
+        "retained-stale-execution";
+      await saveCronStore(storePath, staleStore);
+      for (const patch of [
+        { enabled: true },
+        { schedule: { kind: "every", everyMs: 7_200_000 } },
+      ] as const) {
+        await expect(rpc(cloner, "cron.update", { id, patch })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
+        expect((await loadCronStore(storePath)).jobs).toEqual(staleStore.jobs);
+      }
+      const unchangedSave = { ...settings, name: "Script copy", schedule: definition.schedule };
+      await rpc(cloner, "cron.update", { id, patch: unchangedSave });
+      const recovered = expectDefined(await cron.readJob(id), "recovered script copy");
+      expect(recovered.enabled).toBe(false);
+      expect(recovered.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(recovered),
+      );
+      await saveCronStore(storePath, staleStore);
+      await expect(rpc(manager, "cron.update", { id, patch: unchangedSave })).rejects.toThrow(
+        /original requester|person who made it/,
+      );
+      expect((await loadCronStore(storePath)).jobs).toEqual(staleStore.jobs);
+      await rpc(cloner, "cron.update", { id, patch: unchangedSave });
+      let expectedSource = (await cron.readJob(id))?.operatorSource;
       for (const count of [1, 2]) {
         if (count === 2) {
           // Only the cloner can re-save the executable; their narrower connection replaces the old grant.
