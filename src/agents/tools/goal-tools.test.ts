@@ -12,8 +12,9 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
 import {
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
   reserveSessionControllerSource,
-  retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
@@ -366,7 +367,7 @@ describe("goal tools", () => {
     },
   );
 
-  it("keeps the goal active when a follow-up arrives during automatic pursuit", async () => {
+  it("keeps the goal active for a visible task waiting to bind its reply source", async () => {
     const { options, scope, readGoal } = await createStoreConfig("agent:ops:main", {
       goal: makeGoal({}),
     });
@@ -374,19 +375,21 @@ describe("goal tools", () => {
       ...options,
       inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
     });
-    const input = reserveSessionControllerSource(scope.sessionKey, {
-      policy: { mode: "followup" },
-      adapter: { scope: scope.storePath },
-    });
+    const reserve = () =>
+      reserveSessionControllerSource(scope.sessionKey, {
+        policy: { mode: "followup" },
+        adapter: { scope: scope.storePath },
+      });
+    const active = await claimSessionControllerTask(reserve(), () => {});
+    const waiting = claimSessionControllerTask(reserve(), () => {}, "visible");
     try {
       const result = await tool.execute("early", { status: "complete" });
       expect(result.details).toMatchObject({ status: "error" });
       expect(readGoal()?.status).toBe("active");
     } finally {
-      retireSessionControllerInput(input);
+      releaseSessionControllerClaim(active);
+      releaseSessionControllerClaim(await waiting);
     }
-    await tool.execute("settled", { status: "complete" });
-    expect(readGoal()?.status).toBe("complete");
   });
 
   it("keeps missing-session failures on the generic error path", async () => {

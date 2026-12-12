@@ -680,6 +680,12 @@ describe("scenario-flow-runner", () => {
       continueReply: goalAcknowledgment,
     },
     {
+      name: "retained DONE 1030 -> write 1060 -> continue receipt 1070 -> reply DONE 1080",
+      artifactAt: 1060,
+      deliveries: [{ at: 1030, text: goalDone }],
+      receipt: { at: 1070, runId: "continue-run" },
+    },
+    {
       name: "no receipt: retained DONE 1030 -> write 1035 -> duplicate DONE 1070",
       sessionCompletedAt: 1070,
       artifactAt: 1035,

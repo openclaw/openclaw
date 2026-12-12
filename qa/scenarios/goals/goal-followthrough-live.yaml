@@ -236,7 +236,7 @@ flow:
               - assert:
                   expr: typeof continueRunId === "string" && continueRunId.length > 0
                   message: goal continue lacks its recorded turn identity
-              - set: deadlineMarker
+              - set: doneMarker
                 value:
                   expr: >-
                     completionCandidates.find(({ message, firstDoneAt }) => completionRunId === continueRunId
@@ -245,8 +245,12 @@ flow:
                         firstDoneAt >= completionReceipt.timestamp &&
                         firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))
               - assert:
-                  expr: deadlineMarker !== undefined
+                  expr: doneMarker !== undefined
                   message: goal completing turn lost its retained completion marker
+            else:
+              - set: doneMarker
+                value:
+                  expr: completionCandidates.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
         - set: artifactDeadline
           value:
             expr: Math.min(deadlineMarker.firstDoneAt, completionAt)
@@ -264,10 +268,6 @@ flow:
             expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs) <= artifactDeadline
             message:
               expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${deadlineMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
-        - set: doneMarker
-          value:
-            expr: >-
-              completionReceipt ? deadlineMarker : completionCandidates.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
         - assert:
             expr: doneMarker !== undefined
             message: goal lacks a retained completion marker at or after recorded completion
