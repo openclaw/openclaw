@@ -150,7 +150,9 @@ describe("continue_delegate tool", () => {
     expect(parameters).toMatchObject({
       properties: {
         mode: {
-          description: expect.stringContaining("Its reply follows its own delivery settings"),
+          description: expect.stringContaining(
+            `join its active turn or start one, and use that turn's delivery settings for the announcement`,
+          ),
         },
       },
     });

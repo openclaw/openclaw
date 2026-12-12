@@ -43,7 +43,7 @@ flowchart LR
     D --> R
 
     R --> M{"Return mode"}
-    M -- normal --> N["Visible announce<br/>+ wake parent"]
+    M -- normal --> N["Join or start recipient turn<br/>announce per its delivery settings"]
     M -- silent --> S["Silent system-event enrichment<br/>no immediate wake"]
     M -- silent-wake --> W["Silent enrichment<br/>+ delegate-return wake"]
     M -- post-compaction --> X["Stage until compaction<br/>release into successor"]
@@ -59,7 +59,7 @@ flowchart LR
     G -. gates .-> T
 ```
 
-**Read as:** “Spin out this shard to a fresh child worker; route the result as normal chatter, silent enrichment, silent-wake, or post-compaction recovery.” The task goes to the child; the completion envelope is what is routed.
+**Read as:** The child gets the task; the recipient gets the result. `normal` returns it for announcement in a new or active recipient turn. Whether that reply is posted depends on delivery policy. Under a `silent` or `silent-wake` parent, `normal` inherits the parent's return mode instead.
 
 ## `request_compaction()` — elective compaction seam
 

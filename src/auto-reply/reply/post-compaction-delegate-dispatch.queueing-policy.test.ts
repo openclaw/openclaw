@@ -854,7 +854,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         }),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: queued delegate",
         { sessionKey: MAIN_QUEUE_KEY },
       );
     });

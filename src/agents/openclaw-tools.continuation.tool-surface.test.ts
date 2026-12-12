@@ -64,7 +64,7 @@ const direct = ["continue_work", "continue_delegate", "sessions_yield"];
 const workLine =
   "- continue_work: Ask for a later turn here, even if this reply is quiet. Asking doesn't end this turn.";
 const delegateLine =
-  "- continue_delegate: Hand off a task; read the result later or ask for a turn when it returns.";
+  "- continue_delegate: Hand off a task; choose an announcement, a quiet return, or a quiet return with a turn request.";
 
 describe("continuation tools beside sessions_yield on cataloged tool surfaces", () => {
   it("can describe and call the real work schema from a deferred listing, as on builds without the direct-only flag", async () => {

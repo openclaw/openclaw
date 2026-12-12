@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureContinuationQueueContext } from "../auto-reply/continuation/queue-context.js";
+import { createContinuationRecipientAuthorityBinding } from "../auto-reply/continuation/recipient-authority-binding.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import type { ContinuationRecipientAuthorityBinding } from "../config/sessions/session-recipient-authority-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -233,6 +234,35 @@ describe("subagent announce targeted continuation return integration", () => {
           reason: "delegate-return",
           parentRunId: "run-targeted-runtime-path",
         }),
+      );
+    });
+  });
+
+  it("requests a recipient turn for a normal return bound to the sender without explicit targets", async () => {
+    await withTestDir({ prefix: "openclaw-bound-normal-return-" }, async (stateDir) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const requesterSessionKey = "agent:main:sender";
+      const continuationRecipientAuthorityBinding =
+        await createContinuationRecipientAuthorityBinding({ requesterSessionKey });
+      expect(
+        await runSubagentAnnounceFlow({
+          childSessionKey: "agent:main:subagent:bound-child",
+          childAgentId: "main",
+          childRunId: "bound-normal-return",
+          requesterSessionKey,
+          continuationRecipientAuthorityBinding,
+          task: "[continuation:chain-hop:1] compare the plans",
+          timeoutMs: 100,
+          cleanup: "keep",
+          outcome: { status: "ok" },
+          roundOneReply: "Plans match.",
+        }),
+      ).toBe("delivered");
+      expect(
+        (await readQueuedSystemEventDeliveries(stateDir)).map((row) => row.sessionKey),
+      ).toEqual([requesterSessionKey]);
+      expect(requestContinuationWakeMock).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: requesterSessionKey, reason: "delegate-return" }),
       );
     });
   });

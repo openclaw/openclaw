@@ -13,6 +13,9 @@ describe("continuation choices in the rendered prompt", () => {
         promptMode === "minimal" ? "## Chain Delegation" : "## Continuation & Delegation";
       const guide = prompt.split(heading)[1]?.split("\n## ")[0] ?? "";
       expect(guide).toContain("Ask for another turn with `continue_work`");
+      expect(guide).toContain(
+        "joins or starts a recipient turn for announcement, using that turn's delivery settings",
+      );
       expect(guide).toContain("`silent-wake` to ask for a turn when it returns");
       expect(guide).toContain("`focus` for details you want it to keep");
       expect(guide).toContain("a `post-compaction` task");
@@ -20,6 +23,17 @@ describe("continuation choices in the rendered prompt", () => {
       expect(guide).not.toMatch(/sessions_spawn|sessions_yield/);
     },
   );
+
+  it("keeps waiting separate from delivery without promising to cancel sibling calls", () => {
+    const prompt = buildAgentSystemPrompt({
+      ...base,
+      toolNames: ["continue_delegate", "sessions_yield"],
+    });
+    expect(prompt).toContain(
+      "`sessions_yield` can end this turn. Use it separately from a message or other delivery.",
+    );
+    expect(prompt).not.toContain("aborts queued calls");
+  });
 
   it.each([[], ...controls.map((name) => [name])].map((toolNames) => ({ toolNames })))(
     "limits typed choices to the callable set: $toolNames",

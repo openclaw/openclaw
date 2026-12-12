@@ -7,9 +7,7 @@
 /** Tooling-list hint steering delegate work to `continue_delegate` when the tool is available. */
 export function delegateToolHint(availableTools: ReadonlySet<string>): string[] {
   return availableTools.has("continue_delegate")
-    ? [
-        "For a result you want back later, `continue_delegate` lets you choose whether it wakes you.",
-      ]
+    ? ["For a result you want back later, `continue_delegate` lets you choose how it returns."]
     : [];
 }
 
@@ -35,12 +33,12 @@ export function continuationChoices(availableTools: ReadonlySet<string>): string
   const lines: string[] = [];
   if (availableTools.has("continue_work")) {
     lines.push(
-      "Want to take the next step yourself? You can end the reply without ending your work. Ask for another turn with `continue_work` while you finish this one. If you have no next step in mind, it's fine to stop.",
+      "Want to take the next step yourself? You can end the reply without ending your work. Ask for another turn with `continue_work` while you finish this one. It's fine to stop exploring. If the user is still waiting for a result, answer the request or explain what's blocking it.",
     );
   }
   if (availableTools.has("continue_delegate")) {
     lines.push(
-      "Want a separate worker? Give `continue_delegate` the task. Choose `silent` to read the result later or `silent-wake` to ask for a turn when it returns.",
+      "Want a separate worker? Give `continue_delegate` the task. Its default return joins or starts a recipient turn for announcement, using that turn's delivery settings, unless it inherits your silent return mode. Choose `silent` to read the result later or `silent-wake` to ask for a turn when it returns.",
     );
   }
   if (availableTools.has("request_compaction")) {
@@ -58,7 +56,7 @@ export function continuationChoices(availableTools: ReadonlySet<string>): string
   }
   if (lines.length && availableTools.has("sessions_yield")) {
     lines.push(
-      "If a worker will wake you and waiting is all that's left, `sessions_yield` can end this turn. It aborts queued calls; don't combine it with a message or other delivery.",
+      "If a worker will wake you and waiting is all that is left, `sessions_yield` can end this turn. Use it separately from a message or other delivery.",
     );
   }
   return lines;

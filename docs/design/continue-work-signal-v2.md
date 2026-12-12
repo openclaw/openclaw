@@ -236,7 +236,7 @@ When a `continuation_work` row matures while the session is idle, the dispatcher
 
 `continue_delegate()` externalizes a shard of future cognition. The task string is a letter to a successor worker: it must carry scope, evidence requirements, desired return shape, and the parent action it is meant to enable.
 
-**Shipped behavior:** the current tool schema exposes `task`, `delaySeconds`, `mode`, `targetSessionKey`, `targetSessionKeys`, `fanoutMode`, `model`, `attachments`, and `attachAs`. The default completion recipient remains the session that dispatched the delegate. Explicit target fields route the same completion envelope through the `session-delivery-queue` substrate to other known sessions on the same host. Delegates using `normal` mode and no explicit target keep the existing visible announce behavior; targeted returns are delivered as session-addressed enrichment events so one delegate completion can fan out byte-identically without duplicating the delegate run.
+**Shipped behavior:** the current tool schema exposes `task`, `delaySeconds`, `mode`, `targetSessionKey`, `targetSessionKeys`, `fanoutMode`, `model`, `attachments`, and `attachAs`. A queued delegate binds its return to the dispatching session unless another target is selected. Each recipient gets the same completion envelope, not another delegate run. In `normal` mode the completion is for announcement: a recipient turn handles the result and its ordinary delivery policy determines what, if anything, is posted.
 
 Typed input attachments use this shape:
 
@@ -262,7 +262,7 @@ The `attachments` and `attachAs` fields are an input contract, not an attachment
 
 Probes that test for task-routing semantics (for example, asking the named target to reply with a unique nonce on its bound channel) will observe zero nonce hits and a reply emitted from a fresh subagent UUID. That observation is consistent with the shipped contract; it is not evidence of a routing bug. Cross-session task delivery — addressing an existing session's run loop with a new prompt — is a separate primitive that is out of scope for this RFC.
 
-On the recipient's next turn, the reply runner drains that session-scoped system-event queue and prepends the completion envelope as `System:` context. In `silent-wake` mode the return also requests a `delegate-return` continuation wake for every targeted recipient, so a dormant channel-bound session can wake, consume its own enrichment copy, and produce normal turn output informed by that context. The wake hands the queued envelope itself to the woken turn as its input (§3.2), so the copy is consumed once, not drained again as `System:` context. The target is not expected to echo the completion nonce verbatim unless its next turn independently chooses to do so.
+For a bound return, `normal` and `silent-wake` both request a recipient turn after the queue admits the envelope (`delegate-return`), even when the recipient is the sender. `silent` leaves the envelope for a later turn without requesting one. A requested turn takes the queued envelope as input (§3.2); it does not drain that same copy again. The recipient need not echo the result.
 
 The woken turn's stored input row records what it consumed. `__openclaw.inputDeliveries` lists each durable return row the turn took (`deliveryId`) with the delegate run that produced it (`sourceRunId`), one entry per return even when several returns coalesce into one wake. `__openclaw.inputRunId` names the run that consumed them: the same run id its assistant and tool rows carry as `__openclaw.runId`. `provenance.runId` still names only the wake's lineage, which is the last delegate when returns coalesce. `sessions.get` returns these rows as stored, so a requester can join its own dispatch (the delegate's run) to the run that consumed the result without inferring it from timing. Only an event turn handed its returns by the host records them; a user-authored turn that picks up a queued return keeps its delivery receipt but is never stamped as a delegate consumption, and write hooks can neither forge nor drop either field. The input is staged before its run exists, so `inputRunId` is written to the committed row once that run's provider dispatch is accepted.
 
@@ -290,20 +290,16 @@ Compared with the delegate response token, `continue_delegate()` adds three core
 2. **Typed parameters.** Delay, mode, task, return targets, and input attachments are schema-validated rather than parsed from free text.
 3. **Tool-surface discoverability.** The tool is presented directly in the agent’s available interface when enabled.
 
-The delegate return modes are:
+The effective return mode determines how the recipient gets the completion. A delegate sent with `silent` or `silent-wake` passes that mode to a child it sends with `normal`, whether `normal` is explicit or omitted.
 
-| Mode               | Channel echo | Wake parent           | Use case                                                                          |
-| ------------------ | ------------ | --------------------- | --------------------------------------------------------------------------------- |
-| `normal` (default) | ✅           | ✅                    | Standard delegate completion                                                      |
-| `silent`           | ❌           | ❌                    | Passive enrichment that should color a later turn without waking immediately      |
-| `silent-wake`      | ❌           | ✅                    | Quiet background cognition that should trigger the next turn automatically        |
-| `post-compaction`  | ❌           | ✅ (after compaction) | Evacuation or resume work that should be released only after compaction completes |
+| Mode               | Result and recipient turn                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `normal` (default) | Deliver through the recipient's turn: join its active turn or start one, and use that turn's delivery settings for the announcement. |
+| `silent`           | Return internal context without posting the result or requesting a turn.                                                             |
+| `silent-wake`      | Return internal context and request a recipient turn. The return is not itself a channel post.                                       |
+| `post-compaction`  | Stage the task until compaction completes. The delegate's later result returns like `silent-wake`.                                   |
 
-**`silent:`** the sub-agent result is delivered through `enqueueSystemEvent()` instead of the normal announce path. Internally, the `silentAnnounce` flag threads through spawn and registry paths to gate the delivery decision point. The parent absorbs the result on a later turn but is not woken.
-
-**`silent-wake:`** channel output remains suppressed, but the return triggers a generation cycle through `requestContinuationWake()`: one session-event turn with transport delivery off, which records its result in the transcript and keeps the chain budget (§3.2). This enables quiet background processing without visible channel noise. (Historical: before upstream retired the heartbeat runner, the cycle came from `requestHeartbeatNow()`.)
-
-**`post-compaction:`** the delegate is staged on the session until compaction completes, then released into the successor session alongside workspace boot files and post-compaction lifecycle context.
+Without a bound recipient or target, ordinary subagent announcement can steer an active requester or start a requester turn. The separate unbound `silent-wake` path requests `silent-wake-enrichment`, with transport delivery off. Bound returns use the recipient queue described above; “silent” describes how the result arrives, not a blanket restriction on the recipient's later replies.
 
 **`model:`** an optional provider/model override for the spawned delegate, for example `github-copilot/claude-sonnet-4.6`. Omitted — or the sentinel value `"default"` — leaves the delegate inheriting the dispatching session's model, which is the existing, fully backward-compatible behavior. Supplied, it routes the fresh sub-agent to that provider/model so a parent can cost-route a fan-out (for example an Opus parent dispatching Sonnet or Haiku children). This is the delegate-side twin of `sessions_spawn(model)` and shares its contract: the model string is not validated at dispatch time; unknown refs resolve, or fail, downstream when the sub-agent is spawned. `model` composes with every return mode, with `delaySeconds`, with `post-compaction` staging, and with the response-token fallback.
 
@@ -505,7 +501,7 @@ sequenceDiagram
     participant Spawn as spawnSubagentDirect()
     participant Child as delegate session
     participant Parent as dispatching session
-    participant Target as targeted recipient(s)
+    participant Target as bound recipient(s), sender by default
     participant Diag as diagnostics events / metrics
 
     Agent->>Tool: task, mode, delaySeconds?, targetSessionKey/targetSessionKeys/fanoutMode?
@@ -524,16 +520,16 @@ sequenceDiagram
     Runner->>Spawn: spawnSubagentDirect(task, silent/wake flags, drainsContinuationDelegateQueue, return targets)
     Spawn-->>Child: accepted child session
     Child->>Diag: run.started / run.completed fireReason=continuation-chain
-    alt default return
+    alt unbound return without explicit targets
         Child-->>Parent: announce or silent enrichment return
-    else targeted return
+    else bound or explicitly targeted return
         Child-->>Target: byte-identical system-event return via session-delivery-queue
     end
-    alt silent-wake default return
+    alt unbound silent-wake
         Parent->>Parent: requestContinuationWake(silent-wake-enrichment, parentRunId=childRunId, return rows)
         Parent->>Parent: session-event handoff, one adopted turn, delivery off, rows acked on adoption
         Parent->>Diag: successor run fireReason=continuation-chain
-    else silent-wake targeted return
+    else bound normal or silent-wake
         Target->>Target: requestContinuationWake(delegate-return, parentRunId=childRunId, return rows)
         Target->>Target: session-event handoff, one adopted turn, rows acked on adoption
         Target->>Diag: successor run fireReason=continuation-chain
@@ -548,7 +544,7 @@ Between scheduling and spawn, the parent session is idle while a durable custody
 
 When the timer fires, `spawnSubagentDirect()` creates the child session, materializes any typed attachments under the child's private `.openclaw/attachments/<id>` receipt directory, carries forward delivery context, records `[continuation:delegate-spawned]`, and advances accepted chain state. Attachment names, encodings, sizes, and mount hints pass through the same validation and limits as `sessions_spawn`.
 
-When the child completes, the existing announce path delivers untargeted results back to the dispatching session. Targeted returns resolve one or more same-host recipient session keys and deliver a byte-identical completion envelope through `session-delivery-queue`; `silent-wake` targets also request a continuation wake for those recipients. The wake is classified through structured continuation metadata such as `continuationTrigger: "delegate-return"`, allowing a successor turn to distinguish internal continuation from unrelated user input.
+When the child completes, a bound return goes through `session-delivery-queue`, including a return bound to the sender by default. An effective `normal` or `silent-wake` return requests a recipient turn with `continuationTrigger: "delegate-return"`; `silent` does not. Without a binding or explicit target, an ordinary completion uses subagent announcement.
 
 **Continuation wake.** `requestContinuationWake({ sessionKey, reason, parentRunId, deliveryIds })` names the durable return rows it was raised for, never their payloads. Its contract:
 
@@ -562,7 +558,7 @@ When the child completes, the existing announce path delivers untargeted results
   - Other dead letters, such as an exhausted retry budget or a reset that orphaned the source run, still remove their row.
 - **Refused kept wakes.** A kept `continue_work` wake is refused the same way at replay, wake handoff and adoption (see **Kept `continue_work` wakes and recipient authority**).
 - **Lineage through admission.** A `delegate-return` or `silent-wake-enrichment` wake carries `continuationTrigger: "delegate-return"` and `parentRunId` into the turn's reply options, so the woken turn keeps the chain budget instead of resetting it as a fresh turn-entry would.
-- **Silent stays silent.** A `silent-wake-enrichment` wake runs with transport delivery off; it records its result in the transcript only. It is distinct from an external sub-agent return, which announces visibly.
+- **Unbound silent return with a turn request.** `silent-wake-enrichment` runs with transport delivery off. Ordinary announcement uses the recipient turn's delivery settings instead.
 - **Restart replay.** A row records its producer's wake (`returnWake`), and replay wakes exactly as the producer would have.
 
 (Historical: earlier revisions requested a heartbeat wake here, `requestHeartbeatNow()`, which drained the recipient's queue on a heartbeat turn. Upstream retired the heartbeat runner in #180192 and #180563.)

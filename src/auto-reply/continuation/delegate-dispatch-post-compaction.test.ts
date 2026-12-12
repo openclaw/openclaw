@@ -653,7 +653,7 @@ describe("recoverAndReleaseStagedPostCompactionDelegates spawn outcomes", () => 
     expect(notices[0]).toContain("Task: delegate-1");
     expect(mockState.enqueueSystemEvent).toHaveBeenCalledWith(
       expect.stringContaining(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: delegate-2",
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: delegate-2",
       ),
       { sessionKey: resolveSystemEventQueueKey(sessionKey, "main") },
     );

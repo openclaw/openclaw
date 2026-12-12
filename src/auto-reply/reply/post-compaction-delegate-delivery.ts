@@ -659,7 +659,7 @@ export async function deliverQueuedPostCompactionDelegate(
       deps.loadSessionEntry({ storePath, sessionKey: params.entry.sessionKey }),
     );
     deps.enqueueSystemEvent(
-      `[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: ${params.entry.task}`,
+      `[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: ${params.entry.task}`,
       ownerEventOptions({
         sessionKey: params.entry.sessionKey,
         ...(entryTraceparent ? { traceparent: entryTraceparent } : {}),

@@ -534,8 +534,37 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.stringMatching(/^agent:main:subagent:continuation-/),
       );
       expect(enqueueSystemEvent).not.toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: queued delegate",
         expect.anything(),
+      );
+    });
+  });
+
+  it("reports dispatch, not worker start, when final acceptance is refused", async () => {
+    await withTestDir({ prefix: "openclaw-post-compaction-refused-" }, async (tempDir) => {
+      const storePath = path.join(tempDir, "sessions.json");
+      await seedSessionStore(storePath, { main: { sessionId: "session", updatedAt: Date.now() } });
+      const { deps, enqueueSystemEvent, rollbackAccepted } = createDeliveryDeps({ storePath });
+      const confirmAccepted = vi.fn(async () => "refused" as const);
+      await expect(
+        deliverQueuedPostCompactionDelegate(
+          { entry: createQueuedEntry() },
+          {
+            ...deps,
+            spawnSubagentDirect: async () => ({
+              status: "accepted",
+              context: "isolated",
+              confirmAccepted,
+              rollbackAccepted,
+            }),
+          },
+        ),
+      ).rejects.toThrow("post-compaction-accept-not-confirmed");
+      expect(confirmAccepted).toHaveBeenCalledOnce();
+      expect(rollbackAccepted).toHaveBeenCalledOnce();
+      expect(enqueueSystemEvent).toHaveBeenCalledWith(
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: queued delegate",
+        { sessionKey: OWNED_MAIN_QUEUE_KEY },
       );
     });
   });
@@ -585,7 +614,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         childSessionKey,
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
+        "[continuation:compaction-delegate-spawned] Recovered delegate admission after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY },
       );
       expect(log).toHaveBeenCalledWith(
@@ -711,7 +740,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.any(Object),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY, traceparent },
       );
     });
@@ -733,7 +762,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.any(Object),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate dispatched after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY },
       );
     });

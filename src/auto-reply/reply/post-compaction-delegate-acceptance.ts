@@ -226,7 +226,7 @@ export async function maybeFinalizePreviouslyAcceptedDelivery(params: {
     deps.loadSessionEntry({ storePath, sessionKey: entry.sessionKey }),
   );
   deps.enqueueSystemEvent(
-    `[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: ${entry.task}`,
+    `[continuation:compaction-delegate-spawned] Recovered delegate admission after compaction. Task: ${entry.task}`,
     withContinuationOwner(
       {
         sessionKey: entry.sessionKey,

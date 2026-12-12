@@ -68,9 +68,9 @@ const ContinueDelegateToolSchema = Type.Object({
   ),
   mode: optionalStringEnum(DELEGATE_MODES, {
     description:
-      '"normal" (default): wake the recipient or join its active turn. Under a silent or silent-wake parent, inherit that mode instead. ' +
-      '"silent": leave the result for a later turn without waking the recipient or posting. ' +
-      '"silent-wake": also wake the recipient to act. Its reply follows its own delivery settings. ' +
+      `"normal" (default): deliver through the recipient's turn: join its active turn or start one, and use that turn's delivery settings for the announcement. If you were sent as a silent or silent-wake delegate, normal inherits that mode instead. ` +
+      '"silent": leave the result as internal context for a later turn, without requesting a turn or posting the result. ' +
+      '"silent-wake": return the result as internal context and request a recipient turn. Its reply follows its own delivery settings. ' +
       '"post-compaction": hold the task until this session compacts, then start the delegate and return its result like silent-wake. Not a timer.',
   }),
   targetSessionKey: Type.Optional(
@@ -266,7 +266,7 @@ export function createContinueDelegateTool(opts: {
     // Tool Search and Code Mode never hide it behind a catalog.
     catalogMode: "direct-only",
     description: [
-      "Hand a separate task to a delegate and choose how its result comes back: normal delivery, quietly for later, or quietly with a request for a turn. You can keep working.",
+      "Hand a separate task to a delegate. Choose how the result comes back: an announcement through the recipient's turn using its delivery settings, internal context for later, or internal context with a turn request. You can keep working.",
       'Example: continue_delegate({task: "Compare the two plans and return the missing steps", mode: "silent-wake"}). The result comes back to you by default.',
       "It can start after this reply, later, or after compaction. You can send independent tasks in parallel. A delegate can ask for its own next turn or send another delegate within the chain limits. A receipt isn't a result or permission to act.",
     ].join(" "),
