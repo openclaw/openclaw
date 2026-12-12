@@ -1,4 +1,4 @@
-import { createMemo, lazy, Loading, Show } from "solid-js";
+import { lazy, Loading, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -76,7 +76,6 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
       },
     };
     const dismissHandlers = createToastDismissHandlers(dismissal);
-    const details = createMemo(() => formatUiErrorDetails(error()));
     return (
       <ToastErrorFallback
         message={stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle")}
@@ -90,9 +89,16 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         }
       >
         <ErrorDetails
-          error={details()}
+          error={error()}
           label={t("chat.errorDetails")}
-          action={<CopyButton text={details()} idleLabel={t("chat.copyError")} bare iconFeedback />}
+          action={
+            <CopyButton
+              text={formatUiErrorDetails(error())}
+              idleLabel={t("chat.copyError")}
+              bare
+              iconFeedback
+            />
+          }
         />
       </ToastErrorFallback>
     );

@@ -1,4 +1,4 @@
-import { Errored, Loading, onSettled, Show, type Element } from "solid-js";
+import { Errored, Loading, onSettled, type Element } from "solid-js";
 import { subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import {
   isStaleChunkImportError,
@@ -33,21 +33,15 @@ export function ChatLazyBoundary(props: {
         return (
           <>
             {props.errorContent}
-            <Show
-              when={props.renderError}
-              keyed
-              fallback={
-                <LazyViewError
-                  error={error()}
-                  stale={stale()}
-                  onRetry={retry}
-                  onClose={props.onClose}
-                  inline
-                />
-              }
-            >
-              {(renderError) => renderError(error, stale, retry)}
-            </Show>
+            {props.renderError?.(error, stale, retry) ?? (
+              <LazyViewError
+                error={error()}
+                stale={stale()}
+                onRetry={retry}
+                onClose={props.onClose}
+                inline
+              />
+            )}
           </>
         );
       }}

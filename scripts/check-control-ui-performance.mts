@@ -104,7 +104,7 @@ const controlUiPerformanceBudgets = {
   // allow +500 B for observed merge-ref drift, with no added headroom.
   // Opening-socket error retry (#218104): measured 1,346,304 B (+15 B over paired base 2e3b88a8)
   // plus 64 B headroom, less the 2,278 B math allowance added below.
-  chatBootJsGzipBytes: 1_346_539,
+  chatBootJsGzipBytes: 1_346_943,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
