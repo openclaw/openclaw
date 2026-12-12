@@ -1571,6 +1571,31 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(agentEnd).toHaveBeenCalledOnce();
   });
 
+  it("shows the hook this turn's tool results before it judges the answer", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-2",
+          kind: "read",
+          title: "File note.txt",
+          text: "File note.txt (completed)",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK 2" } }],
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "TOOLMARK 2" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    await runAttempt(makeInput());
+
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(JSON.stringify(event.messages)).toContain("1: TOOLMARK 2");
+    expect(event.messages.at(-1)).toMatchObject({ role: "assistant" });
+  });
+
   it.each([
     {
       name: "the revision limit is reached",

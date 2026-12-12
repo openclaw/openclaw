@@ -861,6 +861,7 @@ export async function runAcpHarnessAttempt(params: {
       source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
         .assertLegacyCurrent,
     };
+    const toolMessages: AgentMessage[] = [];
     for (const { message, idempotencyKey } of toolCalls.transcript(
       { api: input.model.api, provider: input.provider, modelId: input.modelId },
       requestId,
@@ -876,6 +877,7 @@ export async function runAcpHarnessAttempt(params: {
       if (toolWritten.kind !== "result") {
         throw new Error("ACP tool transcript was not committed");
       }
+      toolMessages.push(toolWritten.result.message);
     }
     const finalizeHookRunner = getAgentHarnessHookRunner();
     const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
@@ -901,7 +903,7 @@ export async function runAcpHarnessAttempt(params: {
           ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
           stopHookActive: false,
           lastAssistantMessage: text,
-          messages: [...messages, assistant],
+          messages: [...messages, ...toolMessages, assistant],
         },
         ctx: hookContext,
         hookRunner: finalizeHookRunner,
