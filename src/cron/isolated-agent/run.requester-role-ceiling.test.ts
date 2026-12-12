@@ -489,9 +489,7 @@ const UNCAPPED_ROW = {
 // operator-refusal.ts "automation-owner-removed", from the preflight before occurrence admission.
 const OWNER_REMOVED =
   "I did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
-// run-admission.ts wraps a refusal from occurrence admission; the cause carries the next step.
-const admissionFailure = (cause: string) =>
-  `Error: This automation's access could not be admitted (${cause}), so the run did not start.`;
+const admissionFailure = (cause: string) => `Error: ${cause}`;
 
 // The own creator session's list row is recorded, not asserted: see STATUS (creator-read guard).
 it.each(["main", "isolated"] as const)(
@@ -507,7 +505,6 @@ it.each(["main", "isolated"] as const)(
 it.each([
   { name: "configured owner", creator: "owner", roles: true },
   { name: "admin profile", creator: "admin", roles: true },
-  { name: "member without named roles", creator: "member", roles: false },
   { name: "no creator identity", creator: "none", roles: true },
   // Admission gives this requester no grant, as before: the run keeps its system calls.
   { name: "channel requester refused by admission", creator: "channel", roles: true },
@@ -517,6 +514,19 @@ it.each([
   expect(row).toMatchObject({ status: "ok", enabled: true });
   expect(row.observed).toMatchObject(UNCAPPED_ROW);
 });
+
+it.each(["main", "isolated"] as const)(
+  "preserves a source-less member's %s job for authenticated reauthorization",
+  async (target) => {
+    const row = await (await prepareJob(target, "member", false))();
+    console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
+    expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
+    const refusal =
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+    expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
+    expect(row.history).toContain(refusal);
+  },
+);
 
 it("a demoted creator's next occurrence takes the new role", async () => {
   const run = await prepareJob("main", "admin");
