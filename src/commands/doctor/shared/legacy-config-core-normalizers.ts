@@ -7,24 +7,13 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
-import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
-import type { ModelAliasIndex } from "../../../agents/model-selection-alias-scope.js";
-import {
-  buildModelAliasIndex,
-  resolveConfiguredModelRef,
-  resolveModelRefFromString,
-} from "../../../agents/model-selection-shared.js";
 import { resolveDiscoveredChannelSetupPromotionSurface } from "../../../channels/plugins/setup-promotion-discovery.js";
 import { resolveSingleAccountPromotion } from "../../../channels/plugins/setup-promotion-helpers.js";
 import { resolveNormalizedProviderModelMaxTokens } from "../../../config/defaults.js";
 import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
-import {
-  modelPolicyWildcardMatches,
-  parseModelPolicyWildcardRef,
-} from "../../../config/model-policy-ref.js";
 import {
   cloneConfigWithResolutionFacts,
   copyConfigResolutionFactsThroughRewrite,
@@ -116,14 +105,9 @@ function migrateUnblockedLegacyRuntimeModelRef(
     : migrateLegacyRuntimeModelRef(modelRef);
 }
 
-type LegacyAgents = NonNullable<OpenClawConfigWithLegacyRoster["agents"]>;
-type LegacyAgentDefaults = NonNullable<LegacyAgents["defaults"]>;
-type ScopeModelMap = NonNullable<LegacyAgentDefaults["models"]>;
-type ModelScope = Record<string, unknown> & { models?: ScopeModelMap };
-
 function* agentScopes(
-  agents: LegacyAgents | undefined,
-): Generator<[path: string, agent: ModelScope, agentId?: string]> {
+  agents: unknown,
+): Generator<[path: string, agent: Record<string, unknown>, agentId?: string]> {
   if (!isRecord(agents)) {
     return;
   }
@@ -222,19 +206,19 @@ function retainConflictingLegacyCliProviders(
         if (!migrated?.cli || retained.has(migrated.legacyProvider)) {
           continue;
         }
-        const migratedCanonicalRef = canonicalModelRef(migrated.ref);
         const canonicalRuntime = normalizeOptionalLowercaseString(
           resolveModelRuntimePolicy({
             config: cfg,
             provider: migrated.provider,
-            modelId: splitTrailingAuthProfile(migrated.model).model,
+            modelId: migrated.model,
             agentId,
           }).policy?.id,
         );
         if (
           canonicalRuntime === migrated.runtime ||
           !refs.some(
-            (other) => !migrate(other) && canonicalModelRefMatches(other, migratedCanonicalRef),
+            (other) =>
+              !migrate(other) && canonicalModelRef(other) === canonicalModelRef(migrated.ref),
           )
         ) {
           continue;
@@ -254,19 +238,12 @@ function canonicalModelRef(ref: string): string {
   return normalizeKnownModelRef(model) ?? model;
 }
 
-function canonicalModelRefMatches(ref: string, canonicalTarget: string): boolean {
-  if (canonicalModelRef(ref) === canonicalTarget) {
-    return true;
-  }
-  const wildcard = parseModelPolicyWildcardRef(ref);
-  return Boolean(wildcard && modelPolicyWildcardMatches(wildcard.key, canonicalTarget));
-}
-
 function stringRefs(values: unknown[]): string[] {
   return values.filter((ref): ref is string => typeof ref === "string");
 }
 
-function modelFieldRefs(model: unknown): string[] {
+function selectionRefs(owner: unknown): string[] {
+  const model = isRecord(owner) ? owner.model : undefined;
   return stringRefs(
     isRecord(model)
       ? [model.primary, ...(Array.isArray(model.fallbacks) ? model.fallbacks : [])]
@@ -274,106 +251,24 @@ function modelFieldRefs(model: unknown): string[] {
   );
 }
 
-function selectionRefs(owner: unknown): string[] {
-  return modelFieldRefs(isRecord(owner) ? owner.model : undefined);
-}
-
 const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
 
-type ExternalTurnModelRef = {
-  ref: string;
-  agentId?: string;
-};
-
-function collectChannelOverrideRefs(value: unknown, refs: ExternalTurnModelRef[]): void {
-  if (typeof value === "string") {
-    refs.push({ ref: value });
-    return;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  for (const child of Object.values(value)) {
-    collectChannelOverrideRefs(child, refs);
-  }
-}
-
-/** Non-agent turn overrides whose migrated CLI refs need default-scope runtime pins. */
-function externalTurnModelRefs(cfg: OpenClawConfig): ExternalTurnModelRef[] {
-  const refs: ExternalTurnModelRef[] = [];
-  const channels = isRecord(cfg.channels) ? cfg.channels : undefined;
-  if (channels && isRecord(channels.modelByChannel)) {
-    collectChannelOverrideRefs(channels.modelByChannel, refs);
-  }
+function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
+  const refs: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") {
+      refs.push(value);
+    } else if (isRecord(value)) {
+      Object.values(value).forEach(collect);
+    }
+  };
+  collect(cfg.channels?.modelByChannel);
   const hooks = isRecord(cfg.hooks) ? cfg.hooks : undefined;
-  if (hooks) {
-    if (Array.isArray(hooks.mappings)) {
-      for (const mapping of hooks.mappings) {
-        if (isRecord(mapping) && typeof mapping.model === "string") {
-          refs.push({
-            ref: mapping.model,
-            agentId: normalizeOptionalString(mapping.agentId),
-          });
-        }
-      }
-    }
-    if (isRecord(hooks.gmail) && typeof hooks.gmail.model === "string") {
-      refs.push({ ref: hooks.gmail.model });
-    }
+  for (const mapping of Array.isArray(hooks?.mappings) ? hooks.mappings : []) {
+    collect(isRecord(mapping) ? mapping.model : undefined);
   }
+  collect(isRecord(hooks?.gmail) ? hooks.gmail.model : undefined);
   return refs;
-}
-
-function resolveScopeModelRef(params: {
-  cfg: OpenClawConfig;
-  ref: string;
-  aliasIndex: ModelAliasIndex;
-  agentId?: string;
-  agentModels?: ScopeModelMap;
-  defaultProvider?: string;
-}): string {
-  const { cfg, ref, aliasIndex, agentId, agentModels, defaultProvider = DEFAULT_PROVIDER } = params;
-  const resolved = resolveModelRefFromString({
-    raw: ref,
-    defaultProvider,
-    aliasIndex,
-    cfg,
-  });
-  if (resolved?.alias) {
-    return `${resolved.ref.provider}/${resolved.ref.model}`;
-  }
-  const { model } = splitTrailingAuthProfile(ref.trim());
-  if (model && !model.includes("/") && !parseModelPolicyWildcardRef(ref)) {
-    const inferred = resolveConfiguredModelRef({
-      cfg: {
-        ...cfg,
-        agents: {
-          defaults: {
-            ...cfg.agents?.defaults,
-            model: ref,
-          },
-          ...(agentId && agentModels ? { entries: { [agentId]: { models: agentModels } } } : {}),
-        },
-      },
-      defaultProvider,
-      agentId,
-    });
-    if (inferred) {
-      return `${inferred.provider}/${inferred.model}`;
-    }
-  }
-  return ref;
-}
-
-function resolveScopeModelRefs(params: {
-  cfg: OpenClawConfig;
-  refs: string[];
-  aliasIndex: ModelAliasIndex;
-  agentId?: string;
-  agentModels?: ScopeModelMap;
-  defaultProvider?: string;
-}): string[] {
-  return params.refs.map((ref) => resolveScopeModelRef({ ...params, ref }));
 }
 
 /**
@@ -389,109 +284,27 @@ function* routeGroups(
   migrate: LegacyRuntimeRefMigrator,
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
   const agents = cfg.agents;
-  const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
-  const defaultAliases = buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER });
-  const agentAliasesById = new Map<string, ModelAliasIndex>();
-  const agentModelsById = new Map<string, ScopeModelMap>();
-  for (const [, agent, agentId] of agentScopes(agents)) {
-    if (agentId && isRecord(agent.models)) {
-      agentModelsById.set(agentId, agent.models);
-    }
-  }
-  const getScopeAliases = (agentId?: string) => {
-    if (!agentId) {
-      return defaultAliases;
-    }
-    let cached = agentAliasesById.get(agentId);
-    if (!cached) {
-      cached = buildModelAliasIndex({ cfg, defaultProvider: DEFAULT_PROVIDER, agentId });
-      agentAliasesById.set(agentId, cached);
-    }
-    return cached;
-  };
-  const selections = (agent: Record<string, unknown> | undefined) => [
-    ...SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent)),
-    modelFieldRefs(agent?.utilityModel),
-  ];
-  const inherited = selections(defaults);
-  const externalEntries = externalTurnModelRefs(cfg);
-  const unscopedExternalRefs = externalEntries
-    .filter((entry) => !entry.agentId)
-    .map((entry) => entry.ref);
-  const getScopePrimaryProvider = (agentId?: string) =>
-    resolveConfiguredModelRef({
-      cfg,
-      defaultProvider: DEFAULT_PROVIDER,
-      agentId,
-    })?.provider ?? DEFAULT_PROVIDER;
-  const external = externalEntries.map(({ ref, agentId }) =>
-    resolveScopeModelRef({
-      cfg,
-      ref,
-      aliasIndex: getScopeAliases(agentId),
-      agentId,
-      agentModels: agentId ? agentModelsById.get(agentId) : undefined,
-      defaultProvider: getScopePrimaryProvider(agentId),
-    }),
-  );
+  const external = externalTurnModelRefs(cfg);
   const externalLegacy = external.filter((ref) => migrate(ref));
-  const defaultsPrimaryProvider = getScopePrimaryProvider();
-  const inheritedLegacy = [
-    ...inherited.flatMap((refs) =>
-      resolveScopeModelRefs({
-        cfg,
-        refs,
-        aliasIndex: defaultAliases,
-        defaultProvider: defaultsPrimaryProvider,
-      }),
-    ),
-    ...external,
-  ].filter((ref) => migrate(ref));
-  if (external.length) {
-    yield { path: "channels/hooks", groups: [external] };
-  }
+  yield { path: "channels and hooks", groups: [external] };
+  const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
+  const selections = (agent: Record<string, unknown> | undefined) =>
+    SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent));
+  const inherited = selections(defaults);
+  const inheritedLegacy = [...inherited.flat().filter((ref) => migrate(ref)), ...externalLegacy];
   for (const [path, agent, agentId] of agentScopes(agents)) {
     const isDefaults = agent === defaults;
-    const scopeAliases = isDefaults ? defaultAliases : getScopeAliases(agentId);
-    const agentModels = isRecord(agent.models) ? agent.models : undefined;
-    const scopePrimaryProvider = getScopePrimaryProvider(agentId);
-    const effective = resolveScopeModelRefs({
-      cfg,
-      refs: selections(agent).flatMap((refs, index) =>
-        refs.length || isDefaults ? refs : inherited[index]!,
-      ),
-      aliasIndex: scopeAliases,
-      agentId,
-      agentModels,
-      defaultProvider: scopePrimaryProvider,
-    });
-    const scopedExternal =
-      isDefaults || unscopedExternalRefs.length === 0
-        ? []
-        : resolveScopeModelRefs({
-            cfg,
-            refs: unscopedExternalRefs,
-            aliasIndex: scopeAliases,
-            agentId,
-            agentModels,
-            defaultProvider: scopePrimaryProvider,
-          });
+    const effective = selections(agent).flatMap((refs, index) =>
+      refs.length || isDefaults ? refs : inherited[index]!,
+    );
     const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
-    const allow = resolveScopeModelRefs({
-      cfg,
-      refs: stringRefs(Array.isArray(rawAllow) ? rawAllow : []),
-      aliasIndex: scopeAliases,
-      agentId,
-      agentModels,
-    });
+    const allow = stringRefs(Array.isArray(rawAllow) ? rawAllow : []);
     const direct = new Set([...effective, ...allow].map(canonicalModelRef));
     yield {
       path,
       agentId,
       groups: [
-        isDefaults
-          ? [...effective, ...externalLegacy]
-          : [...effective, ...scopedExternal, ...inheritedLegacy],
+        isDefaults ? [...effective, ...externalLegacy] : [...effective, ...inheritedLegacy],
         Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
           (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
         ),
@@ -666,17 +479,18 @@ export function normalizeLegacyRuntimeModelRefs(
   for (const [path, agent] of agentScopes(next.agents)) {
     migrateRuntimeAgent(agent, path, changes, migrate);
   }
-  const externalPins: SelectedRuntimeRef[] = [];
-  for (const { ref } of externalTurnModelRefs(next)) {
+  const externalPins = externalTurnModelRefs(next).flatMap((ref) => {
     const migrated = migrate(ref);
-    if (
-      migrated &&
-      ["codex-cli", "claude-cli", "google-gemini-cli"].includes(migrated.legacyProvider)
-    ) {
-      externalPins.push({
-        ref: splitTrailingAuthProfile(migrated.ref).model,
-        runtime: migrated.runtime,
-      });
+    return migrated?.cli
+      ? [{ ref: splitTrailingAuthProfile(migrated.ref).model, runtime: migrated.runtime }]
+      : [];
+  });
+  if (externalPins.length) {
+    const agents = (next.agents ??= {});
+    if (ensureSelectedModelRuntimePolicies((agents.defaults ??= {}), externalPins)) {
+      changes.push(
+        "Selected CLI runtimes in agents.defaults.models for channel and hook model overrides.",
+      );
     }
   }
   const rewritten = rewriteModelRefs(next, "config", changes, (ref) => {
@@ -686,18 +500,6 @@ export function normalizeLegacyRuntimeModelRefs(
       ? migrated.ref
       : null;
   }).value as OpenClawConfigWithLegacyRoster; // SAFETY: The ref rewriter preserves config containers and value types.
-  if (externalPins.length) {
-    const agents: LegacyAgents = isRecord(rewritten.agents) ? rewritten.agents : {};
-    const defaults: LegacyAgentDefaults = isRecord(agents.defaults) ? agents.defaults : {};
-    if (ensureSelectedModelRuntimePolicies(defaults, externalPins)) {
-      agents.defaults = defaults;
-      rewritten.agents = agents;
-      const runtimes = [...new Set(externalPins.map((pin) => pin.runtime))].join(", ");
-      changes.push(
-        `Selected ${runtimes} runtime for agents.defaults.models entries migrated from channel or hook overrides.`,
-      );
-    }
-  }
   copyConfigResolutionFactsThroughRewrite(cfg, rewritten);
   return inheritLegacyDefaultAgentId(cfg, rewritten);
 }
