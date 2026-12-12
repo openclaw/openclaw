@@ -137,11 +137,12 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
-it("reactivates plugin views when the first recovery account becomes ready", async () => {
+function startRecoveryRuntime() {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
   const client = {
-    ...clientFor(async (method) =>
-      method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
-    ),
+    ...clientFor(request),
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
@@ -156,18 +157,35 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   });
   const runtime = runtimeFor(context);
   runtime.start();
+  return { runtime, client, request, sync: () => onConnection(context.gateway.snapshot) };
+}
+
+it("keeps the pending catalog when recovery becomes ready but replaces it on account change", async () => {
+  const { runtime, client, request, sync } = startRecoveryRuntime();
+  client.recoveryScopeReady = true;
+  sync();
+  expect(request).toHaveBeenCalledTimes(1);
+  client.recoveryScope = "account-b";
+  sync();
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
+});
+
+it("reactivates plugin views when the first recovery account becomes ready", async () => {
+  const { runtime, client, sync } = startRecoveryRuntime();
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   const first = runtime.registrations("navigation")[0]!;
   expect(first.host.recoveryStorage).toBeNull();
 
   client.recoveryScopeReady = true;
-  onConnection(context.gateway.snapshot);
+  sync();
   expect(first.signal.aborted).toBe(true);
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   const second = runtime.registrations("navigation")[0]!;
   expect(second.signal.aborted).toBe(false);
   expect(second.host.recoveryStorage?.version).toBe(1);
-  onConnection(context.gateway.snapshot);
+  sync();
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 });
 
