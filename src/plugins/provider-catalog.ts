@@ -62,15 +62,20 @@ export async function buildSingleProviderApiKeyCatalog(params: {
     return null;
   }
 
-  const explicitProvider = params.allowExplicitBaseUrl
-    ? findNormalizedProviderValue(params.ctx.config.models?.providers, providerId)
-    : undefined;
-  const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl) ?? "";
+  const explicitProvider = findNormalizedProviderValue(
+    params.ctx.config.models?.providers,
+    providerId,
+  );
+  const explicitBaseUrl = params.allowExplicitBaseUrl
+    ? (normalizeOptionalString(explicitProvider?.baseUrl) ?? "")
+    : "";
+  const explicitRequest = explicitProvider?.request;
 
   return {
     provider: {
       ...(await params.buildProvider()),
       ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
+      ...(explicitRequest ? { request: explicitRequest } : {}),
       apiKey,
     },
   };

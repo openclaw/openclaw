@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
-import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
+import {
+  buildProviderRequestDispatcherPolicy,
+  resolveProviderRequestHeaders,
+  resolveProviderRequestPolicyConfig,
+  sanitizeConfiguredModelProviderRequest,
+} from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderCatalogContext,
@@ -14,6 +19,7 @@ import {
   getCachedLiveProviderModelRows,
   getCachedUpstreamProviderCatalog,
   liveModelCatalogAuthCacheKey,
+  liveModelCatalogTransportCacheKeyParts,
   type FetchLiveProviderModelIdsParams,
   type FetchLiveProviderModelRowsParams,
   type LiveModelCatalogFetchGuard,
@@ -238,6 +244,7 @@ export async function buildLiveModelProviderConfig<T extends ModelDefinitionConf
           liveModelCatalogAuthCacheKey(params),
           "strict",
           params.cacheKeyParts,
+          ...liveModelCatalogTransportCacheKeyParts(params),
         ]
       : params.cacheKeyParts;
   try {
@@ -439,6 +446,15 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     return { kind: "static" as const, provider: fallback };
   }
   const { models, ...providerConfig } = fallback;
+  const requestPolicy = resolveProviderRequestPolicyConfig({
+    provider: params.providerId,
+    api: providerConfig.api,
+    baseUrl: providerConfig.baseUrl,
+    capability: "llm",
+    transport: "http",
+    request: sanitizeConfiguredModelProviderRequest(providerConfig.request),
+  });
+  const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestPolicy);
   const auth =
     params.modelDiscovery?.authentication === "none"
       ? {}
@@ -456,6 +472,8 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     fetchGuard: params.fetchGuard,
+    ...(dispatcherPolicy ? { dispatcherPolicy } : {}),
+    ...(requestPolicy.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     signal: params.signal,
     timeoutMs: params.modelDiscovery?.timeoutMs,
     ttlMs: params.modelDiscovery?.ttlMs ?? 60_000,
