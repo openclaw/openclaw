@@ -19,7 +19,6 @@ import {
   resolveEventSessionKeyForPolicy,
   type EventSessionRoutingPolicy,
 } from "../../../infra/event-session-routing.js";
-import { SystemEventQueueFullError } from "../../../infra/system-events.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../../../plugins/legacy-sdk-resource-host.js";
 import { resolveChannelAccountEntry } from "../../../routing/account-lookup.js";
@@ -32,9 +31,6 @@ const STREAM_FLUSH_MS = 2_500;
 const NO_OUTPUT_NOTICE_MS = 60_000;
 const NO_OUTPUT_POLL_MS = 15_000;
 const MAX_RELAY_LIFETIME_MS = 6 * 60 * 60 * 1000;
-const TERMINAL_RETRY_INITIAL_MS = 1_000;
-const TERMINAL_RETRY_MAX_MS = 15_000;
-const TERMINAL_RETRY_DEADLINE_MS = 5 * 60_000;
 const STREAM_BUFFER_MAX_CHARS = 4_000;
 const STREAM_SNIPPET_MAX_CHARS = 220;
 const log = createSubsystemLogger("agents/acp-parent-stream");
@@ -114,11 +110,6 @@ export function startAcpSpawnParentStreamRelay(params: {
   const contextPrefix = `acp-spawn:${runId}`;
   const closingSignal = getBoundLegacyPluginSdkResourceHost()?.scheduler.signal;
   let disposed = false;
-  type Receipt = ReturnType<typeof enqueueSessionEvent>;
-  let trackingStopped = false;
-  let pendingProgressReceipt: Receipt | undefined;
-  const supersededReceipts = new WeakSet<Receipt>();
-  let terminalRetryTimer: NodeJS.Timeout | undefined;
   const shouldRelayProgressCommentary = resolveChannelStreamingProgressCommentary(
     resolveParentProgressStreamingEntry({
       cfg: params.cfg,
@@ -129,24 +120,18 @@ export function startAcpSpawnParentStreamRelay(params: {
   const acpProjectionSettings = resolveAcpProjectionSettings(params.cfg ?? {});
   const eventSessionKey = resolveEventSessionKeyForPolicy(parentSessionKey, eventRouting);
   const deliveryContext = structuredClone(params.deliveryContext);
-  const cancelPendingProgress = (): boolean => {
-    const pending = pendingProgressReceipt;
-    pendingProgressReceipt = undefined;
-    if (typeof pending?.cancel !== "function" || !pending.cancel()) {
-      return false;
-    }
-    supersededReceipts.add(pending);
-    return true;
-  };
-  const emit = (text: string, contextKey: string, progress = false, rethrow = false) => {
+  let supersedePendingProgress: (() => void) | undefined;
+  const emit = (text: string, contextKey: string, progress = false) => {
     const cleaned = truncate(text.trim(), STREAM_BUFFER_MAX_CHARS);
     if (disposed) {
       return;
     }
     if (progress) {
-      cancelPendingProgress();
+      supersedePendingProgress?.();
+      supersedePendingProgress = undefined;
     }
     try {
+      let superseded = false;
       const receipt = enqueueSessionEvent(cleaned, {
         agentId: params.requesterAgentId,
         sessionKey: eventSessionKey,
@@ -156,66 +141,18 @@ export function startAcpSpawnParentStreamRelay(params: {
         expectedTarget: params.expectedTarget,
       });
       if (progress) {
-        pendingProgressReceipt = receipt;
+        supersedePendingProgress = () => {
+          superseded = receipt.cancel();
+        };
       }
       void receipt.settled.then((outcome) => {
-        if (pendingProgressReceipt === receipt) {
-          pendingProgressReceipt = undefined;
-        }
-        if (!supersededReceipts.has(receipt) && outcome.status !== "completed") {
+        if (!superseded && outcome.status !== "completed") {
           log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
         }
       });
     } catch (error) {
-      if (rethrow) {
-        throw error;
-      }
       log.warn("ACP parent relay follow-up rejected", { runId, contextKey, error: String(error) });
     }
-  };
-  const emitTerminal = (
-    text: string,
-    contextKey: string,
-    deadline = Date.now() + TERMINAL_RETRY_DEADLINE_MS,
-    delayMs = TERMINAL_RETRY_INITIAL_MS,
-  ) => {
-    if (disposed) {
-      return;
-    }
-    for (let retried = false; ; retried = true) {
-      try {
-        emit(text, contextKey, false, true);
-        break;
-      } catch (error) {
-        if (error instanceof SystemEventQueueFullError && !retried && cancelPendingProgress()) {
-          continue;
-        }
-        if (error instanceof SystemEventQueueFullError && Date.now() < deadline) {
-          if (delayMs === TERMINAL_RETRY_INITIAL_MS) {
-            log.warn("ACP parent relay terminal follow-up deferred; queue full", {
-              runId,
-              contextKey,
-            });
-          }
-          clearTimeout(terminalRetryTimer);
-          const waitMs = Math.min(delayMs, Math.max(1, deadline - Date.now()));
-          const nextDelay = Math.min(delayMs * 2, TERMINAL_RETRY_MAX_MS);
-          terminalRetryTimer = setTimeout(() => {
-            terminalRetryTimer = undefined;
-            emitTerminal(text, contextKey, deadline, nextDelay);
-          }, waitMs);
-          terminalRetryTimer.unref();
-          return;
-        }
-        log.warn("ACP parent relay follow-up rejected", {
-          runId,
-          contextKey,
-          error: String(error),
-        });
-        break;
-      }
-    }
-    void dispose();
   };
   const emitStartNotice = () => {
     emit(
@@ -322,11 +259,11 @@ export function startAcpSpawnParentStreamRelay(params: {
   noOutputWatcherTimer.unref();
 
   const relayLifetimeTimer = setTimeout(() => {
-    stopTracking();
-    emitTerminal(
+    emit(
       `${relayLabel} stream relay timed out after ${Math.round(MAX_RELAY_LIFETIME_MS / 1000)}s without completion.`,
       `${contextPrefix}:timeout`,
     );
+    void dispose();
   }, MAX_RELAY_LIFETIME_MS);
   relayLifetimeTimer.unref();
 
@@ -421,7 +358,6 @@ export function startAcpSpawnParentStreamRelay(params: {
       appendVisibleProgress(replaceableAssistantSnapshot, "assistant:replaceable");
     }
     flushPending();
-    stopTracking();
     if (phase === "end") {
       const startedAt = asFiniteNumber(event.data.startedAt);
       const endedAt = asFiniteNumber(event.data.endedAt);
@@ -429,7 +365,7 @@ export function startAcpSpawnParentStreamRelay(params: {
         startedAt != null && endedAt != null && endedAt >= startedAt
           ? endedAt - startedAt
           : undefined;
-      emitTerminal(
+      emit(
         durationMs != null
           ? `${relayLabel} run completed in ${Math.max(1, Math.round(durationMs / 1000))}s.`
           : `${relayLabel} run completed.`,
@@ -437,32 +373,23 @@ export function startAcpSpawnParentStreamRelay(params: {
       );
     } else {
       const errorText = normalizeOptionalString(event.data.error);
-      emitTerminal(
+      emit(
         errorText ? `${relayLabel} run failed: ${errorText}` : `${relayLabel} run failed.`,
         `${contextPrefix}:error`,
       );
     }
+    void dispose();
   });
-
-  const stopTracking = () => {
-    if (trackingStopped) {
-      return;
-    }
-    trackingStopped = true;
-    clearFlushTimer();
-    clearTimeout(relayLifetimeTimer);
-    clearInterval(noOutputWatcherTimer);
-    unsubscribe();
-  };
 
   const dispose = async (): Promise<void> => {
     if (disposed) {
       return;
     }
     disposed = true;
-    stopTracking();
-    clearTimeout(terminalRetryTimer);
-    terminalRetryTimer = undefined;
+    clearFlushTimer();
+    clearTimeout(relayLifetimeTimer);
+    clearInterval(noOutputWatcherTimer);
+    unsubscribe();
     closingSignal?.removeEventListener("abort", onClose);
   };
   const onClose = () => {

@@ -5,6 +5,7 @@ import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
   enqueueSessionEventMock: vi.fn((_text: string, _options: Record<string, unknown>) => ({
+    cancel: () => false,
     settled: Promise.resolve({ status: "completed" }),
   })),
 }));
@@ -324,14 +325,5 @@ describe("startAcpSpawnParentStreamRelay", () => {
     relay.emit("assistant", { delta });
 
     expect(collectedTexts()).toEqual([`codex: ${expected}`]);
-  });
-
-  it("does not retry terminal delivery on non-queue errors", () => {
-    enqueueSessionEventMock.mockImplementationOnce(() => {
-      throw new Error("session target gone");
-    });
-    createRelay().end();
-    vi.advanceTimersByTime(30_000);
-    expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
   });
 });
