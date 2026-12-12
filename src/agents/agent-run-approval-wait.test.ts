@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import { observeAgentRunApprovalWait } from "./agent-run-approval-wait.js";
+import {
+  beginAgentRunPersonWait,
+  MAX_AGENT_RUN_PERSON_WAIT_PAUSE_MS,
+  observeAgentRunApprovalWait,
+} from "./agent-run-approval-wait.js";
 
 describe("observeAgentRunApprovalWait", () => {
   afterEach(() => {
@@ -45,6 +49,46 @@ describe("observeAgentRunApprovalWait", () => {
     }
     event("waiting-approval", "after-dispose");
     expect(wait.pending).toBe(false);
+  });
+
+  it("pauses for questions to a person within one total cap, unlike approvals", () => {
+    vi.useFakeTimers();
+    const wait = observeAgentRunApprovalWait({ runId: "run-1", sessionId: "session-1" });
+    try {
+      const foreign = beginAgentRunPersonWait({ runId: "run-1", sessionId: "session-2" });
+      const otherRun = beginAgentRunPersonWait({ runId: "other-run", sessionId: "session-1" });
+      expect(wait.pending).toBe(false);
+      foreign();
+      otherRun();
+
+      const first = beginAgentRunPersonWait({ runId: "run-1", sessionId: "session-1" });
+      expect(wait.pending).toBe(true);
+      vi.advanceTimersByTime(MAX_AGENT_RUN_PERSON_WAIT_PAUSE_MS - 1_000);
+      first();
+      first();
+      expect(wait.pending).toBe(false);
+
+      const forgotten = beginAgentRunPersonWait({ runId: "run-1", sessionId: "session-1" });
+      expect(wait.pending).toBe(true);
+      vi.advanceTimersByTime(999);
+      expect(wait.pending).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(wait.pending).toBe(false);
+      expect(wait.pausedMs).toBe(MAX_AGENT_RUN_PERSON_WAIT_PAUSE_MS);
+
+      emitAgentEvent({
+        runId: "run-1",
+        sessionId: "session-1",
+        stream: "lifecycle",
+        data: { phase: "waiting-approval", approvalId: "approval-1" },
+      });
+      expect(wait.pending).toBe(true);
+      forgotten();
+      expect(wait.pending).toBe(true);
+    } finally {
+      wait.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not report a negative pause when the wall clock rolls back", () => {
