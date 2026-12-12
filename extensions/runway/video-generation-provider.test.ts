@@ -73,6 +73,19 @@ function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
 
+it("advertises only the input modes each shipped Runway model accepts", () => {
+  const catalog = provider.catalogByModel;
+  expect(catalog?.["gen4.5"]?.modes).toEqual(["generate", "imageToVideo"]);
+  for (const model of ["gen4_turbo", "gen3a_turbo"]) {
+    expect(catalog?.[model]?.modes).toEqual(["imageToVideo"]);
+  }
+  expect(catalog?.gen4_aleph).toEqual({
+    modes: ["videoToVideo"],
+    capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+  expect(catalog?.["veo3.1"]?.modes).toEqual(["generate", "imageToVideo"]);
+});
+
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
 

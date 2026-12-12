@@ -63,6 +63,18 @@ const VEO_CAPABILITIES = {
   imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
 };
 
+const IMAGE_CAPABILITIES = {
+  ...VEO_CAPABILITIES.imageToVideo,
+  aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
+};
+const VIDEO_EDIT_CAPABILITIES = {
+  enabled: true,
+  maxVideos: 1,
+  maxInputVideos: 1,
+  aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
+  supportsAspectRatio: true,
+} as const;
+
 function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {
   const status = normalizeOptionalString(payload.status);
   switch (status) {
@@ -238,24 +250,33 @@ export default definePluginEntry({
         "veo3",
       ],
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "runway", ...ctx }),
-      catalogByModel: Object.fromEntries(
-        Array.from(VEO_MODELS, (model) => [
-          model,
-          { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
-        ]),
-      ),
+      catalogByModel: {
+        [DEFAULT_RUNWAY_MODEL]: {
+          modes: ["generate", "imageToVideo"],
+          capabilities: { generate: GENERATE_CAPABILITIES, imageToVideo: IMAGE_CAPABILITIES },
+        },
+        gen4_turbo: { modes: ["imageToVideo"], capabilities: { imageToVideo: IMAGE_CAPABILITIES } },
+        gen3a_turbo: {
+          modes: ["imageToVideo"],
+          capabilities: { imageToVideo: IMAGE_CAPABILITIES },
+        },
+        gen4_aleph: {
+          modes: ["videoToVideo"],
+          capabilities: { videoToVideo: VIDEO_EDIT_CAPABILITIES },
+        },
+        ...Object.fromEntries(
+          Array.from(VEO_MODELS, (model) => [
+            model,
+            { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+          ]),
+        ),
+      },
       resolveModelCapabilities: ({ model }) =>
         VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
       capabilities: {
         generate: GENERATE_CAPABILITIES,
-        imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
-        videoToVideo: {
-          enabled: true,
-          maxVideos: 1,
-          maxInputVideos: 1,
-          aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
-          supportsAspectRatio: true,
-        },
+        imageToVideo: IMAGE_CAPABILITIES,
+        videoToVideo: VIDEO_EDIT_CAPABILITIES,
       },
       async generateVideo(req): Promise<VideoGenerationResult> {
         const fetchFn = fetch;
