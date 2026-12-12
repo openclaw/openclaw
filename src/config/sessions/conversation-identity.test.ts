@@ -3,6 +3,7 @@ import { normalizeLegacySessionEntryDelivery } from "../../infra/state-migration
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { conversationIdentityFromMsgContext } from "./conversation-identity-inbound.js";
 import { conversationIdentityFromSessionEntry as conversationIdentityFromCanonicalSessionEntry } from "./conversation-identity.js";
+import { isBindableConversationAddress } from "./conversation-record-policy.js";
 import type { SessionEntry, SessionOrigin } from "./types.js";
 
 type LegacyDeliveryFixture = SessionEntry & {
@@ -106,6 +107,9 @@ it.each([
 it.each([
   ["telegram:staff:-100123", "group"],
   ["telegram:staff:-100123:topic:7", "group"],
+  ["telegram:-100123:direct-topic:77", "group"],
+  ["-100123:direct-topic:77", "group"],
+  ["telegram:group:-100123:direct-topic:77", "group"],
   ["tg:bot2:group:-100123", "group"],
   ["group:telegram:-100123", "group"],
   ["telegram:group:tg:-100123:topic:7", "group"],
@@ -117,6 +121,9 @@ it.each([
   ["telegram:@mygroup", "direct"],
 ] as const)("classifies the external Telegram address %s as %s", (target, kind) => {
   expect(stored({ deliveryContext: route("telegram", target) })).toMatchObject({ kind });
+  expect(
+    isBindableConversationAddress({ kind: "direct", channel: "telegram", delivery_target: target }),
+  ).toBe(kind === "direct");
 });
 
 it("captures a cron turn's external Telegram forum destination as a group", () => {

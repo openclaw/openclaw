@@ -590,6 +590,27 @@ describe("confirmed visible message ownership", () => {
     },
   );
 
+  it("binds an existing Telegram General session on its first confirmed recovery", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const scope = { agentId: "main", storePath };
+      const general = { ...scope, sessionKey: "agent:main:telegram:group:-100123:topic:1" };
+      const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+      const sessionId = "route-less-general";
+      await replaceSessionEntry(general, { sessionId, updatedAt: 1, chatType: "group" });
+
+      expect(await recoverText(cfg, target, "recovered General")).toEqual([]);
+      await expectHistory({ ...general, sessionId }, "recovered General");
+      expect(await listConversations(scope, { channel: "telegram" })).toMatchObject([
+        { kind: "group", role: "primary", sessionKey: general.sessionKey, threadId: "1" },
+      ]);
+    });
+  });
+
   it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
