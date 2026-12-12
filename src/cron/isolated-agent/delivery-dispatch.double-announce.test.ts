@@ -163,6 +163,7 @@ import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { registerPersistentSessionDeliveryTests } from "./delivery-dispatch.persistent-session.test-support.js";
 import {
+  destinationReplyCases,
   makeBaseParams,
   makeResolvedDelivery,
   messageToolOutcome,
@@ -536,21 +537,24 @@ describe("dispatchCronDelivery", () => {
       }
     });
 
-    it("delivers a one-shot immediately even in a busy room", async () => {
-      const turn = chatTurn("agent:main:telegram:direct:123456");
-      const params = makeBaseParams({ synthesizedText: "Reminder" });
-      params.job.schedule = { kind: "at", at: new Date().toISOString() };
-      params.onLaneWait = vi.fn();
-      try {
-        const pending = dispatchCronDelivery(params);
-        await settle();
-        expect(send).toHaveBeenCalledOnce();
-        expect(params.onLaneWait).not.toHaveBeenCalled();
-        expectDelivered(await pending);
-      } finally {
-        turn.complete();
-      }
-    });
+    it.each(destinationReplyCases)(
+      "checks the busy destination for $schedule.kind / $payload.kind (hold=$holds)",
+      async ({ schedule, payload, holds }) => {
+        const turn = chatTurn("agent:main:telegram:direct:123456");
+        const params = makeBaseParams({ synthesizedText: "Report" });
+        params.job.schedule = schedule;
+        params.job.payload = payload;
+        const onLaneWait = vi.fn(() => turn.complete());
+        params.onLaneWait = onLaneWait;
+        try {
+          expectDelivered(await dispatchCronDelivery(params));
+          expect(onLaneWait).toHaveBeenCalledTimes(holds ? 2 : 0);
+          expect(send).toHaveBeenCalledOnce();
+        } finally {
+          turn.complete();
+        }
+      },
+    );
 
     it("sends a current-session announcement once at the five-minute bound", async () => {
       const turn = chatTurn("agent:main:telegram:direct:123456");

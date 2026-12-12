@@ -38,7 +38,9 @@ footer.
 
 An announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
 
-If the destination chat is answering a message, a recurring `isolated` or `current` run waits for the answer to be delivered before sending its announcement. After five minutes, it sends the announcement even if the answer is still pending. This also applies to recurring reminders. One-shot (`at`) jobs send immediately. Activity in other chats does not delay delivery. A `session:<key>` run waits before it starts.
+For an `agentTurn` job with an `every` or `cron` schedule and an `isolated` or `current` target, a queued announcement waits for an answer already underway in the destination chat. It sends after five minutes even if the answer is still pending. This includes recurring reminders. Activity in other chats does not delay delivery.
+
+Timed one-shots (`at`), exit watchers (`on-exit`), streams and plugin events skip this wait. Command and script jobs also skip it. A `session:<key>` run waits before it starts.
 
 With `announce`, the chat that receives the result owns it. The result is added to the conversation after the channel confirms delivery, using the content actually sent after channel transforms and hooks. OpenClaw writes one assistant message into that chat's transcript so the next reply can use it as context. The result records its job and run; retries do not duplicate it, and it can commit while a turn is running. Transcript writes remain ordered, and the running turn keeps ownership of its reply. Destination creation and remembered-route updates happen only after confirmed delivery; newly created destinations inherit the source session's required sandbox policy.
 

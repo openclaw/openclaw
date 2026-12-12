@@ -6,6 +6,7 @@ import {
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { destinationReplyCases } from "../../cron/isolated-agent/delivery-dispatch.test-fixtures.js";
 import * as cronDeliveryTarget from "../../cron/isolated-agent/delivery-target.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -197,15 +198,19 @@ export function registerCronRunWaitTests({
   );
 
   it.each([
-    {
+    ...destinationReplyCases.map(({ schedule, payload, holds }) => ({
       channel: "telegram",
       callerKey: "agent:ops:telegram:group:-100123",
       transportKey: "agent:main:telegram:group:-100123",
       from: "-100123",
       to: "-100123",
-      waits: false,
-    },
+      schedule,
+      payload,
+      waits: !holds,
+    })),
     {
+      schedule: { kind: "every" as const, everyMs: 60000 },
+      payload: { kind: "agentTurn" as const, message: "Report" },
       channel: "whatsapp",
       callerKey: "agent:ops:main",
       transportKey: "agent:ops:main",
@@ -214,8 +219,8 @@ export function registerCronRunWaitTests({
       waits: true,
     },
   ])(
-    "acknowledges a forced $channel run according to the caller's actual destination",
-    async ({ channel, callerKey, transportKey, from, to, waits }) => {
+    "acknowledges a forced $channel $schedule.kind / $payload.kind run (wait for outcome=$waits)",
+    async ({ channel, callerKey, transportKey, from, to, schedule, payload, waits }) => {
       const kind = channel === "telegram" ? ("group" as const) : ("direct" as const);
       const route = vi.spyOn(cronDeliveryTarget, "resolveDeliveryTarget").mockResolvedValue({
         ok: true,
@@ -242,6 +247,8 @@ export function registerCronRunWaitTests({
       try {
         const job = createCronJob({
           agentId: channel === "telegram" ? "main" : "ops",
+          schedule,
+          payload,
           delivery: { mode: "announce", channel, to },
         });
         await runAsAdministrator("ops", callerKey, job, waits);
