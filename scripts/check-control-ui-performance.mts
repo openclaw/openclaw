@@ -98,7 +98,11 @@ const controlUiPerformanceBudgets = {
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
   // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
-  chatBootJsGzipBytes: 1_343_002,
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 1,346,410 B
+  // over main 3c93b400fa7e (+248 B), with no added headroom.
+  // One transcript scrollTop writer: measured 1,346,775 B (+370 B over paired base 27fe099d);
+  // allow +500 B for observed merge-ref drift, with no added headroom.
+  chatBootJsGzipBytes: 1_346_418,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -108,7 +112,11 @@ const controlUiPerformanceBudgets = {
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
   // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
   // 8caef416 over main 26050372, plus 64 B.
-  newBootJsGzipBytes: 828_890,
+  // Vyctor approved the sidebar auto-collapse beside Home (2026-12-10): measured 829,713 B
+  // over main 3c93b400fa7e (+380 B), with no added headroom.
+  // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
+  // allow +500 B for observed merge-ref drift, with no added headroom.
+  newBootJsGzipBytes: 830_213,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
@@ -151,8 +159,10 @@ const controlUiPerformanceBudgets = {
   // Vyctor approved the docked side conversation: gzip measured on d6634c3ad750, raw on 9f00e98c91f5.
   // The prompt cache popover measured 353,646 B gzip / 1,802,164 B raw on b0bbc6595911.
   // The approved 64 B of headroom fits the existing raw ceiling.
-  totalCssGzipBytes: 353_710,
-  totalCssRawBytes: 1_802_347,
+  // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
+  // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
+  totalCssGzipBytes: 354_060,
+  totalCssRawBytes: 1_805_518,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.

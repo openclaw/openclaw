@@ -248,7 +248,7 @@ suite.define(() => {
     );
   });
 
-  it("confirms a running goal without stopping on Cancel and adopts its resumed turn", async () => {
+  it("replaces a running goal's objective in place without stopping its turn", async () => {
     const artifacts = captureProof
       ? createControlUiE2eArtifactDir("goal-replace-running")
       : undefined;
@@ -304,7 +304,7 @@ suite.define(() => {
         const dialog = page.getByRole("dialog", { name: "Replace goal objective?" });
         await dialog.waitFor();
         expect(await dialog.textContent()).toContain(
-          "Interrupt this reply, replace the objective, and resume the goal.",
+          "Update the objective without changing the goal’s status.",
         );
         if (artifacts) {
           await captureFrame(artifacts, "running-confirmation.png", page.locator("body"), [
@@ -349,49 +349,22 @@ suite.define(() => {
           expectedGoalUpdatedAt: now,
         });
         const committed = { ...goal, objective: proposal, updatedAt: now + 1 };
-        await gateway.setSessionsListResponse({
-          sessions: [{ ...row, goal: committed, activeRunIds: ["resumed-deployment-turn"] }],
-        });
+        await gateway.setSessionsListResponse({ sessions: [{ ...row, goal: committed }] });
         await gateway.resolveDeferred(method, {
           action: "replace",
           operationId: (request.params as { operationId: string }).operationId,
-          status: "started",
+          status: "updated",
           sessionId: row.sessionId,
           goalId: goal.id,
           goal: committed,
-          runId: "resumed-deployment-turn",
         });
         await expect.poll(() => input.inputValue()).toBe("");
         await expect
           .poll(() => card.locator(".agent-chat__goal-objective").textContent())
           .toBe(proposal);
-        await gateway.emitGatewayEvent("agent", {
-          runId: "resumed-deployment-turn",
-          sessionKey,
-          seq: 1,
-          stream: "lifecycle",
-          ts: Date.now(),
-          data: { phase: "start", startedAt: Date.now() },
-        });
-        await gateway.emitGatewayEvent("chat", {
-          runId: "resumed-deployment-turn",
-          sessionKey,
-          seq: 2,
-          state: "delta",
-          deltaText: "I have resumed with the updated objective and am drafting the rollout notes.",
-          message: chatMessage(
-            "assistant",
-            "I have resumed with the updated objective and am drafting the rollout notes.",
-          ),
-        });
-        await page
-          .getByRole("paragraph")
-          .filter({
-            hasText: "I have resumed with the updated objective and am drafting the rollout notes.",
-          })
-          .waitFor();
         await card.getByText("Pursuing goal", { exact: true }).waitFor();
         await exactButton(page, "Stop").waitFor();
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         if (artifacts) {
           await captureFrame(artifacts, "running-after.png", page.locator("body"), [card, input]);

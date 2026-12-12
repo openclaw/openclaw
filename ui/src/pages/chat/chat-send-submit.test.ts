@@ -1,13 +1,15 @@
 // @vitest-environment node
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
@@ -25,8 +27,9 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
+import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
@@ -39,6 +42,8 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 useChatSendBrowserFixture();
 
 describe("attachment frame admission", () => {
+  const sizeLimitError =
+    "The attachments exceed the size limit (brief.pdf). Use smaller files or send fewer at once if each fits on its own.";
   const frameLimitedHello = (maxPayload: number) => ({
     ...sessionMutationGatewayHello(),
     policy: { maxPayload, attachments: { maxBytes: 100, maxImageBytes: 100 } },
@@ -84,7 +89,7 @@ describe("attachment frame admission", () => {
       expect(listStoredChatOutboxes(host)).toEqual([]);
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
-        message: "Too large to send: brief.pdf",
+        message: sizeLimitError,
       });
     },
   );
@@ -116,7 +121,7 @@ describe("attachment frame admission", () => {
     const expectedRow = {
       id: original.id,
       sendState: "failed",
-      sendError: "Too large to send: brief.pdf",
+      sendError: sizeLimitError,
       sendAttempts: 0,
       attachmentPayload: original.attachmentPayload,
     };
@@ -129,7 +134,7 @@ describe("attachment frame admission", () => {
       expect.anything(),
     );
     expect(listStoredChatOutboxes(restored)[0]?.queue[0]).toMatchObject(expectedRow);
-    expect(restored.chatError).toBe("Too large to send: brief.pdf");
+    expect(restored.chatError).toBe(sizeLimitError);
 
     await retryQueuedChatMessage(restored, original.id);
 
@@ -459,6 +464,95 @@ describe("reply submission", () => {
       }
     },
   );
+});
+
+describe("failure recovery submission", () => {
+  it.each([
+    { locale: "en", messageId: "quoted-message", text: "Quoted reply without a transcript ID" },
+    {
+      locale: "es",
+      messageId: "stored-message",
+      sourceMessageId: "stored-source",
+      text: "A different selected reply",
+    },
+  ] as const)(
+    "keeps the retry payload independent of $locale and $messageId",
+    async ({ locale, ...reply }) => {
+      onTestFinished(() => i18n.setLocale("en"));
+      await i18n.setLocale(locale);
+      expect(i18n.getLocale()).toBe(locale);
+      const context = {
+        page: "chat",
+        title: "Changed ambient work",
+        sessionKey: "agent:main:work",
+      };
+      const host = makeChatHost({
+        chatMessage: "Keep this unrelated draft",
+        chatReplyTarget: reply,
+        getWorkContext: () => context,
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      publishMcpAppContext(expectDefined(host.client, "recovery client"), {
+        viewId: "app-view",
+        sessionKey: host.sessionKey,
+        title: "Changed app context",
+        state: {
+          updateId: "changed-app",
+          content: [
+            { type: "resource_link", name: "Changed app", uri: "https://example.test/app" },
+          ],
+        },
+      });
+      const submit = vi.fn(async (message?: string, options?: ChatSendSubmitOptions) => {
+        await handleSendChat(host, message, options);
+      });
+      const actions = createChatPaneRunRecoveryActions(
+        Object.assign(host, { handleSendChat: submit }),
+        {
+          canSend: true,
+          isCurrent: () => true,
+          latestFailedRunId: () => "failed-run",
+          model: () => ["fixture", "model"],
+        },
+      );
+
+      actions.onRetryRun?.("failed-run");
+      expect(submit).toHaveBeenCalledOnce();
+      await submit.mock.results[0]?.value;
+
+      const request = findChatSendPayload(host);
+      expect(request.message).toBe(
+        "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      );
+      expect(request.idempotencyKey).toBe("retry:failed-run");
+      expect(request).not.toHaveProperty("replyToId");
+      expect(request).not.toHaveProperty("workContext");
+      expect(request).not.toHaveProperty("appContext");
+      expect(host.chatMessage).toBe("Keep this unrelated draft");
+      expect(host.chatReplyTarget).toEqual(reply);
+    },
+  );
+  it("retains app context for ordinary sends", async () => {
+    const ordinary = makeChatHost({
+      chatMessage: "Send the ordinary draft",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    publishMcpAppContext(expectDefined(ordinary.client, "ordinary client"), {
+      viewId: "ordinary-app",
+      sessionKey: ordinary.sessionKey,
+      title: "Ordinary app context",
+      state: {
+        updateId: "ordinary-app",
+        content: [
+          { type: "resource_link", name: "Ordinary app", uri: "https://example.test/normal" },
+        ],
+      },
+    });
+    await handleSendChat(ordinary);
+    expect(findChatSendPayload(ordinary).appContext).toEqual([
+      { title: "Ordinary app", uri: "https://example.test/normal" },
+    ]);
+  });
 });
 
 describe("Home work context admission", () => {

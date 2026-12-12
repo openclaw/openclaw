@@ -20,7 +20,7 @@ import {
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
-import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
+import { applyMergePatch, createMergePatch, mergePatchConflicts } from "../config/merge-patch.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -78,7 +78,6 @@ import {
 import {
   commitSetupInferenceActivation,
   captureSetupInferenceFileUndo,
-  setupConfigPatchConflicts,
   type SetupInferenceConfigTarget,
 } from "./setup-inference-transition.js";
 import {
@@ -371,7 +370,20 @@ async function verifyAndActivateCandidate(
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
         });
-  const providerPatch = createMergePatch(cfg, stripPendingPluginInstallRecords(prepared));
+  const patchOptions = {
+    mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
+      ([id, provider]) =>
+        !provider.models ||
+        (cfg.models?.providers?.[id]?.models ?? []).every((row) =>
+          provider.models.some((next) => next.id === row.id),
+        ),
+    ),
+  };
+  const providerPatch = createMergePatch(
+    cfg,
+    stripPendingPluginInstallRecords(prepared),
+    patchOptions,
+  );
   const selectModel: (config: OpenClawConfig, previousConfig: OpenClawConfig) => OpenClawConfig =
     params.kind === "existing-model"
       ? (config: OpenClawConfig) => config
@@ -387,7 +399,7 @@ async function verifyAndActivateCandidate(
     let patched = base;
     if (!isRecord(providerPatch) || Object.keys(providerPatch).length > 0) {
       // SAFETY: The patch is derived from typed configs and preserves their config shape.
-      patched = applyMergePatch(base, providerPatch) as OpenClawConfig;
+      patched = applyMergePatch(base, providerPatch, patchOptions) as OpenClawConfig;
     }
     const selected = params.selectModel === false ? patched : selectModel(patched, base);
     return staged.pendingPluginInstalls
@@ -412,13 +424,22 @@ async function verifyAndActivateCandidate(
   };
   const requestedAgentId = params.agentId ? routeAgentId : undefined;
   // Saved model rows stay sparse; compare the same runtime defaults before and after writing.
-  const project = (config: OpenClawConfig, sourceConfig: OpenClawConfig) =>
-    projectInferenceRoute(
+  const project = async (config: OpenClawConfig, sourceConfig: OpenClawConfig) => {
+    const projection = await projectInferenceRoute(
       materializeRuntimeConfig(config, { manifestRegistry: { plugins: [...metadata.plugins] } }),
       requestedAgentId,
       routeDeps,
       sourceConfig,
     );
+    const providers = Object.entries(projection.models.providers).map(([id, provider]) => [
+      id,
+      { ...provider, models: provider.models.filter((row) => row.id === projection.route?.model) },
+    ]);
+    return {
+      ...projection,
+      models: { ...projection.models, providers: Object.fromEntries(providers) },
+    };
+  };
   const projectRoute = (config: OpenClawConfig, sourceConfig: OpenClawConfig) =>
     project(candidateRouteConfig(config), candidateRouteConfig(sourceConfig));
   const resolveRoute = (config: OpenClawConfig, currentSnapshot = snapshot) =>
@@ -574,7 +595,12 @@ async function verifyAndActivateCandidate(
     const sourceConfig = currentSnapshot.sourceConfig;
     if (
       !isDeepStrictEqual(await project(config, sourceConfig), baselineRoute) ||
-      setupConfigPatchConflicts(source, sourceConfig, createMergePatch(source, sourceCandidate))
+      mergePatchConflicts(
+        source,
+        sourceConfig,
+        createMergePatch(source, sourceCandidate, patchOptions),
+        patchOptions,
+      )
     ) {
       throw new SetupInferenceOwnerDriftError(
         "Connection settings changed during verification. Choose the saved sign-in to test the current connection.",

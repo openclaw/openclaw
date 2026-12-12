@@ -90,7 +90,7 @@ export function resolveRuntimeGoalAdmission(
     : undefined;
 }
 
-export function isDirectChatGoalSession(params: {
+function isDirectChatGoalSession(params: {
   allowAborted?: boolean;
   allowVisibleSpawn?: boolean;
   entry?: SessionEntry;
