@@ -218,6 +218,18 @@ describe("chat transcript entry lifecycle", () => {
       }),
     ];
     const view = await setupEntryTranscript(history);
+    if (!view.transcript.isPositionSettled) {
+      const settledPosition = Promise.withResolvers<void>();
+      const unsubscribe = view.transcript.subscribe(() => {
+        if (view.transcript.isPositionSettled) {
+          unsubscribe();
+          settledPosition.resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+      await settledPosition.promise;
+      flush();
+    }
     const earlierReply = required(view.container, '[data-entry-id="earlier-answer"]');
     view.startReply(runId, "");
     expect(entering(view.container)).toHaveLength(0);

@@ -23,6 +23,7 @@ import {
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKSPACE_RESULT_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   type NodeWorkerCapacitySnapshot,
 } from "../infra/node-runner-inventory.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -357,6 +358,9 @@ export function startNodeHostConnection({
                     workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION,
                     publicationIntegration: 1 as const,
                   }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION)
+                ? { workspaceGitInspection: NODE_WORKSPACE_GIT_INSPECTION_VERSION }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP)
                 ? { requesterProcessStop: NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION }

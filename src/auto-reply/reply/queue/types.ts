@@ -5,6 +5,7 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -42,12 +43,19 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-type QuietGroupRow = { line: string; senderIds: readonly string[]; entry?: unknown };
+type QuietGroupRow = {
+  line: string;
+  senderIds: readonly string[];
+  entry?: unknown;
+  editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
+};
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "onCarried"
+  "owner" | "key" | "includesSender" | "onCarried" | "retainQueuedRows"
 > & {
   own: QuietGroupRow[];
+  ownBlock?: string;
+  active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;
