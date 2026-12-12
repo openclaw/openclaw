@@ -137,7 +137,7 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
-it("offers same-route continuation when the reset elapses without sending anything", async () => {
+it("offers one manual retry after the reset elapses without sending automatically", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(
     {
@@ -175,7 +175,7 @@ it("offers same-route continuation when the reset elapses without sending anythi
   await vi.advanceTimersByTimeAsync(1_000);
   expect(
     [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
-  ).toEqual(["Continue", "Try again"]);
+  ).toEqual(["Try again"]);
   expect(handleSendChat).not.toHaveBeenCalled();
   retry();
   expect(handleSendChat).toHaveBeenCalledExactlyOnceWith(
@@ -343,6 +343,15 @@ it("keeps the provider's declared billing label and independent Models access", 
     "Acme Cloud Plan reported a billing problem with the account OpenClaw uses.",
   );
   expect(part("actions")).toBeNull();
+  const continueOnAlternateProvider = vi.fn();
+  drawNotice(
+    item,
+    { ...recovery, providerFailureContinue: () => continueOnAlternateProvider },
+    modelCatalog,
+  );
+  expect(part("actions")?.textContent).toBe("Continue");
+  retry();
+  expect(continueOnAlternateProvider).toHaveBeenCalledExactlyOnceWith();
   drawNotice(
     item,
     { ...recovery, runFailureModelsLink: modelsLink, onChooseRunFailureModel },

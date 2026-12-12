@@ -133,16 +133,15 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       notice.cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? notice.summary : undefined;
     const providerModelRecovery =
       notice.cause?.failoverReason === "rate_limit" || notice.cause?.failoverReason === "billing";
+    const deadline = notice.cause?.rateLimitResetAt;
+    const retry = recovery.onRetryRun && (() => activeRecovery()?.onRetryRun?.(initialRunId));
+    const resetRetry = deadline === undefined ? undefined : retry;
     const presentation = resolvedPresentation();
     const requested: readonly RunFailureRecovery[] = presentation
       ? (presentation.recoveries ?? [])
       : ["retry"];
     const handler = {
-      retry:
-        !providerModelRecovery && recovery.onRetryRun && (props.item.repeatCount ?? 1) === 1
-          ? () => activeRecovery()?.onRetryRun?.(initialRunId)
-          : undefined,
-      continue: providerModelRecovery ? recovery.providerFailureContinue?.(notice) : undefined,
+      retry: !providerModelRecovery && (props.item.repeatCount ?? 1) === 1 ? retry : undefined,
       choose_model:
         (providerModelRecovery || requested.includes("choose_model")) &&
         recovery.onChooseRunFailureModel
@@ -163,7 +162,12 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       }
     };
     add("choose_model");
-    add("continue");
+    if (providerModelRecovery && !resetRetry) {
+      const run = recovery.providerFailureContinue?.(notice);
+      if (run) {
+        admitted.push({ id: "continue", run });
+      }
+    }
     const chatAction = requested.find(
       (id) => id !== "open_models" && id !== "choose_model" && Boolean(handler[id]),
     );
@@ -174,19 +178,17 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     if (link) {
       admitted.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
     }
-    const deadline = notice.cause?.rateLimitResetAt;
-    if (deadline !== undefined && recovery.onRetryRun) {
-      const run = () => activeRecovery()?.onRetryRun?.(initialRunId);
+    if (deadline !== undefined && resetRetry) {
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
         admitted.push({
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
           title: retryDate(),
-          run: () => timer.schedule(initialRunId, deadline, run),
+          run: () => timer.schedule(initialRunId, deadline, resetRetry),
         });
       }
-      admitted.push({ id: "retry", run });
+      admitted.push({ id: "retry", run: resetRetry });
     }
     return admitted;
   });

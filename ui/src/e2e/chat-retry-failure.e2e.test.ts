@@ -128,7 +128,17 @@ suite.define(() => {
       await page.clock.runFor(250);
       expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
       await row.waitFor();
-      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+      const card = page.locator(".chat-run-failure--card");
+      const retry = card.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
+      expect(await card.locator(".chat-run-failure__retry").allTextContents()).toEqual([
+        "Try again",
+      ]);
+      await retry.click();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      const [, sent] = await gateway.getRequests("chat.send");
+      expect(sent.params).toMatchObject({ idempotencyKey: "retry:" + runId });
+      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
     });
   });
 
