@@ -910,6 +910,8 @@ export async function runAcpHarnessAttempt(params: {
       if (!toolFacts?.didDeliverSourceReplyViaMessageTool) {
         if (finalizeOutcome.action === "revise") {
           beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
+          // The streamed draft was rejected; retract it so the final chat event omits it.
+          await publishText("");
         } else {
           finalPresentation = finalizeOutcome.finalPresentation;
         }

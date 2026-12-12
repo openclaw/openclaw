@@ -1531,10 +1531,19 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
       reason: "Cite the command output.",
     });
 
-    const result = await runAttempt(makeInput());
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
+    // The rejected draft is retracted from the live stream, under its own item.
+    const assistantEvents = onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "assistant");
+    expect(assistantEvents.map((event) => event.data.text)).toEqual(["Draft answer.", ""]);
+    expect(assistantEvents[1].data.itemId).toBe(assistantEvents[0].data.itemId);
+    expect(onPartialReply.mock.calls.at(-1)).toEqual([{ text: "" }]);
     expect(result.assistantTranscriptOwned).toBeUndefined();
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     expect(agentEnd).not.toHaveBeenCalled();
