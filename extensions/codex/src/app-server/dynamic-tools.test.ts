@@ -474,6 +474,39 @@ describe("createCodexDynamicToolBridge", () => {
     );
   });
 
+  it.each(["direct", "searchable"] as const)(
+    "describes how Code Mode reads text and memory matches with %s loading",
+    async (loading) => {
+      const markdown = "# Sample itinerary\nTake the coastal path.";
+      const matches = [{ path: "memory/trails.md", snippet: "Coastal path" }];
+      const bridge = createBridge(
+        [
+          createTool("read", {
+            description: "Read a file.",
+            execute: async () => textToolResult(markdown),
+          }),
+          createTool("memory_search", {
+            description: "Search memory.",
+            execute: async () => textToolResult(JSON.stringify({ results: matches })),
+          }),
+        ],
+        { loading },
+      );
+      const specs = flattenSpecsWithNamespace(bridge.specs);
+      expect
+        .soft(specs.find((tool) => tool.name === "read")?.description)
+        .toContain("plain string");
+      expect
+        .soft(specs.find((tool) => tool.name === "memory_search")?.description)
+        .toContain("JSON.parse(result).results");
+
+      const read = toCodexDynamicToolProtocolResponse(await callTool(bridge, "read"));
+      const search = toCodexDynamicToolProtocolResponse(await callTool(bridge, "memory_search"));
+      expect(firstInputText(read)).toBe(markdown);
+      expect(JSON.parse(firstInputText(search)).results).toEqual(matches);
+    },
+  );
+
   it("keeps model-visible tools stable when plugin discovery order changes", () => {
     const tools = [
       createTool("web_search"),
