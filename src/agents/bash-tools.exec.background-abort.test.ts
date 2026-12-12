@@ -198,8 +198,8 @@ test("a new message ends a foreground exec wait and leaves the command running",
   }
 });
 
-test.each(["finish", "request stop", "call stop"] as const)(
-  "a parked pending exec preserves its owner through %s",
+test.each(["finish", "request stop", "call stop", "handoff without process"] as const)(
+  "a parked pending exec handles %s",
   async (outcome) => {
     const owner = identity("parked-exec", "agent:main:parked-exec", "parked-exec-session");
     const request = new AbortController();
@@ -208,10 +208,11 @@ test.each(["finish", "request stop", "call stop"] as const)(
       const spawned = createDeferredCore();
       supervisorMockState.onSpawn = () => spawned.resolve();
       const harness = createCodeModeHarness({ abortSignal: invocation.signal });
-      applyCodeModeCatalog({
-        ...harness.ctx,
-        tools: [...harness.tools, makeTool(owner, owner.sessionKey)],
-      });
+      const tools = [...harness.tools, makeTool(owner, owner.sessionKey)];
+      if (outcome !== "handoff without process") {
+        tools.push(createProcessTool({ scopeKey: owner.sessionKey }));
+      }
+      applyCodeModeCatalog({ ...harness.ctx, tools });
       const result = harness.tools[0]!.execute(
         "park-command",
         {
@@ -237,24 +238,23 @@ test.each(["finish", "request stop", "call stop"] as const)(
           kind: "draining",
           requiredRequestIds: pending.map((entry) => entry.id),
         });
-        if (outcome !== "call stop") {
-          expect(supervisorMockState.cancelled).toEqual([]);
-          expect(getSession(sessionId)?.backgrounded).toBe(true);
-          if (outcome === "request stop") {
-            request.abort(createAgentRunDirectAbortError("rpc"));
-          } else {
-            supervisorMockState.finish.get(sessionId)?.();
-          }
+        if (outcome === "call stop" || outcome === "handoff without process") {
+          expect(supervisorMockState.cancelled).toEqual([sessionId]);
+          await waitForExecScope(owner.sessionKey);
+          expect(getSession(sessionId)).toBeUndefined();
+          return;
+        }
+        expect(supervisorMockState.cancelled).toEqual([]);
+        expect(getSession(sessionId)?.backgrounded).toBe(true);
+        if (outcome === "request stop") {
+          request.abort(createAgentRunDirectAbortError("rpc"));
+        } else {
+          supervisorMockState.finish.get(sessionId)?.();
         }
         await waitForExecScope(owner.sessionKey);
-        if (outcome === "call stop") {
-          expect(supervisorMockState.cancelled).toEqual([sessionId]);
-          expect(getSession(sessionId)).toBeUndefined();
-        } else {
-          expect(getFinishedSession(sessionId)?.exitReason).toBe(
-            outcome === "finish" ? "exit" : "manual-cancel",
-          );
-        }
+        expect(getFinishedSession(sessionId)?.exitReason).toBe(
+          outcome === "finish" ? "exit" : "manual-cancel",
+        );
       } finally {
         for (const finish of supervisorMockState.finish.values()) {
           finish();

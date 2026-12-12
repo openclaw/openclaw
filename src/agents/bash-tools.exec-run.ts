@@ -684,7 +684,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (yielded || run.session.backgrounded) {
           return;
         }
-        if (signal?.reason instanceof ToolInterruptedByUser || isTurnHandoffAbort(signal)) {
+        if (
+          signal?.reason instanceof ToolInterruptedByUser ||
+          (allowBackground && isTurnHandoffAbort(signal))
+        ) {
           onYieldNow();
           return;
         }
