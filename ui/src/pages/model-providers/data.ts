@@ -134,6 +134,7 @@ type ModelProviderCardsInput = {
 type CardDraft = {
   ids: Set<string>;
   card: ModelProviderCard;
+  fallbackPresentation?: ProviderPresentation;
   hasModelAuth: boolean;
   catalogOutcome?: ModelCatalogProviderOutcome;
 };
@@ -239,10 +240,12 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
   }
 
   for (const provider of input.configProviders ?? []) {
-    const card = providerDraft(provider.key)?.card;
-    if (!card) {
+    const draft = providerDraft(provider.key);
+    if (!draft) {
       continue;
     }
+    draft.fallbackPresentation ??= provider;
+    const { card } = draft;
     card.configKeys.push(provider.key);
     card.configKey ??= provider.key;
     if (provider.hasApiKey) {
@@ -291,6 +294,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     const draft = providerDraft(entry.provider);
     if (!draft) {
       continue;
+    }
+    if (draft.card.modelCount === 0) {
+      draft.fallbackPresentation = entry;
     }
     draft.card.modelCount += 1;
     if (entry.available === true) {
@@ -414,9 +420,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     .filter(
       (draft) =>
         draft.hasModelAuth ||
-        (input.configProviders ?? []).some(
-          ({ key }) => canonicalModelAuthProviderId(key) === draft.card.id,
-        ) ||
+        draft.card.configKeys.length > 0 ||
         Boolean(draft.card.usage) ||
         draft.card.modelCount > 0 ||
         Boolean(draft.catalogOutcome) ||
@@ -426,12 +430,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
       const apiKeySupported = apiKeyCapabilities.get(draft.card.id);
       const presentation =
         input.providerPresentations?.[draft.card.configKey ?? draft.card.id] ??
-        input.models?.find(
-          (model) => canonicalModelAuthProviderId(model.provider) === draft.card.id,
-        ) ??
-        input.configProviders?.find(
-          (provider) => canonicalModelAuthProviderId(provider.key) === draft.card.id,
-        );
+        draft.fallbackPresentation;
       const name = presentation?.providerName;
       const icon = presentation?.providerIcon;
       return Object.assign(
