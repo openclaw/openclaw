@@ -295,6 +295,7 @@ describe("resolveAgentToolSurfacePlan", () => {
     { name: "raw model run", overrides: { isRawModelRun: true } },
     { name: "host-scoped ring-zero run", overrides: {}, ringZero: true },
     { name: "empty explicit allowlist", overrides: { toolsAllow: [] } },
+    { name: "exact names", overrides: { toolsAllow: { mode: "exact", allow: ["read"] } } },
   ] satisfies Array<{
     name: string;
     overrides: Partial<AgentToolSurfacePlanParams>;
