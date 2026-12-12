@@ -150,7 +150,7 @@ export function describeSessionsSpawnTool(options?: {
 }): string {
   const delegation = options?.hasToolDelegationTargets;
   const grant =
-    "A listed native worker can use its own tools beyond the caller’s local allow or deny list. A restrictive profile or independent allowlist prevents the handoff. Other tool limits still apply.";
+    "Only native workers named in the caller’s delegateToolsTo grant can use tools beyond its local allow or deny list. Other allowed workers inherit the caller’s limits. A restrictive profile or independent allowlist blocks the granted handoff.";
   if (options?.independent) {
     const limits = delegation
       ? `Inherits this conversation's sandbox and permission limits. ${grant}`
