@@ -22,6 +22,7 @@ import type {
 } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
+import type { SessionListScope } from "../lib/sessions/session-types.ts";
 import {
   discardEmptyChildSessionSnapshot,
   applySidebarChildSessionSnapshot,
@@ -73,6 +74,15 @@ import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+
+const chipUnreadQuery = {
+  source: "agent-roster",
+  rowMode: "sidebar",
+  archivedFilter: "all",
+  excludeDock: true,
+  limit: 300,
+  backgroundOnly: true,
+} satisfies SessionListScope;
 
 /** Gateway-backed session-list and external-catalog data ownership. */
 export class SessionDataOwner implements SessionCatalogDataOwner {
@@ -217,8 +227,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionResultsByAgent: Record<string, SessionsListResult> = {};
 
   get chipUnreadRows(): readonly GatewaySessionRow[] | undefined {
-    return this.stopChipUnread
-      ? rosterActivityStore(this.context).snapshot.result?.sessions
+    const { sessions } = this.context;
+    return this.stopChipUnread && sessions.captureConnectionScope()
+      ? sessions.listSnapshot(chipUnreadQuery).result?.sessions
       : undefined;
   }
 
@@ -416,9 +427,15 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       (this.context.agents.state.agentsList?.agents.length ?? 0) > 1;
     if (chipUnread !== Boolean(this.stopChipUnread)) {
       this.stopChipUnread?.();
-      this.stopChipUnread = chipUnread
-        ? rosterActivityStore(this.context).subscribe(this.requestSessionDataUpdate)
-        : undefined;
+      this.stopChipUnread = undefined;
+      if (chipUnread) {
+        const { sessions } = this.context;
+        this.stopChipUnread = sessions.subscribeList(
+          chipUnreadQuery,
+          this.requestSessionDataUpdate,
+        );
+        void sessions.refreshList(chipUnreadQuery);
+      }
     }
     this.lineage.synchronize();
     const scope = this.readPresentationScope();

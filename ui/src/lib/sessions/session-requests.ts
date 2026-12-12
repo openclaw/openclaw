@@ -160,7 +160,8 @@ export function sessionListRequestKey(
 }
 
 export function sessionListQueryKey(options: SessionListOptions): string {
-  return sessionListRequestKey(normalizeManagedSessionListQuery(options));
+  const key = sessionListRequestKey(normalizeManagedSessionListQuery(options));
+  return options.backgroundOnly ? `background:${key}` : key;
 }
 
 export async function requestSessionList(
