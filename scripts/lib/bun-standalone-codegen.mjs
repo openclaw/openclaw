@@ -274,6 +274,47 @@ function protectBuiltinWrites(originalContents, parse) {
   return { contents, count: edits.length };
 }
 
+function rewriteComputedSelfGetters(source, parse) {
+  if (!/\bget\s*\[[\w$]+\]\s*\(\s*\)\s*\{\s*return this\b/.test(source)) {
+    return source;
+  }
+  const pending = [parse(source, { ecmaVersion: "latest", sourceType: "module" })];
+  const getters = [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (
+      node.type === "MethodDefinition" &&
+      node.kind === "get" &&
+      node.computed &&
+      !node.static &&
+      node.key.type === "Identifier" &&
+      node.value.body.body.length === 1 &&
+      node.value.body.body[0].type === "ReturnStatement" &&
+      node.value.body.body[0].argument?.type === "ThisExpression"
+    ) {
+      getters.push(node);
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        pending.push(...value);
+      } else if (value && typeof value === "object") {
+        pending.push(value);
+      }
+    }
+  }
+  let contents = source;
+  for (const { start, end, key } of getters.toSorted((left, right) => right.start - left.start)) {
+    contents =
+      contents.slice(0, start) +
+      `static { Object.defineProperty(this.prototype, ${key.name}, { configurable: true, get() { return this; } }); }` +
+      contents.slice(end);
+  }
+  return contents;
+}
+
 /** Capture only fixed source programs, then emit their functions into the compiled graph. */
 export async function createStandaloneCodegenAdapter({
   runtimeRoot,
@@ -472,7 +513,7 @@ export function createStandaloneCodegenTransform({ programs, parse, aot = false,
         typeboxAccelerationDisabled = true;
       }
       const guarded = aot ? protectBuiltinWrites(contents, parse) : { contents, count: 0 };
-      contents = guarded.contents;
+      contents = aot ? rewriteComputedSelfGetters(guarded.contents, parse) : guarded.contents;
       const calls = staticProgramCalls(contents, parse);
       const imports = new Map();
       const fixedFunction = (signature) => {
