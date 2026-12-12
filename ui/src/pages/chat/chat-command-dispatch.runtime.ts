@@ -143,6 +143,7 @@ export async function dispatchCapturedChatSlashCommand(
       sessionAccessSnapshot: currentSessionAccessSnapshot(host),
       readSessionAccessSnapshot: () => currentSessionAccessSnapshot(host),
       isCurrent: targetIsCurrent,
+      hasQueuedInput: () => host.chatQueue.some((item) => item.sendState !== "executing-command"),
       runRequest: request && runId ? { runId, signal: request.signal } : undefined,
       chatModelCatalog: host.chatModelCatalog,
       defaultAgentId: resolveUiDefaultAgentId(host),
