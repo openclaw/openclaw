@@ -72,6 +72,11 @@ export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Pr
     ...command,
     nativeMode: getFsSafeNativeConfig().mode,
   });
+  assertFsSafeStoreSuccess(reply);
+}
+
+/** Preserve typed filesystem failures for callers needing worker notification options. */
+export function assertFsSafeStoreSuccess(reply: FsSafeStoreReply): void {
   if (reply.type === "failed") {
     const options =
       reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
