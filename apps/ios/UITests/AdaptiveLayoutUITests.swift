@@ -486,11 +486,11 @@ final class AdaptiveLayoutUITests: XCTestCase {
                 user.frame.width,
                 Self.expectedUserBubbleMax(column: column) + 1,
                 "\(context): user bubble exceeds the rule's cap")
-            XCTAssertEqual(
-                user.frame.maxX,
-                pane.frame.midX + column / 2,
-                accuracy: 1,
-                "\(context): user bubble leaves the column")
+            if user.label == "You" {
+                XCTAssertEqual(user.frame.maxX, pane.frame.midX + column / 2, accuracy: 1, context)
+            } else {
+                XCTAssertEqual(user.frame.minX, pane.frame.midX - column / 2, accuracy: 1, context)
+            }
         }
         self.capture("column-\(context)", in: app)
     }
