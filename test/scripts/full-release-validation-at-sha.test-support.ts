@@ -135,7 +135,7 @@ export function createDispatchFixture(
     activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
     releaseNotes?: string;
-    npmLatest?: string;
+    npmLatest?: string | unknown[];
     notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;

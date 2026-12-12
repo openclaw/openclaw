@@ -14,6 +14,7 @@ import {
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { resolveNpmJsonString } from "../../../lib/npm-json-output.mts";
 import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
 import {
   classifyReleaseTrain,
@@ -307,8 +308,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     let driverVersion = driverTag;
     if (driverTag === "latest") {
       await run("resolve-driver", "npm", ["view", "openclaw@latest", "version", "--json"]);
-      driverVersion = JSON.parse(
-        fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8"),
+      driverVersion = resolveNpmJsonString(
+        JSON.parse(fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8")),
+      );
+      assert(
+        driverVersion,
+        "npm latest must return a version string or a single-element string array",
       );
     }
     const driverRelease = parseReleaseVersion(driverVersion);
