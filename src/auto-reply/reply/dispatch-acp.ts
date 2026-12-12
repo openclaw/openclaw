@@ -46,6 +46,7 @@ import { prepareChannelParticipantObservation } from "../../sessions/session-par
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type {
@@ -454,7 +455,8 @@ export async function tryDispatchAcpReplyCore(
     }
     if (
       (params.toolsAllow !== undefined &&
-        !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
+        (isExactToolGrant(params.toolsAllow) ||
+          !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*"))) ||
       inboundRequesterRestrictsTools({
         ctx: params.ctx,
         config: params.cfg,

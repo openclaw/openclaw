@@ -3,7 +3,7 @@ import { prepareConversationCapabilityProfile } from "../../agents/conversation-
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { explainToolPolicyAvailability } from "../../agents/tool-availability-explanation.js";
 import { resolveRunToolSurfaceBlock } from "../../agents/tool-availability-session-gates.runtime.js";
-import { isToolAllowedByPolicyName } from "../../agents/tool-policy-match.js";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type {
   LearnContribution,
@@ -11,6 +11,7 @@ import type {
   LearnSubcommand,
 } from "../../plugins/registry-contribution-types.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime.js";
+import { toolGrantNames, readToolGrant } from "../../shared/tool-grant.js";
 import { applyCommandTextToParams } from "./command-context-rewrite.js";
 import {
   commandReply,
@@ -132,12 +133,12 @@ async function resolveActiveContributors(
   params: HandleCommandsParams,
   contributors: readonly LearnContributor[],
 ): Promise<ActiveLearnContributor[]> {
-  const toolsAllow = params.opts?.toolsAllow;
-  if (params.opts?.disableTools || toolsAllow?.length === 0) {
+  const toolsAllow = readToolGrant(params.opts);
+  if (params.opts?.disableTools || toolGrantNames(toolsAllow)?.length === 0) {
     return [];
   }
   const runtimeAllows = (name: string) =>
-    toolsAllow === undefined || isToolAllowedByPolicyName(name, { allow: toolsAllow });
+    toolsAllow === undefined || isRuntimeToolAllowed(name, toolsAllow);
 
   const policySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
@@ -179,7 +180,7 @@ async function resolveActiveContributors(
       sessionKey: sandboxRuntime.classificationSessionKey,
       runSessionKey: params.sessionKey,
       workspaceDir: params.workspaceDir,
-      runtimeToolAllowlist: params.opts?.toolsAllow,
+      runtimeToolAllowlist: readToolGrant(params.opts),
       messageProvider: params.command.channel,
       senderId: params.command.senderId,
       senderName: params.ctx.SenderName,
