@@ -58,9 +58,8 @@ import {
 } from "./github-publication-receipt.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
 import {
-  restoreGitHubPublicationRequester,
+  admitGitHubPublicationRequester,
   isGitHubPublicationRequesterV2,
-  type GitHubPublicationRequesterPolicyV2,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
@@ -261,7 +260,7 @@ export function createGitHubPublicationCoordinator(params: {
               );
             }
             // Step 3: the requester and the identity are checked once, right before any write.
-            let requester: GitHubPublicationRequesterPolicyV2 | undefined = admittedRequester;
+            let requester: GitHubPublicationRequesterV2 | undefined = admittedRequester;
             if (!requester) {
               const lifecycle = await readGitHubPublicationSessionLifecycleInWorker({
                 publicationKind: "shared",
@@ -279,13 +278,15 @@ export function createGitHubPublicationCoordinator(params: {
               ) {
                 throw new GitHubPublicationSessionChangedError();
               }
-              const restored = await restoreGitHubPublicationRequester(
-                lifecycle?.requester_authority_json,
+              const restored = await admitGitHubPublicationRequester(
                 { sessionKey: row.session_key, agentId: row.agent_id },
-                params.getCommittedRuntimeConfig,
+                {
+                  stored: lifecycle?.requester_authority_json,
+                  getCommittedRuntimeConfig: params.getCommittedRuntimeConfig,
+                },
               );
               releaseRequester = restored.release;
-              requester = restored;
+              requester = restored.requester;
             }
             requester.assertCurrent();
             const identity = await prepareCurrentGitHubPublicationIdentity(row.agent_id);

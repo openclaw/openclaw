@@ -1,11 +1,33 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { compileFunction } from "node:vm";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/fs-safe.js";
 import type { MediaFact } from "./media-facts.js";
+import { formatExactMediaSize, formatMediaSize } from "./store.shared.js";
 
 /** Existing per-file allowance for staging task inputs. */
 export const STAGED_INPUT_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Names an input whose size was already above the buffered remote-workspace copy limit. */
+export function formatRemoteStagingUnavailable(
+  fileName: string,
+  sizeBytes: number,
+  maxBytes: number,
+): string {
+  const name = truncateUtf16Safe(
+    fileName
+      .replace(/[\p{Cc}[\]]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+    256,
+  );
+  const unit = sizeBytes >= 1024 * 1024 ? 1024 * 1024 : sizeBytes >= 1024 ? 1024 : 1;
+  const looksEqual = Math.round((sizeBytes * 100) / unit) <= Math.round((maxBytes * 100) / unit);
+  const size = looksEqual ? `${sizeBytes} bytes` : formatMediaSize(sizeBytes);
+  const limit = looksEqual ? `${maxBytes} bytes` : formatExactMediaSize(maxBytes);
+  return `[media unavailable: ${name} (${size}) is larger than the ${limit} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`;
+}
 
 const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
 export const STAGED_INPUT_GIT_PATHSPEC = `:(glob)${STAGED_INPUT_DIRECTORY_PREFIX}*/**`;
