@@ -6,7 +6,10 @@ import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/ses
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
-import { recordDeliveredCommandExchange } from "./command-transcript.js";
+import {
+  recordDeliveredCommandExchange,
+  recordGatewayDeliveredCommandExchange,
+} from "./command-transcript.js";
 import { loadSessionEntryReadOnly } from "./session-accessor.js";
 
 afterEach(() => controllerTesting.resetSessionControllerForTest());
@@ -181,7 +184,7 @@ it("skips the acknowledgement when the deferred input does not persist", async (
   const settled = createDeferred();
   const persistDeferredInput = vi.fn(async () => undefined);
   await expect(
-    recordDeliveredCommandExchange({
+    recordGatewayDeliveredCommandExchange({
       ...fixture.target,
       config: { session: { store: fixture.storePath } },
       commandText: "/think",
@@ -213,7 +216,7 @@ it("skips the acknowledgement when the session rebinds while its turn is still r
     }
   };
   await expect(
-    recordDeliveredCommandExchange({
+    recordGatewayDeliveredCommandExchange({
       ...fixture.target,
       config: { session: { store: fixture.storePath } },
       assertCurrent,
@@ -249,7 +252,7 @@ it("keeps the acknowledgement after a compaction that preserves the session dest
     }
   };
   await expect(
-    recordDeliveredCommandExchange({
+    recordGatewayDeliveredCommandExchange({
       ...fixture.target,
       config: { session: { store: fixture.storePath } },
       assertCurrent,

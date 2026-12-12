@@ -4,7 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
   prepareCommandTranscriptReply,
-  recordDeliveredCommandExchange,
+  recordGatewayDeliveredCommandExchange,
   shouldDeferDeliveredCommandExchange,
 } from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
@@ -350,7 +350,7 @@ export async function finalizeChatSendDispatchedReplies(
       if (authorizeDelivery("transcript append")) {
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
         try {
-          await recordDeliveredCommandExchange({
+          await recordGatewayDeliveredCommandExchange({
             sessionKey: transcriptSessionKey,
             agentId: transcriptAgentId,
             storePath: latestStorePath,

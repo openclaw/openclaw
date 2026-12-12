@@ -110,13 +110,7 @@ export function prepareCommandTranscriptReply(rawCommandText: string, replyText:
 
 type CommandExchangeOwnerParams = Pick<
   Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-  | "agentId"
-  | "sessionKey"
-  | "storePath"
-  | "config"
-  | "contextFreeCommand"
-  | "expectedWriterRunId"
-  | "eventId"
+  "agentId" | "sessionKey" | "storePath" | "config" | "contextFreeCommand" | "expectedWriterRunId"
 >;
 
 type CommandExchangeParams = CommandExchangeOwnerParams &
@@ -130,16 +124,19 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     replyId: string;
     /** The command already committed its input as a user turn; record only the reply. */
     commandInputCommitted?: boolean;
-    content?: Parameters<typeof appendAssistantMessageToSessionTranscript>[0]["content"];
+  };
+
+type GatewayCommandExchangeParams = CommandExchangeParams &
+  Pick<
+    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
+    "eventId" | "content" | "onMessageCommitted"
+  > & {
     displayContent?: Array<Record<string, unknown>>;
     ttsSupplement?: { textSha256: string };
     stopReason?: "stop" | "aborted";
     persistDeferredInput?: () => Promise<unknown>;
     onDeferredSettled?: () => void;
     commandReplyOnly?: boolean;
-    onMessageCommitted?: Parameters<
-      typeof appendAssistantMessageToSessionTranscript
-    >[0]["onMessageCommitted"];
   };
 
 /** A local effect committed; this records its outcome, not delivery of the reply. */
@@ -194,7 +191,7 @@ function shouldDeferUntilActiveTurnSettles(
   return isSessionRunActiveForKey(sessionKey);
 }
 
-async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) {
+async function recordDeliveredCommandExchangeNow(params: GatewayCommandExchangeParams) {
   try {
     return await recordCommandExchange(params);
   } catch {
@@ -204,7 +201,9 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
-async function commitAcknowledgedCommandInput(params: CommandExchangeParams): Promise<boolean> {
+async function commitAcknowledgedCommandInput(
+  params: GatewayCommandExchangeParams,
+): Promise<boolean> {
   if (!params.persistDeferredInput) {
     return true;
   }
@@ -216,7 +215,7 @@ async function commitAcknowledgedCommandInput(params: CommandExchangeParams): Pr
 }
 
 async function recordAfterActiveTurnSettles(
-  params: CommandExchangeParams,
+  params: GatewayCommandExchangeParams,
   target: SessionTarget | undefined,
 ) {
   try {
@@ -242,12 +241,7 @@ export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwner
   return shouldDeferUntilActiveTurnSettles(params, resolveExchangeTarget(params));
 }
 
-/**
- * Records only settled command output; callers must first confirm delivery. During an active
- * turn the exchange is recorded after that turn settles, so it still enters later model context
- * without cancelling the running answer.
- */
-export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
+async function recordDeliveredCommandExchangeInternal(params: GatewayCommandExchangeParams) {
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {
     void recordAfterActiveTurnSettles(params, target).catch(() => {
@@ -266,7 +260,36 @@ export async function recordDeliveredCommandExchange(params: CommandExchangePara
   }
 }
 
-async function recordCommandExchange(params: CommandExchangeParams) {
+/**
+ * Records only settled command output; callers must first confirm delivery. During an active
+ * turn the exchange is recorded after that turn settles, so it still enters later model context
+ * without cancelling the running answer.
+ */
+export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
+  return recordDeliveredCommandExchangeInternal({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    expectedSessionId: params.expectedSessionId,
+    expectedLifecycleRevision: params.expectedLifecycleRevision,
+    expectedWriterRunId: params.expectedWriterRunId,
+    storePath: params.storePath,
+    config: params.config,
+    assertCurrent: params.assertCurrent,
+    beforeMessageWrite: params.beforeMessageWrite,
+    contextFreeCommand: params.contextFreeCommand,
+    commandText: params.commandText,
+    replyText: params.replyText,
+    commandId: params.commandId,
+    replyId: params.replyId,
+    commandInputCommitted: params.commandInputCommitted,
+  });
+}
+
+export async function recordGatewayDeliveredCommandExchange(params: GatewayCommandExchangeParams) {
+  return recordDeliveredCommandExchangeInternal(params);
+}
+
+async function recordCommandExchange(params: GatewayCommandExchangeParams) {
   const commandText = normalizeCommandTranscriptText(params.commandText);
   if (isEphemeralCommandTranscript(commandText)) {
     return { ok: false as const, reason: "ephemeral command" };
