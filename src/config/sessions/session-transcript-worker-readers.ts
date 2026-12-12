@@ -329,7 +329,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   },
   readPreview: reader(
     (input) => ({ kind: "session-preview", ...input }),
-    (value) => value.items,
+    (value) => value,
   ),
   readTitleFields: reader(
     (input) => ({ kind: "session-title-fields", ...input }),
