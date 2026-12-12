@@ -666,13 +666,11 @@ suite.define(() => {
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
       await rpc(bob, "cron.update", { id: job.id, patch: { sessionTarget } });
+      const before = providerAuthorizations.length;
       expect(
         await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
-      ).toMatchObject({
-        run: { status: "error", error: expect.stringContaining("fresh execution authority") },
-      });
-      // Check only after the run settles: an enqueue acknowledgment cannot prove no I/O.
-      expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
+      ).toMatchObject({ run: { status: "ok" } });
+      expect(providerAuthorizations.slice(before)).toEqual(["Bearer synthetic-owner-test"]);
     }
 
     const boundWorkspace = path.join(instance.state.workspaceDir, "legacy-bound");
@@ -747,6 +745,9 @@ suite.define(() => {
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
+        expect(stored.jobs.find((entry) => entry.id === job.id)?.operatorSource).toMatchObject({
+          source: { kind: "gateway", snapshot: { profileId: profiles[2] } },
+        });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
           expect(saved).toBeDefined();
@@ -755,7 +756,13 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          expect(saved.operatorSource).toBeUndefined();
+          if (id === "legacy-ui-edit") {
+            expect(saved.operatorSource).toMatchObject({
+              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
+            });
+          } else {
+            expect(saved.operatorSource).toBeUndefined();
+          }
         }
       } finally {
         closeOpenClawStateDatabaseForTest();
