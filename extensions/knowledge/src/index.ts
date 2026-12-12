@@ -1,5 +1,9 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
-import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  buildJsonPluginConfigSchema,
+  type OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
 import { contract } from "./contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
@@ -71,7 +75,7 @@ const entry = definePluginEntry({
           api.registerTool(factory, options);
           return;
         }
-        api.registerTool((context) => {
+        const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
@@ -81,7 +85,13 @@ const entry = definePluginEntry({
             }
           }
           return registered;
-        }, options);
+        };
+        api.registerTool(
+          options?.name === "knowledge_memory_import_progress"
+            ? { contextVersion: 2, create }
+            : create,
+          options,
+        );
       },
     });
   },
