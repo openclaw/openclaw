@@ -148,6 +148,9 @@ it(
       expect(adoptedRows).toHaveLength(1);
       expect(adoptedRows[0]?.pinnedAt ?? null).toBeNull();
       expect(adoptedRows[0]?.spawnedCwd ?? adoptedRows[0]?.spawnedWorkspaceDir).toBe(adoptCwd);
+      console.log(
+        `adopted key=${adoptKey} pinned=${adoptedRows[0]?.pinnedAt ?? null} cwd_preserved=${(adoptedRows[0]?.spawnedCwd ?? adoptedRows[0]?.spawnedWorkspaceDir) === adoptCwd}`,
+      );
 
       const created = await first.agent.request(methods.agent.session.new, {
         cwd: process.cwd(),
@@ -165,6 +168,9 @@ it(
       expect(
         pinnedRows[0]?.spawnedCwd ?? pinnedRows[0]?.spawnedWorkspaceDir,
       ).toBe(process.cwd());
+      console.log(
+        `explicit key=${explicitKey} pinnedAt=${pinnedRows[0]?.pinnedAt} cwd_set=${Boolean(pinnedRows[0]?.spawnedCwd ?? pinnedRows[0]?.spawnedWorkspaceDir)}`,
+      );
 
       const fallback = await first.agent.request(methods.agent.session.new, {
         cwd: process.cwd(),
@@ -174,6 +180,7 @@ it(
       const fallbackRows = await gatewayRows(instance, fallbackKey);
       expect(fallbackRows).toHaveLength(1);
       expect(fallbackRows[0]?.pinnedAt ?? null).toBeNull();
+      console.log(`fallback key=${fallbackKey} pinned=${fallbackRows[0]?.pinnedAt ?? null}`);
 
       await first.agent.request(methods.agent.session.new, {
         cwd: process.cwd(),
@@ -185,6 +192,11 @@ it(
       const surviving = await gatewayRows(instance, explicitKey);
       expect(surviving).toHaveLength(1);
       expect(surviving[0]?.pinnedAt).toBeTruthy();
+      const fallbackAfter = await gatewayRows(instance, fallbackKey);
+      expect(fallbackAfter).toHaveLength(0);
+      console.log(
+        `cleanup explicit_rows=${surviving.length} explicit_pinned=${Boolean(surviving[0]?.pinnedAt)} fallback_rows=${fallbackAfter.length}`,
+      );
 
       await closeAcp(first);
       first = undefined;
@@ -196,6 +208,7 @@ it(
         _meta: { sessionKey: explicitKey },
       });
       expect(second.chunks.join("")).toContain(REPLY);
+      console.log(`reopen reply_replayed=${second.chunks.join("").includes(REPLY)}`);
     } finally {
       await closeAcp(second);
       await closeAcp(first);

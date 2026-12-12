@@ -108,7 +108,8 @@ function assertAbsoluteCwd(cwd: string, method: string): void {
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_MAX_REQUESTS = 120;
 const SESSION_CREATE_RATE_LIMIT_DEFAULT_WINDOW_MS = 10_000;
 const SESSION_PROTECTION_WARNING =
-  "OpenClaw: session protection failed; this conversation remains disposable.";
+  "OpenClaw: session protection failed; this conversation is disposable and maintenance can remove its history. " +
+  "Reopening will not re-protect it. Ask your operator to pin it (sessions.patch {pinned:true}) before maintenance runs.";
 
 function isBridgeKey(key: string): boolean {
   return (

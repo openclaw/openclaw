@@ -543,7 +543,8 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
       const content = warning?.update?.content as { type?: string; text?: string } | undefined;
       expect(content?.type).toBe("text");
       expect(content?.text).toBe(
-        "OpenClaw: session protection failed; this conversation remains disposable.",
+        "OpenClaw: session protection failed; this conversation is disposable and maintenance can remove its history. " +
+          "Reopening will not re-protect it. Ask your operator to pin it (sessions.patch {pinned:true}) before maintenance runs.",
       );
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
