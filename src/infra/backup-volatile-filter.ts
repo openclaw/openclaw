@@ -4,6 +4,18 @@ import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 // These live-mutation paths are transient or have durable equivalents in state;
 // archiving their changing bytes would race the size captured by the tar header.
 const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "SingletonSocket"]);
+// Chromium regenerates these caches on launch; archiving them bloats the backup and
+// the SQLite header probe with tens of thousands of dispensable files (issue #217300).
+const CHROMIUM_REGENERABLE_CACHE_DIRECTORIES = new Set([
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "ShaderCache",
+  "GrShaderCache",
+  "DawnWebGPUCache",
+  // Service Worker cache lives under Default/Service Worker/CacheStorage.
+  "CacheStorage",
+]);
 const VOLATILE_DIRECTORY_RULES = [
   // Older installs keep the obsolete Control UI cache until Doctor removes it.
   [["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures"], undefined],
@@ -87,6 +99,16 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
       CHROMIUM_SINGLETON_FILES.has(browserParts[2] ?? "")
     ) {
       return true;
+    }
+    // Chromium regenerable cache directories live anywhere under browser/<profile>/user-data/.
+    if (browserParts.length >= 3 && browserParts[1] === "user-data") {
+      // Walk every directory component below user-data; if the file sits inside a known
+      // regenerable cache directory, it never needs archiving.
+      for (const segment of browserParts.slice(2, -1)) {
+        if (CHROMIUM_REGENERABLE_CACHE_DIRECTORIES.has(segment)) {
+          return true;
+        }
+      }
     }
 
     for (const [directories, extensions] of VOLATILE_DIRECTORY_RULES) {

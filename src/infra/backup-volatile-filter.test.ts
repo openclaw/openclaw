@@ -27,6 +27,22 @@ it.each([
   [`${stateDir}/delivery-queue/subdir/job.json`, true],
   [`${stateDir}/delivery-queue/README.md`, false],
   ["/tmp/delivery-queue/file.json", false],
+  // Chromium regenerable caches under browser/<profile>/user-data/
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache/index`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache/Cache_Data/data_1`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Service Worker/CacheStorage/file`, true],
+  [`${stateDir}/browser/openclaw/user-data/GPUCache/file_0`, true],
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, true],
+  [`${stateDir}/browser/openclaw/user-data/GrShaderCache/log.txt`, true],
+  [`${stateDir}/browser/openclaw/user-data/DawnWebGPUCache/entry`, true],
+  // A second profile shares the same cache rules.
+  [`${stateDir}/browser/other/user-data/Default/Cache/file`, true],
+  // Non-cache durable profile data must be preserved.
+  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cookies`, false],
+  [`${stateDir}/browser/openclaw/user-data/History`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/manifest.json`, false],
 ])("classifies %s as volatile=%s", (p, expected) => {
   expect(isVolatileBackupPath(p, plan)).toBe(expected);
 });
