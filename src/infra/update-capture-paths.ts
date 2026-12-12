@@ -11,6 +11,18 @@ import {
 
 const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
+// 02/12 : an ordinary permission failure used to surface as a privacy-marker
+// error without naming the path or the errno, sending operators after marker
+// corruption that did not exist. Keep the refusal, but say what actually failed.
+function captureReadFailure(error: unknown, operation: string, target: string): Error {
+  const errno = (error as NodeJS.ErrnoException | undefined)?.code;
+  const code = typeof errno === "string" && errno.length > 0 ? errno : "unknown error";
+  return new Error(
+    `Private update capture marker is unreadable; export refused. (${operation} failed for ${target}: ${code})`,
+    { cause: error },
+  );
+}
+
 function hasPrivacyMarker(directory: string): boolean {
   const markerPath = path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER);
   let before: fs.BigIntStats;
@@ -20,9 +32,7 @@ function hasPrivacyMarker(directory: string): boolean {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
       return false;
     }
-    throw new Error("Private update capture marker is unreadable; export refused.", {
-      cause: error,
-    });
+    throw captureReadFailure(error, "lstat", markerPath);
   }
   try {
     if (!before.isFile()) {
@@ -94,9 +104,7 @@ function resolveCapturePath(
         if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasErrnoCode(error, code))) {
           return undefined;
         }
-        throw new Error("Private update capture marker is unreadable; export refused.", {
-          cause: error,
-        });
+        throw captureReadFailure(error, "lstat", entry);
       }
       if (stat.isSymbolicLink()) {
         inspected.set(entry, false);
