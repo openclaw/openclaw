@@ -8,9 +8,18 @@ const enBrowser = {
     nativeTab: "App tab",
     remoteTab: "Agent browser tab",
     stop: "Stop loading",
+    signIn: "Sign in",
+    signInSwitch:
+      "The agent needs you to sign in on another browser. Release control to switch to it or cancel the request.",
+    signInAccess: "The agent’s browser tool can’t view or use this tab until you hand it back.",
+    handBack: "Hand back to agent",
+    loginReturned: "Tab handed back. A message is queued for the agent.",
+    loginReturnedHeld: "Tab handed back. Release control to let the agent click and type.",
+    loginCancelled:
+      "Sign-in cancelled. The requested sign-in tab stays hidden from the agent’s browser tool.",
+    loginNotifyFailed: "Couldn’t notify the agent. Try again or send a message in the chat.",
     takeControl: "Take control",
-    takeControlHint:
-      "Take control: the agent's browser actions wait until you release it or stop using the browser for 5 minutes",
+    takeControlHint: "Pause the agent’s clicks and typing. The agent can still see the page.",
     releaseControl: "Release control",
     releaseControlHint: "Release control: let the agent use this browser again",
     controlReleased:

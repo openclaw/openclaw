@@ -70,22 +70,44 @@ a workflow hits a step you want to handle yourself, use **Take control** to
 pause agent input on that browser profile without losing the session or closing
 the tab.
 
+### When your agent asks you to sign in
+
+Use a regular Chromium tab on the browser host. Dashboard tabs and connections
+that can change a tab's identity on reconnect, such as Chrome MCP, don't
+support sign-in requests.
+
+OpenClaw opens the requested tab in the Browser panel. If you're using a
+different chat client, open the same conversation in the Control UI and choose
+**Browser**. If you have control of a different browser, choose **Release control**
+to switch to the sign-in tab or cancel the request.
+
+Sign in on the site, then choose **Hand back to agent**. OpenClaw
+notifies the agent in that conversation, even if its previous turn ended.
+Choose **Cancel** to stop without handing the tab back. Closing the tab also
+cancels sign-in. If you close it outside OpenClaw, the panel detects that
+change when it next refreshes the tab list.
+
+While sign-in is pending, the agent's browser tool can't see or use this tab.
+It can work in other tabs. This protection applies to the requested tab in
+the running browser service. It doesn't stop streams or recordings or block
+shell access on Chrome's host. **Take control** pauses agent input across the
+profile but still lets the agent view pages.
+
 ### When to use it
 
-- **Sign-ins and 2FA:** Log into an account, complete a passkey or one-time
-  code challenge, or approve an OAuth consent screen.
-- **CAPTCHAs and human checks:** Solve interactive verification steps that the
-  agent should not attempt blindly.
-- **Sensitive forms and payments:** Enter payment details, manage saved
-  passwords, or review a final checkout/submission screen before handing back.
+For passwords, passkeys, and one-time codes, ask the agent to
+[request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
+Wait for the **Sign in** dialog on the requested tab before entering anything.
+
+Use **Take control** to solve a CAPTCHA or review a form before submitting it.
+The agent can still see the page while you have control.
 
 ### Taking and releasing control
 
 1. Open the **Browser** panel in the Control UI (from the chat side panel's
    **+** menu, or by asking your agent to show the browser panel).
 2. Click **Take control** in the panel toolbar.
-3. Complete your sign-in, CAPTCHA, or form step directly in the live browser
-   view.
+3. Solve the CAPTCHA or review the form in the live browser view.
 4. Click **Release control** when you are ready for the agent to continue.
 
 Control also releases automatically if you close the Control UI window, if the

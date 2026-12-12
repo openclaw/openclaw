@@ -1,5 +1,10 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
-import type { BrowserInspectedNode, BrowserPanelTab, BrowserSelectMenu } from "./browser-client.ts";
+import type {
+  BrowserLogin,
+  BrowserInspectedNode,
+  BrowserPanelTab,
+  BrowserSelectMenu,
+} from "./browser-client.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 export type BrowserPanelMode = "interact" | "annotate" | "inspect";
@@ -24,6 +29,7 @@ export type BrowserPanelState = {
   screenshotUnavailable: boolean;
   /** This panel's connection holds operator control; other browser input is paused. */
   controlling: boolean;
+  login: (BrowserLogin & { sending?: boolean; waitingForRelease?: true }) | null;
   /** The Gateway confirmed this route reaches a browser the panel can take control of. */
   controlAvailable: boolean;
   urlDraft: string;
@@ -59,6 +65,7 @@ export function initialBrowserPanelState(): BrowserPanelState {
     evaluateUnavailable: false,
     screenshotUnavailable: false,
     controlling: false,
+    login: null,
     controlAvailable: false,
     urlDraft: "",
     pendingNewTab: false,

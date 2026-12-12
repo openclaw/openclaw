@@ -25,6 +25,22 @@ openclaw-browser-panel {
     width: 100%;
     height: 100%;
   }
+  .bp-sign-in {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bp-sign-in > div {
+    display: grid;
+    flex: 1 1 190px;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+
   .bp-profile {
     max-width: 100px;
     overflow: hidden;

@@ -238,6 +238,7 @@ export function createBrowserPanelPresentation(
       !browserPanelIsOpen() ||
       !element.available ||
       !element.client ||
+      browser.login ||
       !preferred ||
       !revision ||
       revision === consumedPreferredRevision
@@ -302,6 +303,9 @@ export function createBrowserPanelPresentation(
       }
       shouldRefresh = !dockLayout.open;
       dockLayout.setOpen(true);
+    }
+    if (detail?.open && !detail.newTab && !normalizedRequestedUrl) {
+      browser.checkLogin();
     }
     if (normalizedRequestedUrl) {
       void browser.openUrl(normalizedRequestedUrl, {

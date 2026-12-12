@@ -135,13 +135,10 @@ function buildBrowserToolSchema(capabilities: BrowserToolCapabilities) {
   const actKindDescription = capabilities.actKinds.includes("batch")
     ? "batch uses actions."
     : "Act kind.";
-  const BrowserActSchema = Type.Object(
-    {
-      kind: stringEnum(capabilities.actKinds, { description: actKindDescription }),
-      ...actProperties,
-    },
-    { description: "act" },
-  );
+  const BrowserActSchema = Type.Object({
+    kind: stringEnum(capabilities.actKinds, { description: actKindDescription }),
+    ...actProperties,
+  });
   return Type.Object({
     action: stringEnum(capabilities.actions),
     target: optionalStringEnum(BROWSER_TARGETS),

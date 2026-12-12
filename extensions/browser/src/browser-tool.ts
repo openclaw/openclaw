@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
+import { createBrowserToolTabGuard } from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
@@ -406,6 +407,15 @@ export function createBrowserTool(
       const profileCapabilities = resolvedProfile
         ? getBrowserProfileCapabilities(resolvedProfile)
         : undefined;
+      if (
+        action === "requestLogin" &&
+        profileCapabilities?.mode !== "local-managed" &&
+        profileCapabilities?.mode !== "remote-cdp"
+      ) {
+        throw new Error(
+          "This browser can’t keep a tab reserved across reconnects. Request sign-in in a regular OpenClaw browser tab.",
+        );
+      }
       let profile = profileCapabilities?.usesChromeMcp ? effectiveProfile : requestedProfile;
       const configuredNode = runtimeConfig.gateway?.nodes?.browser?.node?.trim();
 
@@ -618,6 +628,7 @@ export function createBrowserTool(
           requestedTimeoutMs,
           signal,
           opts,
+          defaultProfile: resolvedBrowser.defaultProfile,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -665,9 +676,11 @@ export function createBrowserTool(
       const dashboardTarget = browserDashboard;
       const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
+      const toolTab = createBrowserToolTabGuard();
       try {
         result = await withBrowserRequestScope(
           {
+            toolTab,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
@@ -701,8 +714,25 @@ export function createBrowserTool(
           },
           dispatchTabAction,
         );
+        toolTab.signal.throwIfAborted();
       } catch (error) {
+        if (toolTab.signal.aborted) {
+          if (toolTab.cancelled) {
+            return jsonResult({
+              status: "login_cancelled",
+              message:
+                "Sign-in was cancelled. This tab stays unavailable. List the tabs and select another tab by targetId.",
+            });
+          }
+          return jsonResult({
+            status: "login_pending",
+            message:
+              "This tab is reserved for sign-in. Continue other work. Use this tab only after the user hands it back.",
+          });
+        }
         return userHasControlResult(error);
+      } finally {
+        toolTab.release();
       }
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.
@@ -713,6 +743,7 @@ export function createBrowserTool(
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
       const output = [
+        "requestLogin",
         "open",
         "focus",
         "navigate",

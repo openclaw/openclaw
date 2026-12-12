@@ -1,5 +1,6 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { closeBrowserLogin } from "../browser-login.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
@@ -9,7 +10,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { noteBrowserPageAccess } from "./request-scope.js";
+import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -182,6 +183,7 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
+    getBrowserRequestScope()?.toolTab?.select(chosen.targetId);
     // Operator-only pages never become the implicit tab for agent calls without a targetId.
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
@@ -194,7 +196,9 @@ export function createProfileSelectionOps({
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    getBrowserRequestScope()?.toolTab?.select(tab.targetId);
+    return tab;
   };
 
   // /json/close answers 200 "Target is closing" once Chrome has requested the close,
@@ -303,6 +307,7 @@ export function createProfileSelectionOps({
       return close();
     });
 
+    await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       // Retire only the closed sticky identity; otherwise an unprovable session
       // handle can block every later targetless action.

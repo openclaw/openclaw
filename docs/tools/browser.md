@@ -42,7 +42,7 @@ one per reader job. Open the page that matches your task.
 - A bundled `browser-automation` skill that teaches agents the snapshot,
   stable-tab, stale-ref, and manual-blocker recovery loop when the browser
   plugin is enabled.
-- Live Control UI Browser panel with [Browser handoff](/tools/browser/profiles#browser-handoff) (**Take control** / **Release control**) so you can pause agent input for sign-ins, 2FA, CAPTCHAs, or private Chrome settings and password management.
+- The [Browser panel](/tools/browser/profiles#browser-handoff) lets you sign in when the agent asks and hand the tab back when you finish. **Take control** pauses agent input for steps such as CAPTCHAs.
 - Optional multi-profile support (`openclaw`, `work`, `remote`, ...).
 
 This browser is **not** your daily driver. It is a safe, isolated surface for

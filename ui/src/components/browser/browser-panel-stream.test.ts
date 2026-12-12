@@ -497,6 +497,148 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("shows the login request on the working tab and sends one handback without taking control", async () => {
+    const handback = createDeferred<{ ok: true }>();
+    const login = {
+      id: "request",
+      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
+    };
+    const { controller, host, calls } = setup(async (request) => {
+      if (request.path === "/control") {
+        return { available: true, controlled: false, byYou: false, login };
+      }
+      return request.path === "/login" ? handback.promise : undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    await vi.advanceTimersByTimeAsync(0);
+    await receive(sockets.at(-1)!, screencastFrame());
+    expect(controller.login).toMatchObject(login);
+    expect(controller.controlling).toBe(false);
+    const sending = controller.finishLogin(false);
+    await controller.finishLogin(false);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "POST", body: { id: login.id } },
+    ]);
+    handback.resolve({ ok: true });
+    await sending;
+    expect(controller.login).toBeNull();
+    expect(controller.view?.targetId).toBe("tab-a");
+  });
+
+  it("discovers host sign-in while the selected browser node is offline", async () => {
+    const { controller, host } = setup(async (request) => {
+      if (request.path === "/login") {
+        return { login: { id: "request", tab: otherRoute } };
+      }
+      if (request.target !== "host") {
+        throw new Error("Browser node offline");
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await controller.refreshAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.login?.id).toBe("request");
+    expect(controller.operations.route).toMatchObject({ target: "host", profile: "other" });
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
+  it("clears sign-in on refresh after another window hands back the same open tab", async () => {
+    let pending = true;
+    const { controller, host } = setup(async (request) =>
+      request.path === "/control"
+        ? {
+            available: true,
+            controlled: false,
+            byYou: false,
+            login: pending ? { id: "request", tab: otherRoute } : undefined,
+          }
+        : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    await vi.advanceTimersByTimeAsync(0);
+    await receive(sockets.at(-1)!, screencastFrame());
+    expect(controller.login?.id).toBe("request");
+    pending = false;
+    await controller.refreshAll();
+    await flush();
+    expect(controller.login).toBeNull();
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
+  it("retries a closed sign-in cancellation without starting Chrome", async () => {
+    let attempts = 0;
+    const { controller, host, calls } = setup(async (request) => {
+      if (request.path === "/tabs") {
+        return { running: false, tabs: [] };
+      }
+      if (request.path === "/control") {
+        return {
+          available: true,
+          controlled: false,
+          byYou: false,
+          pendingCancellationId: "closed",
+        };
+      }
+      if (request.path === "/login") {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("busy");
+        }
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await controller.refreshAll();
+    await flush();
+    expect(controller.noticeText).toContain("notify");
+    controller.suspendView();
+    await controller.refreshAll();
+    await flush();
+    const cancel = { method: "DELETE", body: { id: "closed" } };
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([cancel, cancel]);
+    expect(calls("/start")).toHaveLength(0);
+    expect(controller.noticeText).toBeNull();
+  });
+
+  it("leaves inspect mode when sign-in reuses a live tab", async () => {
+    const { controller, host } = setup();
+    host.sessionKey = "agent:main:chat";
+    const opening = controller.selectTab(otherRoute.targetId, otherRoute, {
+      focusBrowserTab: false,
+    });
+    await flush();
+    sockets.at(-1)!.receive(ready);
+    sockets.at(-1)!.receive(screencastFrame());
+    await opening;
+    controller.setMode("inspect");
+    await controller.showLogin({ id: "request", tab: otherRoute });
+    expect(controller.mode).toBe("interact");
+  });
+
+  it("forgets the sign-in when the panel closes its tab by alias", async () => {
+    let closed = false;
+    const { controller, host } = setup(async (request) => {
+      if (request.path === "/tabs/tab-a" && request.method === "DELETE") {
+        closed = true;
+        return { ok: true, targetId: "raw-tab-a" };
+      }
+      return closed && request.path === "/tabs" ? { running: true, tabs: [] } : undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await start(controller);
+    await controller.showLogin({
+      id: "request",
+      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.login?.id).toBe("request");
+    await controller.closeTab("tab-a");
+    expect(controller.login).toBeNull();
+  });
+
   it("lets an explicit refresh replace an action's error", async () => {
     const { controller } = setup();
     await controller.runAction(async () => {

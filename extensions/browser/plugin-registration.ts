@@ -32,6 +32,7 @@ import {
 } from "./src/browser-node-commands.js";
 import {
   getBrowserStateRuntime,
+  browserLoginForSession,
   getOptionalBrowserStateRuntime,
 } from "./src/browser-runtime-state.js";
 import { createBrowserToolDefinition } from "./src/browser-tool-description.js";
@@ -417,6 +418,12 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     },
   });
   api.on("session_end", async (event) => {
+    if (event.sessionKey && event.reason !== "compaction") {
+      const login = browserLoginForSession(event.sessionKey, runtime);
+      if (login) {
+        runtime.loginRequests?.set(login.tab.targetId, { cancelled: true, tab: login.tab });
+      }
+    }
     if (
       event.reason !== "deleted" ||
       !event.sessionKey ||

@@ -1,6 +1,10 @@
 import { lookup as dnsLookup } from "node:dns";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
+import { finishBrowserLogin } from "../browser-login.js";
+import { browserLoginForTab } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -12,6 +16,7 @@ import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { registerProfileHandle } from "./server-context.lifecycle.js";
 import {
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
@@ -24,6 +29,7 @@ import {
   volatileTabsBySession,
   type VolatileSessionTab,
 } from "./session-tab-process-state.js";
+import { sweepTrackedBrowserTabs } from "./session-tab-registry.js";
 import * as sessionTabStore from "./session-tab-store.js";
 import * as sessionTabTracking from "./session-tab-tracking.js";
 
@@ -166,7 +172,7 @@ async function labeled() {
   });
   await harness.openclaw.labelTab("ABCDEF123456", "docs");
   await harness.openclaw.labelTab("ABC999", "app");
-  return harness;
+  return { ...harness, closed };
 }
 
 // Chrome answers /json/close with 200 "Target is closing" when the close is only
@@ -784,4 +790,118 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("POPUP");
   });
+});
+
+it.each(["panel", "website", "failed notification", "browser exit", "stopped retry"])(
+  "notifies the conversation on sign-in tab close via %s",
+  async (scenario) => {
+    const { openclaw, closed, runtime } = await labeled();
+    const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+    await openclaw.closeTab("docs");
+    expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    if (scenario === "stopped retry" || scenario === "failed notification") {
+      enqueueSessionEvent.mockImplementationOnce(() => {
+        throw new Error("notification unavailable");
+      });
+    }
+    if (scenario === "browser exit" || scenario === "stopped retry") {
+      const running = mockLaunchedChrome(vi.fn(), 1234);
+      registerProfileHandle(runtime, running);
+      runtime.running = running;
+      running.proc.emit("exit", 0, null);
+      if (scenario === "stopped retry") {
+        await vi.waitFor(() =>
+          expect(browserLoginForTab(tab.targetId, state)?.sending).toBe(false),
+        );
+        await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
+        enqueueSessionEvent.mockClear();
+        await finishBrowserLogin(sessionKey, "request", true);
+      }
+      await vi.waitFor(() => expect(state.loginRequests?.size).toBe(0));
+    } else if (scenario === "website") {
+      closed.add(tab.targetId);
+      await openclaw.listTabs({ includeOperatorPages: true });
+    } else {
+      await openclaw.closeTab("app");
+      if (scenario === "failed notification") {
+        expect(browserLoginForTab(tab.targetId, state)?.id).toBe("request");
+        enqueueSessionEvent.mockClear();
+        await openclaw.listTabs({ includeOperatorPages: true });
+      }
+    }
+    expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("cancelled"),
+      expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
+    );
+    expect(state.loginRequests?.size).toBe(0);
+  },
+);
+
+async function signInRequest(targetId: string) {
+  const enqueueSessionEvent = vi
+    .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
+    .mockReturnValue({
+      id: "closed",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+    });
+  const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+  const state = sessionTabStore.initializeBrowserSessionTabStore({
+    state: {
+      openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
+    },
+    system: { captureSessionEventTarget, enqueueSessionEvent },
+  });
+  const sessionKey = "agent:main:chat";
+  const tab = { target: "host" as const, profile: "openclaw", targetId };
+  state.loginRequests = new Map([
+    [
+      tab.targetId,
+      {
+        id: "request",
+        agentId: "main",
+        sessionKey,
+        tab,
+        expectedTarget: await captureSessionEventTarget("main", sessionKey),
+      },
+    ],
+  ]);
+  return { state, sessionKey, tab, enqueueSessionEvent };
+}
+
+it("retires a cancelled sign-in only when its tab disappears", async () => {
+  const { openclaw, closed } = await labeled();
+  const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  await finishBrowserLogin(sessionKey, "request", true);
+  await openclaw.listTabs({ includeOperatorPages: true });
+  expect(state.loginRequests?.has(tab.targetId)).toBe(true);
+  closed.add(tab.targetId);
+  await openclaw.listTabs({ includeOperatorPages: true });
+  expect(state.loginRequests?.size).toBe(0);
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+});
+
+it("keeps a sign-in tab open during idle cleanup", async () => {
+  await signInRequest("held");
+  seedVolatileTabActivity([
+    { targetId: "held", lastUsedAt: 1 },
+    { targetId: "idle", lastUsedAt: 1 },
+  ]);
+  const closeTab = vi.fn(async () => {});
+  await sweepTrackedBrowserTabs({
+    now: 100,
+    idleMs: 10,
+    closeTab,
+    sessionFilter: (key) => key === "agent:main:eviction",
+  });
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "idle" }));
+});
+
+it("skips the sign-in tab during managed eviction", async () => {
+  const { openclaw, closed, cleanup } = setupManagedTabEviction();
+  await signInRequest("OLD8");
+  await openclaw.openTab("http://127.0.0.1:3009");
+  await cleanup.promise;
+  expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD7"]);
 });

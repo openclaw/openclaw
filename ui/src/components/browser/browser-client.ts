@@ -260,7 +260,14 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+export type BrowserLogin = { id: string; tab: BrowserTabTarget };
+export type BrowserOperatorControl = {
+  available: boolean;
+  controlled: boolean;
+  byYou: boolean;
+  login?: BrowserLogin;
+  pendingCancellationId?: string;
+};
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
 export async function requestBrowserOperatorControl(
@@ -276,7 +283,47 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
-  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+  return {
+    available: result.available,
+    controlled: result.controlled,
+    byYou: result.byYou,
+    ...browserLoginStatus(result),
+  };
+}
+
+type BrowserLoginStatus = Pick<BrowserOperatorControl, "login" | "pendingCancellationId">;
+function browserLoginStatus(result: Record<string, unknown>): BrowserLoginStatus {
+  const login = asRecord(result.login);
+  const tab = readBrowserTabTarget(login?.tab);
+  return {
+    ...(typeof result.pendingCancellationId === "string" && {
+      pendingCancellationId: result.pendingCancellationId,
+    }),
+    ...(tab && typeof login?.id === "string" && { login: { id: login.id, tab } }),
+  };
+}
+
+export async function readBrowserLogin(client: BrowserRequestClient): Promise<BrowserLoginStatus> {
+  const result = asRecord(await browserRequest(client, { method: "GET", path: "/login" }));
+  if (
+    !result ||
+    (!Object.hasOwn(result, "login") && !Object.hasOwn(result, "pendingCancellationId"))
+  ) {
+    throw new Error(t("browser.controlInvalidReply"));
+  }
+  return browserLoginStatus(result);
+}
+
+export async function finishBrowserLogin(
+  client: BrowserRequestClient,
+  id: string,
+  cancel: boolean,
+) {
+  await browserRequest(client, {
+    method: cancel ? "DELETE" : "POST",
+    path: "/login",
+    body: { id },
+  });
 }
 
 export async function startBrowser(

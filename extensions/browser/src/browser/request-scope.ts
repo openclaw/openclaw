@@ -6,6 +6,7 @@ export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
+  toolTab?: { select(targetId: string): void; signal: AbortSignal };
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;

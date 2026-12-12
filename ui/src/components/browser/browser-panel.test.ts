@@ -163,6 +163,95 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
+  it.each(["embedded", "dock", "open", "default", "unlisted", "other profile"])(
+    "keeps Release control reachable for sign-in in the %s panel",
+    async (mode) => {
+      stubScreenshotMedia();
+      const url = "https://example.test/page";
+      const tab = { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" };
+      const other = mode === "other profile";
+      let pending = false;
+      let held = false;
+      const { client } = createBrowserClient(async ({ method, path, query }) => {
+        if (path === "/tabs") {
+          const id =
+            (mode === "unlisted" && !pending) || query?.profile === "work" ? "tab-b" : "tab-a";
+          return { running: true, tabs: [createBrowserPanelTestTab(id, url, "Page")] };
+        }
+        if (path === "/control") {
+          if (method !== "GET") {
+            held = method === "POST";
+          }
+          return {
+            available: true,
+            controlled: held,
+            byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
+          };
+        }
+        if (path === "/screenshot") {
+          return { path: "/fresh.png", targetId: tab.targetId, url };
+        }
+        if (path === "/act") {
+          return createBrowserPanelTestMetrics(url);
+        }
+        throw new Error(path);
+      });
+      const { panel, mounted } = mountPanel({
+        client,
+        embedded: mode !== "dock",
+        sessionKey: "agent:main:chat",
+        preferredTab:
+          mode === "default" || mode === "unlisted"
+            ? undefined
+            : {
+                tab: other ? { ...tab, profile: "work", targetId: "raw-tab-b" } : tab,
+                revision: "1",
+              },
+      });
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      const button = (name: string) => mounted.getByRole("button", { name });
+      await waitForSolid(() => expect(button("Take control")).toBeTruthy());
+      button("Take control").click();
+      await waitForSolid(() => expect(button("Release control")).toBeTruthy());
+      if (mode === "embedded") {
+        panel.presented = false;
+      }
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      await panel.updateComplete;
+      pending = true;
+      if (mode === "embedded") {
+        panel.presented = true;
+      }
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      if (mode === "open" || mode === "default" || mode === "unlisted" || other) {
+        toggle(panel, { open: true });
+      }
+      if (other) {
+        await waitForSolid(() =>
+          expect(mounted.getByRole("dialog", { name: "Sign in" })).toBeTruthy(),
+        );
+        expect(held).toBe(true);
+        expect(mounted.queryByRole("button", { name: "Hand back to agent" })).toBeNull();
+        button("Release control").click();
+        await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
+        expect(held).toBe(false);
+        return;
+      }
+      await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
+      expect(held).toBe(true);
+      button("Release control").click();
+      await waitForSolid(() => expect(held).toBe(false));
+      expect(button("Hand back to agent")).toBeTruthy();
+    },
+  );
+
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
     stubScreenshotMedia();
     const url = "https://example.test/page";

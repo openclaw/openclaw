@@ -8,6 +8,21 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";
 
+type BrowserLoginRequest = {
+  cancelled?: false;
+  id: string;
+  sessionKey: string;
+  agentId: string;
+  tab: { target: "host"; profile: string; targetId: string };
+  expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
+  sending?: boolean;
+  closed?: true;
+};
+
+export type BrowserLoginReservation =
+  | BrowserLoginRequest
+  | { cancelled: true; tab: BrowserLoginRequest["tab"] };
+
 export type BrowserDashboardRegistration = {
   kind: "dashboard-registration";
   targetId: string;
@@ -28,6 +43,9 @@ export type BrowserStateRuntime = {
   sessionTabInitialization?: Promise<void>;
   sessionTabOperations: Map<BrowserSessionTabOperationKey, Promise<void>>;
   gateway?: PluginRuntime["gateway"];
+  system?: Pick<PluginRuntime["system"], "captureSessionEventTarget" | "enqueueSessionEvent">;
+  loginRequests?: Map<string, BrowserLoginReservation>;
+  activeToolTabs?: Map<AbortController, string>;
   dashboardOperations: Map<string, Promise<void>>;
   dashboardEvents?: OpenClawPluginGatewayEvents;
   sessionDashboards?: Map<string, SessionBrowserDashboard>;
@@ -43,6 +61,23 @@ const {
 });
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
+
+export function browserLoginForTab(targetId: string, runtime = getOptionalBrowserStateRuntime()) {
+  const login = runtime?.loginRequests?.get(targetId);
+  return login?.cancelled ? undefined : login;
+}
+
+export function browserLoginForSession(
+  sessionKey: string,
+  runtime = getOptionalBrowserStateRuntime(),
+) {
+  for (const login of runtime?.loginRequests?.values() ?? []) {
+    if (!login.cancelled && login.sessionKey === sessionKey) {
+      return login;
+    }
+  }
+  return undefined;
+}
 
 export function assertBrowserSessionTabAuthority(authority: BrowserSessionTabAuthority) {
   const runtime = authority.runtime ?? getBrowserStateRuntime();

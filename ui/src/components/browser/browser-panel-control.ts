@@ -1,7 +1,16 @@
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
-import { requestBrowserOperatorControl, type BrowserRequestClient } from "./browser-client.ts";
-import type { BrowserPanelOperations } from "./browser-panel-operation-ownership.ts";
+import {
+  finishBrowserLogin,
+  readBrowserLogin,
+  requestBrowserOperatorControl,
+  type BrowserRequestClient,
+  type BrowserLogin,
+} from "./browser-client.ts";
+import type {
+  BrowserPanelHost,
+  BrowserPanelOperations,
+} from "./browser-panel-operation-ownership.ts";
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import { browserRouteKey } from "./browser-target.ts";
 
@@ -12,6 +21,8 @@ const CONTROL_CHECK_INTERVAL_MS = 30_000;
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText"
 > {
+  readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
+  showLogin(login?: BrowserLogin): Promise<void>;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -24,23 +35,56 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
      * Default routing can resolve to a browser node, where takeover is unavailable; only the
      * Gateway knows the execution target, so ask it once per route and connection.
      */
-    probe(client: BrowserRequestClient): void {
+    probe(client: BrowserRequestClient, force = false): void {
       const routeKey = browserRouteKey(host.operations.route);
-      if (probed?.client === client && probed.routeKey === routeKey) {
+      if (!force && probed?.client === client && probed.routeKey === routeKey) {
         return;
       }
       const probe = { client, routeKey };
       probed = probe;
-      void requestBrowserOperatorControl(client, "read").then(
-        (control) => {
-          if (probed === probe) {
-            host.setState("controlAvailable", control.available);
+      const current = () => probed === probe && host.operations.captureClient() === client;
+      void requestBrowserOperatorControl(client, "read")
+        .catch(async (error: unknown) => {
+          if (!current() || !host.host.sessionKey || host.host.dashboardTarget) {
+            throw error;
           }
-        },
-        () => {
-          // Without an answer Take control stays hidden; the next route or client asks again.
-        },
-      );
+          return { ...(await readBrowserLogin(client)), available: undefined };
+        })
+        .then(
+          async (status) => {
+            if (!current()) {
+              return;
+            }
+            if (status.available !== undefined) {
+              host.setState("controlAvailable", status.available);
+            }
+            const { login, pendingCancellationId } = status;
+            await host.showLogin(login);
+            if (!pendingCancellationId || !current()) {
+              return;
+            }
+            try {
+              await finishBrowserLogin(client, pendingCancellationId, true);
+              if (current() && host.noticeText === t("browser.loginNotifyFailed")) {
+                host.setState("noticeText", null);
+              }
+            } catch {
+              if (current()) {
+                probed = undefined;
+                host.setState("noticeText", t("browser.loginNotifyFailed"));
+              }
+            }
+          },
+          () => {
+            if (current()) {
+              probed = undefined;
+            }
+          },
+        );
+    },
+
+    invalidateProbe(): void {
+      probed = undefined;
     },
 
     /** The Gateway releases control when the holding connection or route goes away. */
@@ -69,6 +113,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             if (live() && !control.byYou) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
+              if (host.operations.captureClient() === client) {
+                await host.showLogin(control.login);
+              }
             }
           } catch {
             // A transient read failure keeps the current state; the next check retries.

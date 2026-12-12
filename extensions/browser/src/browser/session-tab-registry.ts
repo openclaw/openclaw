@@ -3,6 +3,7 @@
  * plugin SQLite; all other tabs remain process-local.
  */
 import {
+  browserLoginForTab,
   captureBrowserSessionTabAuthority,
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
@@ -291,6 +292,17 @@ async function closeTrackedTabs(
   let closed = 0;
   const now = params.now ?? Date.now();
   for (const tab of tabs) {
+    if (params.cleanupKind === "sweep") {
+      const localId =
+        tab.kind === "durable"
+          ? tab.nativeTargetId
+          : tab.route.kind === "browser-control" && !tab.route.baseUrl
+            ? tab.targetId
+            : undefined;
+      if (localId && browserLoginForTab(localId, params.authority?.runtime)) {
+        continue;
+      }
+    }
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)

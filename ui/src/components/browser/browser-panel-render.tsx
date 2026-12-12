@@ -434,6 +434,16 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  const loginHere = () => {
+    const id = props.controller.login?.tab.targetId;
+    return (
+      id &&
+      (props.controller.activeTargetId === id ||
+        props.controller.tabs.some(
+          (tab) => tab.id === props.controller.activeTargetId && tab.targetId === id,
+        ))
+    );
+  };
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -530,11 +540,48 @@ export function BrowserPanelChrome(
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
-      <BrowserToolbar
-        controller={props.controller}
-        mobilePresentation={props.mobilePresentation}
-        fetchFavicon={props.fetchFavicon}
-      />
+      {loginHere() || props.controller.login?.waitingForRelease ? (
+        <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
+          {props.controller.login?.waitingForRelease ? (
+            <div>{t("browser.signInSwitch")}</div>
+          ) : (
+            <div>
+              <strong>
+                {t("browser.signIn")} ·{" "}
+                {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
+              </strong>
+              <span>{t("browser.signInAccess")}</span>
+            </div>
+          )}
+          {props.controller.controlling ? (
+            <button class="btn" onClick={() => props.controller.toggleControl()}>
+              {t("browser.releaseControl")}
+            </button>
+          ) : null}
+          <button
+            class="btn"
+            disabled={props.controller.login?.sending}
+            onClick={() => void props.controller.finishLogin(true)}
+          >
+            {t("common.cancel")}
+          </button>
+          {props.controller.login?.waitingForRelease ? null : (
+            <button
+              class="btn primary"
+              disabled={!props.controller.view || props.controller.login?.sending}
+              onClick={() => void props.controller.finishLogin(false)}
+            >
+              {t("browser.handBack")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <BrowserToolbar
+          controller={props.controller}
+          mobilePresentation={props.mobilePresentation}
+          fetchFavicon={props.fetchFavicon}
+        />
+      )}
       {props.controller.mode === "annotate" ? <AnnotateBar controller={props.controller} /> : null}
       {props.controller.errorText ? (
         emptyError() ? null : (
