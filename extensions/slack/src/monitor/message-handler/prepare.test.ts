@@ -1366,6 +1366,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       const rootText = mpim ? "starter from mpim" : "starter topic";
       const followUpText = mpim ? "mpim follow-up" : "user follow-up";
+      const second =
+        historyKind === "answered-window"
+          ? { text: "  indented reply", user: "U1", ts: `${threadNumber}.900` }
+          : undefined;
+      const firstId = `${threadNumber}.800`;
       if (!mpim && historyKind !== "unchanged-window") {
         const target = {
           agentId: "main",
@@ -1377,9 +1382,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           ...target,
           message: {
             role: "user",
-            content: followUpText,
+            content: second ? `${followUpText}\n${second.text}` : followUpText,
             timestamp: now,
-            __openclaw: { transport: { channel: "slack", messageId: `${threadNumber}.800` } },
+            __openclaw: {
+              transport: {
+                channel: "slack",
+                messageId: second?.ts ?? firstId,
+                ...(second && { messageIds: [firstId, second.ts] }),
+              },
+            },
           },
         });
         await appendSessionTranscriptMessageByIdentity({
@@ -1402,11 +1413,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             root,
             { text: "assistant reply", bot_id: "B1", ts: `${threadNumber}.500` },
             ...(historyKind === "no-usable-history"
-              ? [{ text: "assistant status", bot_id: "B1", ts: `${threadNumber}.800` }]
-              : [{ text: followUpText, user: sender, ts: `${threadNumber}.800` }]),
+              ? [{ text: "assistant status", bot_id: "B1", ts: firstId }]
+              : [{ text: followUpText, user: sender, ts: firstId }]),
             historyKind === "unseen" || historyKind === "unchanged-window"
               ? { text: "unseen discussion", user: sender, ts: `${threadNumber}.900` }
-              : { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` },
+              : (second ?? { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` }),
             { text: "current message", user: mpim ? "U4" : "U1", ts: `${threadNumber + 1}.000` },
           ]),
         );
@@ -1455,6 +1466,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(history).not.toContain("current message");
       if (historyKind === "answered-window") {
         expect(history).toContain(followUpText);
+        expect(history).toContain("indented reply");
         expect(history).not.toContain(rootText);
         expect(reused).toEqual({ sessionKey: "agent:main:main", body: "" });
       } else {
