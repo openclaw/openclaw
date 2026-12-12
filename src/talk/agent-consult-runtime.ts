@@ -342,12 +342,15 @@ async function consultRealtimeVoiceAgentInternal(
     // Tool context comes from the turn's own ingress; there is no embedded context to adapt.
     throw new Error("An agent-turn consult cannot adapt embedded tool context.");
   }
-  const [{ beginSessionEffect }, { resolveSessionWorkStartError }, { readIngressSenderAdmission }] =
-    await Promise.all([
-      import("../sessions/session-controller.lifecycle.js"),
-      import("../config/sessions/lifecycle.js"),
-      import("../gateway/operator-admission.js"),
-    ]);
+  const [
+    { beginSessionEffect },
+    { createSessionChangeRejection, resolveSessionWorkStartError },
+    { readIngressSenderAdmission },
+  ] = await Promise.all([
+    import("../sessions/session-controller.lifecycle.js"),
+    import("../config/sessions/lifecycle.js"),
+    import("../gateway/operator-admission.js"),
+  ]);
   const senderIsOwner =
     params.senderIsOwner === true ||
     readIngressSenderAdmission(params.cfg, {
@@ -457,7 +460,10 @@ async function consultRealtimeVoiceAgentInternal(
         ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
         : Boolean(currentEntry);
       if (changed) {
-        throw new Error(`Session "${params.sessionKey}" changed while starting work. Retry.`);
+        throw createSessionChangeRejection(
+          params.sessionKey,
+          initialSessionEntry && !currentEntry ? "session_row_missing" : "session_replaced",
+        );
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {

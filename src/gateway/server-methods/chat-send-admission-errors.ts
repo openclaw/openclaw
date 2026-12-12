@@ -50,6 +50,11 @@ export function respondChatSessionRoutingChanged(respond: GatewayRequestHandlerO
   });
 }
 
+function readSessionChangeReason(error: unknown): string | undefined {
+  const reason = error instanceof Error ? (error as { reason?: unknown }).reason : undefined;
+  return typeof reason === "string" ? reason : undefined;
+}
+
 export function respondChatSendAdmissionError(
   error: unknown,
   respond: GatewayRequestHandlerOptions["respond"],
@@ -113,10 +118,14 @@ export function respondChatSendAdmissionError(
     );
   }
   const storageMessage = resolveChatSendStorageErrorMessage(error);
+  const changeReason = readSessionChangeReason(error);
   const failure = errorShapeFromError(
     storageMessage ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
     error,
-    { message: storageMessage ?? formatForLog(error) },
+    {
+      message: storageMessage ?? formatForLog(error),
+      ...(changeReason ? { details: { reason: changeReason } } : {}),
+    },
   );
   respond(false, undefined, failure);
   // Other admission failures retain the RPC-only contract, including unclassified refusals.

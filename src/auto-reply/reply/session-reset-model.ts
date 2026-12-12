@@ -228,7 +228,9 @@ export async function applyResetModelOverride(params: {
       requireModelSelectionUnlocked: true,
     });
     if (persistence.status === "lifecycle-invalidated") {
-      throw new SessionWorkStartInvalidatedError(persistence.error);
+      throw new SessionWorkStartInvalidatedError(persistence.error, {
+        reason: persistence.reason,
+      });
     }
     if (persistence.status === "model-selection-locked") {
       throw new ModelSelectionLockedError();

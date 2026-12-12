@@ -11,6 +11,7 @@ import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import { createSessionChangeRejection } from "../../config/sessions/work-start-error.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -135,13 +136,13 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw createSessionChangeRejection(sessionKey, "retained_session_changed");
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
         if (latestEntry?.sessionId !== sessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw createSessionChangeRejection(sessionKey, "session_replaced");
         }
         const archivedError = resolveSessionWorkStartError(sessionKey, latestEntry);
         if (archivedError) {
@@ -174,7 +175,12 @@ export async function injectGatewayAssistantMessage(
       admission.release();
     }
   } catch (error) {
-    return err(errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error)));
+    const reason = error instanceof Error ? (error as { reason?: unknown }).reason : undefined;
+    return err(
+      errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error), {
+        ...(typeof reason === "string" ? { details: { reason } } : {}),
+      }),
+    );
   } finally {
     retained?.release();
   }

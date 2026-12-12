@@ -2,16 +2,43 @@
 export const SESSION_WORK_START_INVALIDATED_ERROR_CODE = "SESSION_WORK_START_INVALIDATED";
 export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
 
+export type SessionWorkStartChangedReason =
+  | "session_replaced"
+  | "session_row_missing"
+  | "retained_session_changed"
+  | "store_incarnation_changed"
+  | "operation_changed"
+  | "lifecycle_claim_lost"
+  | "persist_rejected";
+
 export class SessionWorkStartInvalidatedError extends Error {
   readonly code = SESSION_WORK_START_INVALIDATED_ERROR_CODE;
+  readonly reason?: SessionWorkStartChangedReason;
 
   override name = "SessionWorkStartInvalidatedError";
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { reason?: SessionWorkStartChangedReason },
+  ) {
+    super(message, options);
+    this.reason = options?.reason;
+  }
 }
 
 export class SessionWorkStartChangedError extends Error {
   readonly code = SESSION_WORK_START_CHANGED_ERROR_CODE;
+  readonly reason?: SessionWorkStartChangedReason;
 
   override name = "SessionWorkStartChangedError";
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { reason?: SessionWorkStartChangedReason },
+  ) {
+    super(message, options);
+    this.reason = options?.reason;
+  }
 }
 
 export class SessionReplayAdmissionConflictError extends SessionWorkStartChangedError {
@@ -22,10 +49,23 @@ export class SessionReplayAdmissionConflictError extends SessionWorkStartChanged
 
 export function createSessionWorkStartChangedError(
   sessionKey: string,
+  reason?: SessionWorkStartChangedReason,
 ): SessionWorkStartChangedError {
   return new SessionWorkStartChangedError(
     `Session "${sessionKey}" changed while starting work. Retry.`,
+    { reason },
   );
+}
+
+export type SessionChangeRejection = Error & { readonly reason: SessionWorkStartChangedReason };
+
+export function createSessionChangeRejection(
+  sessionKey: string,
+  reason: SessionWorkStartChangedReason,
+): SessionChangeRejection {
+  return Object.assign(new Error(`Session "${sessionKey}" changed while starting work. Retry.`), {
+    reason,
+  });
 }
 
 export function isSessionWorkStartInvalidatedError(

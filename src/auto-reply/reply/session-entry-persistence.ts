@@ -11,6 +11,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;
@@ -33,9 +34,24 @@ type PersistReplySessionEntryResult =
   | { status: "current"; entry: SessionEntry }
   | { status: "model-selection-locked"; entry: SessionEntry }
   | { status: "commit-rejected"; error: string; entry: SessionEntry }
-  | { status: "lifecycle-invalidated"; error: string; entry?: SessionEntry };
+  | {
+      status: "lifecycle-invalidated";
+      error: string;
+      reason?: SessionWorkStartChangedReason;
+      entry?: SessionEntry;
+    };
 
 class SessionCommitRejectedError extends Error {}
+
+function blockedReason(
+  existingEntry: SessionEntry | undefined,
+  expectedSessionId: string,
+): { reason: SessionWorkStartChangedReason } | undefined {
+  if (!existingEntry) {
+    return { reason: "session_row_missing" };
+  }
+  return existingEntry.sessionId === expectedSessionId ? undefined : { reason: "session_replaced" };
+}
 
 /** Persists reply-owned state without reverting concurrent session management. */
 export async function persistReplySessionEntry(
@@ -74,6 +90,7 @@ export async function persistReplySessionEntry(
           blocked = {
             status: "lifecycle-invalidated",
             error: lifecycleError,
+            ...blockedReason(existingEntry, params.initialEntry.sessionId),
             ...(existingEntry ? { entry: existingEntry } : {}),
           };
           return null;
@@ -124,6 +141,7 @@ export async function persistReplySessionEntry(
     return {
       status: "lifecycle-invalidated",
       error: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+      reason: "persist_rejected",
     };
   }
   return { status: "current", entry: persisted };
