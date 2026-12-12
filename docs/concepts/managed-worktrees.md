@@ -147,12 +147,9 @@ Managed source checkouts also prepare new default-branch tips in the existing id
 pass after a successful accelerated create. The Gateway remembers up to 32 active
 checkout recipes in memory for 24 hours, including source-only checkouts used by
 sandboxes. It discovers repositories serially, at most once per repository every
-two minutes, and defers for foreground work or host I/O pressure. Background
-preparation uses the ordinary template single flight and generation retention;
-requests for the same new commit join that build. A startup send whose accepted
-base already has a ready generation uses that generation, even while a different
-commit is building. This applies to both managed and sandbox templates and keeps
-the session’s HEAD, index, and dependencies on its accepted base. Linux Git and native clone
+two minutes, and defers for foreground work or host I/O pressure. Managed source
+preparation uses the ordinary template single flight and generation retention.
+Worktree creates for the same new commit can join that build. Linux Git and native clone
 children use idle I/O priority, and macOS children use background task policy.
 Restarting the Gateway clears these recipes; the next successful create registers
 the repository again. A create that falls back to a cached default after its fetch
@@ -171,16 +168,28 @@ sandbox policies include creator-role-required sandboxes when the agent's sandbo
 mode is `off`. After each completed pass, the Gateway checks again after one idle
 minute. Background preparation does not renew the 24-hour eligibility window;
 template generations keep the existing cleanup policy. Background dependency installs
-use `ionice -c 3` inside the Linux guest. Images without `ionice` defer dependency
-installation to the foreground, which keeps normal priority. Background passes
-run serially and defer for foreground work or host I/O pressure; each build keeps
-the existing disk admission and generation retention. Each pass selects the newest
-default base rather than queuing intervening commits. If the base owner publishes
-a newer commit during a build, that obsolete background build is cancelled and
-settled before another pass. A session arriving during preparation
-waits for the same build; later checkouts reuse `node_modules` and the default
-projection manifest. Other selected commits
-still run dependency installation on first use. When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
+use `ionice -c 3` when available inside the Linux guest and normal I/O priority
+otherwise. Background passes run serially and defer for foreground work or host
+I/O pressure. Each build keeps the existing disk admission and generation
+retention. Each pass selects the newest default base. A sandbox dependency build
+can finish after the default branch advances. The next idle pass selects the latest tip.
+
+Chat startup uses an exact ready template when one exists. Otherwise, it can clone
+the newest compatible ready ancestor template and advance that private clone to
+the session's selected commit. Compatibility requires the same sandbox image and
+build settings, identical pnpm lockfile contents, and unchanged package manifests
+and pnpm configuration. Local file dependencies, patches, pnpm hooks, and project
+install scripts also require unchanged source. A cold or incompatible start uses a
+source-only checkout and requests a template for the selected commit, including a
+non-default branch or pinned commit. The existing idle preparation pass builds it
+when host pressure allows and keeps preparing eligible default commits.
+
+When the private checkout has a pnpm lockfile and no `node_modules`, the current
+turn tells the agent which `pnpm install` command to run from the repository root.
+Later chats can clone the completed template. An existing checkout keeps its own
+dependencies, including any the agent installs during the session.
+
+When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
 imports only the new Git objects, and checks out the source delta before reinstalling
 into its retained dependencies against the selected frozen lockfile.
 A lockfile change updates dependencies without rematerializing unchanged source files.
@@ -519,7 +528,7 @@ for a build therefore reports preparation time without running a second install.
 For managed source checkouts, `checkout` includes its child phases; do not add it
 to `templateApply`. Sub-phases separate registration metadata and inspection, commit preparation, clone admission estimates, destination preparation, marker replacement, index location/copy/refresh, prompt publication, template release, and warm-slot acquisition/application. The clone-byte estimate is a disk-admission allowance, not measured bytes written.
 
-The `workspaceWait` phase records waits for private sandbox workspace reconciliation custody and for an already-running preparation. Accelerated sandbox setup reserves the workspace's initial commit, then selects or builds its exact dependency template without holding the session's reconciliation or worktree mutation lock. Other workspace operations can acquire those locks while the build runs. Another turn that needs the same workspace can still wait for an already-running preparation. Before publishing a clone, OpenClaw rechecks the reservation and the manifest's build inputs under custody.
+The `workspaceWait` phase records waits for private sandbox workspace reconciliation custody and for an already-running preparation. Accelerated sandbox setup reserves the workspace's initial commit, then looks for a ready dependency template outside the session's reconciliation and worktree mutation locks. A second turn in the same workspace can wait for projection preparation. OpenClaw rechecks the reservation and manifest inputs before publishing the private checkout.
 
 Slow chat startup details under `attempt.setup.sandbox.workspace_selection.prepare.reconcile` also name source admission, reservation, initialization, baseline persistence, and checkpoint synchronization. Checkpoint children separate directory validation, rejected-result repair, canonical export, and projection import; warm reuse reports these children under `reuse.reconcile`. These fixed, cumulative phase names appear on the existing slow chat line, including preparation during media staging. Template selection is measured separately from final reconciliation; it is not time spent holding projection custody. Durations within nested phases remain inclusive, so do not add parent and child durations.
 

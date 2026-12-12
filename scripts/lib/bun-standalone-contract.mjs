@@ -5,17 +5,15 @@ import { normalizeBuildCommit } from "../write-build-info.ts";
 
 export const STANDALONE_USAGE =
   "Usage: bun scripts/build-bun-standalone.mjs <fresh-output-directory> [--bytecode|--compile-aot|--aot-source] [--plugins <id,id,...>] [--support-output <fresh-directory>]\n" +
-  "AOT options: --aot-log-type-mismatches, --aot-disable <name,...>, --trim, --trim-allow <run[,jit]>, --trim-locales <locale,...>, --explain[=<report>], " +
+  "AOT options: --trim-allow jit, --trim-locales <locale,...>, --explain[=<report>], " +
   "--no-compile-function-source, --disallow-code-generation-from-strings[=strict]\n" +
   "Default: JIT. AOT is EXPERIMENTAL and requires an AOT-capable Bun.";
 
 /**
  * @typedef {{
  *   allowCodeFromDisk?: true,
- *   aotLogTypeMismatches?: true,
  *   aotExplain?: string[],
- *   aotDisable?: string[],
- *   trim?: true | { allow?: ("run" | "jit" | "interpreter" | "password" | "toml" | "yaml" | "json5" | "jsonc")[], locales?: string[] },
+ *   trim?: { allow: ("run" | "jit" | "interpreter" | "password" | "toml" | "yaml" | "json5" | "jsonc")[], locales?: string[] },
  *   functionSource?: false,
  *   disallowCodeGenerationFromStrings?: true | "strict"
  * }} StandaloneAotCompileOptions
@@ -47,8 +45,7 @@ export function parseStandaloneArguments(args) {
   const aotCompileOptions = {};
   const aotFlags = [];
   const locales = [];
-  /** @type {Set<"run" | "jit">} */
-  const trimAllow = new Set();
+  let retainJit = false;
   let pluginIds;
   let supportOutputDirectory;
   let source = false;
@@ -83,16 +80,6 @@ export function parseStandaloneArguments(args) {
     ) {
       source = flag === "--aot-source";
       compileFlags.push(flag === "--bytecode" ? flag : "--aot");
-    } else if (flag === "--aot-disable" || flag.startsWith("--aot-disable=")) {
-      const value = flag === "--aot-disable" ? flags[++index] : flag.slice("--aot-disable=".length);
-      const names = value?.split(",").map((name) => name.trim());
-      if (!names?.length || names.some((name) => !name || name.startsWith("-"))) {
-        throw new Error(
-          `--aot-disable requires a comma-separated list of compiler steps.\n${STANDALONE_USAGE}`,
-        );
-      }
-      (aotCompileOptions.aotDisable ??= []).push(...names);
-      aotFlags.push(`--aot-disable=${names.join(",")}`);
     } else if (flag === "--explain" || flag.startsWith("--explain=")) {
       const report = flag === "--explain" ? "text" : flag.slice("--explain=".length);
       if (!report) {
@@ -102,16 +89,10 @@ export function parseStandaloneArguments(args) {
       aotFlags.push(flag);
     } else if (flag === "--trim-allow" || flag.startsWith("--trim-allow=")) {
       const value = flag === "--trim-allow" ? flags[++index] : flag.slice("--trim-allow=".length);
-      const selected = value?.split(",").map((feature) => feature.trim());
-      if (!selected?.length) {
-        throw new Error(`--trim-allow requires run, jit, or run,jit.\n${STANDALONE_USAGE}`);
+      if (value !== "jit") {
+        throw new Error(`--trim-allow requires jit.\n${STANDALONE_USAGE}`);
       }
-      for (const feature of selected) {
-        if (feature !== "run" && feature !== "jit") {
-          throw new Error(`--trim-allow requires run, jit, or run,jit.\n${STANDALONE_USAGE}`);
-        }
-        trimAllow.add(feature);
-      }
+      retainJit = true;
     } else if (flag === "--trim-locales" || flag.startsWith("--trim-locales=")) {
       const value =
         flag === "--trim-locales" ? flags[++index] : flag.slice("--trim-locales=".length);
@@ -123,12 +104,6 @@ export function parseStandaloneArguments(args) {
       const selected = value.split(",").map((locale) => locale.trim());
       locales.push(...selected);
       aotFlags.push(`--trim-locales=${selected.join(",")}`);
-    } else if (flag === "--aot-log-type-mismatches" && !aotCompileOptions.aotLogTypeMismatches) {
-      aotCompileOptions.aotLogTypeMismatches = true;
-      aotFlags.push(flag);
-    } else if (flag === "--trim" && !aotCompileOptions.trim) {
-      aotCompileOptions.trim = true;
-      aotFlags.push(flag);
     } else if (
       flag === "--no-compile-function-source" &&
       aotCompileOptions.functionSource !== false
@@ -157,34 +132,22 @@ export function parseStandaloneArguments(args) {
   if (mode === "aot") {
     // Installed plugins, their workers, and dynamic imports run interpreted.
     aotCompileOptions.allowCodeFromDisk = true;
-    aotFlags.push("--aot-allow-code-from-disk");
-  }
-  if (trimAllow.size || aotCompileOptions.trim) {
-    /** @type {("run" | "jit")[]} */
-    const features = ["run", "jit"];
-    /** @type {Exclude<StandaloneAotCompileOptions["trim"], true | undefined>["allow"]} */
-    const allow = features.filter((feature) => trimAllow.has(feature));
-    // Fetched plugins and same-executable children are invisible to build-time retention.
-    allow.push("interpreter", "password", "toml", "yaml", "json5", "jsonc");
-    aotCompileOptions.trim = { allow };
-    aotFlags.push(`--trim-allow=${allow.join(",")}`);
-  }
-  if (aotFlags.length) {
-    if (mode !== "aot") {
-      throw new Error(
-        `${aotFlags[0]} requires --compile-aot or --aot-source.\n${STANDALONE_USAGE}`,
-      );
+    // Same-executable children need Bun's runner, which AOT omits unless it is retained by name.
+    // Fetched code cannot retain the parsers it needs either.
+    /** @type {NonNullable<StandaloneAotCompileOptions["trim"]>["allow"]} */
+    const allow = ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"];
+    if (retainJit) {
+      allow.push("jit");
     }
-    if (locales.length) {
-      if (!aotCompileOptions.trim) {
-        throw new Error(`--trim-locales requires --trim or --trim-allow.\n${STANDALONE_USAGE}`);
-      }
-      aotCompileOptions.trim = {
-        ...(typeof aotCompileOptions.trim === "object" ? aotCompileOptions.trim : {}),
-        locales: [...new Set(locales)],
-      };
-    }
-    compileFlags.push(...aotFlags);
+    aotCompileOptions.trim = {
+      allow,
+      ...(locales.length ? { locales: [...new Set(locales)] } : {}),
+    };
+    compileFlags.push(...aotFlags, "--aot-allow-code-from-disk", `--trim-allow=${allow.join(",")}`);
+  } else if (aotFlags.length || retainJit) {
+    throw new Error(
+      `${aotFlags[0] ?? "--trim-allow"} requires --compile-aot or --aot-source.\n${STANDALONE_USAGE}`,
+    );
   }
   if (supportOutputDirectory && (mode !== "aot" || source)) {
     throw new Error(
@@ -196,7 +159,7 @@ export function parseStandaloneArguments(args) {
     outputDirectory,
     mode,
     compileFlags,
-    ...(aotFlags.length ? { aotCompileOptions } : {}),
+    ...(mode === "aot" ? { aotCompileOptions } : {}),
     ...(source ? { source: true } : {}),
     ...(supportOutputDirectory ? { supportOutputDirectory } : {}),
     ...(pluginIds ? { pluginIds } : {}),
