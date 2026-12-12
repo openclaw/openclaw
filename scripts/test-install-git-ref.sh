@@ -158,17 +158,30 @@ if [[ "$scenario" == full ]]; then
   done
   if [[ "$(basename "$installer")" == install-cli.sh ]]; then
     git -C "$repo" worktree add -q --detach "$work/nested" HEAD
-    set +e
-    (
+    for target in "$expected" "$original"; do
+      set +e
+      (
+        set -e
+        PREFIX="$work/nested/.openclaw"
+        install_node() {
+          mkdir -p "$(node_dir)/bin"
+          touch "$(node_bin)"
+          ln -sfn "$(node_dir)" "$PREFIX/tools/node"
+        }
+        ensure_pnpm() { exit 73; }
+        if [[ "$target" == "$original" ]]; then
+          NODE_VERSION=26.12.1
+          install_node
+        fi
+        main --git --git-dir "$work/nested" --prefix "$PREFIX" --version "$target"
+      ) > "$work/nested.log" 2>&1
+      result=$?
       set -e
-      install_node() { mkdir -p "$PREFIX/tools"; touch "$PREFIX/tools/node"; }
-      ensure_pnpm() { exit 73; }
-      main --git --git-dir "$work/nested" --prefix "$work/nested/.openclaw" --version "$expected"
-    ) > "$work/nested.log" 2>&1
-    result=$?
-    set -e
-    [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node" &&
-      "$(git -C "$work/nested" rev-parse HEAD)" == "$expected" ]] || { cat "$work/nested.log"; exit 1; }
+      [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node/bin/node" &&
+        "$(git -C "$work/nested" rev-parse HEAD)" == "$target" ]] || { cat "$work/nested.log"; exit 1; }
+    done
+    touch "$work/nested/.openclaw/tools/node/bin/personal"
+    [[ "$(git -C "$work/nested" status --porcelain --untracked-files=all)" == '?? .openclaw/tools/node-v26.12.1/bin/personal' ]] || exit 1
   fi
 fi
 requested="$ref"

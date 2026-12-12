@@ -47,7 +47,7 @@ export async function prepareReplySubagentContinuation(
     const childSessionKey = turn.sessionKey;
     try {
       // A graceful restart kept this child's row open; its resume run takes the row over.
-      await withGatewayToolCallerIdentity(
+      const adopted = await withGatewayToolCallerIdentity(
         {
           agentId: turn.followupRun.run.agentId,
           sessionKey: childSessionKey,
@@ -66,6 +66,12 @@ export async function prepareReplySubagentContinuation(
             assertCurrent,
           }),
       );
+      if (adopted && entry?.swarmCollector) {
+        turn.resumedCollector = {
+          swarmCollector: true,
+          swarmOutputSchema: entry.swarmOutputSchema,
+        };
+      }
     } catch (error) {
       await registry.settleRestartRetainedSubagentRun(childSessionKey);
       throw error;
