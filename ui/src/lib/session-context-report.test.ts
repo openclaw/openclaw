@@ -327,26 +327,67 @@ it("shows a read that lands after the token count moved, then refreshes the tota
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("refreshes once when the token count returns to the requested value mid-read", async () => {
-  const first = createDeferredCore<ReturnType<typeof response>>();
-  const second = createDeferredCore<ReturnType<typeof response>>();
-  const { request, store } = setup(first.promise, second.promise);
+it("keeps a total provisional when the token count returns to the requested value mid-read", async () => {
+  const priced = (generatedAt: number, totalCost: number) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: { ...report, generatedAt },
+        usage: {
+          totalCost,
+          missingCostEntries: 0,
+          input: 10,
+          output: 5,
+          cacheRead: 30,
+          cacheWrite: 0,
+        },
+      },
+    ],
+  });
+  const held = createDeferredCore<ReturnType<typeof priced>>();
+  const final = createDeferredCore<ReturnType<typeof priced>>();
+  const request = createGatewayRequestMock();
+  request.mockResolvedValueOnce(priced(1, 1.5));
+  request.mockReturnValueOnce(held.promise);
+  request.mockReturnValueOnce(final.promise);
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods([]),
+  });
+  const store = sessionContextReportsForGateway(gateway);
   const owner = {};
   onTestFinished(() => store.unwatch(owner));
   store.watch(owner, target);
-  store.watch(owner, { ...target, used: target.used + 8_000 });
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false, cacheHitRate: 0.75 });
+
+  const moved = { ...target, used: target.used + 8_000 };
+  store.watch(owner, moved);
   store.watch(owner, { ...target });
+  // Spend accumulated across the intervening step, so the old total is only a lower bound.
+  expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
   const read = store.refresh(target);
-  first.resolve(response());
+  held.resolve(priced(2, 1.75));
   await read;
-  // Spend accumulated across the intervening step, so the reply is not the final total.
-  expect(store.get(target)).toMatchObject({ report, loading: true });
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(target)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { partial: true, cacheHitRate: null },
+    loading: true,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
   const refresh = store.refresh(target);
-  second.resolve(response({ ...report, generatedAt: 2 }));
+  final.resolve(priced(3, 2));
   await refresh;
-  expect(store.get(target)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(target)).toMatchObject({
+    report: { generatedAt: 3 },
+    cost: { usd: 2, partial: false, cacheHitRate: 0.75 },
+    loading: false,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {

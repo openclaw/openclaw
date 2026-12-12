@@ -334,6 +334,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (usageChanged) {
         entry.target = { ...target };
         entry.resolved = false;
+        delete entry.accepted;
         // A token change supersedes a pending poll for settled values, but not an error backoff.
         if (!entry.snapshot.failed) {
           entry.retry.cancel();
