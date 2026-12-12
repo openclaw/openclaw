@@ -2,6 +2,7 @@ import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/command-registry-state.js";
+import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
@@ -342,6 +343,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   };
   phases.mark("attempt.system-prompt.context");
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
+  const projectMemoryBudget = attempt.projectMemoryBudget ?? new ProjectMemoryBudget();
   // These owners read independent prompt facts. Budgeted project recall may settle
   // later; it retains the turn's live authority checks and owns its provider cleanup.
   const [
@@ -355,6 +357,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,
           activeProjectKeys,
+          budget: projectMemoryBudget,
           contextFiles: params.bootstrap.contextFiles,
           context: policyPreparation.assertCurrent
             ? {
@@ -537,6 +540,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeChannel,
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
+    projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
     // Current run facts belong beside their turn, not ahead of all prior history.
     get runtimeContextFragments(): RuntimeContextFragment[] {

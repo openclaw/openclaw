@@ -6,6 +6,7 @@ import type {
   ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type {
   PluginHookAgentContext,
   PluginHookBeforePromptBuildResult,
@@ -49,6 +50,7 @@ export async function resolvePromptBuildHookResult(params: {
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
+  projectMemoryBudget?: ProjectMemoryBudget;
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);
   const logHookFailure = (hookName: string) => (hookErr: unknown) => {
@@ -63,6 +65,7 @@ export async function resolvePromptBuildHookResult(params: {
             messages: params.messages,
           },
           params.hookCtx,
+          params.projectMemoryBudget,
         )
         .catch(logHookFailure("before_prompt_build"))
     : undefined;
