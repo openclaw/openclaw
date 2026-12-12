@@ -532,21 +532,25 @@ async function loadRuns(
       if (run.report || !run.sessionKey || run.runAtMs === undefined) {
         return;
       }
-      const start = run.runAtMs;
-      const inSession = run.sessionKey === session?.key;
-      let transcript = messages;
-      if (!inSession || (session?.sessionId && session.sessionId !== run.sessionId)) {
+      const execution = {
+        start: run.runAtMs,
+        end: run.ts,
+        shared: run.sessionKey === session?.key,
+      };
+      if (execution.shared) {
+        run.report = parseScribeResult(messages, execution).result;
+      }
+      if (!run.report) {
         const history = await host
           .request<{ messages?: unknown[] }>("cron.history", {
             id: job.id,
             runId: run.runId,
-            runAtMs: start,
+            runAtMs: run.runAtMs,
             limit: 20,
           })
           .catch(() => undefined);
-        transcript = history?.messages ?? [];
+        run.report = parseScribeResult(history?.messages ?? [], execution).result;
       }
-      run.report = parseScribeResult(transcript, { start, end: run.ts, shared: inSession }).result;
     }),
   );
   return { runs, latest };

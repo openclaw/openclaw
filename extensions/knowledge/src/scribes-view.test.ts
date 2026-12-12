@@ -707,18 +707,18 @@ const scheduledReply = () => [
   { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
 ];
 
-it.each(["delivery failure", "in-place upgrade", "retargeting"])(
+it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
   "keeps the completed run's confirmed saves after %s",
   async (scenario) => {
     const failed = scenario === "delivery failure";
     const run = {
       ...childRun(),
       summary: "Truncated",
-      sessionKey: scenario === "in-place upgrade" ? "s-review" : "s-old",
+      sessionKey: scenario === "retargeting" || failed ? "s-old" : "s-review",
       completionStatus: failed ? "failed" : "succeeded",
     };
     const { render, invoke } = reviewHistory([run], {
-      [run.sessionKey === "s-review" ? run.sessionKey : run.runId]: [
+      [scenario === "in-place upgrade" ? "s-review" : run.runId]: [
         ...scheduledReply(),
         ...(failed ? [] : [{ ...statusLine("failed", "Another run"), timestamp: nextReview }]),
       ],
