@@ -110,14 +110,15 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     entry.retry.cancel();
     const controller = new AbortController();
     const requestScope = scope;
+    const target = entry.target;
     const current = () =>
+      entry.target === target &&
       entry.request?.controller === controller &&
       entries.get(key) === entry &&
       demanded(key) &&
       connection.isCurrent(receipt) &&
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
-    const target = entry.target;
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
@@ -146,7 +147,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const own = sameInstance ? row?.usage : undefined;
         const source = target.movedFrom;
         const moved =
-          sameInstance && source
+          sameInstance && source && current()
             ? await retryControlUiImport(
                 () => import("./sessions/moved-usage.runtime.ts"),
                 controller.signal,
@@ -154,7 +155,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
                 readMovedUsage(receipt.client, target, source, own, read, controller.signal),
               )
             : undefined;
-        if (!current() || entry.target.used !== target.used) {
+        if (!current()) {
           return "retired";
         }
         entry.retry.reset();
@@ -222,7 +223,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return;
         }
         delete entry.request;
-        if (!entry.resolved && entry.target.used !== target.used && demanded(key)) {
+        if (!entry.resolved && entry.target !== target && demanded(key)) {
           void load(key, entry);
         } else {
           changes.publish();
@@ -278,14 +279,18 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     }
   }
 
+  function loadIfNeeded(key: string, entry: Entry) {
+    if (!visible()) {
+      cancel(entry);
+      entry.retry.pause();
+    } else if (demanded(key) && !entry.retry.resume() && !entry.resolved) {
+      void load(key, entry);
+    }
+  }
+
   function visibilityChanged() {
     for (const [key, entry] of entries) {
-      if (!visible()) {
-        cancel(entry);
-        entry.retry.pause();
-      } else if (demanded(key) && !entry.retry.resume() && !entry.resolved) {
-        void load(key, entry);
-      }
+      loadIfNeeded(key, entry);
     }
     changes.publish();
   }
@@ -313,18 +318,33 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         };
         entries.set(key, entry);
       }
-      const usageChanged = presented && entry.target.used !== target.used;
-      if (usageChanged) {
+      if (presented && entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
       }
       releaseUnused();
-      if (presented && visible()) {
-        if (!entry.retry.resume() && (usageChanged || !entry.resolved)) {
-          void load(key, entry);
-        }
+      if (presented) {
+        loadIfNeeded(key, entry);
       }
       changes.publish();
+    },
+    invalidateMovedUsage(
+      source: NonNullable<SessionContextReportTarget["movedFrom"]>,
+      agentId: string,
+    ) {
+      for (const [key, entry] of entries) {
+        const { movedFrom, agentId: agent } = entry.target;
+        if (
+          movedFrom?.runId === source.runId &&
+          movedFrom.sessionId === source.sessionId &&
+          movedFrom.sessionKey === source.sessionKey &&
+          (!agent || agent === agentId)
+        ) {
+          entry.target = { ...entry.target };
+          entry.resolved = false;
+          loadIfNeeded(key, entry);
+        }
+      }
     },
     unwatch(owner: object) {
       if (!watchers.delete(owner)) {

@@ -1,6 +1,7 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { isHistoryCursor, type ChatHistoryResponse } from "./chat-history-snapshot.ts";
@@ -28,6 +29,15 @@ export function observeMovedTurn(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let messages: unknown[] = [];
   let toolMessages: Record<string, unknown>[] = [];
+  let usage: ToolStreamHost["chatRunUsageById"];
+  const refreshCost = () => {
+    if (currentPane()) {
+      sessionContextReportsForGateway(context.gateway).invalidateMovedUsage(
+        { sessionKey, sessionId, runId: movedRunId },
+        agentId,
+      );
+    }
+  };
   const publish = () => {
     if (!currentPane()) {
       return;
@@ -54,6 +64,13 @@ export function observeMovedTurn(
     chatStreamSegments: [],
     toolStreamById: new Map(),
     toolStreamOrder: [],
+    get chatRunUsageById() {
+      return usage;
+    },
+    set chatRunUsageById(next) {
+      usage = next;
+      refreshCost();
+    },
     get chatToolMessages() {
       return toolMessages;
     },
@@ -121,6 +138,7 @@ export function observeMovedTurn(
     ) {
       if (stopEvents) {
         stop();
+        refreshCost();
       }
       return;
     }

@@ -1,13 +1,16 @@
 /* @vitest-environment jsdom */
 
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createRoot } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import * as clipboard from "../../lib/clipboard.ts";
+import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
@@ -94,13 +97,33 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   };
   const message = { role: "user", content: "Count bolts" };
   const subscribeMessages = vi.fn(async () => ({ key: row.key, agentId: "main" }));
-  const { pane, state } = createTestChatPane({
+  let spend = 2;
+  const sourceUsage = vi.fn(() => ({
+    ...row,
+    usage: { ...createEmptyCostUsageTotals(), totalCost: spend },
+    computing: row.hasActiveRun,
+  }));
+  const { pane, state, emitGatewayEvent } = createTestChatPane({
     client: createGatewayBrowserClientFixture({
-      request: () => ({
-        sessionId: source.sessionId,
-        messages: [message],
-        inFlightRun: { runId: "inventory" },
-      }),
+      request: (method, params) => {
+        if (method === "sessions.describe") {
+          return { session: row };
+        }
+        if (method === "sessions.usage") {
+          const key = asNullableRecord(params)?.key;
+          const copy = {
+            key,
+            sessionId: "copy",
+            usage: { ...createEmptyCostUsageTotals(), totalCost: 1 },
+          };
+          return { sessions: [key === row.key ? sourceUsage() : copy] };
+        }
+        return {
+          sessionId: source.sessionId,
+          messages: [message],
+          inFlightRun: { runId: "inventory" },
+        };
+      },
     }),
     sessions: createSessionCapabilityFixture({ subscribeMessages, unsubscribeMessages: vi.fn() }),
   });
@@ -128,13 +151,36 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   );
   onTestFinished(observer.stop);
   await vi.waitFor(() => expect(state.followedTurn?.merge([])).toEqual([message]));
+  const reports = sessionContextReportsForGateway(pane.context.gateway);
+  const target = {
+    sessionKey: state.sessionKey,
+    sessionId: "copy",
+    agentId: "main",
+    movedFrom: { ...source, runId: "inventory" },
+    used: 100,
+  };
+  reports.watch(pane, target);
+  onTestFinished(() => reports.unwatch(pane));
+  const expectCost = (usd: number, partial: boolean) =>
+    vi.waitFor(() => expect(reports.get(target).cost).toMatchObject({ usd, partial }));
+  await expectCost(3, true);
+  spend = 4;
+  const usage = { sessionKey: row.key, seq: 1, stream: "usage", data: { outputTokens: 20 } };
+  emitGatewayEvent("agent", { ...usage, runId: "unrelated" });
+  expect(reports.get(target).loading).toBe(false);
+  emitGatewayEvent("agent", { ...usage, runId: "inventory" });
+  await expectCost(5, true);
+  emitGatewayEvent("agent", { ...usage, runId: "inventory" });
+  expect(reports.get(target).loading).toBe(false);
   row.hasActiveRun = false;
   row.activeRunIds = [];
   observer.refresh();
+  await expectCost(5, false);
   row.hasActiveRun = true;
   row.activeRunIds = ["unrelated"];
   observer.refresh();
   expect(subscribeMessages).toHaveBeenCalledTimes(1);
+  expect(sourceUsage).toHaveBeenCalledTimes(3);
   expect(state.followedTurn?.runId).toBeNull();
   expect(children()).toEqual([]);
 });
