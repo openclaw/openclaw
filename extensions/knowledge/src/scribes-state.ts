@@ -1,5 +1,6 @@
 /** Gateway reads that find each scribe's conversation and automation, and the state derived from them. */
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
@@ -460,10 +461,7 @@ export async function loadScribes(
       const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
       const duration = job?.state.lastDurationMs;
       const fallback =
-        !latest &&
-        !skipped &&
-        job?.sessionTarget?.startsWith(SESSION_TARGET) &&
-        settledAt !== undefined
+        !latest && !skipped && settledAt !== undefined
           ? parseScribeResult(messages, {
               start: settledAt,
               end: duration === undefined ? undefined : settledAt + duration,
@@ -539,9 +537,9 @@ async function loadRuns(
       const execution = {
         start: run.runAtMs,
         end: run.ts,
-        shared: run.sessionKey === session?.key,
+        shared: !isCronRunSessionKey(run.sessionKey),
       };
-      if (execution.shared) {
+      if (run.sessionKey === session?.key) {
         run.report = parseScribeResult(messages, execution).result;
       }
       if (!run.report) {

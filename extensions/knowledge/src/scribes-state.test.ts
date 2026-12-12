@@ -656,7 +656,12 @@ describe("scribes state", () => {
           return { sessions: [] };
         }
         if (method === "cron.runs") {
-          const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
+          const run = {
+            ts: 2_000,
+            runAtMs: 1_000,
+            runId: "r1",
+            sessionKey: "agent:main:cron:job-review:run:r1",
+          };
           return { entries: [run] };
         }
         // The run's transcript, kept after its session is cleaned up.

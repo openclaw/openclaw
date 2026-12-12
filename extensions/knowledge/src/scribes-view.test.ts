@@ -664,7 +664,7 @@ const reviewReceipt = (runAtMs = reviewAt) => ({
 });
 const childRun = (at = reviewAt) => ({
   ...reviewReceipt(at),
-  sessionKey: `child-${at}`,
+  sessionKey: `agent:main:cron:job-review:run:sid-${at}`,
   sessionId: `sid-${at}`,
   runId: String(at),
 });
@@ -735,6 +735,19 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
     );
   },
 );
+
+it("ignores an ordinary reply while a run in the former conversation waited to start", async () => {
+  const run = { ...childRun(), sessionKey: "s-old", summary: "Checked" };
+  const { render } = reviewHistory([run], {
+    [run.runId]: [
+      { ...userText("Check manually"), timestamp: reviewAt - 10 },
+      { ...statusLine("failed", "Manual check"), timestamp: reviewAt + 5 },
+      scheduledReply()[0],
+      { role: "assistant", content: "Checked", timestamp: reviewAt + 50 },
+    ],
+  });
+  expect(statusText(await render())).toMatch(/^On.*all succeeded/);
+});
 
 it("counts only confirmed saves from the settled run across a cancellation and a skip", async () => {
   const { job, render, invoke } = reviewHistory([
@@ -1037,6 +1050,8 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   job.state.lastRunStatus = "skipped";
   expect(statusText(await render())).not.toContain("claim saved");
   job.state.lastRunStatus = "ok";
+  Object.assign(job, { sessionTarget: "current", sessionKey: "s-review" });
+  expect(statusText(await render())).toContain("On · 1 claim saved");
   request.mockImplementation(original);
   const reopened = await render();
   expect(reopened.querySelector(".scribe-history")?.textContent).toContain(
