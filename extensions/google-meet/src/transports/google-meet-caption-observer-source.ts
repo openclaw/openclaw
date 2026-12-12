@@ -2,6 +2,9 @@ import { CAPTION_LINE_COMMIT_SOURCE } from "./google-meet-caption-scripts.js";
 import { GOOGLE_MEET_TRANSCRIPT_MAX_LINES } from "./types.js";
 
 const GOOGLE_MEET_CAPTION_SETTLE_MS = 1_000;
+const GOOGLE_MEET_CAPTION_ENABLE_MAX_ATTEMPTS = 6;
+const GOOGLE_MEET_CAPTION_ENABLE_RETRY_MS = 10_000;
+const GOOGLE_MEET_CAPTION_ENABLE_CHECK_MS = 1_000;
 
 // Provider-local observer state; retained row provenance never supplies action authority.
 export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
@@ -30,6 +33,11 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
         // Strong UUIDs keep a reloaded page distinct from its prior buffer.
         epoch: crypto.randomUUID(),
         enabledAttempted: false,
+        enableAttempts: 0,
+        enableSettled: false,
+        lastEnableCheckAt: undefined,
+        lastEnableAttemptAt: undefined,
+        activationAllowed: false,
         observerInstalled: false,
         observer: undefined,
         droppedLines: 0,
@@ -187,24 +195,43 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     commitLines(captionState, [...retired, ...unmatchedPrevious], nextVisible);
     captionState.visible = nextVisible;
   };
-  if (captionState) {
-    if (!readOnly && inCall && !captionState.enabledAttempted) {
-      const captionButton = findButton(/turn on captions|show captions|captions/i);
-      const captionLabel = captionButton ? (captionButton.getAttribute("aria-label") || captionButton.getAttribute("data-tooltip") || text(captionButton)) : "";
-      if (captionButton) {
-        captionState.enabledAttempted = true;
-        captionsEnabledAttempted = true;
-        if (!/turn off captions|hide captions/i.test(captionLabel)) {
-          captionButton.click();
-          notes.push("Attempted to enable Meet captions for observe-only transcript health.");
-        }
-      }
-    } else if (captionState.enabledAttempted) {
-      captionsEnabledAttempted = true;
+  // Meet labels the toggle "Turn on captions" while off and "Turn off live captions" while on.
+  // A click that does not take effect is retried with spacing, up to a fixed budget per session;
+  // seeing captions on ends activation. The checks run from mutation callbacks, so they are
+  // throttled and bail out before touching the DOM once activation is settled.
+  const enableCaptions = () => {
+    const now = Date.now();
+    if (captionState.enableSettled || captionState.enableAttempts >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_ATTEMPTS} ||
+      now - (captionState.lastEnableCheckAt ?? -Infinity) < ${GOOGLE_MEET_CAPTION_ENABLE_CHECK_MS}) return;
+    captionState.lastEnableCheckAt = now;
+    // Re-read the call state: mutation callbacks outlive the invocation that installed them.
+    const all = buttons();
+    if (!all.some((button) => /leave call/i.test(buttonLabel(button)))) return;
+    if (all.some((button) => /turn off (?:live )?captions|hide (?:live )?captions/i.test(buttonLabel(button)))) {
+      captionState.enableSettled = true;
+      return;
     }
+    const captionButton = findButton(/(?:turn on|show) (?:live )?captions\\b(?! (?:settings|language))/i);
+    if (!captionButton || now - (captionState.lastEnableAttemptAt ?? -Infinity) < ${GOOGLE_MEET_CAPTION_ENABLE_RETRY_MS}) return;
+    captionState.enabledAttempted = true;
+    captionState.enableAttempts += 1;
+    captionState.lastEnableAttemptAt = now;
+    captionButton.click();
+    notes.push("Attempted to enable Meet captions for observe-only transcript health.");
+  };
+  if (captionState) {
+    if (!readOnly) {
+      // Only a writable invocation grants later mutation callbacks permission to retry.
+      captionState.activationAllowed = true;
+      enableCaptions();
+    }
+    captionsEnabledAttempted = captionState.enabledAttempted;
     if (inCall && !captionState.observerInstalled) {
       captionState.observerInstalled = true;
-      captionState.observer = new MutationObserver(scrapeCaptions);
+      captionState.observer = new MutationObserver(() => {
+        if (captionState.activationAllowed) enableCaptions();
+        scrapeCaptions();
+      });
       captionState.observer.observe(document.body, {
         childList: true,
         subtree: true,
@@ -220,6 +247,9 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     const lines = [...captionState.lines, ...captionState.visible];
     const last = lines[lines.length - 1];
     captioning = document.querySelector(captionSelector) !== null || lines.length > 0;
+    if (captionState.enableAttempts >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_ATTEMPTS} && !captioning) {
+      notes.push("Meet captions did not turn on after ${GOOGLE_MEET_CAPTION_ENABLE_MAX_ATTEMPTS} attempts; turn them on in the Meet tab.");
+    }
     transcriptLines = (captionState.droppedLines || 0) + lines.length;
     lastCaptionAt = last?.at;
     lastCaptionSpeaker = last?.speaker;

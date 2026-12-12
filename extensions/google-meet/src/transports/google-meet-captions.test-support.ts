@@ -21,6 +21,9 @@ export class CaptionNode {
     return this.textContent;
   }
 
+  disabled = false;
+  click: () => void = () => {};
+
   getAttribute = (name: string) => this.attributes[name] ?? null;
 
   setAttribute(name: string, value: string) {
@@ -37,7 +40,16 @@ export class CaptionNode {
   }
 }
 
-export function createCaptionPage(initialRows: CaptionNode[]) {
+export type CaptionToggle = {
+  /** Initial `aria-label` of Meet's captions button. */
+  label: string;
+  /** Whether the nth click (1-based) actually turns captions on. */
+  works?: (click: number) => boolean;
+  /** Other buttons whose labels mention captions but are not the toggle. */
+  others?: string[];
+};
+
+export function createCaptionPage(initialRows: CaptionNode[], toggle?: CaptionToggle) {
   let rows = initialRows;
   let now = 1_000;
   let nextTimer = 0;
@@ -46,6 +58,29 @@ export function createCaptionPage(initialRows: CaptionNode[]) {
   const observers = new Map<() => void, { attributes?: boolean; attributeFilter?: string[] }>();
   const windowState: Record<string, unknown> = {};
   const leaveButton = new CaptionNode("", { "aria-label": "Leave call" });
+  let captionClicks = 0;
+  let inCall = true;
+  const otherButtons = (toggle?.others ?? []).map((label) => {
+    const button = new CaptionNode("", { "aria-label": label });
+    button.click = () => {
+      captionClicks += 1;
+    };
+    return button;
+  });
+  const captionButton = toggle && new CaptionNode("", { "aria-label": toggle.label });
+  if (captionButton) {
+    captionButton.click = () => {
+      captionClicks += 1;
+      if (toggle?.works?.(captionClicks)) {
+        captionButton.setAttribute("aria-label", "Turn off live captions");
+      }
+    };
+  }
+  const buttons = () => [
+    ...(inCall ? [leaveButton] : []),
+    ...otherButtons,
+    ...(captionButton ? [captionButton] : []),
+  ];
   const context = createContext({
     Date: Object.assign(class extends Date {}, { now: () => now }),
     URL,
@@ -56,7 +91,7 @@ export function createCaptionPage(initialRows: CaptionNode[]) {
       querySelector: (selector: string) =>
         selector.includes("aria-live") ? (rows[0] ?? null) : null,
       querySelectorAll: (selector: string) =>
-        selector === "button" ? [leaveButton] : selector.includes("aria-live") ? rows : [],
+        selector === "button" ? buttons() : selector.includes("aria-live") ? rows : [],
     },
     location: { href: MEETING_URL, hostname: "meet.google.com" },
     MutationObserver: class {
@@ -76,17 +111,23 @@ export function createCaptionPage(initialRows: CaptionNode[]) {
   const run = (script: string) =>
     (new Script(`(${script})`).runInContext(context) as () => unknown)();
   return {
-    async poll(sessionId = "session-1") {
-      await run(
-        meetStatusScript({
-          allowMicrophone: false,
-          autoJoin: false,
-          captionSessionId: sessionId,
-          captureCaptions: true,
-          guestName: "Meeting Assistant",
-          readOnly: true,
-        }),
-      );
+    async poll(sessionId = "session-1", { readOnly = true }: { readOnly?: boolean } = {}) {
+      return JSON.parse(
+        (await run(
+          meetStatusScript({
+            allowMicrophone: false,
+            autoJoin: false,
+            captionSessionId: sessionId,
+            captureCaptions: true,
+            guestName: "Meeting Assistant",
+            readOnly,
+          }),
+        )) as string,
+      ) as { captioning: boolean; captionsEnabledAttempted: boolean; notes: string[] };
+    },
+    captionClicks: () => captionClicks,
+    leaveCall() {
+      inCall = false;
     },
     read: (finalize = false, sessionId = "session-1") =>
       JSON.parse(
