@@ -234,7 +234,6 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
 import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
 import { getSubagentRunByRunId } from "./subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
@@ -814,60 +813,45 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     },
   );
 
-  it("leaves the announcement undelivered and retryable when a quarantine commit fails after a bare same-task row already succeeded", async () => {
-    const run = await spawnRun();
-    const task = "QR-RETRY-ANNOUNCE";
-    const runEndedAt = await markRunEnd();
-    const earlier = await writeEarlierBuildToolRow(run, task);
-    // Mark the late bare same-task row already succeeded with no pending descendants.
-    await closeOpenClawStateDatabaseAsync();
-    const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
-    db.prepare(
-      "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
-    ).run(runEndedAt + 1, earlier.recordId);
-    db.close();
-    resetContinuationCustodyProjection();
-    await hydrateContinuationCustody();
+  it(
+    "retries through the registry without settling into history when a quarantine commit fails after a bare same-task row already succeeded",
+    { timeout: 30_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-RETRY-ANNOUNCE";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      // Mark the late bare same-task row already succeeded with no pending descendants.
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
 
-    const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
-    custodyFault.recordId = run.bracketRecordId;
-    custodyFault.at = "before";
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
 
-    endRun(run, runEndedAt, findings);
-    await waitQuietly(() => custodyFault.at === undefined);
-    await settle(200);
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      // Do NOT issue another announce from the test: the registry itself must retry
+      // the unresolved election rather than settling the completion into history.
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
 
-    expect(custodyFault.at).toBeUndefined();
-    expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
-    // With the bare row already succeeded and no pending descendants, the failed quarantine
-    // commit must leave the announcement undelivered/retryable rather than retiring the run.
-    expect(getSubagentRunByRunId(run.runId)?.cleanupHandled).toBe(false);
-
-    // Retry once custody is healthy: quarantine and receipt commit without a second dispatch.
-    const retryOutcome = await runSubagentAnnounceFlow({
-      childSessionKey: run.childSessionKey,
-      childAgentId: run.childAgentId,
-      childRunId: run.runId,
-      requesterSessionKey: rootRequester.sessionKey,
-      requesterAgentId: rootRequester.agentId,
-      requesterOrigin: { channel: "discord", to: "chan-root" },
-      task: run.task,
-      timeoutMs: 1_000,
-      cleanup: "keep",
-      roundOneReply: findings,
-      terminalReply: { disposition: "visible", text: findings },
-      outcome: { status: "ok" },
-      startedAt: run.startedAt,
-      endedAt: runEndedAt,
-    });
-    await settle(200);
-    expect(retryOutcome).toBe("delivered");
-    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
-      status: "failed",
-    });
-    expect(await receiptRows(run)).toHaveLength(1);
-    expect(dispatchesOf(task)).toBe(0);
-  });
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
 
   it("dates post-reconcile retention from the decision time so a long-held cancellation is not pruned immediately and replayed into a second dispatch", async () => {
     const { run, findings } = await quarantineRun({ task: "QR-LONG-HOLD" });
