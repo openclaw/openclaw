@@ -1,12 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { createChannelIngressDrain } from "../channels/message/ingress-drain.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import * as workerAdmission from "../infra/sqlite-worker-store.js";
+import { loadPluginRegistryHandle } from "../plugins/loader.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeRegistryScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import { CommandLane } from "../process/lanes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -35,6 +43,8 @@ import { cronStoreKey } from "./store/key.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-event-source-" });
+
+let mcpEventsRegistry: ReturnType<typeof loadPluginRegistryHandle>;
 
 const services: CronService[] = [];
 const pendingResult = (reason: "paused" | "busy" | "stopped") => ({ kind: "pending", reason });
@@ -93,6 +103,14 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
     }),
   );
   services.push(cron);
+  const runWithMcp = <T>(fn: () => T) =>
+    getPluginRuntimeGatewayRequestScope()?.pluginRegistry
+      ? fn()
+      : withPluginRuntimeRegistryScope(mcpEventsRegistry, fn);
+  const rawAdd = cron.add.bind(cron);
+  const rawUpdate = cron.update.bind(cron);
+  cron.add = (...args) => runWithMcp(() => rawAdd(...args));
+  cron.update = (...args) => runWithMcp(() => rawUpdate(...args));
   await cron.start();
   const input: CronJobCreate = cronTestInput({
     name: "event handler",
@@ -154,12 +172,95 @@ function interceptActivation(cron: CronService, jobs: CronJob[], beforeCommit: (
 }
 
 describe("event automation durable admission", () => {
+  beforeAll(() => {
+    mcpEventsRegistry = loadPluginRegistryHandle({
+      onlyPluginIds: ["mcp-events"],
+      runtimeSideEffects: true,
+      env: {
+        ...process.env,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../../extensions", import.meta.url)),
+      },
+      config: {
+        plugins: {
+          allow: ["mcp-events"],
+          entries: {
+            "mcp-events": { enabled: true, config: { callbackOrigin: "https://events.example" } },
+          },
+        },
+      },
+      cache: false,
+      throwOnLoadError: true,
+    });
+  });
+  afterAll(async () => {
+    await disposePluginRegistryInstances(mcpEventsRegistry);
+  });
   afterEach(async () => {
     for (const cron of services.splice(0)) {
       cron.stop();
       await cron.waitForIdle();
     }
   });
+
+  it.each([
+    ["add", "kitchen", 'Unknown cron event source "kitchen"'],
+    ["add", "mcp-events", "MCP event source options require server, name, and object arguments"],
+    ["update", "kitchen", 'Unknown cron event source "kitchen"'],
+    ["update", "mcp-events", "MCP event source options require server, name, and object arguments"],
+  ] as const)("rejects %s of an unusable %s schedule before commit", async (op, source, error) => {
+    const f = await fixture();
+    const schedule = {
+      kind: "event" as const,
+      source,
+      options: { event: "diner.customer", kind: "arrived" },
+    };
+    await expect(
+      op === "add"
+        ? f.cron.add({ ...f.input, name: "unusable event", schedule })
+        : f.cron.update(f.job.id, { schedule }),
+    ).rejects.toThrow(error);
+    expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
+      { id: f.job.id, schedule: f.input.schedule },
+    ]);
+  });
+
+  it("saves valid event schedules, allows non-schedule edits without the plugin, and allows validatorless services", async () => {
+    const f = await fixture();
+    const schedule = {
+      kind: "event" as const,
+      source: "mcp-events",
+      options: { server: "kitchen", name: "diner.customer", arguments: {} },
+    };
+    const saved = await f.cron.update(f.job.id, { schedule });
+    expect(saved.schedule).toEqual(schedule);
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+      f.cron.update(saved.id, { name: "Paused webhook", enabled: false }),
+    );
+    expect((await loadCronStore(f.storePath)).jobs).toMatchObject([
+      { id: saved.id, name: "Paused webhook", enabled: false, schedule },
+    ]);
+
+    const customRegistry = createEmptyPluginRegistry();
+    customRegistry.services.push({
+      pluginId: "custom-events",
+      source: "test",
+      service: { id: "custom-events", start() {} },
+    });
+    const added = { kind: "event" as const, source: "custom-events", options: { topic: "orders" } };
+    const edited = { kind: "event" as const, source: "custom-events", options: { topic: "paid" } };
+    const created = await withPluginRuntimeRegistryScope(customRegistry, () =>
+      f.cron.add({ ...f.input, name: "custom event", schedule: added }),
+    );
+    const updated = await withPluginRuntimeRegistryScope(customRegistry, () =>
+      f.cron.update(created.id, { schedule: edited }),
+    );
+    expect(updated.schedule).toEqual(edited);
+    expect((await loadCronStore(f.storePath)).jobs).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: created.id, schedule: edited })]),
+    );
+  });
+
   it("atomically transfers ingress to one receipt, preserving instructions and creator policy while busy", async () => {
     const started = createDeferredCore();
     const finish = createDeferredCore();
@@ -458,7 +559,7 @@ describe("event automation durable admission", () => {
     expect(await f.run(options)).toEqual({ kind: "invalidated" });
     const before = await f.cron.readJob(f.job.id);
     await f.cron.update(f.job.id, {
-      schedule: { kind: "event", source: "mcp-events", options: { server: "B" } },
+      schedule: { kind: "event", source: "mcp-events", options: { server: "B", name: "changed" } },
     });
     const restored = await f.cron.update(f.job.id, { schedule: f.input.schedule });
     expect(restored.state.sourceIdentity).not.toBe(before?.state.sourceIdentity);
