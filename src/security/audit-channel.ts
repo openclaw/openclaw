@@ -10,6 +10,7 @@ import {
 import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
 import { resolveDmAllowAuditState } from "../channels/message-access/dm-allow-state.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
+import type { ChannelSecurityDmPolicy } from "../channels/plugins/types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { inspectReadOnlyChannelAccount } from "../channels/read-only-account-inspect.js";
@@ -197,6 +198,8 @@ export async function collectChannelSecurityFindingsCore(params: {
     allowFromPath: string;
     approveHint: string;
     normalizeEntry?: (raw: string) => string;
+    classifyEntryAuthentication?: ChannelSecurityDmPolicy["classifyEntryAuthentication"];
+    nameMatchingEnabled: boolean;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
     // DM allowlist audit may need channel-specific normalization and async
@@ -207,6 +210,9 @@ export async function collectChannelSecurityFindingsCore(params: {
       allowFrom: input.allowFrom,
       dmPolicy: input.dmPolicy,
       normalizeEntry: input.normalizeEntry,
+      accessGroups: params.cfg.accessGroups,
+      classifyEntryAuthentication: input.classifyEntryAuthentication,
+      nameMatchingEnabled: input.nameMatchingEnabled,
     });
     const { hasWildcard } = auditState;
 
@@ -354,6 +360,8 @@ export async function collectChannelSecurityFindingsCore(params: {
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
           normalizeEntry: dmPolicy.normalizeEntry,
+          classifyEntryAuthentication: dmPolicy.classifyEntryAuthentication,
+          nameMatchingEnabled,
         });
         if (dmPolicy.policy !== "disabled") {
           const dmRouting = plugin.security.dmRouting;

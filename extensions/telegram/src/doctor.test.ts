@@ -13,6 +13,13 @@ function telegramConfig<T extends object>(telegram: T) {
   return { channels: { telegram } };
 }
 
+function telegramAccessGroupConfig(allowFrom: string[], member = "111"): OpenClawConfig {
+  return {
+    ...telegramConfig({ botToken: "123:abc", allowFrom }),
+    accessGroups: { owners: { type: "message.senders", members: { telegram: [member] } } },
+  };
+}
+
 async function collectPreviewWarnings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
   const collect = telegramDoctor.collectPreviewWarnings;
   if (!collect) {
@@ -385,6 +392,59 @@ describe("telegram doctor", () => {
     expect(warnings[1]).toContain(DOCTOR_FIX_COMMAND);
   });
 
+  it("reports access group members separately from invalid literal entries", async () => {
+    const accessGroups = {
+      owners: {
+        type: "message.senders",
+        members: { "*": ["111"], telegram: ["222", "alice", "tg:*", "tg: 333"] },
+      },
+      aud: { type: "discord.channelAudience", guildId: "guild", channelId: "channel" },
+      dc: { type: "message.senders", members: { discord: ["111"] } },
+    } satisfies OpenClawConfig["accessGroups"];
+    Object.assign(accessGroups, {
+      bad: { type: "message.senders" },
+      obj: { type: "message.senders", members: { telegram: [{ toString: 1 }] } },
+    });
+    const warnings = await collectPreviewWarnings({
+      ...telegramConfig({
+        allowFrom: [
+          "accessGroup:owners",
+          "tg:accessGroup:owners",
+          ...["ghost", "aud", "bad", "obj", "dc"].map((name) => `accessGroup:${name}`),
+        ],
+      }),
+      accessGroups,
+    });
+    expect(warnings).toEqual([
+      expect.stringContaining("5 invalid sender entries (e.g. tg:accessGroup:owners)"),
+      expect.stringContaining(DOCTOR_FIX_COMMAND),
+      expect.stringMatching(/accessGroups\.owners\.members\.telegram .*\(e\.g\. alice\)/),
+    ]);
+    expect(warnings[2]).not.toContain("--fix");
+    expect(warnings.join("\n")).not.toContain("accessGroups.obj");
+  });
+
+  it("accepts numeric Telegram access group members", async () => {
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners"]);
+    Object.assign(cfg, {
+      accessGroups: { owners: { type: "message.senders", members: { telegram: [111] } } },
+    });
+    expect(await collectPreviewWarnings(cfg)).toEqual([]);
+  });
+
+  it.each([
+    { name: "absent" },
+    { name: "null", accessGroups: null },
+    { name: "an array", accessGroups: [{ type: "message.senders", members: {} }] },
+  ])("warns about a group reference when accessGroups is $name", async ({ accessGroups }) => {
+    const cfg: OpenClawConfig = telegramConfig({ allowFrom: ["accessGroup:0"] });
+    Object.assign(cfg, accessGroups === undefined ? {} : { accessGroups });
+    expect(await collectPreviewWarnings(cfg)).toEqual([
+      expect.stringContaining("1 invalid sender entries (e.g. accessGroup:0)"),
+      expect.stringContaining(DOCTOR_FIX_COMMAND),
+    ]);
+  });
+
   it("formats group-policy and empty-allowlist warnings", () => {
     const warnings = collectEmptyAllowlistWarnings({
       account: {
@@ -428,6 +488,43 @@ describe("telegram doctor", () => {
 
     expect(result.config.channels?.telegram?.allowFrom).toEqual(["111"]);
     expect(result.changes[0]).toContain("@testuser");
+  });
+
+  it("leaves invalid group members for preview without resolving credentials", async () => {
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners"], "alice");
+    const result = await repairConfig(cfg);
+    expect(resolveCommandSecretRefsViaGatewayMock).not.toHaveBeenCalled();
+    expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+    expect(result.config).toBe(cfg);
+    expect(result.changes).toEqual([]);
+  });
+
+  it("resolves a username while preserving and deduplicating group references", async () => {
+    lookupTelegramChatIdMock.mockImplementation(async ({ chatId }) =>
+      chatId === "@bob" ? "222" : null,
+    );
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners", " accessGroup:owners ", "@bob"]);
+    const result = await repairConfig(cfg);
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@bob" })],
+    ]);
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["accessGroup:owners", "222"]);
+    expect(result.config.accessGroups).toEqual(cfg.accessGroups);
+  });
+
+  it("looks up a prefixed group-like entry as a literal sender", async () => {
+    await repairConfig(telegramAccessGroupConfig(["tg:accessGroup:owners"]));
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@accessGroup:owners" })],
+    ]);
+  });
+
+  it("reports a negative sender ID beside a valid group like a direct numeric sender", async () => {
+    const result = await repairConfig(telegramAccessGroupConfig(["accessGroup:owners", "-100123"]));
+    expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+    expect(result.changes).toEqual([
+      "- channels.telegram.allowFrom: invalid sender entry -100123; allowFrom requires positive numeric Telegram user IDs. Move group chat IDs under channels.telegram.groups.",
+    ]);
   });
 
   it("surfaces negative chat ids as invalid allowFrom sender entries", async () => {

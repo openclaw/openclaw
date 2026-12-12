@@ -1,3 +1,4 @@
+import { parseAccessGroupAllowFromEntry } from "openclaw/plugin-sdk/access-groups";
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorEmptyAllowlistAccountContext,
@@ -35,7 +36,7 @@ import {
   resolveTelegramWebhookPathConflict,
 } from "./webhook-route.js";
 
-type TelegramAllowFromInvalidHit = { path: string; entry: string };
+type TelegramAllowFromInvalidHit = { path: string; entry: string; inAccessGroup?: boolean };
 type TelegramApiRootBotEndpointHit = {
   path: string;
   pathSegments: string[];
@@ -113,8 +114,15 @@ function collectTelegramMalformedGroupsWarnings(params: {
   ];
 }
 
+function plainRecord(value: unknown) {
+  const record = asObjectRecord(value);
+  const prototype: unknown = record ? Object.getPrototypeOf(record) : undefined;
+  return prototype === Object.prototype || prototype === null ? record : undefined;
+}
+
 function scanTelegramInvalidAllowFromEntries(cfg: OpenClawConfig): TelegramAllowFromInvalidHit[] {
   const hits: TelegramAllowFromInvalidHit[] = [];
+  const groups = plainRecord(cfg.accessGroups);
   for (const scope of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
     for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(
       scope.prefix,
@@ -129,6 +137,30 @@ function scanTelegramInvalidAllowFromEntries(cfg: OpenClawConfig): TelegramAllow
         if (!normalized || normalized === "*" || isNumericTelegramSenderUserId(normalized)) {
           continue;
         }
+        const name = parseAccessGroupAllowFromEntry(String(entry));
+        const group =
+          name && groups && Object.hasOwn(groups, name) ? plainRecord(groups[name]) : undefined;
+        const members = group?.type === "message.senders" ? plainRecord(group.members) : undefined;
+        const memberKeys = ["*", "telegram"];
+        const lists =
+          members &&
+          memberKeys.map((memberKey) => (memberKey in members ? members[memberKey] : []));
+        if (
+          lists?.every(Array.isArray) &&
+          lists.flat().every((value) => typeof value === "string" || typeof value === "number")
+        ) {
+          for (const [index, memberList] of lists.entries()) {
+            const path = `accessGroups.${name}.members.${memberKeys[index]}`;
+            memberList.forEach((value) => {
+              const member = String(value).trim();
+              const id = member.replace(/^(telegram|tg):/i, "");
+              if (member && member !== "*" && !isNumericTelegramSenderUserId(id)) {
+                hits.push({ path, entry: member, inAccessGroup: true });
+              }
+            });
+          }
+          continue;
+        }
         hits.push({ path: pathLabel, entry: normalizeOptionalString(String(entry)) ?? "" });
       }
     }
@@ -140,13 +172,21 @@ function collectTelegramInvalidAllowFromWarnings(params: {
   hits: TelegramAllowFromInvalidHit[];
   doctorFixCommand: string;
 }): string[] {
-  if (params.hits.length === 0) {
-    return [];
+  const hits = params.hits.filter((hit) => !hit.inAccessGroup);
+  const groupHit = params.hits.find((hit) => hit.inAccessGroup);
+  const groupWarnings = groupHit
+    ? [
+        `- ${sanitizeForLog(groupHit.path)} contains an invalid sender entry (e.g. ${sanitizeForLog(groupHit.entry)}); use positive numeric Telegram user IDs.`,
+      ]
+    : [];
+  if (hits.length === 0) {
+    return groupWarnings;
   }
-  const sampleEntry = sanitizeForLog(params.hits[0]?.entry ?? "@");
+  const sampleEntry = sanitizeForLog(hits[0]?.entry ?? "@");
   return [
-    `- Telegram allowFrom contains ${params.hits.length} invalid sender entries (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
+    `- Telegram allowFrom contains ${hits.length} invalid sender entries (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
     `- Run "${params.doctorFixCommand}" to auto-resolve @username entries to numeric IDs (requires a Telegram bot token). Move negative chat IDs under channels.telegram.groups instead of allowFrom.`,
+    ...groupWarnings,
   ];
 }
 
@@ -295,7 +335,7 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
   config: OpenClawConfig;
   changes: string[];
 }> {
-  const hits = scanTelegramInvalidAllowFromEntries(cfg);
+  const hits = scanTelegramInvalidAllowFromEntries(cfg).filter((hit) => !hit.inAccessGroup);
   if (hits.length === 0) {
     return { config: cfg, changes: [] };
   }
@@ -409,7 +449,9 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
       }
       let output = normalized;
       if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
-        const resolved = await resolveUserId(normalized);
+        const resolved = parseAccessGroupAllowFromEntry(String(entry))
+          ? null
+          : await resolveUserId(normalized);
         output = resolved || (normalizeOptionalString(String(entry)) ?? "");
         if (resolved) {
           replaced.push({ from: normalizeOptionalString(String(entry)) ?? "", to: resolved });
