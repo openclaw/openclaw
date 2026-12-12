@@ -371,7 +371,8 @@ struct RootSidebar: View {
         let needsApproval = self.needsApproval(mainKey, agentID: self.appModel.chatAgentId, in: approvals)
         let isSelected = self.selectedDestination == .chat &&
             self.resolvedSelectedSessionKey.caseInsensitiveCompare(mainKey) == .orderedSame
-        let mainSession = self.mainSessionEntry
+        let sessions = self.model.sessions
+        let mainSession = sessions.indices.first { sessions[$0].key == mainKey }.map { sessions[$0] }
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
@@ -453,12 +454,6 @@ struct RootSidebar: View {
         .padding(.top, 4)
         .padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    /// Alias-aware main lookup: rosters may return namespaced keys
-    /// ("agent:<id>:main"), so raw comparison would drop Home's badges.
-    private var mainSessionEntry: OpenClawChatSessionEntry? {
-        self.model.sessions.first { $0.key == self.resolvedMainSessionKey }
     }
 
     private var resolvedMainSessionKey: String {
