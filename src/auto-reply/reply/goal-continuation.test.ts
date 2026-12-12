@@ -25,6 +25,7 @@ import {
   enqueueTurnSuccessor,
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
+  readGoalStarter,
   recordGoalCommandSettlement,
   resumeParkedGoal,
 } from "./goal-continuation.js";
@@ -549,6 +550,46 @@ describe("Goal parked behind a command turn", () => {
     settleCommand(f.params.sessionKey);
     await resumeParkedGoal(f.params.sessionKey);
     expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+  });
+
+  it("records the starter of a turn that parks the Goal", async () => {
+    const f = parked();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+      ...entry(),
+      goal: { ...entry().goal!, id: "tool-created" },
+    });
+    const alice = createTestOperatorAuthority({ profileId: "alice", scopes: ["operator.write"] });
+    f.params.base.operatorAuthority = alice;
+    f.params.base.controllerInput = submitSessionControllerInput(
+      f.params.queueKey,
+      f.params.base,
+      f.params.settings,
+      { storePath: f.params.storePath },
+    );
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(readGoalStarter({ sessionKey: f.params.sessionKey, goalId: "tool-created" })).toBe(
+      alice,
+    );
+  });
+
+  it("releases the parked turn's holds when its source is stopped", async () => {
+    const f = parked();
+    let holds = 0;
+    f.params.base.operatorAuthority = createTestOperatorAuthority({
+      profileId: "goal-owner",
+      scopes: ["operator.write"],
+      retain() {
+        holds++;
+        return () => {
+          holds--;
+        };
+      },
+    });
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    expect(holds).toBe(1);
+    f.controller.abort();
+    expect(holds).toBe(0);
   });
 
   it.each(["queued turn settled", "Stop", "unsettled sibling", "goal paused", "not settled"])(

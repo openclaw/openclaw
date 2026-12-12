@@ -23,7 +23,12 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GoalContinuation, PlanFollowup } from "./goal-continuation.types.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
-import { isFollowupRunAborted, type FollowupRun, type QueueSettings } from "./queue/types.js";
+import {
+  isFollowupRunAborted,
+  resolveFollowupAbortSignal,
+  type FollowupRun,
+  type QueueSettings,
+} from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
@@ -336,7 +341,19 @@ function parkGoal(params: TurnSource): void {
         : source,
   };
   dropParkedGoal(params.sessionKey);
-  parkedGoals.set(params.sessionKey, { turn: { ...params, base, reader: undefined }, holds });
+  const parked: ParkedGoal = { turn: { ...params, base, reader: undefined }, holds };
+  parkedGoals.set(params.sessionKey, parked);
+  const stopped = resolveFollowupAbortSignal(params.base);
+  const signal = stopped
+    ? AbortSignal.any([stopped, params.operation.abortSignal])
+    : params.operation.abortSignal;
+  const onStop = () => {
+    if (parkedGoals.get(params.sessionKey) === parked) {
+      dropParkedGoal(params.sessionKey);
+    }
+  };
+  signal.addEventListener("abort", onStop, { once: true });
+  holds.defer(() => signal.removeEventListener("abort", onStop));
 }
 
 function dropParkedGoal(sessionKey: string): void {
@@ -354,12 +371,6 @@ async function maybeContinueGoal(params: SettledTurnSource, drain = false): Prom
   ) {
     return false;
   }
-  if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
-    if (isSourceCurrent(params)) {
-      parkGoal(params);
-    }
-    return false;
-  }
   const entry = await readSessionEntryReadOnlyInWorker(
     { storePath: params.storePath, sessionKey: params.sessionKey },
     undefined,
@@ -373,6 +384,12 @@ async function maybeContinueGoal(params: SettledTurnSource, drain = false): Prom
     { sessionKey: params.sessionKey, goalId: goal.id },
     base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
   );
+  if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
+    if (isSourceCurrent(params)) {
+      parkGoal(params);
+    }
+    return false;
+  }
   const codexPlacement =
     entry.agentHarnessId === "codex"
       ? await resolveCodexGoalPlacement({
