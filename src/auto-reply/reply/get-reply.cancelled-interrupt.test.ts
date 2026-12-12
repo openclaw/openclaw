@@ -85,27 +85,30 @@ function sdkMessage(body = "/usage cost") {
   });
 }
 
-it("keeps known totals with a warning when a selected archive disappears", async () => {
+it("counts surviving archives when selected files disappear across batches", async () => {
   const { cfg, state } = await setupReply("followup");
-  const write = (name: string, cost: number) => {
-    const entry = createUsageTranscriptEntry(10, { cost, timestamp: new Date().toISOString() });
-    return state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
-  };
-  await write("kept", 1);
+  const entry = createUsageTranscriptEntry(10, { cost: 1, timestamp: new Date().toISOString() });
+  const write = (name: string) =>
+    state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
+  await write("kept");
   const report = async () => {
     const reply = await getSdkReply(sdkMessage(), undefined, cfg);
     return (Array.isArray(reply) ? reply[0] : reply)?.text;
   };
   expect(await report()).toContain("Last 30d $1.00");
   await using lock = await acquireUsageLock("main");
-  const archive = await write("removed", 2);
-  await write("survivor", 4);
+  const size = usage.USAGE_COST_REFRESH_BATCH_SIZE;
+  const files = await Promise.all(
+    Array.from({ length: size + 1 }, (_, i) => write(`archive-${i}`)),
+  );
   const refresh = usage.refreshCostUsageCacheForAgent;
   let removed = false;
   using _ = vi.spyOn(usage, "refreshCostUsageCacheForAgent").mockImplementation(async (params) => {
     const result = await refresh(params);
-    if (result === "busy" && params.sessionFiles?.includes(archive) && !removed) {
-      await fs.rm(archive);
+    if (result === "busy" && !removed && params.sessionFiles?.length === size) {
+      const selected = new Set(params.sessionFiles);
+      await fs.rm(files.find((file) => selected.has(file))!);
+      await fs.rm(files.find((file) => !selected.has(file))!);
       removed = true;
       await lock.release();
     }
@@ -113,7 +116,7 @@ it("keeps known totals with a warning when a selected archive disappears", async
   });
   const text = await report();
   expect(removed).toBe(true);
-  expect(text).toContain("Last 30d $5.00");
+  expect(text).toContain(`Last 30d $${size}.00`);
   expect(text).toContain("Usage totals may be incomplete");
 });
 

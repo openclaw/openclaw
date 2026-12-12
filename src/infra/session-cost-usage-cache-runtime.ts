@@ -940,6 +940,10 @@ async function runQueuedUsageCostRefresh(
           state.runningSessionFiles = new Set();
           continue;
         }
+        if (signal?.aborted || !partialBatch) {
+          return;
+        }
+        const waiting = state.readingSessionFiles.size;
         if (error instanceof MissingUsageTranscriptsError) {
           for (const file of error.sessionFiles) {
             state.readingSessionFiles.get(file)?.reject(error);
@@ -948,12 +952,12 @@ async function runQueuedUsageCostRefresh(
             state.pendingRebuildRows.delete(file);
           }
         }
-        if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
-          return;
+        if (state.readingSessionFiles.size === waiting) {
+          if (recoveredPartialFailure) {
+            return;
+          }
+          recoveredPartialFailure = true;
         }
-        // A queued identity can disappear on reset or deletion. Rediscover once;
-        // persistent failures wait for the next publication instead of spinning.
-        recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
