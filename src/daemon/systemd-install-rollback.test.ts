@@ -83,7 +83,7 @@ it.each([
     native.read.mockResolvedValue({
       programArguments: [
         "/usr/bin/openclaw",
-        ...(profileArg ? ["--profile", "work"] : []),
+        ...(profileArg ? ["--profile", "work", "--log-level", "debug"] : []),
         "node",
         "run",
       ],

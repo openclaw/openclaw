@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { buildParseArgv } from "../cli/argv.js";
+import { buildParseArgv, getCommandPathWithRootOptions } from "../cli/argv.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -343,8 +343,7 @@ export async function readSystemdGatewayCommand(
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
   const programArguments = runtime ? profile.argv : [executable, ...profile.argv.slice(2)];
-  const entrypointIndex = resolveServiceEntrypointIndex(programArguments);
-  if (entrypointIndex !== undefined && programArguments[entrypointIndex + 1] === "node") {
+  if (getCommandPathWithRootOptions(profile.argv, 1)[0] === "node") {
     return null;
   }
   return { ...command, programArguments, environment: serviceEnv };
