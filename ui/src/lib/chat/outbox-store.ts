@@ -73,6 +73,7 @@ export function clearStoredComposerDraftInput(session: {
   draftMentions?: unknown;
   draftAttachmentVersion?: unknown;
   goalMode?: unknown;
+  previousInput?: unknown;
   replyTarget?: unknown;
 }): boolean {
   if (
@@ -88,6 +89,7 @@ export function clearStoredComposerDraftInput(session: {
   delete session.draftMentions;
   delete session.draftAttachmentVersion;
   delete session.goalMode;
+  delete session.previousInput;
   delete session.replyTarget;
   return true;
 }

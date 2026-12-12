@@ -1366,7 +1366,7 @@ describe("chat slash menu accessibility", () => {
         action: "edit",
         sessionId: "id-a",
         goalId: "goal-a",
-        previousDraft: "Previous session draft",
+        previousDraft: { chatMessage: "Previous session draft" },
       },
       onGoalDraftModeChange: onModeChange,
       onGoalSubmit: () => pending.promise,

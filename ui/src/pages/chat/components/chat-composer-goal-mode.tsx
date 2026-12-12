@@ -5,6 +5,7 @@ import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isChatGoalCreationDraft } from "../chat-goals.ts";
+import { captureChatInputDraft } from "../input-history.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import { currentAttachments } from "./chat-attachment-draft.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
@@ -54,7 +55,14 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     props.onGoalDraftModeChange({
       ...(props.currentSessionId ? { sessionId: props.currentSessionId } : {}),
       ...(goal
-        ? { action: "edit", goalId: goal.id, previousDraft }
+        ? {
+            action: "edit",
+            goalId: goal.id,
+            previousDraft: captureChatInputDraft(
+              previousDraft,
+              props.getMentions?.() ?? props.mentions,
+            ),
+          }
         : { action: "start", ...(commandObjective !== undefined ? { fromCommand: true } : {}) }),
     });
     state.slashMenu.reset();
