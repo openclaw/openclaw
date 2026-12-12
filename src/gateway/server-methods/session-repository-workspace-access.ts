@@ -32,6 +32,7 @@ type WorkspaceInspection = <T extends Operation>(
   operation: T,
   request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">,
   authorize?: () => void,
+  signal?: AbortSignal,
 ) => Promise<WorkspaceInspectionResult<T>>;
 
 /** Runs one inspection in the session's live placement through its own worker tunnel. */
@@ -43,6 +44,7 @@ async function runPlacementInspection<T extends Operation>(params: {
   request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">;
   assertCurrent: () => void;
   errors: { ownerChanged: string; failed: string };
+  signal?: AbortSignal;
 }): Promise<WorkspaceInspectionResult<T>> {
   const { environments, placement, operation, assertCurrent } = params;
   const tunnel = await environments.startTunnel({
@@ -63,6 +65,7 @@ async function runPlacementInspection<T extends Operation>(params: {
     transportRetry: operation === "set" ? "never" : "idempotent",
     assertCurrent,
     timeoutMs: 30_000,
+    ...(params.signal && { signal: params.signal }),
   });
   assertCurrent();
   if (result.termination !== "exit" || result.code !== 0 || result.outputLimitExceeded) {
@@ -132,8 +135,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
     }
   };
   assertCurrent();
-  const inspect: WorkspaceInspection = async (operation, request, authorize) => {
+  const inspect: WorkspaceInspection = async (operation, request, authorize, signal) => {
     const assertOperation = () => {
+      signal?.throwIfAborted();
       assertCurrent();
       authorize?.();
     };
@@ -152,6 +156,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
         ownerChanged: "The device folder tunnel owner changed; retry.",
         failed: "Reading the device folder failed; reconnect the device and retry.",
       },
+      signal,
     });
   };
   return {

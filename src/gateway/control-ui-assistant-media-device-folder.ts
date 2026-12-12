@@ -34,6 +34,12 @@ export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFol
   return folderPath(folder).resolve(folder.path, source);
 }
 
+/** A comparable absolute reference on the folder's device, else undefined. */
+export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): string | undefined {
+  const paths = folderPath(folder);
+  return paths.isAbsolute(source) ? paths.resolve(source) : undefined;
+}
+
 /** The workspace path of a reference inside the session's device folder, else undefined. */
 export function deviceFolderRelativePath(source: string, folder: DeviceFolder): string | undefined {
   const paths = folderPath(folder);
@@ -91,9 +97,18 @@ async function openDeviceFolderMedia(
     throw new DeviceFolderMediaError("blocked-local-file", "Blocked local file");
   }
   const session = access;
-  const read = async (offset?: number, identity?: string) => {
+  const read = async (
+    offset: number | undefined,
+    identity: string | undefined,
+    abort: AbortSignal,
+  ) => {
     try {
-      return await session.inspect("download", { path: relative, files: [], offset, identity });
+      return await session.inspect(
+        "download",
+        { path: relative, files: [], offset, identity },
+        undefined,
+        abort,
+      );
     } catch (error) {
       // A failed read reports offline only when the device fence says so.
       try {
@@ -107,14 +122,14 @@ async function openDeviceFolderMedia(
     }
   };
   try {
-    const first = await read();
+    const first = await read(undefined, undefined, signal);
     if (first.status !== "ok") {
       throw new DeviceFolderMediaError("file-not-found", "File not found");
     }
     const { identity, size, filename } = first;
     const bytes = (start: number, end: number, abort: AbortSignal) =>
       streamSessionFileWindows({
-        read: (offset, expected) => read(offset, expected),
+        read: (offset, expected) => read(offset, expected, abort),
         identity,
         size,
         start,

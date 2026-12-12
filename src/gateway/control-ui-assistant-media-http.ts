@@ -33,6 +33,7 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import {
+  deviceFolderAbsolutePath,
   deviceFolderRelativePath,
   respondDeviceFolderAssistantMedia,
 } from "./control-ui-assistant-media-device-folder.js";
@@ -137,6 +138,10 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
     return `media://inbound/${encodeURIComponent(inbound.id)}`;
   }
   const resolved = resolveAssistantMediaSource(normalized, policy);
+  if (resolved && policy.deviceFolder) {
+    // Device-folder references compare by the device's path rules, not the Gateway's.
+    return deviceFolderAbsolutePath(resolved, policy.deviceFolder);
+  }
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
 }
 

@@ -54,7 +54,36 @@ const state = vi.hoisted(() => ({
   auth: vi.fn(),
   placements: vi.fn(),
   placementsAsync: vi.fn(),
+  message: undefined as unknown,
 }));
+vi.mock("../config/sessions/session-transcript-anchor-read.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../config/sessions/session-transcript-anchor-read.js")>();
+  const anchor = { entryId: "device-message", position: 1 };
+  return {
+    ...actual,
+    readSessionTranscriptAnchorsAsync: (async (...args: unknown[]) => {
+      if (!state.message) {
+        return (actual.readSessionTranscriptAnchorsAsync as (...a: unknown[]) => unknown)(...args);
+      }
+      const current = { anchors: [anchor] };
+      (args[3] as ((value: typeof current) => void) | undefined)?.(current);
+      return current;
+    }) as typeof actual.readSessionTranscriptAnchorsAsync,
+  };
+});
+vi.mock("./session-transcript-readers.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-transcript-readers.js")>();
+  return {
+    ...actual,
+    readSessionMessageByIdAsync: (async (...args: unknown[]) =>
+      state.message
+        ? { found: true, message: state.message }
+        : (actual.readSessionMessageByIdAsync as (...a: unknown[]) => unknown)(
+            ...args,
+          )) as typeof actual.readSessionMessageByIdAsync,
+  };
+});
 vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-utils-store-worker.js")>()),
   loadGatewaySessionEntryReadOnlyInWorker: async (params: { key: string }) =>
@@ -219,6 +248,7 @@ async function request(
     method?: "GET" | "POST";
     omitAgent?: boolean;
     range?: string;
+    messageId?: string;
     context?: ReturnType<typeof deviceContext>;
   } = {},
 ) {
@@ -229,6 +259,7 @@ async function request(
     ...(!options.bytes && { meta: "1" }),
     ...(options.ticket && { mediaTicket: options.ticket }),
     ...(options.allow && { allow: "1" }),
+    ...(options.messageId && { messageId: options.messageId }),
   });
   const response = makeMockHttpResponse();
   const chunks: Buffer[] = [];
@@ -407,8 +438,10 @@ function deviceContext(deviceRoot: string, online = { value: true }, folder = pr
     remoteWorkspaceDir: folder,
   } as const;
   const commands: string[] = [];
+  const hooks: { onCommand?: (command: { signal?: AbortSignal }) => Promise<void> } = {};
   return {
     commands,
+    hooks,
     nodeRegistry: { get: () => (online.value ? { nodeId: "paired-device" } : undefined) },
     workerSessionPlacementService: {
       getMany: () => new Map([[entry.sessionId, placement]]),
@@ -423,8 +456,9 @@ function deviceContext(deviceRoot: string, online = { value: true }, folder = pr
       startTunnel: async () => ({
         environmentId: placement.environmentId,
         ownerEpoch: 1,
-        runWorkspaceCommand: async (command: { input?: string }) => {
+        runWorkspaceCommand: async (command: { input?: string; signal?: AbortSignal }) => {
           commands.push(command.input ?? "");
+          await hooks.onCommand?.(command);
           return {
             termination: "exit",
             code: 0,
@@ -434,7 +468,7 @@ function deviceContext(deviceRoot: string, online = { value: true }, folder = pr
         },
       }),
     },
-  } as unknown as GatewayDeviceContext & { commands: string[] };
+  } as unknown as GatewayDeviceContext & { commands: string[]; hooks: typeof hooks };
 }
 
 it("reads device-folder media through the session's device, never the Gateway copy", async () => {
@@ -501,6 +535,71 @@ it.each([
   const ticket = await mediaTicket(source, { context });
   // The Control UI requests bytes with the original reference and the returned ticket.
   await expectBytes(source, { ticket, context }, PNG, "image/png");
+});
+
+it("matches message-scoped device-folder media by the device's path rules", async () => {
+  entry.permissionMode = "full";
+  const folder = "C:\\work\\project";
+  entry.deviceFolder = { deviceId: "paired-device", path: folder };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  const context = deviceContext(deviceRoot, undefined, folder);
+  // A session reader without standalone media access reads through the message only.
+  state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
+  state.message = {
+    role: "assistant",
+    content: [{ type: "text", text: "Here it is.\nMEDIA:C:/work/project/docs/mobile.png" }],
+  };
+  onTestFinished(() => {
+    state.message = undefined;
+  });
+  const ticket = await mediaTicket("docs/mobile.png", { context, messageId: "device-message" });
+  await expectBytes(
+    "docs/mobile.png",
+    { ticket, context, messageId: "device-message" },
+    PNG,
+    "image/png",
+  );
+});
+
+it("cancels a pending device read when the client disconnects", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  const context = deviceContext(deviceRoot);
+  const ticket = await mediaTicket("docs/mobile.png", { context });
+  const pending: AbortSignal[] = [];
+  context.hooks.onCommand = async ({ signal }) => {
+    if (!signal) {
+      throw new Error("device read has no cancellation signal");
+    }
+    pending.push(signal);
+    await new Promise((resolve) => {
+      signal.addEventListener("abort", resolve, { once: true });
+    });
+    throw signal.reason;
+  };
+  const response = makeMockHttpResponse();
+  const handled = handleControlUiAssistantMediaRequest(
+    {
+      url: `/__openclaw__/assistant-media?${new URLSearchParams({
+        source: "docs/mobile.png",
+        sessionKey,
+        agentId: "main",
+        mediaTicket: ticket,
+      })}`,
+      method: "GET",
+      headers: {},
+      headersDistinct: {},
+    } as IncomingMessage,
+    response.res,
+    { config: cfg, agentId: "main", getGatewayRequestContext: () => context },
+  );
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  response.res.destroy();
+  await expect(handled).resolves.toBe(true);
+  expect(pending[0]!.aborted).toBe(true);
 });
 
 it("releases a backpressured device-folder response when the client disconnects", async () => {
