@@ -772,7 +772,7 @@ src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
-src/gateway/github-pr-workspace-preparation.ts	7
+src/gateway/github-pr-workspace-preparation.ts	3
 src/gateway/github-publication-availability.ts	11
 src/gateway/github-publication-content.ts	2
 src/gateway/github-publication-coordinator-methods.ts	2
@@ -1142,7 +1142,6 @@ src/gateway/worker-environments/prepared-pool-presence.ts	1
 src/gateway/worker-environments/project-seed-script.ts	1
 src/gateway/worker-environments/provider-owner-lifecycle.ts	2
 src/gateway/worker-environments/provider-provisioning-cancellation.ts	1
-src/gateway/worker-environments/repository-publication-preparation.ts	2
 src/gateway/worker-environments/repository-workspace-mutation.ts	4
 src/gateway/worker-environments/repository-workspace-snapshot.ts	6
 src/gateway/worker-environments/retained-owner-recovery.ts	2
