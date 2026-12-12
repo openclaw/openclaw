@@ -983,6 +983,7 @@ extension OpenClawChatViewModel {
             isDelta: isDelta,
             replacingCanonicalHistory: replacingCanonicalHistory,
             to: &nextMessages)
+        self.provisionalOlderHistoryIDs.formIntersection(self.olderHistoryMessageIDs)
         self.historyRouteLocalUserEchoIDs.formIntersection(nextMessages.map(\.id))
         // An unchanged cursor is not a newer transcript projection. Incomplete reads must not fence
         // an older request that still owns a durable reply for the unanswered turn.
