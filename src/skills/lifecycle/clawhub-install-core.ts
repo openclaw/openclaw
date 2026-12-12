@@ -55,7 +55,7 @@ const log = createSubsystemLogger("skills");
 
 async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
   const canonical = path.join(rootDir, "SKILL.md");
-  const entries = await fs.readdir(rootDir).catch((error: unknown) => {
+  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch((error: unknown) => {
     if (isMissingPathError(error)) {
       throw new Error(
         "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
@@ -63,8 +63,9 @@ async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
     }
     throw error;
   });
-  const singular = entries.filter((name) => name.toLowerCase() === "skill.md");
-  const marker = singular[0] ?? (entries.includes("skills.md") ? "skills.md" : undefined);
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const singular = files.filter((name) => name.toLowerCase() === "skill.md");
+  const marker = singular[0] ?? (files.includes("skills.md") ? "skills.md" : undefined);
   if (singular.length > 1) {
     throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
   }

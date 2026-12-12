@@ -161,6 +161,30 @@ describe("skills-clawhub", () => {
     expect(await fs.readdir(target)).not.toContain("SKILL.MD");
   });
 
+  it("preserves a case-alias resource directory beside a plural marker", async (context) => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    await fs.unlink(path.join(source, "SKILL.md"));
+    await fs.mkdir(path.join(source, "SKILL.MD"));
+    await fs.writeFile(path.join(source, "SKILL.MD/resource.txt"), "resource\n");
+    await fs.writeFile(path.join(source, "skills.md"), "# Plural skill\n");
+    if ((await fs.stat(path.join(source, "SKILL.md")).catch(() => null))?.isDirectory()) {
+      context.skip();
+      return;
+    }
+    mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+      await fs.cp(sourceDir, targetDir, { recursive: true });
+      return { ok: true, targetDir };
+    });
+
+    expect((await install("agentreceipt")).ok).toBe(true);
+    const target = path.join(workspaceDir, "skills/agentreceipt");
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Plural skill\n");
+    expect(await fs.readFile(path.join(target, "skills.md"), "utf8")).toBe("# Plural skill\n");
+    expect(await fs.readFile(path.join(target, "SKILL.MD/resource.txt"), "utf8")).toBe(
+      "resource\n",
+    );
+  });
+
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",
     async (failure) => {
