@@ -13,6 +13,10 @@ Self-learning turns corrections and hard-won procedures into
 [learned skills](/tools/skill-workshop) that future sessions load. It is on by
 default (`plugins.entries.skill-workshop.config.autonomous.mode: "auto"`).
 
+Learning saves instructions in the agent's Skill Workshop. It doesn't train or
+fine-tune the model. Future runs read the saved skills when a task calls for them.
+Facts and preferences belong in [memory](/concepts/memory).
+
 Learning happens in four places:
 
 - **The foreground agent** patches a learned skill that misled it and saves a
@@ -28,6 +32,21 @@ Every change applies immediately and can be undone. Background review changes
 appear in the Control UI chat. See [Undo](/tools/skill-workshop#undo). To
 review background learning before it applies, use `propose` mode: reviews save
 [drafts](/tools/skill-workshop#drafts) that you review with `/learn drafts`.
+
+## Example: learning a reporting procedure
+
+Suppose you ask for a weekly sales report and correct the agent for counting
+canceled orders. The agent can update its reporting skill with the step that
+was missing: exclude canceled orders before calculating revenue.
+
+When a later report uses that skill, the agent reads the corrected procedure.
+The reusable filtering step belongs in the skill. An order number from the first
+report stays in the conversation, and your preference for concise reports belongs
+in memory.
+
+To check what the agent saved, open the changed skill from the **Learned** row
+and read its instructions. Use **Undo** if the lesson is wrong. A review that
+finds no reusable lesson makes no change.
 
 ## When a review runs
 
