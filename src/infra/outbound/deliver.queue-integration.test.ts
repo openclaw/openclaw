@@ -12,10 +12,23 @@ import { createMessageReceiptFromOutboundResults } from "../../channels/message/
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
+import { makeJob } from "../../cron/isolated-agent.test-harness.js";
+import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent/delivery-dispatch-policy.js";
+import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../../cron/service.js";
+import { saveCronStore } from "../../cron/store.js";
+import {
+  claimCronRunReceiptForTest,
+  receiptFenceForTest,
+} from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import {
+  captureDeliveryQueueStateContext,
+  inspectDeliveryQueueReceipt,
+} from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
@@ -590,11 +603,12 @@ describe("durable outbound queue delivery", () => {
   });
 
   it.each([
-    { name: "correct chat", reportedChat: -100123, confirmed: true },
-    { name: "wrong chat", reportedChat: -100999, confirmed: false },
+    { name: "correct chat", reportedChat: -100123, confirmed: true, retargeted: false },
+    { name: "operator retarget", reportedChat: -100123, confirmed: true, retargeted: true },
+    { name: "wrong chat", reportedChat: -100999, confirmed: false, retargeted: false },
   ])(
     "confirms Telegram from actual lookup evidence: $name",
-    async ({ reportedChat, confirmed }) => {
+    async ({ reportedChat, confirmed, retargeted }) => {
       for (const key of [
         "ALL_PROXY",
         "HTTP_PROXY",
@@ -608,6 +622,8 @@ describe("durable outbound queue delivery", () => {
       vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
       vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
       const requests: Array<{ method: string; fields: Record<string, unknown> }> = [];
+      let retarget: (() => Promise<unknown>) | undefined;
+      let cron: CronService | undefined;
       const server = createServer((request, response) => {
         void (async () => {
           const fields = JSON.parse((await buffer(request)).toString("utf8")) as Record<
@@ -616,6 +632,9 @@ describe("durable outbound queue delivery", () => {
           >;
           const method = request.url?.split("/").at(-1) ?? "";
           requests.push({ method, fields });
+          if (method === "sendMessage") {
+            await retarget?.();
+          }
           const result =
             method === "getChat"
               ? { id: -100123, type: "supergroup", title: "Operations", username: "opsupdates" }
@@ -654,6 +673,32 @@ describe("durable outbound queue delivery", () => {
         setActivePluginRegistry(
           createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
         );
+        const target = {
+          channel: "telegram" as const,
+          to: "https://t.me/OPSUpdates",
+          threadId: 71,
+        };
+        const storedJob = makeJob({ kind: "agentTurn", message: "Resolve recipient once" });
+        const startedAt = Date.now();
+        storedJob.agentId = "main";
+        storedJob.enabled = false;
+        storedJob.delivery = { mode: "announce", channel: target.channel, to: target.to };
+        storedJob.state = {
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: false,
+          lastDeliveryStatus: "not-delivered",
+        };
+        const storePath = path.join(tmpDir, "cron", "jobs.json");
+        await saveCronStore(storePath, { version: 1, jobs: [storedJob] });
+        const handle = claimCronRunReceiptForTest(storePath, storedJob, startedAt);
+        cron = new CronService(cronTestDeps({ storePath, cronEnabled: false }));
+        if (retargeted) {
+          retarget = () =>
+            cron!.update(storedJob.id, {
+              delivery: { mode: "announce", channel: "telegram", to: "-100777" },
+            });
+        }
         const receipts = vi.fn();
         const states: string[] = [];
         const result = await sendCronAnnouncePayloadStrict({
@@ -668,10 +713,15 @@ describe("durable outbound queue delivery", () => {
           },
           deps: {},
           agentId: "main",
-          jobId: "resolved-lookup-proof",
-          target: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+          jobId: storedJob.id,
+          target,
           payload: { text: "Operations: backup completed." },
           abortSignal: new AbortController().signal,
+          completion: {
+            job: storedJob,
+            runStartedAt: startedAt,
+            deliveryAttemptFence: receiptFenceForTest(handle),
+          },
           onDeliveryReceipt: receipts,
           onDeliveryState: (state) => states.push(state),
         }).then(
@@ -685,6 +735,32 @@ describe("durable outbound queue delivery", () => {
         expect(receipts).toHaveBeenCalledWith(
           expect.objectContaining({ to: String(reportedChat), messageId: "501" }),
         );
+        const retained = await inspectDeliveryQueueReceipt(
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          buildDirectCronDeliveryIdempotencyKey({
+            jobId: storedJob.id,
+            runStartedAt: startedAt,
+            delivery: target,
+          }),
+          false,
+          captureDeliveryQueueStateContext(),
+        );
+        if (confirmed) {
+          expect(retained.cronRunReceipt).toMatchObject({
+            receiptId: handle.receiptId,
+            resolvedTarget: { requestedTo: "https://t.me/OPSUpdates", canonicalTo: "-100123" },
+          });
+        } else {
+          expect(retained.status).not.toBe("completed");
+        }
+        const current = await cron.readJob(storedJob.id);
+        expect(current?.delivery?.to).toBe(retargeted ? "-100777" : "-100123");
+        expect(current?.state).toMatchObject({
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: confirmed && !retargeted,
+          lastDeliveryStatus: confirmed && !retargeted ? "delivered" : "not-delivered",
+        });
         if (confirmed) {
           expect(result).toMatchObject({ value: { status: "sent" } });
           expect(states).toContain("delivered");
@@ -693,6 +769,8 @@ describe("durable outbound queue delivery", () => {
           expect(states).not.toContain("delivered");
         }
       } finally {
+        cron?.stop();
+        await cron?.waitForIdle();
         vi.unstubAllEnvs();
         await http.close();
       }

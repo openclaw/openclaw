@@ -45,6 +45,7 @@ function send(overrides: Partial<Parameters<typeof sendCronAnnouncePayloadStrict
 }
 
 describe("sendCronAnnouncePayloadStrict", () => {
+  let capturedQueueContext: ReturnType<typeof deliveryQueue.captureDeliveryQueueStateContext>;
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -52,6 +53,10 @@ describe("sendCronAnnouncePayloadStrict", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    capturedQueueContext = deliveryQueue.captureDeliveryQueueStateContext();
+    vi.spyOn(deliveryQueue, "captureDeliveryQueueStateContext").mockReturnValue(
+      capturedQueueContext,
+    );
     vi.spyOn(deliveryQueue, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
@@ -103,7 +108,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
         bestEffort: false,
         deliveryIntentId: "cron-direct-delivery:v1:cron:job-1:1000:telegram:bot-a:123:42",
       }),
-      undefined,
+      capturedQueueContext,
       undefined,
     );
   });
@@ -126,7 +131,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
             },
           ],
         }),
-        undefined,
+        capturedQueueContext,
         undefined,
       );
     },

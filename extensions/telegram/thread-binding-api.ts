@@ -5,6 +5,7 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
+  replaceTelegramTargetChatId,
 } from "./src/targets.js";
 import { resolveTelegramSendThreadSpec } from "./src/thread-spec.js";
 
@@ -119,5 +120,9 @@ export function resolveDeliveryPlacement(params: {
       }
     }
   }
-  return {};
+  const preparedInput = facts[0]?.requestedTo;
+  return typeof preparedInput === "string" &&
+    normalizeTelegramChatId(parseTelegramTarget(preparedInput).chatId) === undefined
+    ? { canonicalTo: replaceTelegramTargetChatId(preparedInput, chatId) }
+    : {};
 }
