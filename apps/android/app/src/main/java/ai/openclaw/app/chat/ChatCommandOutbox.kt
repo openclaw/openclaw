@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES
 import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Entity
@@ -28,6 +29,7 @@ internal const val OUTBOX_EXPIRED_ERROR = "expired"
 
 /** Delivery is ambiguous after dispatch without an acknowledgement; retry needs explicit intent. */
 internal const val OUTBOX_DELIVERY_UNCONFIRMED_ERROR = "delivery unconfirmed; retry manually"
+internal const val OUTBOX_TOO_LARGE_ERROR = "too large to send; delete it and send a smaller file"
 
 /** Legacy persisted reason for commands parked by earlier app versions. */
 internal const val OUTBOX_CONNECTION_CHANGED_ERROR = "connection changed before this command was sent; retry manually"
@@ -56,9 +58,7 @@ internal const val OUTBOX_ATTACHMENT_CHUNK_BYTES = 512 * 1024
 /** Upper bound of attachment bytes on one queued command (8 images plus a voice note fit). */
 internal const val OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES = 8L * 1024L * 1024L
 
-// Mirrors DEFAULT_CHAT_ATTACHMENT_MAX_MB in src/gateway/chat-attachments.ts. Only video raises
-// the durable command ceiling; existing image, audio, and document admission stays at 8 MiB.
-internal const val OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+internal const val OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES = GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES
 
 /** Upper bound of queued attachment bytes per gateway so the outbox database stays bounded. */
 internal const val OUTBOX_MAX_GATEWAY_ATTACHMENT_BYTES = 48L * 1024L * 1024L
@@ -80,6 +80,8 @@ enum class ChatOutboxStatus(
   ;
 
   internal val isPending: Boolean get() = this != Failed && this != Stopped
+
+  internal fun canRetry(lastError: String?): Boolean = this == Failed && chatOutboxDisplayError(lastError) != OUTBOX_TOO_LARGE_ERROR
 
   internal companion object {
     // Schema bumps migrate explicitly, so unknown values should not occur; park anything
@@ -134,7 +136,9 @@ data class ChatOutboxItem(
   val parkedWasAccepted: Boolean = false,
   /** Preserves ambiguous transport evidence across later branch parking. */
   val hadUnacknowledgedSend: Boolean = false,
-)
+) {
+  internal val canRetry: Boolean get() = status.canRetry(lastError)
+}
 
 // Gateway webchat normalizes the first line of /name, accepting whitespace or a colon before
 // the argument. An empty argument is a query; /name-like plugin commands are unrelated.
@@ -207,14 +211,8 @@ private fun OutboxAttachmentPayload.isVideo(): Boolean = type == "video" || mime
 
 internal fun outboxCommandAttachmentsWithinByteLimits(attachments: List<OutboxAttachmentPayload>): Boolean {
   val totalBytes = attachments.sumOf { it.bytes.size.toLong() }
-  val nonVideoBytes = attachments.filterNot(OutboxAttachmentPayload::isVideo).sumOf { it.bytes.size.toLong() }
-  val totalLimit =
-    if (attachments.any(OutboxAttachmentPayload::isVideo)) {
-      OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
-    } else {
-      OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
-    }
-  return totalBytes <= totalLimit && nonVideoBytes <= OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
+  val nonVideoBytes = attachments.sumOf { if (it.isVideo()) 0L else it.bytes.size.toLong() }
+  return totalBytes <= OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES && nonVideoBytes <= OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 }
 
 sealed interface ChatOutboxEnqueueResult {
@@ -930,7 +928,7 @@ class RoomChatCommandOutbox internal constructor(
       val target = dao.command(id) ?: return@withOutboxTransaction 0
       if (
         target.gatewayId != gateway ||
-        ChatOutboxStatus.fromDb(target.status) != ChatOutboxStatus.Failed ||
+        !ChatOutboxStatus.fromDb(target.status).canRetry(target.lastError) ||
         target.retryCount != expectedRetryCount ||
         target.lastError != expectedLastError
       ) {
@@ -1556,12 +1554,13 @@ class RoomChatCommandOutbox internal constructor(
     usePrepared(
       "UPDATE outbox_commands SET status = ?, lastError = ? WHERE gatewayId = ? AND sessionKey = ? " +
         "AND COALESCE(ownerAgentId, '') = ? AND status IN ('queued', 'sending', 'accepted', 'failed') " +
-        "AND id IN (SELECT commandId FROM outbox_delivery_state WHERE 1 = 1$epochFilter)",
+        "AND lastError IS NOT ? AND id IN (SELECT commandId FROM outbox_delivery_state WHERE 1 = 1$epochFilter)",
     ) { statement ->
       statement.bindText(1, ChatOutboxStatus.Failed.dbValue)
       statement.bindText(2, lastError + OUTBOX_BRANCH_PARK_MARKER + UUID.randomUUID())
       statement.bindScope(gatewayId, scope, startIndex = 3)
-      if (retainedEpoch != null) statement.bindInt(6, retainedEpoch)
+      statement.bindText(6, OUTBOX_TOO_LARGE_ERROR)
+      if (retainedEpoch != null) statement.bindInt(7, retainedEpoch)
       statement.step()
     }
   }
