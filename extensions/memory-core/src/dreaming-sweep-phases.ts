@@ -21,10 +21,13 @@ import {
   prepareRemDreaming,
 } from "./dreaming-phases.js";
 import { formatErrorMessage } from "./dreaming-shared.js";
-import { inspectWorkspaceFile, readWorkspaceText } from "./memory-workspace-files.js";
+import { readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
+import {
+  resolveShortTermSourcePathCandidates,
+  shortTermRecallSourceIsFile,
+} from "./short-term-promotion-record.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -81,7 +84,7 @@ export function createDreamingSourceFiles(
           return false;
         }
         try {
-          if (!(await inspectWorkspaceFile(params.workspaceDir, sourcePath)).isFile()) {
+          if (!(await shortTermRecallSourceIsFile(params.workspaceDir, sourcePath))) {
             continue;
           }
           if ((await readText(sourcePath)) !== undefined) {

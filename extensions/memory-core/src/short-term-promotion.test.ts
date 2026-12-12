@@ -1,4 +1,5 @@
 // Memory Core tests cover short term promotion plugin behavior.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -2672,6 +2673,23 @@ describe("short-term promotion", () => {
         expect((await fs.stat(workspaceDir)).mode & 0o7777).toBe(0o750);
         expect((await fs.stat(memoryPath)).mode & 0o7777).toBe(0o640);
       }
+    });
+
+    it("promotes a regular fallback behind a nonregular legacy alias", async (workspaceDir) => {
+      const source = "2026-04-02.md";
+      const alias = path.join(workspaceDir, source);
+      if (process.platform === "win32") {
+        await fs.mkdir(alias);
+      } else {
+        execFileSync("mkfifo", [alias], { timeout: 5_000 });
+      }
+      const snippet = "Keep the Tuesday deployment window.";
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", [snippet]);
+      const result = await applyAllCandidates(workspaceDir, [
+        promotionCandidateFixture({ path: source, snippet }),
+      ]);
+      expect(result.applied).toBe(1);
+      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(snippet);
     });
 
     it("keeps a stale source from pulling an oversized candidate into a fitting batch", async (workspaceDir) => {

@@ -41,7 +41,10 @@ import {
   buildPromotionRecallAnnotations,
   groupPromotionCandidatesByProjectKey,
 } from "./short-term-promotion-metadata.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
+import {
+  resolveShortTermSourcePathCandidates,
+  shortTermRecallSourceIsFile,
+} from "./short-term-promotion-record.js";
 import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type {
@@ -197,6 +200,9 @@ async function promotionSourceFingerprint(
 ): Promise<string> {
   for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, candidate.path)) {
     try {
+      if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
+        continue;
+      }
       const content = await readWorkspaceFile(workspaceDir, sourcePath);
       return createHash("sha256").update(content).digest("hex");
     } catch (error) {

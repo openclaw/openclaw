@@ -1,7 +1,10 @@
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readWorkspaceText } from "./memory-workspace-files.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
+import {
+  resolveShortTermSourcePathCandidates,
+  shortTermRecallSourceIsFile,
+} from "./short-term-promotion-record.js";
 import type { PromotionCandidate } from "./short-term-promotion-types.js";
 import {
   isGenericDailyHeading,
@@ -251,6 +254,9 @@ export async function rehydratePromotionCandidate(
   for (const sourcePath of sourcePaths) {
     let rawSource: string;
     try {
+      if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
+        continue;
+      }
       rawSource = await readWorkspaceText(workspaceDir, sourcePath);
     } catch (err) {
       if (extractErrorCode(err) === "ENOENT") {
