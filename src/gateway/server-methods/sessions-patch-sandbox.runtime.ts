@@ -15,6 +15,7 @@ import { operatorSessionCap, resolveGatewayOperatorRoleActor } from "../operator
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { prepareSessionPermissionModeAuthorization } from "../session-permission-authorization.js";
 import {
+  readCommittedSessionWorkerPlacement,
   readSessionWorkerPlacementAsync,
   type SessionWorkerPlacementContext,
 } from "../worker-environments/session-placement-lifecycle.js";
@@ -159,9 +160,10 @@ function validateSessionPatchSandboxChange(params: {
     return undefined;
   }
   const sessionId = params.existingEntry?.sessionId;
-  const placement = sessionId
-    ? params.context.workerSessionPlacementService?.getMany([sessionId]).get(sessionId)
-    : undefined;
+  const placement = readCommittedSessionWorkerPlacement({
+    context: params.context,
+    sessionId,
+  });
   if (
     isSessionControllerWorkActive(params.storePath, params.lifecycleIdentities, params.agentId) ||
     listAgentRunsForSession({ sessionKey: params.sessionKey, sessionId }).some(({ runId }) =>

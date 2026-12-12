@@ -41,10 +41,15 @@ function createFixture() {
     nodeDeviceId: "node-1",
   };
   const environments = new Map([[environment.environmentId, environment]]);
-  const placements: Pick<WorkerSessionPlacementStore, "getMany" | "getManyAsync"> = {
-    getMany: (ids: readonly string[]) =>
-      new Map(ids.includes(placement.sessionId) ? [[placement.sessionId, placement]] : []),
-    getManyAsync: async (ids) => placements.getMany(ids),
+  const readCommitted = (ids: readonly string[]) =>
+    new Map(ids.includes(placement.sessionId) ? [[placement.sessionId, placement]] : []);
+  const placements: Pick<
+    WorkerSessionPlacementStore,
+    "getMany" | "getManyAsync" | "getManyCommitted"
+  > = {
+    getMany: readCommitted,
+    getManyAsync: async (ids) => readCommitted(ids),
+    getManyCommitted: readCommitted,
   };
   const writeSession = (storePath = scope, sessionId = placement.sessionId) =>
     replaceSessionEntrySync(

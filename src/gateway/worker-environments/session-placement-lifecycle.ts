@@ -29,6 +29,7 @@ export type SessionWorkerPlacementContext = {
     Partial<
       Pick<
         WorkerSessionPlacementStore,
+        | "getManyCommitted"
         | "getManyAsync"
         | "retireSessionPlacement"
         | "listForReconcile"
@@ -197,20 +198,25 @@ export function resolveSessionWorkerPlacementMutationError(
 ): SessionWorkerPlacementMutationError | undefined {
   const guard = resolveSessionWorkerPlacementMutationGuard(
     params,
-    readSessionWorkerPlacement(params),
+    readCommittedSessionWorkerPlacement(params),
   );
   return guard.status === "blocked" ? guard.error : undefined;
 }
 
-function readSessionWorkerPlacement(params: {
+/** Read only a placement already committed to this process; never hydrate cold state here. */
+export function readCommittedSessionWorkerPlacement(params: {
   context: SessionWorkerPlacementContext;
   sessionId?: string;
 }): Placement | undefined {
-  return params.sessionId
-    ? params.context.workerSessionPlacementService
-        ?.getMany([params.sessionId])
-        .get(params.sessionId)
-    : undefined;
+  const service = params.context.workerSessionPlacementService;
+  if (!params.sessionId || !service) {
+    return undefined;
+  }
+  // Released Gateway contexts can still provide only the deprecated synchronous reader.
+  const placements = service.getManyCommitted
+    ? service.getManyCommitted([params.sessionId])
+    : service.getMany([params.sessionId]);
+  return placements.get(params.sessionId);
 }
 
 export async function readSessionWorkerPlacementAsync(params: {
@@ -224,7 +230,9 @@ export async function readSessionWorkerPlacementAsync(params: {
   // Released Gateway contexts may supply only the synchronous placement reader.
   const placements = service.getManyAsync
     ? await service.getManyAsync([params.sessionId])
-    : service.getMany([params.sessionId]);
+    : service.getManyCommitted
+      ? service.getManyCommitted([params.sessionId])
+      : service.getMany([params.sessionId]);
   return placements.get(params.sessionId);
 }
 
@@ -259,7 +267,7 @@ function createSessionWorkerPlacementMutationCheck(
   assertPlacement(expected);
   // SDK and foreign writers can bypass retained owner observations. Keep the
   // existing exact native predicate immediately before downstream effects.
-  return () => assertPlacement(readSessionWorkerPlacement(params));
+  return () => assertPlacement(readCommittedSessionWorkerPlacement(params));
 }
 
 export function prepareSessionWorkerPlacementMutationCheck(
@@ -268,7 +276,7 @@ export function prepareSessionWorkerPlacementMutationCheck(
 ) {
   return createSessionWorkerPlacementMutationCheck(
     params,
-    readSessionWorkerPlacement(params),
+    readCommittedSessionWorkerPlacement(params),
     operation,
   );
 }
@@ -300,7 +308,7 @@ function createSessionWorkerPlacementArchiveCheck(
   };
   assertPlacement(expected);
   return {
-    assertCurrent: () => assertPlacement(readSessionWorkerPlacement(params)),
+    assertCurrent: () => assertPlacement(readCommittedSessionWorkerPlacement(params)),
     cleanupPending: !isFailedWorkerPlacementEnvironmentGone({
       environmentService: params.context.workerEnvironmentService,
       placement: expected,
@@ -383,7 +391,7 @@ export async function prepareSessionWorkerPlacementStop(params: {
   }
   const beforeDrain: WorkerPlacementReclaimSourceCheck = (predecessor) => {
     params.authorize?.();
-    const current = readSessionWorkerPlacement(params);
+    const current = readCommittedSessionWorkerPlacement(params);
     const owned =
       expected && predecessor && predecessor.generation > expected.generation
         ? { ...expected, ...predecessor }
@@ -413,7 +421,7 @@ export async function prepareSessionWorkerPlacementStop(params: {
       beforeDrain,
     );
     params.authorize?.();
-    const settled = readSessionWorkerPlacement(params);
+    const settled = readCommittedSessionWorkerPlacement(params);
     if (
       (reclaimed.state !== "reclaimed" && reclaimed.state !== "local") ||
       !matches(reclaimed) ||

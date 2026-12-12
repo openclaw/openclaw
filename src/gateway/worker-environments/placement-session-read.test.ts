@@ -165,6 +165,10 @@ it("keeps cold async worker placement results independent of retained placement 
       sessionId: "caller-owned-placement",
     };
     expect(await store.getManyAsync([session.sessionId])).toEqual(new Map());
+    const warnings = vi.spyOn(process, "emitWarning");
+    expect(withoutHostSql(() => store.getManyCommitted([session.sessionId]))).toEqual(new Map());
+    expect(warnings).not.toHaveBeenCalled();
+    warnings.mockRestore();
     expect(withoutHostSql(() => store.getMany([session.sessionId]))).toEqual(new Map());
     const environment = { environmentId: "caller-owned-environment", ownerEpoch: 7 };
     await advancePlacementFixtureToActive(store, database, session, environment);
