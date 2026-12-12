@@ -485,7 +485,7 @@ extension ChatTranscriptPresentation.Inputs {
         rows = rows.compactMap { row in
             switch row {
             case let .message(message):
-                return isMessageVisible(message) ? row : nil
+                return isMessageVisible(message) ? .message(message.projectingHostedWidgets()) : nil
             case let .completedWork(work):
                 let visible = work.messages.filter(isMessageVisible)
                 return visible.isEmpty ? nil : .completedWork(work.replacingMessages(visible))
