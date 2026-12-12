@@ -402,6 +402,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/talk/relay/continuous-output.test.ts",
   "src/gateway/talk/relay/google-live-unannounced-response.test.ts",
   "src/gateway/talk/relay/index.test.ts",
+  "src/gateway/talk/relay/provider-failure-log.test.ts",
   "src/gateway/talk/relay/transcript-readiness.test.ts",
   "src/gateway/talk/relay/unannounced-response.test.ts",
   "src/gateway/test-helpers.acquisition.test.ts",

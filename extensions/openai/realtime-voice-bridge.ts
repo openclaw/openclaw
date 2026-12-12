@@ -17,6 +17,7 @@ import {
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
+  createRealtimeProviderError,
   readRealtimeErrorDetail,
   resolveOpenAIRealtimeRequestHeaders,
 } from "./realtime-provider-shared.js";
@@ -85,10 +86,10 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       onReset: () => this.resetTerminalState(),
       startupError: (error, url) =>
         isDirectOpenAIRealtimeWebSocketUrl(url) && isOpenAIRealtimeStartupAuthFailure(error)
-          ? new Error(OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED)
+          ? createRealtimeProviderError(error, OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED)
           : error instanceof Error
             ? error
-            : new Error(readRealtimeErrorDetail(error)),
+            : createRealtimeProviderError(error),
       fatalEventError: (error, event) =>
         event?.type === "session.updated"
           ? { code: 1011, reason: "Readiness callback failed" }
@@ -512,7 +513,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         return;
 
       case "conversation.item.input_audio_transcription.failed":
-        this.config.onError?.(new Error(readRealtimeErrorDetail(event.error)));
+        this.config.onError?.(createRealtimeProviderError(event.error));
         break;
 
       case "conversation.item.added":
@@ -580,11 +581,11 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
               response: { status: "failed", status_details: { error: event.error } },
             },
             connection,
-            () => this.config.onError?.(new Error(detail)),
+            () => this.config.onError?.(createRealtimeProviderError(event.error)),
           );
           return;
         }
-        this.config.onError?.(new Error(detail));
+        this.config.onError?.(createRealtimeProviderError(event.error));
       }
 
       default:

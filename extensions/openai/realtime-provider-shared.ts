@@ -28,6 +28,22 @@ export function readRealtimeErrorDetail(error: unknown): string {
   return "Unknown error";
 }
 
+/** A realtime `error` payload as an Error that keeps the provider's own failure type and code. */
+export function createRealtimeProviderError(
+  error: unknown,
+  message = readRealtimeErrorDetail(error),
+): Error {
+  const record = asOptionalRecord(error);
+  const type = normalizeOptionalString(record?.type);
+  const code = normalizeOptionalString(record?.code);
+  return Object.assign(
+    new Error(message),
+    type || code
+      ? { providerFailure: { ...(type ? { type } : {}), ...(code ? { code } : {}) } }
+      : {},
+  );
+}
+
 export function resolveOpenAIProviderConfigRecord(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
