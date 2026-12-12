@@ -17,33 +17,51 @@ extension OpenClawChatViewModel {
 
     /// Sequence and token telemetry do not change which runs are active.
     var liveRunStateByRunID: [String: ChatLiveRunState] {
-        get {
-            self.access(keyPath: \.liveRunStateByRunID)
-            return self.liveRunStateStorage
-        }
-        set {
-            let lifecycle: (ChatLiveRunState) -> ChatLiveRunState = { state in
-                var state = state
-                state.sequence = 0
-                state.outputTokens = nil
-                return state
-            }
-            let lifecycleChanged = newValue.mapValues(lifecycle) != self.liveRunStateStorage.mapValues(lifecycle)
-            let tokensChanged = newValue.compactMapValues(\.outputTokens) !=
-                self.liveRunStateStorage.compactMapValues(\.outputTokens)
-            let update = {
-                if lifecycleChanged {
-                    self.withMutation(keyPath: \.liveRunStateByRunID) { self.liveRunStateStorage = newValue }
-                } else {
-                    self.liveRunStateStorage = newValue
-                }
-            }
-            if tokensChanged {
-                self.withMutation(keyPath: \.liveRunOutputTokens, update)
+        self.access(keyPath: \.liveRunStateByRunID)
+        return self.liveRunStateStorage
+    }
+
+    private func mutateLiveRunState(lifecycle: Bool, tokens: Bool, _ update: () -> Void) {
+        func apply() {
+            if lifecycle {
+                self.withMutation(keyPath: \.liveRunStateByRunID, update)
             } else {
                 update()
             }
         }
+        if tokens {
+            self.withMutation(keyPath: \.liveRunOutputTokens, apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func setLiveRunState(_ state: ChatLiveRunState?, for runID: String) {
+        let previous = self.liveRunStateStorage[runID]
+        guard previous != state else { return }
+        self.mutateLiveRunState(
+            lifecycle: (previous?.terminal == true) != (state?.terminal == true),
+            tokens: previous?.outputTokens != state?.outputTokens)
+        {
+            self.liveRunStateStorage[runID] = state
+        }
+    }
+
+    func clearLiveRunStates() {
+        guard !self.liveRunStateStorage.isEmpty else { return }
+        self.mutateLiveRunState(
+            lifecycle: self.liveRunStateStorage.values.contains(where: \.terminal),
+            tokens: self.liveRunStateStorage.values.contains { $0.outputTokens != nil })
+        {
+            self.liveRunStateStorage.removeAll()
+        }
+    }
+
+    func recordAgentAssistantText(for runID: String) {
+        var state = self.liveRunStateStorage[runID] ?? ChatLiveRunState()
+        guard !state.hasAgentAssistantText else { return }
+        state.hasAgentAssistantText = true
+        self.setLiveRunState(state, for: runID)
     }
 
     func usesMutableContractRouting(sessionKey: String, contract: String?) -> Bool {
@@ -152,15 +170,11 @@ extension OpenClawChatViewModel {
             }
             return runID
         }
-        let authoritativeRunIDs = Set(normalized)
-        let removedStates = self.liveRunStateByRunID.filter { !authoritativeRunIDs.contains($0.key) }
-        for (runID, state) in removedStates where state.terminal || !self.pendingRuns.contains(runID) {
-            // Explicit absence releases a terminal tombstone, but the sequence
-            // stays monotonic if the gateway later reuses the same run ID.
-            self.liveRunStateByRunID[runID] = ChatLiveRunState(
-                sequence: state.sequence,
-                outputTokens: nil,
-                terminal: false)
+        for (runID, state) in self.liveRunStateStorage {
+            let released = ChatLiveRunState(sequence: state.sequence)
+            if state != released, !seen.contains(runID), state.terminal || !self.pendingRuns.contains(runID) {
+                self.setLiveRunState(released, for: runID)
+            }
         }
         guard normalized != self.activeSessionRunIDs else { return }
         self.activeSessionRunIDs = normalized
@@ -190,7 +204,7 @@ extension OpenClawChatViewModel {
         if let outputTokens {
             state.outputTokens = max(outputTokens, state.outputTokens ?? 0)
         }
-        self.liveRunStateByRunID[runID] = state
+        self.setLiveRunState(state, for: runID)
         return true
     }
 
@@ -200,19 +214,19 @@ extension OpenClawChatViewModel {
         // session snapshot releases their terminal tombstone.
         self.invalidateRunSnapshots()
         let previous = self.liveRunStateByRunID[runID]
-        self.liveRunStateByRunID[runID] = ChatLiveRunState(
-            sequence: previous?.sequence ?? 0,
-            outputTokens: previous?.outputTokens,
-            terminal: true)
+        self.setLiveRunState(
+            ChatLiveRunState(sequence: previous?.sequence ?? 0, outputTokens: previous?.outputTokens, terminal: true),
+            for: runID)
     }
 
     func clearLiveRunState(for runID: String) {
-        self.liveRunStateByRunID[runID] = nil
+        self.setLiveRunState(nil, for: runID)
     }
 
     func invalidateIncompleteLiveRunUsage() {
-        for (runID, state) in self.liveRunStateByRunID where !state.terminal && state.outputTokens != nil {
-            self.liveRunStateByRunID[runID]?.outputTokens = nil
+        for (runID, var state) in self.liveRunStateStorage where !state.terminal && state.outputTokens != nil {
+            state.outputTokens = nil
+            self.setLiveRunState(state, for: runID)
         }
     }
 
