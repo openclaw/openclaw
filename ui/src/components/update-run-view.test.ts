@@ -19,6 +19,8 @@ const project = (patch: Partial<Run>) => projectUpdateRun(run(patch));
 function mount(initial: Partial<Run>) {
   const [current, setRecord] = createSignal(run(initial));
   const [connected, setConnected] = createSignal(true);
+  const [restartScheduled, setRestartScheduled] = createSignal(false);
+  const [live, setLive] = createSignal(true);
   const { container } = mountSolid(() =>
     createComponent(UpdateRunView, {
       get run() {
@@ -26,6 +28,12 @@ function mount(initial: Partial<Run>) {
       },
       get connected() {
         return connected();
+      },
+      get restartScheduled() {
+        return restartScheduled();
+      },
+      get live() {
+        return live();
       },
     }),
   );
@@ -39,7 +47,18 @@ function mount(initial: Partial<Run>) {
     setRecord(run(patch));
     flush();
   };
-  return { element, find, text, output, summary, update, setRecord, setConnected };
+  return {
+    element,
+    find,
+    text,
+    output,
+    summary,
+    update,
+    setRecord,
+    setConnected,
+    setRestartScheduled,
+    setLive,
+  };
 }
 
 afterEach(() => {
@@ -257,7 +276,7 @@ it("follows run output on opening and updates, preserving scrollback until a new
   const disclosure = element.querySelector<HTMLDetailsElement>(".update-run-view__step-list")!;
   const list = find(".update-run-view__step-scroll")!;
   const streams = [list, find(".update-run-view__details")!];
-  expect(streams[1]!.textContent).toBe("No step details recorded yet.");
+  expect(streams[1]!.textContent).toBe("Still running. This step has not recorded any output.");
   const scrollTo = (expected: number, next: number) => {
     for (const stream of streams) {
       expect(stream.scrollTop).toBe(expected);
@@ -314,6 +333,83 @@ it.each([
   });
   expect(find('[data-oracle="version"]')?.getAttribute("data-state")).toBe(state);
   expect(text('[aria-label="Update report"]')).toContain("restart-revision-unavailable");
+});
+
+it("names a silent Git build and shows how long it has been running", () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const startedAtMs = 1_000_000 - 331_500;
+  const { element, output, summary, setConnected, setLive } = mount({
+    target: { kind: "git", sha: "target" },
+    steps: [
+      makeStep("requested"),
+      { step: "staging", status: "in_progress", startedAtMs: startedAtMs - 45_000 },
+      makeStep("prepare:worktree"),
+      makeStep("prepare:install"),
+      { step: "prepare:build", status: "in_progress", startedAtMs },
+    ],
+  });
+  vi.advanceTimersByTime(1000);
+  flush();
+  expect(summary()).toContain("Building OpenClaw");
+  expect(output()).toBe("Running for 5m 32s. This step has not recorded any output.");
+  expect(element.querySelector('[data-step="prepare:build"]')?.getAttribute("aria-label")).toBe(
+    "Building OpenClaw: In progress",
+  );
+  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).toContain(
+    "In progress · 5m 32s",
+  );
+  expect(element.querySelector('[data-step="prepare:worktree"]')?.textContent).toContain(
+    "Checking out the selected revision",
+  );
+  expect(element.querySelector('[data-step="staging"]')?.textContent).toContain(
+    "In progress · 6m 17s",
+  );
+
+  // A retained run may have ended while disconnected: stop claiming live progress.
+  setConnected(false);
+  setLive(false);
+  vi.advanceTimersByTime(30_000);
+  flush();
+  const retained = () => {
+    expect(output()).toBe("No step details recorded yet.");
+    expect(element.querySelector('[data-step="prepare:build"]')?.textContent).not.toContain("·");
+    expect(element.querySelector('[data-step="staging"]')?.textContent).not.toContain("·");
+  };
+  retained();
+  // Reconnecting alone republishes the retained row; only a fresh read resumes timing.
+  setConnected(true);
+  vi.advanceTimersByTime(1000);
+  flush();
+  retained();
+  setLive(true);
+  flush();
+  expect(output()).toBe("Running for 6m 3s. This step has not recorded any output.");
+  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).toContain(
+    "In progress · 6m 3s",
+  );
+});
+
+it("says the restart is only scheduled while its owner vouches for the serving connection", () => {
+  const { element, text, setConnected, setRestartScheduled } = mount({
+    phase: "restarting",
+    steps: [makeStep("restarting", "in_progress")],
+  });
+  const restartLabel = () =>
+    element
+      .querySelector('.update-run-view__phases [data-step="restarting"]')
+      ?.getAttribute("aria-label");
+  expect(text("h3")).toContain("OpenClaw update in progress: restarting");
+  expect(restartLabel()).toBe("Restarting: In progress");
+  setRestartScheduled(true);
+  flush();
+  expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
+  expect(restartLabel()).toBe("Waiting to restart: In progress");
+  // The owner withdraws the decision when the connection drops.
+  setConnected(false);
+  setRestartScheduled(false);
+  flush();
+  expect(text("h3")).toBe("Gateway restarting…");
+  expect(restartLabel()).toBe("Restarting: In progress");
 });
 
 it("keeps the view mounted across a restart and replaces progress with a visible success report", () => {
