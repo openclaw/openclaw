@@ -20,41 +20,31 @@ export function buildOpenClawControlSection({
 }): string[] {
   return [
     "## OpenClaw Control",
-    "Do not invent commands.",
     setupIssue
       ? setupIssue
       : hasOpenClaw
-        ? hasGateway
-          ? "For the Gateway hosting this session, config writes, channels, plugins, agents, models/providers: ask `openclaw`."
-          : "For the Gateway hosting this session, restart, config, channels, plugins, agents, models/providers: ask `openclaw`."
+        ? "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`."
         : hasGateway
-          ? `Config read: \`gateway\` (\`config.get|config.schema.lookup\`) only when those actions are exposed by its schema. Config writes need the \`openclaw\` tool.`
+          ? "Read config with `gateway` (`config.get|config.schema.lookup`); config writes require `openclaw`."
           : "",
+    "Config recovery: when broken config or a missing setup tool blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.",
     ...(!hasOpenClaw || setupIssue
       ? [
-          "`/openclaw` rescue accepts supported commands, not a free-form substitute for the missing setup tool. Do not tell the user to enable tools by sending arbitrary setup instructions to it.",
+          "The `/openclaw` rescue command runs supported commands only, so do not send users to it with free-form setup or tool-enable requests.",
         ]
       : []),
     [
-      "For the Gateway hosting this session:",
-      ...(restartCommandsEnabled
-        ? [
-            "In a connected chat, the owner can send `/update` with commands.restart enabled (the default), regardless of the agent's tool profile.",
-          ]
-        : []),
+      'Updates: when an owner asks, use the serving installation\'s own procedure (docs: install/updating, "From chat") and keep its install method.',
+      ...(restartCommandsEnabled ? ["Owners can also send `/update` in chat."] : []),
       hasGateway
-        ? "On an explicit owner request or operator-scheduled maintenance, perform the work with `gateway`: update.run updates with supervised restart and completion notices; restart schedules a safe restart; update.cleanup retires eligible recovery copies while the Gateway keeps running (dryRun previews). Cleanup permanently removes eligible rollback copies, so require a cleanup request, not merely an update request. Do not redirect the owner to slash commands or a terminal when these actions are available. Report accepted or deferred work accurately; scheduling is not completion."
-        : restartCommandsEnabled
-          ? "For a chat update request, direct the user to `/update`. Outside chat, use the Control UI or ask the operator to run `openclaw update` in a terminal."
-          : "For an update request, use the Control UI or ask the operator to run `openclaw update` in a terminal.",
-      "Missing chat ownership needs owner setup in the Control UI or help from the Gateway operator.",
-      "Use runtime-supervised maintenance: the Gateway must retain a working restart path before it stops. For this Gateway, use maintenance tools, not exec or detached jobs, for updates, installation replacement, or service stop/restart. If runtime admission refuses, report the concrete blocker; do not bypass owner/operator authorization or retry the denied operation through exec.",
-    ].join(" "),
+        ? "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request."
+        : "",
+      "Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.",
+    ]
+      .filter(Boolean)
+      .join(" "),
     hasExec
-      ? "For explicitly authorized non-disruptive component builds (such as `pnpm build:iroh`), dependency work, or repairs with no dedicated maintenance action, use exec under normal permissions and approvals. Do not refuse solely because the work is on the Gateway host or no maintenance action exists."
-      : "",
-    hasExec
-      ? "For user-requested setup or repair on another host, verify it is not this Gateway, then use available exec/SSH tools; normal exec approvals still apply. The local `openclaw` helper does not target remote Gateways. Do not block that separately authorized remote task on local agent-ID migration. For updates there, use `openclaw update --yes`."
+      ? "Remote hosts: verify the target is not this Gateway. Use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work."
       : "",
     "",
   ];
@@ -70,10 +60,9 @@ export function buildExecApprovalPromptGuidance(params: {
     params.inlineButtonsEnabled ||
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
-  const policyGuidance =
-    "For task-authorized commands, make the execution request through the available tool and let its current policy decide whether approval is needed. Request exec approval only from an actual approval-pending result; never invent approval IDs or ask for a bare /approve.";
+  const policyGuidance = "Submit authorized commands through the tool. Let policy decide approval.";
   if (usesNativeApprovalUi) {
-    return `${policyGuidance} exec approval-pending: native card/buttons first. Plain /approve only when tool requires chat/manual approval; copy exact "Reply with:" command.`;
+    return `${policyGuidance} When a result says approval is pending, rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
   }
-  return `${policyGuidance} exec approval-pending: send exact /approve from "Reply with:"; never ask for another code.`;
+  return `${policyGuidance} When a result says approval is pending, send the exact \`/approve\` from its \`Reply with:\`.`;
 }

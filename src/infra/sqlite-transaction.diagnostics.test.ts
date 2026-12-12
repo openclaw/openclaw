@@ -1,6 +1,7 @@
 import { isMainThread, threadId } from "node:worker_threads";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { observeConnection } from "./database-engine/observation.js";
+import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import {
   expectSettledEntries,
   readEntryIds as readEntries,
@@ -9,6 +10,7 @@ import {
   spySqliteExec,
   thrownBy,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import { stageSqliteTransactionState } from "./sqlite-post-commit.js";
 import { withSqliteReaderOwner } from "./sqlite-reader-lifecycle.js";
 import {
   runSqliteDeferredTransactionSync,
@@ -55,6 +57,77 @@ function asWorker(
 }
 
 const thread = { isMainThread, pid: process.pid, threadId };
+
+it.each([
+  ["BEGIN IMMEDIATE", "sync-wait:sqlite-begin"],
+  ["COMMIT", "sync-wait:sqlite-commit"],
+])("attributes a slow %s to its synchronous boundary", (sql, task) => {
+  const { db, advance, run } = fixture();
+  const monitor = createMainThreadStallMonitor(() => Date.now());
+  onTestFinished(monitor.stop);
+  spySqliteExec(db, (statement) => {
+    if (statement === sql) {
+      advance(400);
+    }
+  });
+  run(() => db.exec("INSERT INTO entries VALUES ('fixture', 'value')"));
+  expect(readEntries(db)).toEqual(["fixture"]);
+  expect(monitor.drain().stalls).toEqual([expect.objectContaining({ task, elapsedMs: 400 })]);
+});
+
+it.each([false, true])("reports affected rows in write holds (bigints=%s)", (bigints) => {
+  const { db, advance, run, logger } = fixture();
+  observeConnection(db);
+  const insert = db.prepare("INSERT INTO entries VALUES (?, ?)");
+  const update = db.prepare("UPDATE entries SET value = ?");
+  const remove = db.prepare("DELETE FROM entries WHERE id <= ?");
+  for (const statement of [insert, update, remove]) {
+    statement.setReadBigInts(bigints);
+  }
+  run(
+    () => {
+      for (let index = 0; index < 5; index++) {
+        insert.run(String(index), "private-value");
+      }
+      update.run("private-update");
+      remove.run("1");
+      remove.run("4");
+      remove.run("4");
+      expect(() => insert.run("invalid-binding-count")).toThrow();
+      expect(db.prepare("SELECT id FROM entries").all()).toEqual([]);
+      advance(1_200);
+    },
+    { operationLabel: "audit.writer.process" },
+  );
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.warn.mock.calls[0]?.[0]).toBe("slow SQLite transaction hold");
+  const statements = logger.warn.mock.calls[0]?.[1].statementTiming.statements;
+  for (const [operation, count, changes] of [
+    ["INSERT", 6, 5],
+    ["UPDATE", 1, 5],
+    ["DELETE", 3, 5],
+  ]) {
+    expect(
+      statements.find((entry: { operation: string }) => entry.operation === operation),
+    ).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{16}$/),
+      operation,
+      count,
+      changes,
+      totalMs: expect.any(Number),
+      maxMs: expect.any(Number),
+    });
+  }
+  expect(statements.find((entry: { operation: string }) => entry.operation === "SELECT")).toEqual({
+    id: expect.stringMatching(/^[a-f0-9]{16}$/),
+    operation: "SELECT",
+    count: 1,
+    rows: 0,
+    totalMs: expect.any(Number),
+    maxMs: expect.any(Number),
+  });
+  expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/entries|private|binding/);
+});
 
 it("names the admitted writer in a contending BEGIN and clears it after rollback", () => {
   const filename = resources.file();
@@ -106,11 +179,14 @@ it("names the admitted writer in a contending BEGIN and clears it after rollback
 
 it.each([
   "session.lifecycle.delete",
+  "session.cold.batch",
+  "session.cold.sweep",
   "session.transcript.append-turn",
   "session.transcript.prepare-rewrite",
   "session.metadata.append",
   "trajectory.runtime.append",
   "session context snapshot read",
+  "cold transcript selection",
   "sessions.transcript-maintenance",
   "sessions.transcript-hydration.cron-model",
 ])(
@@ -197,6 +273,73 @@ it.each([
   },
 );
 
+it.each(["success", "prepare-failure", "commit-failure"] as const)(
+  "correlates completion phases without payloads on %s",
+  (outcome) => {
+    const { db, advance, run, logger } = fixture();
+    const events: string[] = [];
+    const execSpy = spySqliteExec(db, (sql) => {
+      if (sql.startsWith("BEGIN")) {
+        advance(1_100);
+      }
+      if (sql === "COMMIT") {
+        advance(1_300);
+        if (outcome === "commit-failure") {
+          throw new Error("commit rejected");
+        }
+      }
+    });
+    // Logging itself must not inflate the measured db.exec call.
+    logger.warn.mockImplementation(() => advance(17));
+    const attempt = () =>
+      run(
+        () => {
+          db.prepare("INSERT INTO entries VALUES (?, ?)").run("private-session", "private-message");
+          stageSqliteTransactionState(db, {
+            prepareCommit() {
+              advance(250);
+              if (outcome === "prepare-failure") {
+                throw new Error("prepare rejected");
+              }
+            },
+            commit() {
+              events.push("published");
+            },
+            rollback() {
+              events.push("rolled-back");
+            },
+          });
+          advance(10);
+        },
+        { operationLabel: "session.transcript.locked-write", slowTransactionHoldMs: 0 },
+      );
+    if (outcome === "success") {
+      attempt();
+    } else {
+      expect(attempt).toThrow(
+        outcome === "prepare-failure" ? "prepare rejected" : "commit rejected",
+      );
+    }
+    expectSettledEntries(db, outcome === "success" ? ["private-session"] : []);
+    expect(events).toEqual([outcome === "success" ? "published" : "rolled-back"]);
+    const records = logger.warn.mock.calls.map(([, fields]) => fields);
+    const hold = records.at(-1);
+    expect(hold).toMatchObject({
+      transactionId: expect.any(String),
+      phases: {
+        prepareCommitMs: 250,
+        nativeCommitMs: outcome === "prepare-failure" ? 0 : 1_300,
+      },
+    });
+    expect(records.every((record) => record.transactionId === hold?.transactionId)).toBe(true);
+    expect(JSON.stringify(records)).not.toMatch(/private-session|private-message|INSERT INTO/);
+    logger.warn.mockClear();
+    execSpy.mockRestore();
+    run(() => advance(1_100));
+    expect(logger.warn.mock.calls.at(-1)?.[1].transactionId).not.toBe(hold?.transactionId);
+  },
+);
+
 it.each(["callback", "commit"])("attributes a metadata relay wait during %s", (stage) => {
   const { db, advance, run, warning } = fixture();
   const admission = createSqliteWorkerOperationAdmission((_request, grant) => grant());
@@ -235,6 +378,8 @@ it.each(["callback", "commit"])("attributes a metadata relay wait during %s", (s
       hostAdmissionWaitMs: 0,
       databaseAdmissionWaitMs: 1_000,
       commitMs: 3,
+      prepareCommitMs: 0,
+      nativeCommitMs: stage === "commit" ? 1_003 : 3,
     },
   });
 });
@@ -315,6 +460,8 @@ it("separates preparation, SQL, host wait and a failed COMMIT", () => {
       hostAdmissionWaitMs: 700,
       databaseAdmissionWaitMs: 0,
       commitMs: 500,
+      prepareCommitMs: 0,
+      nativeCommitMs: 500,
     },
   });
 });
@@ -371,6 +518,7 @@ it.each([
       elapsedMs: 1_500,
       context: { sessionId: "session-diagnostics", rows: 1 },
       step: "commit",
+      transactionId: expect.any(String),
     });
     warning("hold", {
       ...labels,

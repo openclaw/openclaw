@@ -5,6 +5,7 @@ import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { readExistingWorktreePaths } from "../agents/worktrees/registry-read.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import {
   createConfigIO,
@@ -18,6 +19,7 @@ import {
   resolveBackupConfigCapture,
   type BackupConfigCapture,
 } from "../infra/backup-config-capture.js";
+import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import { resolveAgentPortRoots } from "../infra/database-engine/agent-port.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import {
@@ -25,7 +27,7 @@ import {
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { expandHomePrefix } from "../infra/home-dir.js";
+import { expandHomePrefix, resolveFilesystemPath } from "../infra/home-dir.js";
 import { canonicalizeContainmentRoot } from "../infra/path-containment.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { assertNotUpdateCapturePath, isUpdateCapturePath } from "../infra/update-capture-paths.js";
@@ -113,7 +115,7 @@ export function resolveRequiredBackupPath(
 ): string {
   const trimmed = value?.trim();
   if (!trimmed) {
-    throw new Error(`Missing required ${label} value.`);
+    throwExpectedCliError(`Missing required ${label} value.`);
   }
   return resolveUserPath(trimmed);
 }
@@ -123,9 +125,15 @@ export function resolveBackupArchivePath(
   label: "--output" | "<archive>" | "--target",
 ): string {
   if (!value?.trim()) {
-    throw new Error(`Missing required ${label} value.`);
+    throwExpectedCliError(`Missing required ${label} value.`);
   }
-  return path.resolve(expandHomePrefix(value));
+  try {
+    return resolveFilesystemPath(expandHomePrefix(value));
+  } catch (error) {
+    return throwExpectedCliError(
+      terminalText`Could not resolve ${label}: ${formatErrorMessage(error)}`,
+    );
+  }
 }
 
 type BackupAssetKind = "state" | "config" | "credentials" | "workspace" | "agent" | "managed skill";
@@ -201,6 +209,7 @@ async function resolveBackupPlanFromPaths(params: {
   onlyConfig?: boolean;
   skillDiscoveryLimits?: ResolvedSkillDiscoveryLimits;
   nowMs?: number;
+  onProgress?: ReportBackupProgress;
 }) {
   const includeWorkspace = params.includeWorkspace ?? true;
   const onlyConfig = params.onlyConfig ?? false;
@@ -267,6 +276,7 @@ async function resolveBackupPlanFromPaths(params: {
     pluginRoots: params.pluginInventory?.pluginRoots ?? [],
     localCompanion: params.localCompanion,
     onlyConfig,
+    onProgress: params.onProgress,
   });
 
   if (onlyConfig) {
@@ -597,6 +607,7 @@ export async function resolveBackupPlanFromDisk(
     localCompanion?: boolean;
     onlyConfig?: boolean;
     nowMs?: number;
+    onProgress?: ReportBackupProgress;
   } = {},
 ) {
   if (params.onlyConfig) {
@@ -628,6 +639,7 @@ async function resolveBackupPlanFromState(params: {
   localCompanion?: boolean;
   onlyConfig?: boolean;
   nowMs?: number;
+  onProgress?: ReportBackupProgress;
 }) {
   const includeWorkspace = params.includeWorkspace ?? true;
   const onlyConfig = params.onlyConfig ?? false;
@@ -716,6 +728,7 @@ async function resolveBackupPlanFromState(params: {
     configCapture,
     localCompanion: params.localCompanion,
     includeWorkspace,
+    onProgress: params.onProgress,
     onlyConfig,
     skillDiscoveryLimits: resolveSkillDiscoveryLimits(discoverySnapshot.config),
     nowMs: params.nowMs,

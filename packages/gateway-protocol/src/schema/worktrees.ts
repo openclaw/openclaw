@@ -1,5 +1,6 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
+import { WORKTREE_SESSION_OWNER_BATCH_SIZE } from "../worktree-session-owner-limit.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
@@ -39,6 +40,13 @@ const WorktreeRunEndCleanupSchema = Type.Union([
   }),
 ]);
 
+const WorktreeCleanupSchema = closedObject({
+  state: Type.String({ enum: ["preserved", "retrying"] }),
+  reason: NonEmptyString,
+  attempts: Type.Integer({ minimum: 1 }),
+  nextAttemptAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+});
+
 export const WorktreeRecordSchema = closedObject({
   id: NonEmptyString,
   name: WorktreeNameSchema,
@@ -55,11 +63,28 @@ export const WorktreeRecordSchema = closedObject({
   removedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   runEndCleanup: Type.Optional(WorktreeRunEndCleanupSchema),
   gcProtection: Type.Optional(NonEmptyString),
+  cleanup: Type.Optional(WorktreeCleanupSchema),
 });
 
 export const WorktreesListParamsSchema = closedObject({});
 export const WorktreesListResultSchema = closedObject({
   worktrees: Type.Array(WorktreeRecordSchema),
+});
+
+export const WorktreesSessionOwnersParamsSchema = closedObject({
+  keys: Type.Array(NonEmptyString, { minItems: 1, maxItems: WORKTREE_SESSION_OWNER_BATCH_SIZE }),
+});
+export const WorktreesSessionOwnersResultSchema = closedObject({
+  sessions: Type.Array(
+    closedObject({
+      requestedKey: NonEmptyString,
+      key: NonEmptyString,
+      agentId: NonEmptyString,
+      label: Type.Optional(Type.String()),
+      displayName: Type.Optional(Type.String()),
+      boardFace: Type.Optional(Type.Union([Type.Literal("chat"), Type.Literal("dashboard")])),
+    }),
+  ),
 });
 
 export const WorktreesCreateParamsSchema = closedObject({
@@ -74,12 +99,14 @@ export const WorktreesCreateParamsSchema = closedObject({
 export const WorktreesRemoveParamsSchema = closedObject({
   id: NonEmptyString,
   force: Type.Optional(Type.Boolean()),
+  retryPreserved: Type.Optional(Type.Boolean()),
   ifLossless: Type.Optional(Type.Boolean()),
   exactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
 export const WorktreesRemoveResultSchema = closedObject({
   removed: Type.Boolean(),
+  preserved: Type.Optional(WorktreeCleanupSchema),
   snapshotRef: Type.Optional(NonEmptyString),
   /** Why the pre-removal snapshot failed; removal may have stopped or continued without one. */
   snapshotError: Type.Optional(NonEmptyString),
@@ -107,12 +134,14 @@ export const WorktreesBranchesResultSchema = closedObject({
   defaultBranch: Type.Optional(NonEmptyString),
   headBranch: Type.Optional(NonEmptyString),
   repositoryStatus: Type.Optional(WorktreeRepositoryStatusSchema),
+  requiresWorktree: Type.Optional(Type.Boolean()),
   branchesUnavailable: Type.Optional(Type.Boolean()),
   refreshing: Type.Optional(Type.Boolean()),
 });
 
 export const WorktreesRestoreParamsSchema = closedObject({
   id: NonEmptyString,
+  sessionKey: Type.Optional(NonEmptyString),
   recoverExactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -213,6 +242,8 @@ export const WorktreesRetireSnapshotResultSchema = closedObject({
 export type WorktreeRecord = Static<typeof WorktreeRecordSchema>;
 export type WorktreesListParams = Static<typeof WorktreesListParamsSchema>;
 export type WorktreesListResult = Static<typeof WorktreesListResultSchema>;
+export type WorktreesSessionOwnersParams = Static<typeof WorktreesSessionOwnersParamsSchema>;
+export type WorktreesSessionOwnersResult = Static<typeof WorktreesSessionOwnersResultSchema>;
 export type WorktreesCreateParams = Static<typeof WorktreesCreateParamsSchema>;
 export type WorktreesRemoveParams = Static<typeof WorktreesRemoveParamsSchema>;
 export type WorktreesRemoveResult = Static<typeof WorktreesRemoveResultSchema>;

@@ -4,7 +4,8 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
-import { click, expectCalls, inputValue } from "./cron-assertions.test-support.ts";
+import { getCronFeedback } from "../../lib/cron/index.ts";
+import { click, expectCalls, inputValue, waitForElement } from "./cron-assertions.test-support.ts";
 import {
   createContext,
   createGateway,
@@ -99,6 +100,8 @@ it("keeps primary account directory targets out of failure-alert suggestions", a
       failureAlert: { channel: "telegram", accountId: "personal", to: "-100personal" },
     }),
   );
+  // Delivery settings live in the automation's settings, opened from Edit.
+  (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
   const optionsFor = (selector: string) => {
     const input = page.querySelector<HTMLInputElement>(selector);
     expect(input).not.toBeNull();
@@ -135,6 +138,37 @@ it("keeps account and topic routing operator-authored without rediscovering cach
   page.patchForm({ deliveryThreadId: "42" });
   page.patchForm({ deliveryTo: "-100new" });
   expect(page.cron.cronForm).toMatchObject(workRoute);
+});
+
+it("restores saved recipient suggestions when canceling an edit with a directory read pending", async () => {
+  const pending = pendingDirectory();
+  const request = directoryRequest((params) =>
+    (params as { agentId: string }).agentId === "temporary"
+      ? pending.promise
+      : directoryResult(conversationTarget("-100saved")),
+  );
+  const { page } = await mountPage(request, { render: true });
+  page.selectJob(
+    digestJob("saved-route", {
+      agentId: "writer",
+      delivery: { mode: "announce", channel: "telegram", to: "-100saved" },
+    }),
+  );
+  (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
+  await waitForTargets(page, ["-100saved"]);
+
+  page.patchForm({ agentId: "temporary" });
+  expect(request).toHaveBeenCalledWith("conversations.list", {
+    agentId: "temporary",
+    channel: "telegram",
+    limit: 100,
+  });
+  (await waitForElement(page, '[data-test-id="cron-cancel"]')).click();
+  pending.resolve(directoryResult(conversationTarget("-100discarded")));
+
+  (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
+  await waitForTargets(page, ["-100saved"]);
+  expect(inputValue(page, "#cron-delivery-to")).toBe("-100saved");
 });
 
 it("drops an in-flight directory response after administrator access is lost", async () => {
@@ -200,7 +234,7 @@ it.each([
     expect(page.deliveryDirectory).toMatchObject({ conversations: [], error: null });
     if (published) {
       await waitForCronPage(() =>
-        expect(page.querySelectorAll(".cron-suggestion").length).toBeGreaterThan(0),
+        expect(page.querySelector(".cron-overview-empty")).not.toBeNull(),
       );
     }
   },
@@ -249,7 +283,9 @@ it("keeps recipient discovery when the deletion is rejected", async () => {
   await waitForCronPage(() => expectCalls(request, ["conversations.list"], 1));
 
   await page.removeJob(job);
-  await waitForCronPage(() => expect(page.cron.cronError).toContain("cron.remove rejected"));
+  await waitForCronPage(() =>
+    expect(getCronFeedback(page.cron, "cronError")).toContain("cron.remove rejected"),
+  );
   expect(page.cron.cronEditingJob?.id).toBe("daily-digest");
 
   pending.resolve(directoryResult(conversationTarget("@ops-room")));

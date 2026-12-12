@@ -142,7 +142,6 @@ it.each<{ error: string; request: Request; data?: unknown }>([
       durationSeconds: 10,
     },
   },
-  { error: "does not support model unknown", request: { model: "unknown" } },
   {
     error: "requires a prompt of 3-20000 characters",
     request: { model: "bytedance/seedance-1.5-pro", prompt: "Hi" },

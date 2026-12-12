@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
+import * as toasts from "../../lib/toast.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -21,6 +23,7 @@ import {
   nativeVoice,
   readVoiceOptions,
   realtimeModelPicker,
+  realtimeProviderPicker,
   setTalkRealtimeConfig,
   type TalkMutationHarnessOptions,
 } from "./talk.test-support.tsx";
@@ -86,7 +89,9 @@ async function selectMutation(
     expect(
       field === "model"
         ? modelPicker(harness.page)
-        : harness.page.querySelector('input[type="radio"]'),
+        : (realtimeProviderPicker(harness.page)?.params.options.find(
+            (option) => option.value === value,
+          ) ?? null),
     ).not.toBeNull(),
   );
   if (field === "model") {
@@ -112,11 +117,29 @@ async function readyTalk(options: TalkMutationHarnessOptions = {}) {
   return harness;
 }
 
+it("keeps Reply unchecked and disabled until split mode resolves without saving a preference", async () => {
+  const { page: connectedPage, runtimeConfig } = createTalkMutationHarness();
+  const page = mountTalkPage(connectedPage.context, {});
+  const reply = () => page.querySelector<HTMLInputElement>('[id="local.talkChimeReply"] input');
+  const setItem = vi.spyOn(Storage.prototype, "setItem");
+  await waitForSolid(() => expect(reply()).toMatchObject({ disabled: true, checked: false }));
+  reply()?.click();
+
+  setTalkRealtimeConfig(page, { mode: "stt-tts" });
+  await waitForSolid(() => expect(reply()).toMatchObject({ disabled: false, checked: true }));
+
+  setTalkRealtimeConfig(page, { mode: "realtime" });
+  await waitForSolid(() => expect(reply()).toMatchObject({ disabled: true, checked: false }));
+  expect(setItem).not.toHaveBeenCalled();
+  expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+});
+
 it("locks every curated picker while config is saving", async () => {
   const { page } = await readyTalk({ configSaving: true, speakerVoice: "marin" });
-  expect(page.querySelector(".settings-segmented__input")?.hasAttribute("disabled")).toBe(true);
-  expect([...page.querySelectorAll("select")]).toMatchObject([{ disabled: true }]);
+  expect(page.querySelectorAll("select").length).toBeGreaterThan(0);
+  expect([...page.querySelectorAll("select")].every((select) => select.disabled)).toBe(true);
   expect(modelPicker(page)?.querySelector("button")?.disabled).toBe(true);
+  expect(realtimeProviderPicker(page)?.params.disabled).toBe(true);
 });
 
 it("commits provider-local model ids without qualifying them", async () => {
@@ -160,9 +183,6 @@ it.each([
           : { id: "other", voices, activeVoices: ["active-only"], modelFamilySettings: undefined },
     });
     expect(readVoiceOptions(page)).toEqual(["", ...voices]);
-    expect(
-      [...page.querySelectorAll<HTMLOptionElement>("select option")].map((option) => option.value),
-    ).toEqual(["", ...voices]);
     if (kind === "provider") {
       expect(page.textContent).not.toContain(t("talkPage.gptLive.hint"));
     }
@@ -184,7 +204,9 @@ describe("Talk catalog boundaries", () => {
     await waitForSolid(() => expect(page.textContent).toContain(t("talkPage.status.unavailable")));
     expect(page.textContent).toContain("catalog temporarily unavailable");
     expect(page.textContent).not.toContain(t("talkPage.status.unavailableHint"));
-    expect(page.textContent).toContain("gpt-realtime-2.1");
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Model"]')?.value).toBe(
+      "gpt-realtime-2.1",
+    );
     expect(triggerInput(page)).toBe(input);
 
     window.dispatchEvent(new Event("focus"));
@@ -264,7 +286,22 @@ describe("Talk device and voice wake settings", () => {
     expect(section.querySelector("select, button")).toBeNull();
   });
 
+  it("describes unavailable trigger words after a clean disconnect", async () => {
+    const request = vi.fn(async () => ({ triggers: ["paper comet"] }));
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+
+    setGatewayConnection(false);
+    await waitForSolid(() => {
+      const row = page.querySelector('[id="talkPage.triggerWords"]');
+      expect(row?.textContent).toContain("Trigger words aren’t available with this connection.");
+      expect(row?.querySelector("textarea")).toBeNull();
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("voicewake.get", {});
+  });
+
   it.each(["retry", "replacement"])("isolates trigger reads on %s", async (mode) => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const pending = createDeferred<{ triggers: string[] }>();
     const request = vi
       .fn()
@@ -291,7 +328,81 @@ describe("Talk device and voice wake settings", () => {
     await waitForSolid(() => expect(triggerInput(page)?.value).toBe("new trigger"));
     expect(triggerInput(page).disabled).toBe(false);
     expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.every(([method]) => method === "voicewake.get")).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
     expect(triggerAlert(page)).toBeNull();
+  });
+
+  it("coalesces a pending trigger read retry and allows another after failure", async () => {
+    const retryRead = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retryRead.promise)
+      .mockResolvedValue({ triggers: ["paper comet"] });
+    const { page } = createTalkMutationHarness({ voiceWakeRequest: request });
+    const retryButton = () => triggerAlert(page)?.querySelector<HTMLButtonElement>("button");
+    const retry = await waitForSolid(() => {
+      const button = retryButton();
+      expect(button).toBeInstanceOf(HTMLButtonElement);
+      return button!;
+    });
+    retry.focus();
+    retry.click();
+    retry.click();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
+    await waitForSolid(() => {
+      expect(retryButton()).toBe(retry);
+      expect(retry.textContent).toBe(t("common.retry"));
+      expect(retry.getAttribute("aria-busy")).toBe("true");
+      expect(retry.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(retry);
+    });
+    retryRead.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Try later" }));
+    await waitForSolid(() => {
+      expect(triggerAlert(page)?.textContent).toContain("Try later");
+      expect(retryButton()?.hasAttribute("aria-busy")).toBe(false);
+    });
+    retryTrigger(page);
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+    expect(triggerAlert(page)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith("voicewake.get", {});
+  });
+
+  it.each(["success", "failure"])("ignores a retired Gateway's read retry %s", async (outcome) => {
+    const retired = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retired.promise)
+      .mockResolvedValueOnce({ triggers: ["replacement gateway phrase"] });
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerAlert(page)?.querySelector("button")).toBeTruthy());
+    retryTrigger(page);
+    await waitForSolid(() =>
+      expect(triggerAlert(page)?.querySelector("button")?.getAttribute("aria-busy")).toBe("true"),
+    );
+
+    setGatewayConnection(true, "wss://replacement-gateway.example.test");
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("replacement gateway phrase"));
+    if (outcome === "failure") {
+      retired.reject(new Error("retired Gateway read failed"));
+    } else {
+      retired.resolve({ triggers: ["retired gateway phrase"] });
+    }
+    vi.useFakeTimers();
+    await tick();
+    expect(triggerInput(page)?.value).toBe("replacement gateway phrase");
+    expect(triggerAlert(page)).toBeNull();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
   });
 
   it("redacts the Gateway's reason when trigger words fail to load", async () => {
@@ -310,7 +421,8 @@ describe("Talk device and voice wake settings", () => {
   });
 
   it("redacts the Gateway's reason when trigger words fail to save", async () => {
-    const { page, input } = await voiceWakeFixture(() => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+    const { page, input, voiceWakeRequest } = await voiceWakeFixture(() => {
       throw new GatewayRequestError({
         code: "INVALID_REQUEST",
         message: "Access denied. Authorization: Basic dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk",
@@ -318,35 +430,55 @@ describe("Talk device and voice wake settings", () => {
     });
     editTrigger(input, "hello");
     await tick(400);
-    expect(triggerAlert(page)?.textContent).toBe(
-      `Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]${t("common.retry")}`,
-    );
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]",
+    });
+    expect(triggerAlert(page)?.textContent).toContain("Access denied. Authorization: [redacted]");
+    expect(input.value).toBe("hello");
+    await tick(10_000);
+    expect(voiceWakeRequest.mock.calls.map(([method]) => method)).toEqual([
+      "voicewake.get",
+      "voicewake.set",
+    ]);
+    expect(notify).toHaveBeenCalledOnce();
   });
 
-  it("retains rejected trigger edits and recovers through retry or typing", async () => {
+  it("retains an unconfirmed trigger edit and recovers through ordinary typing", async () => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const { page, input, voiceWakeRequest } = await voiceWakeFixture((index) => {
-      if (index <= 2) {
-        throw new Error("Permission denied");
+      if (index === 1) {
+        throw new Error("gateway request timed out");
       }
       return { triggers: ["new phrase"] };
     });
     input.focus();
     editTrigger(input, "hello");
     await tick(400);
-    expect(triggerAlert(page)?.textContent).toBe(
-      `${t("configPage.deviceTalk.triggerWordsSaveFailed")}${t("common.retry")}`,
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message:
+        "OpenClaw couldn’t confirm the save, but your trigger word edits are still here. Edit the trigger words to save again.",
+    });
+    expect(triggerAlert(page)?.textContent).toContain(
+      t("configPage.deviceTalk.triggerWordsSaveFailed"),
     );
-    expect(page.querySelector(".settings-group [role='alert']")).toBeNull();
     expect(input.value).toBe("hello");
     expect(input.disabled).toBe(false);
-    retryTrigger(page);
-    expect(voiceWakeRequest).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(0);
+    await tick(10_000);
+    expect(voiceWakeRequest.mock.calls.map(([method]) => method)).toEqual([
+      "voicewake.get",
+      "voicewake.set",
+    ]);
+    expect(notify).toHaveBeenCalledOnce();
     editTrigger(input, "new phrase");
-    await tick();
+    await tick(399);
+    expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
+    await tick(1);
+    expect(voiceWakeRequest).toHaveBeenCalledTimes(3);
+    expectTriggerWrite(voiceWakeRequest, "new phrase");
     expect(triggerAlert(page)).toBeNull();
-    await tick(400);
-    expect(page.querySelector("[role='status']")?.textContent).toBe("Saved");
+    expect(page.querySelector(".settings-row__value[role='status']")?.textContent).toBe("Saved");
     expect(triggerInput(page)).toBe(input);
     expect(document.activeElement).toBe(input);
   });
@@ -369,12 +501,12 @@ describe("Talk device and voice wake settings", () => {
     await tick();
     expectFocused(input, "second phrase");
     expect(triggerAlert(page)).toBeNull();
-    expect(page.querySelector("[role='status']")?.textContent).toBe("Saving…");
+    expect(page.querySelector(".settings-row__value[role='status']")?.textContent).toBe("Saving…");
     expectTriggerWrite(voiceWakeRequest, "second phrase");
     second.resolve({ triggers: ["second phrase"] });
     await tick();
     expect(input.value).toBe("second phrase");
-    expect(page.querySelector("[role='status']")?.textContent).toBe("Saved");
+    expect(page.querySelector(".settings-row__value[role='status']")?.textContent).toBe("Saved");
   });
 
   it("leaves Talk while a trigger write is unresolved", async () => {
@@ -459,6 +591,7 @@ describe("Talk device and voice wake settings", () => {
   it.each(["debounce", "in-flight"])(
     "preserves the unsaved trigger draft across a same-Gateway %s disconnect",
     async (timing) => {
+      const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
       const interrupted = createDeferred<{ triggers: string[] }>();
       const { page, input, voiceWakeRequest, setGatewayConnection } = await voiceWakeFixture(
         (index) =>
@@ -471,17 +604,24 @@ describe("Talk device and voice wake settings", () => {
       setGatewayConnection(false);
       await tick();
       expect(triggerInput(page)?.value).toBe("hello computer");
-      await waitForSolid(() => expect(triggerAlert(page)?.textContent).toContain("Reconnect"));
+      expect(triggerAlert(page)?.textContent).toContain(
+        t(
+          timing === "in-flight"
+            ? "configPage.deviceTalk.triggerWordsSaveFailed"
+            : "configPage.deviceTalk.triggerWordsDisconnected",
+        ),
+      );
+      expect(triggerAlert(page)?.querySelector("button")?.disabled).toBe(true);
       await vi.advanceTimersByTimeAsync(400);
-      const priorCalls = voiceWakeRequest.mock.calls.length;
-      retryTrigger(page);
-      expect(voiceWakeRequest).toHaveBeenCalledTimes(priorCalls);
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
       setGatewayConnection(true);
-      flush();
+      await tick(400);
       expect(triggerInput(page)?.value).toBe("hello computer");
-      retryTrigger(page);
-      await tick();
-      expectTriggerWrite(voiceWakeRequest, "hello computer");
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
+      editTrigger(triggerInput(page), "hello computer again");
+      await tick(400);
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 3 : 2);
+      expectTriggerWrite(voiceWakeRequest, "hello computer again");
       expect(triggerAlert(page)).toBeNull();
       expect(triggerInput(page)?.value).toBe("hello computer");
       if (timing === "in-flight") {
@@ -489,6 +629,7 @@ describe("Talk device and voice wake settings", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(triggerAlert(page)).toBeNull();
       }
+      expect(notify).not.toHaveBeenCalled();
     },
   );
 
@@ -517,7 +658,10 @@ describe("Talk device and voice wake settings", () => {
         expect(triggerAlert(reopened)).toBeNull();
         expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
       } else {
-        expect(triggerAlert(reopened)?.textContent).toContain("not been saved");
+        expect(triggerAlert(reopened)?.textContent).toContain(
+          t("configPage.deviceTalk.triggerWordsDisconnected"),
+        );
+        expect(triggerAlert(reopened)?.querySelector("button")?.disabled).toBe(false);
         retryTrigger(reopened);
         await tick();
         expectTriggerWrite(voiceWakeRequest, "retained phrase");
@@ -531,6 +675,9 @@ describe("Talk device and voice wake settings", () => {
     snapshot.voice.supported = false;
     snapshot.voice.locale.additional = ["de-DE"];
     const { settings: nativeDeviceSettings, publish: publishSnapshot } = nativeVoice(snapshot);
+    nativeDeviceSettings.set.mockImplementation(async (_key, _value, settle) => {
+      settle?.();
+    });
     const { page, request } = createTalkMutationHarness({ nativeDeviceSettings });
     await waitForSolid(() => expect(request).toHaveBeenCalled());
     flush();
@@ -543,6 +690,8 @@ describe("Talk device and voice wake settings", () => {
     expect(page.textContent).toContain("This Mac");
     expectWakeDisabled(true);
     expect(row("Voice wake").textContent).toContain("macOS 26");
+    row("Voice wake").click();
+    expect(nativeDeviceSettings.set).not.toHaveBeenCalled();
     row("Hold Right Option to talk").click();
     expect(nativeDeviceSettings.set).toHaveBeenCalledWith(
       "voice.pushToTalkEnabled",
@@ -586,10 +735,10 @@ describe("Talk device and voice wake settings", () => {
     );
     snapshot.voice.wakeEnabled = false;
     publishSnapshot();
-    expectWakeDisabled(true);
+    await waitForSolid(() => expectWakeDisabled(true));
     snapshot.voice.supported = true;
     publishSnapshot();
-    expectWakeDisabled(false);
+    await waitForSolid(() => expectWakeDisabled(false));
   });
 });
 
@@ -617,6 +766,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
+    expect(page.textContent).toContain("Provider default will be used.");
 
     setTalkRealtimeConfig(page, {
       provider: "openai",
@@ -780,4 +930,272 @@ describe("TalkSettingsPage realtime transport mutation", () => {
       }
     },
   );
+});
+
+describe("Talk settings page revamp", () => {
+  it("shows the Gateway's route under Provider only when the catalog reports one", async () => {
+    const withRoute = await readyTalk({
+      providerOption: { authRoute: "chatgpt-sign-in" },
+      model: null,
+      defaultModel: "gpt-live-1-codex",
+    });
+    await waitForSolid(() =>
+      expect(withRoute.page.textContent).toContain(
+        `${t("talkPage.provider.routeSignIn")} · gpt-live-1-codex`,
+      ),
+    );
+    cleanupSolid();
+    document.body.replaceChildren();
+    const withoutRoute = await readyTalk();
+    expect(withoutRoute.page.textContent).not.toContain(t("talkPage.provider.routeSignIn"));
+    expect(withoutRoute.page.textContent).not.toContain(t("talkPage.provider.routeApiKey"));
+  });
+
+  it("offers the Talk transcription provider only when the Gateway schema has the key", async () => {
+    const stt = (page: HTMLElement) =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((picker) =>
+        picker.params.options.some((option) => option.value === "media-understanding"),
+      );
+    const schema = {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    };
+    const { page } = await readyTalk({ schema });
+    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    await waitForSolid(() => expect(stt(page)).toBeDefined());
+    cleanupSolid();
+    document.body.replaceChildren();
+    const old = await readyTalk();
+    old.page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    flush();
+    expect(stt(old.page)).toBeUndefined();
+  });
+
+  it("keeps Voice notes in Live, and moves Talk's own listening rows to the collapsed card", async () => {
+    const schema = {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    };
+    const { page } = await readyTalk({ schema });
+    const rowsIn = (root: ParentNode) =>
+      [...root.querySelectorAll(".settings-row__title")].map((row) => row.textContent);
+    const open = () =>
+      [...page.querySelectorAll("details")].filter(
+        (d) => d.querySelector("summary")?.textContent === t("talkPage.revamp.split"),
+      );
+    const outside = () => {
+      const copy = page.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("details").forEach((d) => d.remove());
+      return rowsIn(copy);
+    };
+    await waitForSolid(() =>
+      expect(outside()).toContain(t("talkPage.transcription.voiceNotesTitle")),
+    );
+    expect(open()).toHaveLength(1);
+    expect(rowsIn(open()[0]!)).toContain(t("talkPage.revamp.speechLocale"));
+    expect(outside()).not.toContain(t("talkPage.revamp.speechLocale"));
+    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    await waitForSolid(() => expect(outside()).toContain(t("talkPage.revamp.speechLocale")));
+    expect(outside()).toContain(t("talkPage.transcription.voiceNotesTitle"));
+    const live = [...page.querySelectorAll("details")].find(
+      (d) => d.querySelector("summary")?.textContent === t("talkPage.voiceSection.title"),
+    );
+    expect(live).toBeDefined();
+    expect(rowsIn(live!)).not.toContain(t("talkPage.transcription.voiceNotesTitle"));
+  });
+
+  it("shows readiness in the mode card and lists configured agents with the default named", async () => {
+    const { page } = await readyTalk();
+    const modeCard = () =>
+      [...page.querySelectorAll("section.settings-section")].find(
+        (section) => section.querySelector("h2")?.textContent === t("talkPage.revamp.modeSection"),
+      );
+    await waitForSolid(() =>
+      expect(modeCard()?.textContent).toContain(t("talkPage.revamp.hearingVoice")),
+    );
+    expect(modeCard()?.textContent).toContain(t("talkPage.status.ready"));
+    // The Live card no longer repeats the status.
+    expect(
+      [...page.querySelectorAll(".settings-row__title")].map((row) => row.textContent),
+    ).not.toContain("Status");
+    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    await waitForSolid(() =>
+      expect(modeCard()?.textContent).toContain(t("talkPage.transcription.title")),
+    );
+    expect(modeCard()?.textContent).toContain(t("talkPage.revamp.voice"));
+    const agent = [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
+      (picker) => picker.params.label === t("talkPage.revamp.agent"),
+    );
+    expect(agent?.params.options.map((option) => option.label)).toEqual([
+      t("talkPage.revamp.agentDefault", { agent: "Main" }),
+      "Main",
+      "Helper",
+    ]);
+  });
+
+  it("keeps streaming choices on the media path and writes or clears the Talk provider", async () => {
+    const schema = {
+      properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+    };
+    const { page, runtimeConfig } = await readyTalk({
+      schema,
+      catalogRequest: (_index, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "media-understanding",
+          ready: true,
+          activeProvider: "openai",
+          providers: [{ id: "openai", label: "OpenAI file", configured: true }],
+          streamingProviders: [{ id: "openai", label: "OpenAI streaming", configured: false }],
+        },
+      }),
+    });
+    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    const picker = () =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((candidate) =>
+        candidate.params.options.some((option) => option.value === "media-understanding"),
+      );
+    await waitForSolid(() => expect(picker()).toBeDefined());
+    expect(picker()!.params.options.find((option) => option.value === "openai")).toMatchObject({
+      label: "OpenAI streaming",
+      description: t("talkPage.status.notReady"),
+    });
+    picker()!.params.onChange("media-understanding");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "transcription", "provider"],
+      "media-understanding",
+    );
+    picker()!.params.onChange("");
+    expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith([
+      "talk",
+      "transcription",
+      "provider",
+    ]);
+  });
+
+  it("keeps Model and Speaker voice editable when the catalog cannot list them", async () => {
+    // A saved provider the catalog does not know.
+    const unlisted = createTalkMutationHarness({ provider: "acme-voice", model: "acme-1" });
+    const input = (label: string) =>
+      unlisted.page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    await waitForSolid(() => expect(input("Model")?.value).toBe("acme-1"));
+    input("Model")!.value = "acme-2";
+    input("Model")!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(unlisted.runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "realtime", "model"],
+      "acme-2",
+    );
+    input("Speaker voice")!.value = "river";
+    input("Speaker voice")!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(unlisted.runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "realtime", "speakerVoice"],
+      "river",
+    );
+  });
+
+  it("offers an unlisted model through the picker's custom entry", async () => {
+    const { page, runtimeConfig } = await readyTalk();
+    await waitForSolid(() => expect(realtimeModelPicker(page)).not.toBeNull());
+    expect(realtimeModelPicker(page)?.params.options.map((option) => option.label)).toContain(
+      t("talkPage.model.custom"),
+    );
+    realtimeModelPicker(page)!.params.onChange("brand-new-model");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "realtime", "model"],
+      "brand-new-model",
+    );
+  });
+
+  it.each(["realtime", "stt-tts", "transcription"] as const)(
+    "preserves the supported saved mode %s and keeps every mode selectable",
+    async (savedMode) => {
+      const { page, runtimeConfig } = await readyTalk();
+      page.configObject = { talk: { realtime: { mode: savedMode } } };
+      const mode = () =>
+        [...page.querySelectorAll("select")].find(
+          (select) => select.getAttribute("aria-label") === t("talkPage.revamp.mode"),
+        )!;
+      await waitForSolid(() => expect(mode().value).toBe(savedMode));
+      expect([...mode().options].map((option) => option.value)).toEqual([
+        "realtime",
+        "stt-tts",
+        "transcription",
+      ]);
+      expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+      const nextMode = savedMode === "stt-tts" ? "transcription" : "stt-tts";
+      mode().value = nextMode;
+      mode().dispatchEvent(new Event("change", { bubbles: true }));
+      expect(runtimeConfig.patchForm).toHaveBeenCalledWith(["talk", "realtime", "mode"], nextMode);
+    },
+  );
+
+  it("shows the general text-to-speech route when no Talk speech provider is chosen", async () => {
+    const { page } = await readyTalk({
+      catalogRequest: (_index, catalog) => ({ ...catalog, speech: { providers: [] } }),
+    });
+    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    await waitForSolid(() =>
+      expect(page.textContent).toContain(t("talkPage.revamp.generalSpeech")),
+    );
+    expect(page.textContent).not.toContain(
+      `${t("talkPage.revamp.voice")}${t("talkPage.status.notReady")}`,
+    );
+  });
+
+  it("shows saved booleans as On or Off, not Default", async () => {
+    const { page } = await readyTalk();
+    page.configObject = {
+      talk: { realtime: { mode: "stt-tts" }, interruptOnSpeech: false, consultFastMode: true },
+    };
+    const interrupt = () =>
+      [...page.querySelectorAll("select")].find(
+        (select) => select.getAttribute("aria-label") === t("talkPage.revamp.interrupt"),
+      );
+    await waitForSolid(() => expect(interrupt()?.value).toBe("false"));
+  });
+
+  it("keeps line breaks in realtime instructions", async () => {
+    const { page, runtimeConfig } = await readyTalk();
+    page.configObject = {
+      talk: { realtime: { mode: "realtime", instructions: "Answer briefly.\nUse Spanish." } },
+    };
+    const instructions = () =>
+      page.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${t("talkPage.revamp.instructions")}"]`,
+      );
+    await waitForSolid(() => expect(instructions()?.value).toBe("Answer briefly.\nUse Spanish."));
+    const editor = instructions()!;
+    editor.value = "Answer briefly.\nUse French.";
+    editor.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      realtimePath("instructions"),
+      "Answer briefly.\nUse French.",
+    );
+  });
+
+  it("can edit and clear the speech provider when the catalog fails", async () => {
+    const { page, runtimeConfig } = createTalkMutationHarness({
+      catalogRequest: () => Promise.reject(new Error("catalog unavailable")),
+    });
+    page.configObject = { talk: { realtime: { mode: "stt-tts" }, provider: "elevenlabs" } };
+    const input = () =>
+      page.querySelector<HTMLInputElement>(
+        `input[aria-label="${t("talkPage.provider.title")}"][placeholder="${t("talkPage.revamp.defaultValue")}"]`,
+      );
+    await waitForSolid(() => expect(page.textContent).toContain("catalog unavailable"));
+    expect(input()).toMatchObject({ disabled: false, value: "elevenlabs" });
+    const before = input()!;
+    before.value = "openai";
+    page.configObject = {
+      talk: { realtime: { mode: "stt-tts" }, provider: "elevenlabs", silenceTimeoutMs: 1500 },
+    };
+    await waitForSolid(() =>
+      expect(page.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("1500"),
+    );
+    expect(input() === before).toBe(true);
+    expect(input()?.value).toBe("openai");
+    input()!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(["talk", "provider"], "openai");
+    input()!.value = "";
+    input()!.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith(["talk", "provider"]);
+  });
 });

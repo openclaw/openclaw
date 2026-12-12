@@ -22,6 +22,7 @@ it.runIf(process.platform === "darwin")(
     const copy = (file: string) => write(file, fs.readFileSync(file, "utf8"));
     const shell = (file: string, body: string) => write(file, `#!/bin/sh\n${body}\n`, 0o755);
     copy("node-version.mjs");
+    copy("cli-root-options.mjs");
     copy("apps/shared/OpenClawKit/Plugins/GenerateGatewayProtocol/plugin.swift");
     write(
       "apps/shared/OpenClawKit/Package.swift",

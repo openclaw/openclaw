@@ -1,5 +1,7 @@
 import { types } from "node:util";
 import type { GatewayOperatorAccessCause } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
+import { withTimeout } from "../infra/fs-safe.js";
 import {
   assertOperatorAccessDecision,
   type OperatorAccessDecision,
@@ -7,14 +9,11 @@ import {
 import type {
   PluginGatewayAccessAuthority,
   PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
 } from "./gateway-access-policy.types.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
-import {
-  pluginInvocationContext,
-  runOutsidePluginInvocationScope,
-  type PluginInstanceHandle,
-} from "./plugin-instance-scope.js";
+import { pluginInvocationContext, type PluginInstanceHandle } from "./plugin-instance-scope.js";
 
 const accessInstances = new WeakMap<PluginGatewayAccessAuthority, PluginInstanceHandle>();
 
@@ -30,11 +29,6 @@ export function assertBoundGatewayAccessDecision(
   }
   const scope = pluginInvocationContext.getStore();
   assertOperatorAccessDecision(decision, assertCurrent, scope, pluginInstanceInvocation.getStore());
-}
-
-/** Policy evaluation owns fresh admission; a caller's finished turn conveys no authority. */
-function runAccessPolicy<T>(instance: PluginInstanceHandle, run: () => T): T {
-  return runOutsidePluginInvocationScope(() => instance.run(run));
 }
 
 // Native AbortSignal composition stores internal WeakRefs. Recursively proxying
@@ -78,7 +72,7 @@ function bindAccessSignal(
     try {
       // Reading/projecting a plugin-owned reason can execute accessors or Proxy
       // traps. It retains ordinary admission even though native cleanup does not.
-      runAccessPolicy(instance, () => {
+      instance.run(() => {
         reason = instance.wrap(source.reason);
       });
     } catch {
@@ -123,7 +117,7 @@ function bindAccessAuthority(
     },
     assertCurrent: () => {
       try {
-        return runAccessPolicy(instance, assertCurrent);
+        return instance.run(assertCurrent);
       } catch (error) {
         if (instance.disposing || instance.lifecycle.signal.aborted) {
           failureCause ??= "plugin-lifetime-retired";
@@ -140,23 +134,63 @@ function bindAccessAuthority(
 
 /** Preserve native signals while every plugin callback retains its original owner. */
 export function bindPluginGatewayAccessPolicy(
-  policy: PluginGatewayAccessPolicy,
+  policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
   instance: PluginInstanceHandle | undefined,
+  resolveGatewayContext?: GatewayContextResolver,
 ): PluginGatewayAccessPolicy {
   if (!instance) {
+    if (policy.version === 2) {
+      throw new Error("Gateway access-policy lifetime requires a plugin instance");
+    }
     return policy;
+  }
+  if (policy.version === 2) {
+    instance.run(() =>
+      policy.bindLifetime({
+        version: 1,
+        terminateGrant: (grantId) => {
+          if (!instance.acceptingCalls || instance.owner?.revoked) {
+            throw new PluginInstanceUnavailableError(instance.pluginId);
+          }
+          if (typeof grantId !== "string" || !grantId.trim()) {
+            throw new TypeError("Gateway access grant identity must be a nonempty string");
+          }
+          const context = resolveGatewayContext?.();
+          if (!context) {
+            throw new Error("Gateway access-policy owner is unavailable");
+          }
+          return instance.run(async () => {
+            try {
+              return await withTimeout(
+                import("../gateway/chat-abort-stop-work.js").then(({ stopWorkStartedBy }) =>
+                  stopWorkStartedBy(context, {
+                    gatewayAccessGrant: { pluginId: instance.pluginId, grantId },
+                    stopReason: "access-removed",
+                  }),
+                ),
+                30_000,
+                "Gateway access-grant Stop deadline elapsed",
+              );
+            } catch (error) {
+              context.logGateway.warn(
+                `Access-grant process termination is unconfirmed: ${String(error)}`,
+              );
+              return { status: "unconfirmed" as const };
+            }
+          });
+        },
+      }),
+    );
   }
   const bound: PluginGatewayAccessPolicy = {
     authorize(context) {
-      return runAccessPolicy(instance, () =>
-        bindAccessAuthority(policy.authorize(context), instance),
-      );
+      return instance.run(() => bindAccessAuthority(policy.authorize(context), instance));
     },
   };
-  const resume = runAccessPolicy(instance, () => policy.resume);
+  const resume = instance.run(() => policy.resume);
   if (resume) {
     bound.resume = (context) =>
-      runAccessPolicy(instance, () => bindAccessAuthority(resume.call(policy, context), instance));
+      instance.run(() => bindAccessAuthority(resume.call(policy, context), instance));
   }
   return bound;
 }

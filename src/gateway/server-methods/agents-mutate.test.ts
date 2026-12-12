@@ -32,44 +32,22 @@ import {
   expectPendingDeletion,
   getAgentList,
   makeFileStat,
+  makeRootOpen,
+  makeRootRead,
   expectUncalled,
-  mergeAgentConfig,
+  type MockConfig,
   mockCallArg,
-  type MockAgentEntry,
 } from "./agents-mutate.test-support.js";
-function makeRootMetadata(size = 0) {
-  return {
-    containment: "best-effort" as const,
-    realPath: "/workspace/test-agent/AGENTS.md",
-    stat: makeFileStat({ size, mtimeMs: 0 }),
-    exactIdentity: { dev: 1n, ino: 1n },
-  };
-}
-
-function makeRootRead(content = "") {
-  return { ...makeRootMetadata(Buffer.byteLength(content)), buffer: Buffer.from(content) };
-}
-
-function makeRootOpen() {
-  const handle = { close: vi.fn(async () => {}) };
-  return {
-    ...makeRootMetadata(),
-    handle,
-    async [Symbol.asyncDispose]() {
-      await handle.close();
-    },
-  };
-}
 
 const mocks = vi.hoisted(() => ({
   sharedAuthStoreOwnership: { location: "legacy-main" } as {
     location: "legacy-main" | "state-db";
   },
   loadConfigReturn: {} as Record<string, unknown>,
-  listAgentEntries: vi.fn<(cfg?: unknown) => Array<Record<string, unknown>>>(),
-  findAgentEntryIndex: vi.fn<(list?: unknown, agentId?: string) => number>(),
-  applyAgentConfig: vi.fn<(cfg: unknown, opts: unknown) => object>(),
-  pruneAgentConfig: vi.fn((_cfg: ReturnType<typeof mergeAgentConfig>, _agentId: string) => ({
+  findAgentEntryIndex:
+    vi.fn<typeof import("../../commands/agents.config.js").findAgentEntryIndex>(),
+  applyAgentConfig: vi.fn<typeof import("../../commands/agents.config.js").applyAgentConfig>(),
+  pruneAgentConfig: vi.fn((_cfg: MockConfig, _agentId: string) => ({
     config: {},
     removedBindings: 0,
   })),
@@ -106,7 +84,7 @@ const mocks = vi.hoisted(() => ({
   prepareAgentOnboarding: vi.fn(),
   completeAgentOnboarding: vi.fn(),
   startAgentOnboardingConversation: vi.fn(),
-  captureGatewayOperatorRunAuthority: vi.fn(),
+  prepareGatewayOperatorRunAuthority: vi.fn(),
   runAgentDatabaseCleanup: vi.fn(
     async (_target: unknown, run: () => Promise<unknown>) => await run(),
   ),
@@ -223,23 +201,27 @@ vi.mock("../../config/config.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../commands/agents.config.js", () => ({
+vi.mock("../../commands/agents.config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/agents.config.js")>()),
   applyAgentConfig: mocks.applyAgentConfig,
   findAgentEntryIndex: mocks.findAgentEntryIndex,
-  listAgentEntries: mocks.listAgentEntries,
   pruneAgentConfig: mocks.pruneAgentConfig,
 }));
 
 vi.mock("../operator-run-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../operator-run-authority.js")>()),
-  captureGatewayOperatorRunAuthority: mocks.captureGatewayOperatorRunAuthority,
+  prepareGatewayOperatorRunAuthority: mocks.prepareGatewayOperatorRunAuthority,
 }));
 
 vi.mock("../../agents/auth-profiles/path-resolve.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/auth-profiles/path-resolve.js")>()),
   resolveSharedAuthStoreOwnership: () => mocks.sharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership: async () => mocks.sharedAuthStoreOwnership,
   resolveSharedAuthStorePath: () => "/resolved/agents/main/agent/openclaw-agent.sqlite",
+}));
+
+vi.mock("../../agents/auth-profiles/path-resolve.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/path-resolve.async.js")>()),
+  prepareSharedAuthStoreOwnership: async () => mocks.sharedAuthStoreOwnership,
 }));
 
 vi.mock("../../config/sessions/legacy-main-session-migration.js", () => ({
@@ -254,7 +236,6 @@ vi.mock("../../config/sessions.js", async (importOriginal) => ({
 vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/agent-scope.js")>()),
   listAgentIds: () => ["main"],
-  listAgentEntries: mocks.listAgentEntries,
   resolveDefaultAgentId: (cfg: unknown) => {
     const entries = getAgentList(cfg);
     if (entries.length !== 1) {
@@ -278,6 +259,12 @@ vi.mock("../../agents/agent-dir-registry.js", () => ({
   registerResolvedAgentDir: mocks.registerResolvedAgentDir,
   resolveRegisteredAgentIdForDir: mocks.resolveRegisteredAgentIdForDir,
   unregisterResolvedAgentDir: mocks.unregisterResolvedAgentDir,
+}));
+
+// The synthetic filesystem cannot load a worker. The integration suite exercises the real lease.
+vi.mock("../../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/plugin-lifecycle-lease.js")>()),
+  withPluginLifecycleLeaseAsync: (_options: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 // mock-isolation: Handler tests inject deletion authority and settlement without real leases or workers.
@@ -478,6 +465,9 @@ vi.mock(import("./agents-onboarding.js"), () => ({
   startAgentOnboardingConversation: mocks.startAgentOnboardingConversation,
 }));
 
+const agentConfigOwner = await vi.importActual<typeof import("../../commands/agents.config.js")>(
+  "../../commands/agents.config.js",
+);
 const { agentsHandlers } = await import("./agents.js");
 let restoreLifecyclePersistence: (() => void) | undefined;
 
@@ -542,15 +532,8 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (_agentId: string, commit: () => Promise<unknown>) => await commit());
   mocks.loadConfigReturn = {};
-  mocks.listAgentEntries.mockImplementation((cfg: unknown) => getAgentList(cfg));
-  mocks.findAgentEntryIndex.mockImplementation((list: unknown, agentId?: string) =>
-    (Array.isArray(list) ? (list as MockAgentEntry[]) : []).findIndex(
-      (entry) => entry.id === agentId,
-    ),
-  );
-  mocks.applyAgentConfig.mockImplementation((cfg: unknown, opts: unknown) =>
-    mergeAgentConfig(cfg, opts),
-  );
+  mocks.findAgentEntryIndex.mockImplementation(agentConfigOwner.findAgentEntryIndex);
+  mocks.applyAgentConfig.mockImplementation(agentConfigOwner.applyAgentConfig);
   mocks.resolveAgentWorkspaceDir.mockImplementation(
     (cfg: unknown, agentId?: string) =>
       getAgentList(cfg).find((entry) => entry.id === (agentId ?? ""))?.workspace ??
@@ -736,19 +719,13 @@ describe("agents.update", () => {
   });
 
   it("rejects updating a nonexistent agent", async () => {
-    mocks.findAgentEntryIndex.mockReturnValue(-1);
-
     const respond = await call("agents.update", { agentId: "nonexistent" });
 
     expectNotFoundResponseAndNoWrite(respond);
   });
 
   it("returns not found when a concurrent delete wins the update race", async () => {
-    let findCallCount = 0;
-    mocks.findAgentEntryIndex.mockImplementation(() => {
-      findCallCount += 1;
-      return findCallCount >= 2 ? -1 : 0;
-    });
+    mocks.findAgentEntryIndex.mockReturnValueOnce(0).mockReturnValue(-1);
 
     const respond = await call("agents.update", { agentId: "test-agent", model: "gpt-5.5" });
 
@@ -1640,4 +1617,3 @@ describe("agents.files.get/set symlink safety", () => {
     expectRecordFields(payload.file, { name: "AGENTS.md", content: "hello" });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

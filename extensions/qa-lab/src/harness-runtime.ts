@@ -1,4 +1,5 @@
 import {
+  buildChannelInboundEventContext,
   buildMentionRegexes,
   implicitMentionKindWhen,
   matchesMentionPatterns,
@@ -82,6 +83,7 @@ export function createQaRunnerRuntime(): PluginRuntime {
         dispatchReplyWithBufferedBlockDispatcher,
       },
       inbound: {
+        buildContext: buildChannelInboundEventContext,
         ingress: {
           createResolver: createChannelIngressResolver,
           resolve: resolveChannelMessageIngress,

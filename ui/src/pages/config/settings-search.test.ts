@@ -30,6 +30,18 @@ afterEach(async () => {
   await i18n.setLocale("en");
   setCurrentThemeBranding(resolveThemeBranding(undefined));
 });
+it.each(["Code Mode", "Tool Search", "QuickJS"])(
+  "finds the normal Tools settings for %s before the schema loads",
+  (query) => {
+    expect(search(query)).toContainEqual(
+      expect.objectContaining({
+        routeId: "ai-agents",
+        search: "?section=tools",
+        hash: "#config-section-tools",
+      }),
+    );
+  },
+);
 
 it("does not advertise hidden Lobsterdex choices while retaining the rest of tab icon settings", () => {
   setCurrentThemeBranding(resolveThemeBranding({ lobsterdex: false }));
@@ -44,6 +56,11 @@ it.each(["permission", "subscription", "browser support", "notification access",
     expect(search(query)).toContainEqual(expect.objectContaining({ routeId: "notifications" }));
   },
 );
+it.each(["backup", "storage locations"])("finds Backups in Session settings by %s", (query) => {
+  expect(search(query)).toContainEqual(
+    expect.objectContaining({ routeId: "ai-agents", hash: "#settings-session-storage" }),
+  );
+});
 it("keeps target metadata cold and loads Settings English when search opens", async () => {
   const testApiKey = Symbol.for("openclaw.i18nManagerTestApi");
   const previousTestApi = Object.getOwnPropertyDescriptor(globalThis, testApiKey);
@@ -60,8 +77,8 @@ it("keeps target metadata cold and loads Settings English when search opens", as
     "configView.autoSaveSaving",
     "configPage.themeImported",
     "configView.chatPrefs.title",
-    "updates.page.buildTitle",
-    "modelProviders.title",
+    "updates.page.channelDescription",
+    "modelProviders.noMatches",
   ];
   try {
     await import("./settings-targets.ts");
@@ -164,6 +181,26 @@ it("hides the curated locale search leaf without mutating the source schema or s
   expect(JSON.stringify(schema)).toBe(original);
 });
 
+it("shows delegated targets in agent settings and leaves the requester allowlist opt-in to config", () => {
+  const subagents = object({
+    delegateToolsTo: { type: "array", items: field(), title: "Delegated tool targets" },
+    delegateToolsWithoutOwnAllowlist: {
+      type: "boolean",
+      title: "Delegate without local tool allowlist",
+    },
+  });
+  const schema = section("agents", {
+    entries: object({}, { additionalProperties: object({ subagents }) }),
+  });
+  const value = {
+    agents: { entries: { intake: { subagents: { delegateToolsWithoutOwnAllowlist: true } } } },
+  };
+  expect(search("delegated tool targets", { schema, value })).toContainEqual(
+    expect.objectContaining({ hash: "#config-section-agents" }),
+  );
+  expect(search("delegate without local tool allowlist", { schema, value })).toEqual([]);
+});
+
 it("refreshes prepared schema tiers while searching current draft keys and access", () => {
   const schema = section("mcp", {
     servers: object({}, { additionalProperties: object({ command: field() }) }),
@@ -235,6 +272,7 @@ it("searches and displays static settings blocks in the active locale", async ()
 
   expectBlocks(
     search("modelo"),
+    { routeId: "ai-agents", search: "?section=tools", hash: "#config-section-tools" },
     { routeId: "model-providers", hash: "#settings-model-behavior" },
     { routeId: "appearance", hash: "#settings-appearance-sidebar" },
   );

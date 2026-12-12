@@ -334,7 +334,9 @@ it("releases the reserved effort slot only after empty model discovery finishes"
     state.request.mockResolvedValue({ models: [] });
     state.emitCatalogChanged();
     await waitForSolid(() => {
-      expect(view.container.querySelector('[data-chat-model-empty="true"]')).not.toBeNull();
+      expect(view.container.querySelector("button[data-chat-model-setup]")?.textContent).toBe(
+        "Set up a model",
+      );
       expect(reserved()).toBeNull();
       expect(view.container.querySelector(".chat-controls__effort-picker")).toBeNull();
     });
@@ -373,7 +375,9 @@ it("retains accepted rows and search through failed refresh, then retires them o
     expect(container.querySelector("[data-chat-model-search]")).toBe(input);
     refresh.reject(new Error("Fixture metadata unavailable"));
     await waitForSolid(() =>
-      expect(container.textContent).toContain("Couldn’t refresh some models"),
+      expect(container.textContent).toContain(
+        "Couldn’t refresh the model list. Reopen the model picker to try again.",
+      ),
     );
     expect(current()).toBe(row);
     expect(input.value).toBe("current");
@@ -385,7 +389,9 @@ it("retains accepted rows and search through failed refresh, then retires them o
     expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
     retry.resolve(initial);
     await waitForSolid(() => {
-      expect(container.textContent).not.toContain("Couldn’t refresh some models");
+      expect(container.textContent).not.toContain(
+        "Couldn’t refresh the model list. Reopen the model picker to try again.",
+      );
       expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
     });
     expect(current()).toBe(row);

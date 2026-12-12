@@ -7,8 +7,14 @@ import {
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
+import {
+  SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
+  SessionWorkStartChangedError,
+} from "../../config/sessions/lifecycle.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -33,14 +39,23 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
-  /** Optional caller-observed physical session incarnation. */
+  /** Optional caller-observed physical session and logical lifecycle fences. */
   sessionId?: string;
+  expectedLifecycleRevision?: string | null;
+  /** Internal producer's physical conversation; never accepted from chat.inject wire params. */
+  expectedTarget?: {
+    agentId: string;
+    storePath: string;
+    sessionId: string;
+    lifecycleRevision?: string;
+  };
   message: string;
   /** Trusted in-process display content; never accepted from chat.inject wire params. */
   content?: Array<Record<string, unknown>>;
   label?: string;
   idempotencyKey?: string;
   humanMentions?: readonly HumanMention[];
+  notificationHash?: string;
   /** Keep host-authored text as written instead of parsing model delivery directives. */
   literal?: true;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
@@ -57,33 +72,14 @@ export async function injectGatewayAssistantMessage(
   params: GatewayAssistantInjection,
   sessionMutationCommitGuard?: () => void,
 ): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
-  return await injectGatewayMessage(context, params, sessionMutationCommitGuard);
-}
-
-/** System notices share session custody, durable append and live projection with injections. */
-export async function injectGatewaySystemNotice(
-  context: GatewayAssistantInjectionContext,
-  params: Pick<
-    GatewayAssistantInjection,
-    "agentId" | "sessionKey" | "message" | "idempotencyKey"
-  > & { sourceTool: string },
-  sessionMutationCommitGuard: () => void,
-): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
-  return await injectGatewayMessage(
-    context,
-    { ...params, literal: true },
-    sessionMutationCommitGuard,
-    { sourceTool: params.sourceTool },
-  );
-}
-
-async function injectGatewayMessage(
-  context: GatewayAssistantInjectionContext,
-  params: GatewayAssistantInjection,
-  sessionMutationCommitGuard?: () => void,
-  systemNotice?: { sourceTool: string },
-): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
   const rawSessionKey = params.sessionKey;
+  const hasFence = params.sessionId !== undefined || params.expectedLifecycleRevision !== undefined;
+  const changedError = () =>
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `Session "${rawSessionKey}" changed. Re-read the session before choosing where to inject.`,
+      { details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON } },
+    );
   const agentIdOverride = normalizeOptionalString(params.agentId);
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedSessionAgentId(cfg, rawSessionKey, agentIdOverride);
@@ -95,6 +91,7 @@ async function injectGatewayMessage(
   const {
     agentId,
     storePath,
+    readSource,
     entry,
     canonicalKey: sessionKey,
   } = isIncognitoSessionKey(rawSessionKey)
@@ -112,7 +109,10 @@ async function injectGatewayMessage(
               databaseIdentity: `file:${target.capturedReadSource.databaseIdentity}`,
               sessionKey: target.canonicalKey,
               entry: selected,
-              matches: (_before, after) => after?.sessionId === selected?.sessionId,
+              matches: (_before, after) =>
+                after?.sessionId === selected?.sessionId &&
+                (params.expectedLifecycleRevision === undefined ||
+                  after?.lifecycleRevision === selected?.lifecycleRevision),
             });
           }
         },
@@ -121,13 +121,27 @@ async function injectGatewayMessage(
         throw error;
       });
   const sessionId = entry?.sessionId;
+  const expected = params.expectedTarget;
+  if (
+    expected &&
+    (agentId !== expected.agentId ||
+      !captureSessionEntryView(expected, ["sessionId", "lifecycleRevision"]).matches(entry) ||
+      !sameSessionTranscriptStorePath(readSource?.path ?? storePath, expected.storePath))
+  ) {
+    retained?.release();
+    return err(errorShape(ErrorCodes.INVALID_REQUEST, "session changed"));
+  }
+  if (
+    (params.sessionId !== undefined && params.sessionId !== sessionId) ||
+    (params.expectedLifecycleRevision !== undefined &&
+      params.expectedLifecycleRevision !== (entry?.lifecycleRevision ?? null))
+  ) {
+    retained?.release();
+    return err(changedError());
+  }
   if (!sessionId || !storePath) {
     retained?.release();
     return err(errorShape(ErrorCodes.INVALID_REQUEST, "session not found"));
-  }
-  if (params.sessionId && params.sessionId !== sessionId) {
-    retained?.release();
-    return err(errorShape(ErrorCodes.INVALID_REQUEST, `Session "${sessionKey}" changed. Retry.`));
   }
 
   let appended: Awaited<ReturnType<typeof appendInjectedAssistantMessageToTranscript>>;
@@ -136,6 +150,7 @@ async function injectGatewayMessage(
       agentId,
       target: captureSessionTarget({
         storeScope: storePath,
+        physicalStorePath: readSource?.path,
         sessionKey,
         agentId,
         incarnation: sessionId,
@@ -145,12 +160,22 @@ async function injectGatewayMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
+          if (hasFence) {
+            throw new SessionWorkStartChangedError();
+          }
           throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
-        if (latestEntry?.sessionId !== sessionId) {
+        if (
+          latestEntry?.sessionId !== sessionId ||
+          (params.expectedLifecycleRevision !== undefined &&
+            (latestEntry?.lifecycleRevision ?? null) !== params.expectedLifecycleRevision)
+        ) {
+          if (hasFence) {
+            throw new SessionWorkStartChangedError();
+          }
           throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
         }
         const archivedError = resolveSessionWorkStartError(sessionKey, latestEntry);
@@ -167,14 +192,18 @@ async function injectGatewayMessage(
           message: params.message,
           content: params.content,
           label: params.label,
-          systemNotice,
           idempotencyKey: params.idempotencyKey,
           humanMentions: params.humanMentions,
+          notificationHash: params.notificationHash,
           ...(params.literal ? { literal: true as const } : {}),
           // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
+          ...(hasFence ? { expectedSessionId: sessionId } : {}),
+          ...(params.expectedLifecycleRevision !== undefined
+            ? { expectedLifecycleRevision: params.expectedLifecycleRevision }
+            : {}),
           storePath,
           agentId,
           config: cfg,
@@ -184,15 +213,21 @@ async function injectGatewayMessage(
       admission.release();
     }
   } catch (error) {
+    if (hasFence && error instanceof SessionWorkStartChangedError) {
+      return err(changedError());
+    }
     return err(errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error)));
   } finally {
     retained?.release();
   }
   if (!appended.ok || !appended.messageId || !appended.message) {
+    if (hasFence && appended.error === "session-rebound") {
+      return err(changedError());
+    }
     return err(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        `failed to write transcript: ${appended.error ?? "unknown error"}`,
+        `failed to write chat history: ${appended.error ?? "unknown error"}`,
       ),
     );
   }

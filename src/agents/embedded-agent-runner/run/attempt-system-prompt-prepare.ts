@@ -13,6 +13,7 @@ import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
+  readRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
@@ -24,6 +25,7 @@ import {
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
 import {
+  buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
@@ -36,12 +38,14 @@ import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagen
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import {
   buildWatchedSessionsPromptLines,
   prepareWatchedSessionsPromptAsync,
+  WATCHED_SESSIONS_HEADING,
 } from "../../watched-sessions-prompt.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "../sandbox-info.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
@@ -86,6 +90,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   };
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
   remoteWorkspace?: boolean;
+  /** Session tools are the worker-placed variants. */
+  workerPlacement?: boolean;
   toolSchemaDirectoryPrompt?: () => string | undefined;
   /** Pre-rendered run-granted listing for callers whose catalog is gone after projection. */
   runGrantedToolDirectory?: () => string | undefined;
@@ -93,6 +99,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   capabilityToolNames: Set<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
+  readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
@@ -101,6 +108,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   toolSearchDirectoryEnabled: boolean;
   deferredToolsDirectlyCallable?: boolean;
+  toolSearchConfig?: ToolSearchConfig;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
 }) {
   const { attempt } = params;
@@ -188,6 +196,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             {
               config: attempt.config,
               runtimeConfig: params.toolSearchRuntimeConfig,
+              toolSearchConfig: params.toolSearchConfig,
               agentId: params.setup.sessionAgentId,
               sessionKey: params.setup.sandboxSessionKey,
               sessionId: attempt.sessionId,
@@ -201,10 +210,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           )
         : undefined);
 
-  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
-  // The cached directory omits run-granted tools; the turn holding the grant lists them.
-  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
-
   // Only externally publishable origins need the admitted session's sharing facts.
   phases.mark("attempt.system-prompt.session-entry");
   const preparedSessionEntry = resolveControlUiLinkLocation(attempt.config)?.origin.startsWith(
@@ -217,6 +222,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
         remoteWorkspace: params.remoteWorkspace,
+        sandboxed: params.setup.sandbox?.enabled,
+        execOverrides: attempt.execOverrides,
         config: attempt.config,
         preparedGitCoauthorPrompt: attempt.gitCoauthorPrompt,
         preparedSessionEntry,
@@ -281,15 +288,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
-  const promptContribution =
-    attempt.runtimePlan?.prompt.resolveSystemPromptContribution(promptContributionContext) ??
-    resolveProviderSystemPromptContribution({
-      provider: attempt.provider,
-      config: attempt.config,
-      workspaceDir: params.setup.effectiveWorkspace,
-      runtimeHandle: params.setup.getProviderRuntimeHandle(),
-      context: promptContributionContext,
-    });
+  const promptContribution = attempt.runtimePlan
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(promptContributionContext)
+    : resolveProviderSystemPromptContribution({
+        provider: attempt.provider,
+        config: attempt.config,
+        workspaceDir: params.setup.effectiveWorkspace,
+        runtimeHandle: params.setup.getProviderRuntimeHandle(),
+        context: promptContributionContext,
+      });
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
@@ -343,6 +350,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,
           activeProjectKeys,
+          contextFiles: params.bootstrap.contextFiles,
           context: policyPreparation.assertCurrent
             ? {
                 authority: attempt.sessionKey
@@ -364,6 +372,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
+  phases.mark("attempt.system-prompt.transcript-inputs");
+  const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
+  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
   const subagent = isSubagentSessionKey(attempt.sessionKey);
@@ -403,12 +415,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [
-          {
-            kind: "runtime-instruction",
-            text: `Current turn instructions (apply only to this turn):\n\n${extraPrompt.turn}`,
-          },
-        ]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     subagentInstructions,
@@ -429,6 +436,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       config: attempt.config,
       preparedModelRuntime: attempt.preparedModelRuntime,
       preparedTtsPreferences,
+      prepareSessionProjectGuidance: attempt.prepareSessionProjectGuidance,
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
@@ -460,6 +468,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         surface: promptSurface,
       }),
       toolSchemaDirectoryPrompt,
+      workerPlacement: params.workerPlacement,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
@@ -467,6 +476,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       tools: params.effectiveTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
+      bootstrapCompleted: params.bootstrap.bootstrapCompleted,
       bootstrapTruncationNotice: buildBootstrapPromptWarningNotice(
         params.bootstrap.bootstrapPromptWarning.lines,
       ),
@@ -529,12 +539,19 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
+          messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
       ];
+      if (readRunOperatorAuthority(attempt)?.participationCeiling) {
+        fragments.push({
+          kind: "runtime-instruction",
+          text: "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+        });
+      }
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
           buildRunGrantedToolDirectory(params.toolSearchCatalogRef))
@@ -547,7 +564,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           kind: "conversation-data",
           text: currentWatchedSessions.sessions.length
             ? buildWatchedSessionsPromptLines(currentWatchedSessions).join("\n").trim()
-            : "## Watched Sessions\nnone",
+            : `${WATCHED_SESSIONS_HEADING}\nnone`,
         });
       }
       return fragments;

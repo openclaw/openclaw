@@ -5,17 +5,20 @@ import {
   makeCall,
   makeTool,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
-import {
-  attachInternalToolBatchLifecycle,
-  attachInternalToolExecutionPreparer,
-  setInternalBeforeToolBatch,
-} from "../../packages/agent-core/src/internal-hooks.js";
+import { attachInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { wrapToolDefinition } from "../agents/sessions/tools/tool-definition-wrapper.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
-import { Agent, type AgentEvent } from "./agent-core.js";
+import {
+  Agent,
+  compact,
+  DEFAULT_COMPACTION_SETTINGS,
+  generateSummary,
+  shouldCompact,
+  type AgentEvent,
+} from "./agent-core.js";
 
 const admissionFailurePhases = [
   "prepare-throw",
@@ -82,37 +85,11 @@ it.each(admissionFailurePhases)(
         throw failure;
       }
     });
-    const admitted = new Set<string>();
-    const releaseSkippedCalls = vi.fn((ids: readonly string[]) => {
-      for (const id of ids) {
-        admitted.delete(id);
-      }
-    });
-    setInternalBeforeToolBatch(agent, async ({ calls }) => {
-      for (const call of calls) {
-        admitted.add(call.toolCall.id);
-      }
-      return attachInternalToolBatchLifecycle(
-        {},
-        {
-          commitReadyCalls(readyCalls) {
-            for (const call of readyCalls) {
-              admitted.delete(call.toolCallId);
-            }
-          },
-          releaseSkippedCalls,
-        },
-      );
-    });
 
     await expect(agent.prompt("Run the admitted tools")).rejects.toBe(failure);
     expect(streamFn).toHaveBeenCalledOnce();
     expect(executePrefix).toHaveBeenCalledTimes(started ? 1 : 0);
     expect(executeTail).not.toHaveBeenCalled();
-    expect(releaseSkippedCalls).toHaveBeenCalledExactlyOnceWith(
-      started ? ["tail"] : ["prefix", "failing", "tail"],
-    );
-    expect(admitted.size).toBe(0);
     expect(agent.state.isStreaming).toBe(false);
   },
 );
@@ -321,3 +298,11 @@ it.each(["before-provider", "after-provider-abort"] as const)(
     expect(agent.state.isStreaming).toBe(false);
   },
 );
+
+it("keeps the shipped compaction exports loadable and rejects the removed summarizer by code", () => {
+  for (const retired of [compact, generateSummary]) {
+    expect(() => retired()).toThrow(expect.objectContaining({ code: "PLUGIN_CAPABILITY_REMOVED" }));
+  }
+  expect(shouldCompact(190_000, 200_000, DEFAULT_COMPACTION_SETTINGS)).toBe(true);
+  expect(shouldCompact(10_000, 200_000, DEFAULT_COMPACTION_SETTINGS)).toBe(false);
+});

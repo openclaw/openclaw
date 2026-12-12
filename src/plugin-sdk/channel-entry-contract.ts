@@ -16,7 +16,7 @@ import {
   shouldProfilePluginLoader,
 } from "../plugins/plugin-load-profile.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
-import { buildPluginLoaderAliasMap, resolveLoaderPackageRoot } from "../plugins/sdk-alias.js";
+import { preparePluginLoaderAliases, resolveLoaderPackageRoot } from "../plugins/sdk-alias.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import type {
   BundledChannelLegacySessionSurface,
@@ -401,7 +401,13 @@ function loadBundledEntryModuleSync(
   let sourceLoaderReadyMs = 0;
   const native = canTryNodeRequireBuiltModule(modulePath)
     ? tryNativeRequireJavaScriptModule(modulePath, {
-        aliasMap: buildPluginLoaderAliasMap(modulePath, process.argv[1], import.meta.url),
+        // Native companions need only the aliases they import. A complete map scans
+        // unrelated plugin and workspace surfaces before the first hook can run.
+        aliasMap: preparePluginLoaderAliases({
+          modulePath,
+          argv1: process.argv[1],
+          moduleUrl: import.meta.url,
+        }).resolveAlias,
         fallbackOnMissingDependency: true,
       })
     : undefined;

@@ -456,10 +456,6 @@ describe("Git operation host lifecycle", () => {
             input: { repoRoot: peer, baseRef: "HEAD", targetRef: "HEAD" },
           }),
           runGitWorkerOperation({
-            type: "worktree.directory-size",
-            input: { root: peer },
-          }),
-          runGitWorkerOperation({
             type: "worktree.eviction-source",
             input: {
               sourceRoot: peer,
@@ -470,7 +466,7 @@ describe("Git operation host lifecycle", () => {
           }),
         ]);
         pending.push(settle(preparation));
-        const [gitBytes, provisioned, transition, directoryBytes, source] = await within(
+        const [gitBytes, provisioned, transition, source] = await within(
           preparation,
           "Worktree preparation waited behind maintenance Git requests",
         );
@@ -481,7 +477,6 @@ describe("Git operation host lifecycle", () => {
           changedBytes: 0,
           requiresFullCheckout: false,
         });
-        expect(directoryBytes).toBe(43);
         expect(source).toMatchObject({ worktreeIds: ["preparation-source"], complete: true });
         expect(source.ownedPaths).toContainEqual({ id: "preparation-source", path: peer });
         expect(heldRequests).toBe(1);
@@ -810,6 +805,7 @@ describe("Git operation host lifecycle", () => {
     async (ending) => {
       const root = tempDirs.make("openclaw-git-worker-temporary-");
       const repo = await repository(root);
+      await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
       const neighbor = path.join(root, "neighbor.txt");
       await fs.writeFile(neighbor, "keep");
       const entered = createDeferredCore();

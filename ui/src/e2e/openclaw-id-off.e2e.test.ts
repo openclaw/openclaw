@@ -197,7 +197,7 @@ suite.define(() => {
           const forbiddenAssets = assetRequests.filter(
             (url) =>
               forbiddenModules.some((pattern) => pattern.test(url)) ||
-              /(?:1password|onepassword|recovery-kit|openclaw-id-access)/iu.test(url),
+              /(?:1password|onepassword|recovery-kit)/iu.test(url),
           );
           expect.soft(forbiddenAssets, surface).toEqual([]);
         };
@@ -209,11 +209,11 @@ suite.define(() => {
 
           await gateway.waitForRequest("plugins.controlUi.list");
           const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Sessions", exact: true }).waitFor();
+          await pages.getByRole("link", { name: "Systems", exact: true }).waitFor();
           expect
-            .soft(await pages.getByRole("link", { name: "Access", exact: true }).count())
+            .soft(await pages.getByRole("link", { name: "Remote access", exact: true }).count())
             .toBe(0);
-          expect.soft(await pages.locator('a[href*="openclaw-id-access"]').count()).toBe(0);
+          expect.soft(await pages.locator('a[href$="/access"]').count()).toBe(0);
           await expectNoIdUi(pages);
           await checkpoint("sidebar Pages");
 
@@ -280,8 +280,10 @@ suite.define(() => {
           await input.waitFor({ state: "hidden" });
           expect.soft(await composer.inputValue()).toBe("Keep this unsent draft");
 
+          // The retired plugin URL redirects to the Access page, which does not exist while off.
           await page.goto(`${suite.server.baseUrl}plugin?plugin=openclaw-id-access&id=access`);
-          await page.getByText("Plugin panel unavailable", { exact: true }).waitFor();
+          await page.getByText("Page not found", { exact: true }).waitFor();
+          expect.soft(new URL(page.url()).pathname).toMatch(/\/access$/u);
           expect
             .soft(await page.getByRole("heading", { name: "Remote access", exact: true }).count())
             .toBe(0);

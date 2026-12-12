@@ -100,11 +100,24 @@ keep the existing synchronous fallback.
     replaced silently with a new conversation.
 
     Event options require `agentId` and `sessionKey`; optional fields are
-    `contextKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
+    `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.
+
+    For a retryable notice, pass a stable `idempotencyKey` with an existing
+    captured target. The host namespaces the key by the active plugin identity
+    and looks for committed input only in the admitted session's current transcript.
+    Different plugins or keys remain distinct,
+    even when their text is identical. Reusing a pending key is refused; after
+    its input commits, a retry settles with `status: "completed"`,
+    `previouslyCommitted: true`, and `executionStarted: false` without starting
+    another turn. This acknowledges the input only, not model completion or
+    external delivery. The original turn or its recovery owner still owns those
+    outcomes. Target, cancellation, and requester checks still apply before the
+    receipt is exposed. After restart, capture the same stored session again;
+    an old process's opaque handle is not reusable.
 
     The `openclaw/plugin-sdk/system-event-runtime` helpers resolve legacy session
     aliases at the SDK boundary. Pass a resolved `agentId` alongside `sessionKey`
@@ -135,10 +148,42 @@ keep the existing synchronous fallback.
     api.runtime.events.onAgentEvent((event) => {
       /* ... */
     });
+    const stop = api.runtime.events.onApprovalDecision?.((event) => {
+      // Read event.runId, event.data.approvalId and event.data.decision.
+    });
+    if (stop) api.lifecycle.onDispose(stop);
     api.runtime.events.onSessionTranscriptUpdate((update) => {
       /* ... */
     });
     ```
+
+    On an exec-completion continuation, `onAgentEvent` receives an optional,
+    read-only `execSourceRunId` on the `lifecycle` event whose `data.phase` is
+    `"start"`. It identifies the run that launched the command; `runId` still
+    identifies the new continuation. The host preserves this fact across Gateway
+    restarts when the command or queued result recorded it. Older records without
+    the fact leave it absent. Ordinary turns and still-running notices leave it
+    absent too. It is correlation only, not an authorization grant. The property
+    is non-enumerable and is not included in serialized or wire events; existing
+    listener visibility and session binding are unchanged.
+
+    `onApprovalDecision` observes successful operator resolutions for active
+    exec and plugin requests with an admitted run. A recorded decision can
+    allow or deny an action. It does not prove execution. This subscription is
+    local to the Gateway process. It has no history or replay. Timeouts,
+    automatic reviews, and rejected resolution attempts emit no operator decision.
+
+    Each event includes the run ID, session key, approval ID, decision, and
+    decision time. The Gateway includes the session ID when the admitted run
+    supplies it. For node policy approvals, the host binds the tool call ID.
+    For exec and plugin approval RPCs, the requester supplies the tool call ID.
+    Use it for correlation only.
+
+    `reviewerId` is the authenticated profile ID or authenticated user ID.
+    The user ID can be an email address.
+    Channel relays, devices, and shared credentials do not identify a person.
+    The Gateway omits this field for them. Limit access to the subscriber
+    and its output. These events do not include tool arguments or prompt text.
 
   </Accordion>
   <Accordion title="api.runtime.logging">
@@ -478,6 +523,14 @@ arbitrary callbacks. When accepting a legacy store, check both optional methods
 before using this capability; there is no safe fallback consisting of a separate
 lookup and unconditional write.
 
+To delete the same exact keys from one or two namespaces, use
+`await store.deleteKeys(keys, { alsoFrom: peer })`. Omit the options to delete
+from one store. Both stores must belong to the same plugin and physical state
+database. The host checks both grants at commit and deletes matching rows,
+including expired rows, in one transaction. Missing keys have no effect.
+A call accepts up to 50,000 keys and applies the usual 512-byte key limit.
+Check for `deleteKeys` when accepting older hosts or third-party store adapters.
+
 For a complete operation spanning keys or namespaces, use the optional
 `store.createOperation` capability. Its named plugin module runs inside the
 existing shared-state worker, with all reads and writes in one synchronous
@@ -508,7 +561,11 @@ The worker export accepts the typed command and a
 `entries`, `set`, and `delete` methods address the captured stores by index.
 Repeated reads share the transaction's row view; `lookupMany` selects uncached
 keys together. Writes update that view and preserve existing JSON limits,
-namespace quotas, eviction, and TTL rules. The host rejects writes outside
+namespace quotas, eviction, and TTL rules. For a bounded store, pass
+`{ evictSameKeysFrom: companionIndex }` to `set` to delete matching keys from a
+second writable store whenever this write evicts rows for capacity. Both writes
+commit together. Expiry and explicit deletes have their own lifecycles.
+The host rejects writes outside
 `writeStores`, retained transaction methods used after return, and Promise or
 thenable handler results. A failure rolls back the whole operation.
 

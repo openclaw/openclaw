@@ -19,10 +19,7 @@ import { collectBlockedLegacyOpenAICodexProviderPlan } from "./doctor/shared/leg
 import { repairStaleAgentModelRefs } from "./doctor/shared/stale-agent-model-ref-repair.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
-function makeModel(
-  id: string,
-  overrides: Partial<ModelDefinitionConfig> = {},
-): ModelDefinitionConfig {
+function makeModel(id: string, overrides: Partial<ModelDefinitionConfig>): ModelDefinitionConfig {
   return createTestModelDefinition(id, { contextWindow: 128_000, maxTokens: 32_000, ...overrides });
 }
 
@@ -212,19 +209,17 @@ describe("normalizeCompatibilityConfigValues", () => {
       },
     });
 
+    // No implicit model remains, so the first live fallback becomes the primary.
     expect(result.config.agents?.defaults?.model).toEqual({
-      primary: "openai/gpt-6-astra",
-      fallbacks: ["custom/kept"],
+      primary: "custom/kept",
+      fallbacks: ["openai/gpt-6-astra"],
     });
-    expect(result.config.agents?.defaults?.models).toEqual({
-      "custom/kept": { alias: "kept" },
-      "openai/gpt-6-astra": {},
-    });
+    expect(result.config.agents?.defaults?.models).toEqual({ "custom/kept": { alias: "kept" } });
     expect(result.config.agents?.entries?.main).toMatchObject({
-      models: { "plugin-provider/kept": {}, "openai/gpt-6-astra": {} },
+      models: { "plugin-provider/kept": {}, "custom/kept": {} },
     });
     expect(result.config.agents?.entries?.main?.model).toBeUndefined();
-    expect(result.changes).toHaveLength(8);
+    expect(result.changes).toHaveLength(7);
   });
 
   it("preserves plugin-owned CLI providers and agent-local models.json providers", () => {
@@ -285,6 +280,7 @@ describe("normalizeCompatibilityConfigValues", () => {
 
   it("evaluates and repairs every canonical keyed agent", () => {
     fixture.seedProviderCatalog("main");
+    fixture.seedProviderCatalog("worker");
     mockPluginProviders();
     const result = repairModelRefs({
       agents: {
@@ -293,7 +289,7 @@ describe("normalizeCompatibilityConfigValues", () => {
       },
     });
 
-    expect(result.config.agents?.defaults?.model).toBe("openai/gpt-6-astra");
+    expect(result.config.agents?.defaults?.model).toBe("agent-local/model");
     expect(result.config.agents?.entries?.worker?.model).toBeUndefined();
     expect(result.changes).toContain(
       'Removed stale agents.entries.worker.model "deleted/worker" so agent "worker" inherits the default model (provider "deleted" is unavailable).',
@@ -303,7 +299,12 @@ describe("normalizeCompatibilityConfigValues", () => {
   it("keeps a repaired model allowlist restrictive", () => {
     mockPluginProviders();
     const result = repairModelRefs({
-      agents: { defaults: { model: "deleted/main", models: { "deleted/main": {} } } },
+      agents: {
+        defaults: {
+          model: { primary: "deleted/main", fallbacks: ["openai/gpt-6-astra"] },
+          models: { "deleted/main": {} },
+        },
+      },
     });
 
     expect(result.config.agents?.defaults?.models).toEqual({ "openai/gpt-6-astra": {} });
@@ -394,6 +395,41 @@ describe("normalizeCompatibilityConfigValues", () => {
     expect(repaired.warnings[0]).toContain(
       "Doctor retained matching legacy refs in config, sessions, and cron",
     );
+  });
+
+  it("keeps explicit native Codex routes and wildcard policy alongside an OpenAI catalog", async () => {
+    const raw = {
+      models: {
+        providers: {
+          codex: {
+            baseUrl: "http://127.0.0.1:9/v1",
+            nativeCodexRouting: true,
+            models: [makeModel("broker/vendor/project/model", {})],
+          },
+          openai: {
+            baseUrl: "https://api.openai.com/v1",
+            models: [makeModel("gpt-5.4", {})],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          model: "codex/broker/vendor/project/model",
+          modelPolicy: { allow: ["codex/broker/vendor/project/*"] },
+        },
+      },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    const migrated = migrateCodexConfig(structuredClone(raw));
+    const blockedProviderPlan = collectBlockedLegacyOpenAICodexProviderPlan(migrated);
+    const { config } = await normalizeCompatibilityConfigValues(migrated, {
+      blockedModelIdentities: new Set(blockedProviderPlan.blockedModelIdentities),
+    });
+    const repaired = maybeRepairCodexRoutes({ cfg: config, blockedProviderPlan });
+
+    expect(repaired.cfg.models?.providers).toEqual(raw.models.providers);
+    expect(repaired.cfg.agents?.defaults).toMatchObject(raw.agents.defaults);
+    expect(repaired.warnings).toEqual([]);
   });
 
   it("migrates a 2026.6 wizard-shaped Codex config into gateway-loadable canonical state", async () => {

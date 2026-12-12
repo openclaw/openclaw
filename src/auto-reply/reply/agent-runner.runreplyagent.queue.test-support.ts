@@ -31,7 +31,7 @@ export function createReplyQueueFixture() {
         ),
       );
       for (const mailbox of mailboxes) {
-        clearFollowupQueue(mailbox.key, mailbox);
+        clearFollowupQueue(mailbox.key, "reset", mailbox);
       }
       await Promise.allSettled(
         [...sources].flatMap((source) => {

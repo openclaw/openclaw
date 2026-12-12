@@ -1,7 +1,19 @@
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
-import { readProviderField } from "./inference-provider-config.js";
+import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
+import type {
+  CodexConfigReadResponse,
+  CodexConfigRequirementsReadResponse,
+  CodexGetAccountResponse,
+} from "./protocol.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
+import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
+import {
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerScopedRequestRejectedError,
+} from "./rpc-error.js";
 import {
   releaseCodexProbeClient,
   type CodexAppServerClientOptions,
@@ -106,5 +118,83 @@ export async function resolveCodexProviderWebSearchSupport(params: {
     if (client) {
       await releaseCodexProbeClient(client, params.clientFactory, params.callerOwnedClient);
     }
+  }
+}
+
+/** Opt in by the native inference base URL, never the model slug or app-server transport URL. */
+export async function usesCodexDirectToolEndpoint(params: {
+  endpoints: readonly string[] | undefined;
+  modelProvider: string | undefined;
+  preparedAuthKind?: CodexPreparedInferenceAuthKind;
+  cwd: string;
+  request: CodexAppServerScopedRequest;
+}): Promise<boolean> {
+  if (!params.endpoints?.length || params.preparedAuthKind === "host-oauth") {
+    return false;
+  }
+  try {
+    const { config, origins } = await params.request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { cwd: params.cwd, includeLayers: false },
+    });
+    let provider = config.model_provider ?? "openai";
+    if (params.modelProvider && params.modelProvider !== provider) {
+      // config/read already contains the required provider table. Only a conflicting thread
+      // selection needs disambiguation: Codex gives a managed provider pin precedence over it.
+      const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
+        method: "configRequirements/read",
+      });
+      provider =
+        requirements === null
+          ? params.modelProvider
+          : (requirements.modelProvider ?? params.modelProvider);
+    }
+    // Codex supplies these OSS providers itself and ignores model_providers.*.base_url for them.
+    if (
+      typeof provider !== "string" ||
+      provider === CODEX_RESPONSES_OAUTH_PROVIDER ||
+      provider === "lmstudio" ||
+      provider === "ollama"
+    ) {
+      return false;
+    }
+    const url = readProviderBaseUrl(config, provider);
+    if (
+      typeof url !== "string" ||
+      !params.endpoints.some((endpoint) => endpoint.replace(/\/+$/, "") === url.replace(/\/+$/, ""))
+    ) {
+      return false;
+    }
+    // Native provider bearers take precedence even when sign-in is required. Check the env
+    // variable's name or the inline token's origin, never either credential. Origins omit
+    // managed replacements and cannot distinguish dots in a provider ID from nested fields.
+    if (
+      provider !== "openai" &&
+      (readProviderField(config, provider, "requires_openai_auth") !== true ||
+        typeof readProviderField(config, provider, "env_key") === "string" ||
+        (!provider.includes(".") &&
+          origins?.[`model_providers.${provider}.experimental_bearer_token`] !== undefined))
+    ) {
+      return true;
+    }
+    // Without a known provider bearer, use the selected login, not the daemon default.
+    // An auth-independent daemon default reports no account even after a successful login.
+    if (params.preparedAuthKind !== undefined) {
+      return params.preparedAuthKind === "apiKey";
+    }
+    const account = await params.request<CodexGetAccountResponse>({
+      method: "account/read",
+      requestParams: { refreshToken: false },
+    });
+    return account.requiresOpenaiAuth && account.account?.type === "apiKey";
+  } catch (error) {
+    if (
+      error instanceof CodexAppServerScopedRequestRejectedError ||
+      (error instanceof CodexAppServerLocalRequestCancellationError && error.reason === "aborted")
+    ) {
+      throw error;
+    }
+    // Unknown endpoint/auth must preserve the existing native tool surface.
+    return false;
   }
 }

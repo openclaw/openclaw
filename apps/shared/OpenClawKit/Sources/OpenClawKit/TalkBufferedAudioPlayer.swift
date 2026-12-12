@@ -17,6 +17,7 @@ public final class TalkBufferedAudioPlayer: NSObject {
     private var player: AVAudioPlayer?
     private var continuation: CheckedContinuation<StreamingPlaybackResult, Never>?
     private var watchdog: Task<Void, Never>?
+    private var lastObservedPosition: TimeInterval = 0
     private var levelHandler: (@MainActor (Double?) -> Void)?
     private var levelMeter: AudioPlayerLevelMeter?
 
@@ -25,29 +26,34 @@ public final class TalkBufferedAudioPlayer: NSObject {
     }
 
     public func play(data: Data) async -> StreamingPlaybackResult {
-        _ = self.stop()
+        do {
+            return try await self.play(AVAudioPlayer(data: data))
+        } catch {
+            _ = self.stop()
+            self.logger.error("talk buffered audio player failed: \(error.localizedDescription, privacy: .public)")
+            return .init(finished: false, interruptedAt: nil)
+        }
+    }
 
+    func play(_ player: AVAudioPlayer) async -> StreamingPlaybackResult {
+        _ = self.stop()
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
-            do {
-                let player = try AVAudioPlayer(data: data)
-                self.player = player
-                player.delegate = self
-                player.prepareToPlay()
-                if let levelHandler {
-                    let meter = AudioPlayerLevelMeter(onLevel: levelHandler)
-                    meter.attach(player)
-                    self.levelMeter = meter
-                }
-                self.armWatchdog()
-                if !player.play() {
-                    self.logger.error("talk buffered audio player refused to play")
-                    self.finish(.init(finished: false, interruptedAt: nil))
-                }
-            } catch {
-                self.logger.error("talk buffered audio player failed: \(error.localizedDescription, privacy: .public)")
-                self.finish(.init(finished: false, interruptedAt: nil))
+            player.delegate = self
+            player.prepareToPlay()
+            guard player.play() else {
+                self.logger.error("talk buffered audio player refused to play")
+                self.finish(self.playbackFailure)
+                return
             }
+
+            self.player = player
+            if let levelHandler {
+                let meter = AudioPlayerLevelMeter(onLevel: levelHandler)
+                meter.attach(player)
+                self.levelMeter = meter
+            }
+            self.armWatchdog(for: player)
         }
     }
 
@@ -58,20 +64,27 @@ public final class TalkBufferedAudioPlayer: NSObject {
         return interruptedAt
     }
 
+    private var playbackFailure: StreamingPlaybackResult {
+        // Only fall back to a new voice if the playhead never advanced.
+        let position = max(self.player?.currentTime ?? 0, self.lastObservedPosition)
+        return .init(finished: false, interruptedAt: position > 0 ? position : nil)
+    }
+
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         // AVAudioPlayer can deliver callbacks after stop/replacement.
         guard self.player === player else { return }
-        self.finish(.init(finished: flag, interruptedAt: nil))
+        self.finish(flag ? .init(finished: true, interruptedAt: nil) : self.playbackFailure)
     }
 
     public func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
         let message = error?.localizedDescription ?? "unknown decode error"
         self.logger.error("talk buffered audio decode failed: \(message, privacy: .public)")
         guard self.player === player else { return }
-        self.finish(.init(finished: false, interruptedAt: nil))
+        self.finish(self.playbackFailure)
     }
 
     private func finish(_ result: StreamingPlaybackResult) {
+        self.lastObservedPosition = 0
         self.watchdog?.cancel()
         self.watchdog = nil
         let continuation = self.continuation
@@ -83,22 +96,20 @@ public final class TalkBufferedAudioPlayer: NSObject {
         continuation?.resume(returning: result)
     }
 
-    private func armWatchdog() {
+    private func armWatchdog(for player: AVAudioPlayer) {
         self.watchdog = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard !Task.isCancelled else { return }
-            guard self.player?.isPlaying == true else {
-                self.finish(.init(finished: false, interruptedAt: nil))
-                return
+            try? await Task.sleep(for: .milliseconds(650))
+            while !Task.isCancelled, player.isPlaying {
+                let position = player.currentTime
+                self?.lastObservedPosition = position
+                let remaining = player.duration - position
+                // Bound the wait for progress, even if the clip reports a very long duration.
+                try? await Task.sleep(for: .seconds(min(max(2, remaining + 2), 5 * 60)))
+                guard player.currentTime > position else { break }
             }
-
-            let duration = self.player?.duration ?? 0
-            let timeoutSeconds = min(max(2.0, duration + 2.0), 5 * 60.0)
-            try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self.logger.error("talk buffered audio player watchdog completed unresolved playback")
-            self.finish(.init(finished: false, interruptedAt: nil))
+            guard !Task.isCancelled, let self else { return }
+            self.logger.error("talk buffered audio playback stalled")
+            self.finish(self.playbackFailure)
         }
     }
 }

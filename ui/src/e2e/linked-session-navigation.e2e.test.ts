@@ -72,6 +72,8 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}settings/worktrees`);
           const link = page
             .locator("openclaw-worktrees-page")
+            .getByRole("listitem")
+            .filter({ hasText: "synthetic-owner-worktree" })
             .getByRole("link", { name: "Session", exact: true });
           await link.waitFor({ state: "visible" });
           const primaryKeys = () =>

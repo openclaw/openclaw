@@ -330,6 +330,52 @@ it("keeps details process observation through refreshes and follows its presente
   expect(details.querySelector(".chat-details__process")?.textContent).toContain("Main build");
 });
 
+it.each(["empty", "populated", "focus moved"] as const)(
+  "keeps keyboard focus through repeated list reads (%s)",
+  async (outcome) => {
+    const rejected = createDeferred<SessionsProcessesListResult>();
+    const recovered = createDeferred<SessionsProcessesListResult>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Initial read failed"))
+      .mockReturnValueOnce(rejected.promise)
+      .mockReturnValueOnce(recovered.promise);
+    const { mount } = mountProcesses(request);
+    const panel = document.createElement("openclaw-chat-processes-panel");
+    panel.sessionKey = "agent:main:parent";
+    const elsewhere = document.createElement("button");
+    mount(panel);
+    mount(elsewhere);
+
+    await settle(panel, 0);
+    const retry = () => panel.querySelector<HTMLButtonElement>(".chat-processes__error button")!;
+    retry().focus();
+    retry().click();
+    await settle(panel, 0);
+    expect(panel.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(panel.contains(document.activeElement)).toBe(true);
+
+    rejected.reject(new Error("Retry failed"));
+    await settle(panel, 0);
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Retry failed");
+    expect(document.activeElement).toBe(retry());
+
+    retry().click();
+    await settle(panel, 0);
+    if (outcome === "focus moved") {
+      elsewhere.focus();
+    }
+    recovered.resolve({ ...completeList, processes: outcome === "empty" ? [] : [process()] });
+    await settle(panel, 0);
+    expect(retry()).toBeNull();
+    expect(panel.textContent).toContain(outcome === "empty" ? "No processes" : "Build app");
+    expect(document.activeElement).toBe(
+      outcome === "focus moved" ? elsewhere : panel.querySelector(".chat-processes__list"),
+    );
+    expect(request.mock.calls).toEqual([mainRead, mainRead, mainRead]);
+  },
+);
+
 it("keeps the full panel read-error flow while compact Details retains its shared rows", async () => {
   const result = { ...completeList, processes: [process()] };
   const retry = createDeferred<SessionsProcessesListResult>();
@@ -535,4 +581,43 @@ it("keeps history in the panel and recovers legacy Details after access denial",
   await settle(details, 0);
   expect(details.querySelector('[role="alert"]')).toBeNull();
   expect(details.textContent).toContain("Live watch");
+});
+
+it("recovers Details when a session change arrives before an access denial settles", async () => {
+  const denied = createDeferred<SessionsProcessesListResult>();
+  const current = createDeferred<SessionsProcessesListResult>();
+  const message = "Session process access changed; refresh the conversation.";
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ ...completeList, processes: [process()] })
+    .mockReturnValueOnce(denied.promise)
+    .mockReturnValueOnce(current.promise);
+  const { connection, mountDetails } = mountProcesses(request);
+  const panel = document.createElement("openclaw-chat-processes-panel");
+  panel.sessionKey = "agent:main:parent";
+  const details = mountDetails(panel);
+  await settle(details, 0);
+  expect(details.textContent).toContain("Build app");
+
+  const sharingChanged = () =>
+    connection.publishEvent("sessions.changed", {
+      reason: "sharing",
+      sessionKey: panel.sessionKey,
+      agentId: "main",
+    });
+  sharingChanged();
+  expect(request).toHaveBeenCalledTimes(2);
+  sharingChanged();
+  sharingChanged();
+  denied.reject(new GatewayProtocolRequestError({ code: "FORBIDDEN", message }));
+  await settle(details, 0);
+  expect(details.textContent).toContain(message);
+  expect(details.textContent).not.toContain("Build app");
+  expect(request.mock.calls).toEqual([mainRead, mainRead, mainRead]);
+
+  current.resolve({ ...completeList, processes: [process({ name: "Current build" })] });
+  await settle(details, 0);
+  expect(details.querySelector('[role="alert"]')).toBeNull();
+  expect(details.textContent).toContain("Current build");
+  expect(panel.textContent).toContain("Current build");
 });

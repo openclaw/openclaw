@@ -1,4 +1,5 @@
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -12,14 +13,17 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
 /** Bind an explicitly requested follow-up to its current child task owner. */
 export async function reactivateCompletedSubagentSession(params: {
   sessionKey: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   runId?: string;
   task?: string;
   gatewayContextResolver?: GatewayContextResolver;
@@ -29,8 +33,8 @@ export async function reactivateCompletedSubagentSession(params: {
     activeSessionAgentId: string;
     sessionEntry?: SessionEntry;
   };
-  /** Continue only the task paused by this run; any other pause leaves the turn a follow-up. */
-  pausedRunId?: string;
+  /** A wake continues the task paused on this chat; without a paused task it stays a follow-up. */
+  continuesPausedTask?: true;
 }): Promise<boolean> {
   const runId = params.runId?.trim();
   if (!runId) {
@@ -45,9 +49,9 @@ export async function reactivateCompletedSubagentSession(params: {
     (entry) => entry.pauseReason === "sessions_yield",
   );
   if (
-    params.pausedRunId &&
+    params.continuesPausedTask &&
     // A stopped task stays stopped; its late handoff result runs as an ordinary follow-up.
-    (paused?.runId !== params.pausedRunId || paused.killIntent || paused.killReconciliation)
+    (!paused || paused.killIntent || paused.killReconciliation)
   ) {
     return false;
   }
@@ -118,10 +122,11 @@ export async function reactivateCompletedSubagentSession(params: {
   const gatewayBinding = params.gatewayContextResolver
     ? { gatewayContextResolver: params.gatewayContextResolver }
     : {};
-  const replaced =
+  const replace = async () =>
     source.pauseReason === "sessions_yield"
       ? await runtime.adoptPausedSubagentRunForFollowUp({
           childSessionKey: params.sessionKey,
+          sessionEntry,
           runId,
           task: hasTask ? task : source.task,
           assertCurrent: assertOriginalOwnerCurrent,
@@ -137,6 +142,20 @@ export async function reactivateCompletedSubagentSession(params: {
           assertCurrent: assertOriginalOwnerCurrent,
           ...gatewayBinding,
         });
+  const replaced = params.operatorAuthority
+    ? await withGatewayToolCallerIdentity(
+        {
+          agentId:
+            params.session?.activeSessionAgentId ??
+            source.childAgentId ??
+            resolveAgentIdFromSessionKey(params.sessionKey),
+          sessionKey: params.sessionKey,
+          operatorAuthority: params.operatorAuthority,
+          gatewayContextResolver: params.gatewayContextResolver,
+        },
+        replace,
+      )
+    : await replace();
   if (replaced) {
     return true;
   }

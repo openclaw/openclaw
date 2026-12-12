@@ -8,7 +8,12 @@ import {
 } from "../../../test/helpers/sqlite-parent-observer.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../../state/agent-database-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -143,4 +148,46 @@ it("propagates worker rejection without a synchronous fallback", async () => {
   onTestFinished(observer.restore);
   await expect(status()).rejects.toBe(failure);
   expect(observer.counts).toEqual(emptySqliteCounts());
+});
+
+it("reads cold storage status without synchronous filesystem work on the host", async () => {
+  await status();
+  using filesystem = observeMainThreadFs();
+  const result = await status();
+  expect(result).toEqual([
+    expect.objectContaining({
+      agentId: "main",
+      storePath: fixture.scope.storePath,
+      hotTranscripts: 1,
+      coldTranscripts: 1,
+      embeddedArchiveBytes: embeddedBytes,
+    }),
+  ]);
+  expect(filesystem.stacks()).toEqual([]);
+});
+
+it("keeps the host's configured refusal selection during worker preparation", async () => {
+  const store = state.statePath("refused-selection", "{agentId}.sqlite");
+  const helper = state.statePath("refused-selection", "helper.sqlite");
+  await fs.mkdir(path.dirname(helper), { recursive: true });
+  await fs.writeFile(helper, "unavailable database");
+  recordAgentDatabaseAdmissions(
+    [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "helper",
+        paths: [helper],
+        reason: "fixture inspection failed",
+      }),
+    ],
+    { env: state.env },
+  );
+  try {
+    const config = maintenanceConfig(store);
+    config.agents.entries = { main: {}, helper: {} };
+    await expect(getSessionColdStorageStatus(config)).resolves.toEqual([
+      emptyInventory(state.statePath("refused-selection", "main.sqlite")),
+    ]);
+  } finally {
+    recordAgentDatabaseAdmissions([], { env: state.env });
+  }
 });
