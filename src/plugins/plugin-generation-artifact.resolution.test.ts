@@ -221,8 +221,9 @@ it("keeps hoisted imports and nested versions available to a captured plugin chi
     "node_modules/runtime/package.json": { dependencies: { shared: "*" } },
     "node_modules/shared/package.json": { main: "index.js" },
     "node_modules/shared/index.js": 'module.exports = "hoisted";',
-    "node_modules/other/package.json": { main: "index.js", dependencies: { shared: "*" } },
+    "node_modules/other/package.json": { main: "index.js", dependencies: { runtime: "*" } },
     "node_modules/other/index.js": 'module.exports = require("shared");',
+    "node_modules/other/node_modules/runtime/package.json": { dependencies: { shared: "*" } },
     "node_modules/other/node_modules/shared/package.json": { main: "index.js" },
     "node_modules/other/node_modules/shared/index.js": 'module.exports = "nested";',
   });

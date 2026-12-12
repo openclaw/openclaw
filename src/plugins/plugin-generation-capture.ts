@@ -201,14 +201,18 @@ export function* createPluginGenerationArtifactSteps(
       : path.dirname(boundary);
     const moduleRoot =
       capturedModuleRoots.get(sourceModuleRoot) ?? path.join(directory, packageId, "node_modules");
-    if (path.basename(sourceModuleRoot) === "node_modules") {
-      capturedModuleRoots.set(sourceModuleRoot, moduleRoot);
-    }
     const destination = path.join(
       moduleRoot,
       parentName.startsWith("@") ? parentName : "",
       path.basename(boundary),
     );
+    if (path.basename(sourceModuleRoot) === "node_modules") {
+      capturedModuleRoots.set(sourceModuleRoot, moduleRoot);
+      capturedModuleRoots.set(
+        path.join(root, "node_modules"),
+        path.join(destination, "node_modules"),
+      );
+    }
     sourceAliases[root] = destination;
     receipt.marker(`${packageId}\0`);
     const owner: PluginPackageCapture & {
