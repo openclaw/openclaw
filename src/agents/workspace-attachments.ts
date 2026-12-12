@@ -10,6 +10,7 @@ import {
   stagedInputFileName,
 } from "../media/staged-inputs.js";
 import { getMediaDir } from "../media/store.js";
+import { formatMediaSize } from "../media/store.shared.js";
 import { resolveMediaFactLocalRef } from "./embedded-agent-runner/run/images.media-refs.js";
 import type { createWorkspaceAttachmentPreparer } from "./workspace-attachment-preparer.js";
 
@@ -76,7 +77,7 @@ export async function prepareWorkspaceAttachments(
         if (error instanceof FsSafeError && error.code === "too-large") {
           throw new FsSafeError(
             "too-large",
-            `${path.basename(source)} is larger than the ${Math.floor(maxBytes / (1024 * 1024))} MB limit for files copied to a remote workspace; send a smaller file, or an operator can raise agents.defaults.mediaMaxMb`,
+            `${path.basename(fact.fileName?.trim() || source)} is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; send a smaller file, or an operator can raise agents.defaults.mediaMaxMb`,
             { cause: error },
           );
         }

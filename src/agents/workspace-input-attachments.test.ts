@@ -239,7 +239,11 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
     }
     f.create.mockClear();
     const media = existing ? { path: source } : { path: source, workspaceDir: f.gateway };
-    await expect(prepareMedia([media])).rejects.toThrow();
+    await expect(prepareMedia([media])).rejects.toThrow(
+      kind === "oversized"
+        ? "large.bin is larger than the 50MB limit for files copied to a remote workspace"
+        : undefined,
+    );
     if (kind !== "non-file") {
       expect(f.create).not.toHaveBeenCalled();
     }
