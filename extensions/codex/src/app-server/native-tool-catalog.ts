@@ -117,7 +117,10 @@ export function parseCodexNativeToolCatalog(
       !isJsonObject(value.inputSchema) ||
       (value.deferLoading !== undefined && typeof value.deferLoading !== "boolean") ||
       Object.keys(value).some(
-        (key) => !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
+        (key) =>
+          key === "outputSchema"
+            ? value.outputSchema !== null
+            : !["type", "name", "description", "inputSchema", "deferLoading"].includes(key),
       ) ||
       names.has(value.name) ||
       names.size >= 2000
