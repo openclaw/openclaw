@@ -500,6 +500,14 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    // A switch view reads another model's summary; this model's series still pings.
+    {
+      name: "a session switched away from its held summary's model",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      slot: "ping",
+    },
     {
       name: "inputs appended through a store alias during generation and validation",
       promptTokens: 160_000,
@@ -615,7 +623,7 @@ describe("keep-warm eligibility", () => {
             replyTs,
           );
         }
-        if ("heldBefore" in row) {
+        if ("heldBefore" in row || "heldOther" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
@@ -627,7 +635,7 @@ describe("keep-warm eligibility", () => {
           }
           promptCacheKeepWarmState.held.prepare(key, target, source.storePath).hold({
             source,
-            route: { provider: "openai", model: "gpt-5.6" },
+            route: { provider: "heldOther" in row ? "anthropic" : "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
             endedAt: replyTs,
             result: {
@@ -865,6 +873,9 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("heldOther" in row) {
+          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe("anthropic");
+        }
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
             replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
@@ -1002,7 +1013,7 @@ describe("keep-warm eligibility", () => {
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
-        } else if (!("pending" in row && row.pending === "alias")) {
+        } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
           expect(held).toBeUndefined();
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();

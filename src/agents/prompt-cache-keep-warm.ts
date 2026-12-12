@@ -651,7 +651,12 @@ async function processCandidate(
   if (plan === "idle summary held" || state.held.get(key, target) !== held || held?.pendingAppend) {
     return undefined;
   }
-  if (held) {
+  const { model: selected } = resolveSessionForkModel({
+    cfg,
+    agentId: candidate.agentId,
+    entry,
+  });
+  if (held && selected?.provider === held.route.provider && selected.model === held.route.model) {
     state.held.discard(key, held);
   }
   if (typeof plan === "string") {
@@ -701,7 +706,8 @@ async function processCandidate(
     workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
     requester,
   });
-  if (!prepared || state.candidates.get(key) !== candidate || state.held.get(key, target)) {
+  const heldNow = state.held.get(key, target);
+  if (!prepared || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
     return undefined;
   }
   const startedAt = Date.now();

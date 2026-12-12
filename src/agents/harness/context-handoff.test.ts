@@ -620,3 +620,47 @@ it("drops pointer ids instead of overrunning a tiny allowance", () => {
   expect(selection.pointer).not.toContain("message-id-");
   expect(Buffer.byteLength(selection.pointer!) + 1).toBeLessThanOrEqual(420);
 });
+
+it("reads a ready checkpoint and its kept turns instead of the history it summarized", () => {
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const keptStart = history.length - 6;
+  const checkpoint = {
+    summary: "CHECKPOINT: the middle decided on the blue rollout.",
+    firstKeptEntryId: `id-${Reflect.get(history[keptStart]!, "timestamp")}`,
+    tokensBefore: 30_000,
+  };
+  const view = (messages: AgentMessage[]) =>
+    selectSwitchView({
+      messages,
+      pendingStart: messages.length,
+      route: B,
+      maxBytes: 20_000,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      checkpoint: () => checkpoint,
+    })!;
+  const first = view(history);
+  expect(first.messages[1]).toMatchObject({
+    role: "compactionSummary",
+    summary: checkpoint.summary,
+  });
+  expect(first.messages.slice(2)).toEqual(history.slice(keptStart));
+  expect(JSON.stringify(first.messages)).not.toContain("GOAL: ship the handoff");
+  // Later turns on the switched model keep the same prefix.
+  const next = [...history, ...exchange(B, 100)];
+  expect(view(next).messages.slice(0, first.messages.length)).toEqual(first.messages);
+  // A summary that no longer names a turn in this history is not used.
+  const unrelated = selectSwitchView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20_000,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    checkpoint: () => ({ ...checkpoint, firstKeptEntryId: "missing" }),
+  })!;
+  expect(JSON.stringify(unrelated.messages)).not.toContain("CHECKPOINT");
+});

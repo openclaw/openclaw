@@ -1692,7 +1692,6 @@ describe("idle summary held by keep-warm", () => {
   it.each([
     ["a reply after the summarized one", "reply"],
     ["a model change", "model_change"],
-    ["another route", "route"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
@@ -1721,12 +1720,29 @@ describe("idle summary held by keep-warm", () => {
     } else if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
-    } else if (change === "route") {
-      heldFor(f.manager)!.route.model = "claude-other";
     }
     await f.submit("what is the codeword?");
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it("keeps another model's held summary for its switch view and never commits it", async () => {
+    const f = await idleSession();
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    // Back on its own route after another reply, the commit check refuses it as before.
+    held.route.model = model.id;
+    await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
+    );
+    const back = await fixture({ history: f.manager, config: idleOn });
+    await back.submit("and now?");
+    expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(heldFor(f.manager)).toBeUndefined();
   });
 

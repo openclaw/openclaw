@@ -22,8 +22,14 @@ import { handoffMaxBytes, selectSwitchView } from "../../harness/context-handoff
 import { emitBoundedContextNotice } from "../../harness/host-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
@@ -289,6 +295,29 @@ export async function prepareEmbeddedAttemptHistory(
       (!activeContextEngine || activeContextEngine.info.id === "legacy")
     ) {
       const sessionKey = attempt.sessionKey;
+      const checkpoint = () => {
+        const held = promptCacheKeepWarmState.held.get(
+          promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          sessionManager.getSessionTarget(),
+        );
+        return held &&
+          !held.pendingAppend &&
+          (held.route.provider !== attempt.provider || held.route.model !== attempt.modelId) &&
+          held.result.firstKeptEntryId &&
+          matchesIdleCompactionHistory(
+            held,
+            sessionManager.getSessionTarget(),
+            sessionManager,
+            sessionManager[sessionManagerReadTranscriptBranch](),
+            true,
+          )
+          ? {
+              summary: held.result.summary,
+              firstKeptEntryId: held.result.firstKeptEntryId,
+              tokensBefore: held.result.tokensBefore,
+            }
+          : undefined;
+      };
       let entryIds: Map<unknown, string> | undefined;
       const view = selectSwitchView({
         messages: limited,
@@ -302,6 +331,7 @@ export async function prepareEmbeddedAttemptHistory(
           sessionKey,
           historyTool: capabilityToolNames.has("sessions_history"),
         }),
+        checkpoint,
         entryId: (message) => {
           if (!entryIds) {
             entryIds = new Map();

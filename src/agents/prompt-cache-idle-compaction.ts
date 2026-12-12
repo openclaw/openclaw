@@ -42,6 +42,7 @@ export function matchesIdleCompactionHistory(
   scope: SessionTranscriptRuntimeTarget | undefined,
   manager: SessionManager,
   branch: readonly SessionEntry[],
+  laterReplies = false,
 ): boolean {
   const anchorIndex = findSessionTranscriptPrefixAnchor(idle.source, {
     sessionId: manager.getSessionId(),
@@ -68,8 +69,9 @@ export function matchesIdleCompactionHistory(
         (entry) =>
           entry.type === "compaction" ||
           entry.type === "reset" ||
-          entry.type === "model_change" ||
-          (entry.type === "message" && entry.message.role !== "user"),
+          (!laterReplies &&
+            (entry.type === "model_change" ||
+              (entry.type === "message" && entry.message.role !== "user"))),
       )
   );
 }

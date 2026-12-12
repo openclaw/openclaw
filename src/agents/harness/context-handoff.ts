@@ -320,6 +320,10 @@ export function selectSwitchView(params: {
   pointer: () => Omit<HandoffPointer, "previousModel" | "resumed">;
   /** Transcript entry id of a message, for the pointer's lookup ids; read only for a view. */
   entryId: (message: AgentMessage) => string | undefined;
+  /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
+  checkpoint?: () =>
+    | { summary: string; firstKeptEntryId: string; tokensBefore: number }
+    | undefined;
 }): { messages: AgentMessage[]; omitted: number; switched: boolean } | undefined {
   const { messages, route, maxBytes } = params;
   const hasSummary = messages[0]?.role === "compactionSummary";
@@ -368,9 +372,20 @@ export function selectSwitchView(params: {
   ) {
     return undefined;
   }
+  const checkpoint = hasSummary ? undefined : params.checkpoint?.();
+  const kept = checkpoint
+    ? messages.findIndex(
+        (message, index) =>
+          index >= first &&
+          index < historyEnd &&
+          message.role !== "toolResult" &&
+          params.entryId(message) === checkpoint.firstKeptEntryId,
+      )
+    : -1;
+  const sourceStart = kept >= 0 ? kept : first;
   // Whole groups: a user row, or a reply with the tool results and rows that follow it.
   const items: HandoffItem<AgentMessage[]>[] = [];
-  for (let index = first; index < historyEnd; index++) {
+  for (let index = sourceStart; index < historyEnd; index++) {
     const message = messages[index]!;
     const group = items.at(-1);
     const stubbed = stubHandoffToolResult(message, params.entryId(message));
@@ -386,9 +401,22 @@ export function selectSwitchView(params: {
       id: params.entryId(message),
     });
   }
-  const summary = hasSummary
-    ? { value: [messages[0]!], role: "compactionSummary", bytes: replayMessageBytes(messages[0]!) }
-    : undefined;
+  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
+  const summaryMessage: AgentMessage | undefined = hasSummary
+    ? messages[0]!
+    : checkpoint && sourceStart > first
+      ? {
+          role: "compactionSummary",
+          summary: checkpoint.summary,
+          tokensBefore: checkpoint.tokensBefore,
+          timestamp: typeof timestamp === "number" ? timestamp : 0,
+        }
+      : undefined;
+  const summary = summaryMessage && {
+    value: [summaryMessage],
+    role: "compactionSummary",
+    bytes: replayMessageBytes(summaryMessage),
+  };
   const selection = selectHandoff({
     items,
     summary,
@@ -398,7 +426,6 @@ export function selectSwitchView(params: {
       previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
     },
   });
-  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   return {
     messages: [
       ...(selection.pointer

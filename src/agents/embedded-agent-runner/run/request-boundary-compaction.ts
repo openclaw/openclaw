@@ -372,9 +372,9 @@ export function createRequestBoundaryCompaction(params: {
       if (idle.applicationAttempted) {
         await reconcile();
       }
+      const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const ineligible =
-        model.provider !== idle.route.provider ||
-        model.id !== idle.route.model ||
+        otherModel ||
         params.authProfileId !== idle.route.authProfileId ||
         params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
@@ -386,10 +386,21 @@ export function createRequestBoundaryCompaction(params: {
       const stale = ineligible || !matchesHistory();
       if (stale || Date.now() <= idle.expiresAt) {
         checkRequest();
-        discard();
-        log.debug(
-          `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
-        );
+        if (
+          !otherModel ||
+          !matchesIdleCompactionHistory(
+            idle,
+            manager.getSessionTarget(),
+            manager,
+            manager[sessionManagerReadTranscriptBranch](),
+            true,
+          )
+        ) {
+          discard();
+          log.debug(
+            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
+          );
+        }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
         await compact(undefined, idle);
