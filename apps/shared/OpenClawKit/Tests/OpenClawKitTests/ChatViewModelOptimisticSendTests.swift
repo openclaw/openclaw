@@ -71,6 +71,27 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentAttachmentFileNames == [["photo.jpg"]])
     }
 
+    @Test func `switching chats before send admission keeps the draft`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        vm.input = "still unsent"
+        let send = try #require(vm.send())
+
+        vm.switchSession(to: "agent:main:other")
+        await send.value
+        await settleComposerDraft(vm)
+        #expect(vm.sessionKey == "agent:main:other")
+        #expect(vm.input.isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+
+        vm.switchSession(to: "main")
+        await settleComposerDraft(vm)
+        #expect(vm.input == "still unsent")
+    }
+
     @Test func `a send the queue refuses goes back above what was typed since`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
