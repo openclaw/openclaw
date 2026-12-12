@@ -259,7 +259,6 @@ it("keeps the acknowledgement after a compaction that preserves the session dest
       persistDeferredInput: async () => ({ message: {} }),
     }),
   ).resolves.toMatchObject({ ok: false, reason: "deferred until the active turn settles" });
-  // A compaction rotates the lifecycle revision but keeps the session destination.
   await upsertSessionEntry({
     ...fixture.target,
     entry: { sessionId: fixture.sessionId, lifecycleRevision: "compacted-revision", updatedAt: 2 },

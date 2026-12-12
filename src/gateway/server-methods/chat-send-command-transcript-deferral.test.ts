@@ -19,7 +19,6 @@ const createFixture = useBrowserFollowupFixture();
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-/** The finalizer only checks that the acknowledged input committed; this row is written elsewhere. */
 function persistedCommandInput(): Promise<UserTurnTranscriptPersistResult> {
   return Promise.resolve({} as unknown as UserTurnTranscriptPersistResult);
 }

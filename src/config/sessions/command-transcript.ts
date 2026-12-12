@@ -134,7 +134,6 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     displayContent?: Array<Record<string, unknown>>;
     ttsSupplement?: { textSha256: string };
     stopReason?: "stop" | "aborted";
-    /** Commits the acknowledged input; the acknowledgement is skipped when nothing commits. */
     persistDeferredInput?: () => Promise<unknown>;
     onDeferredSettled?: () => void;
     commandReplyOnly?: boolean;
@@ -205,10 +204,6 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
-/**
- * The acknowledgement belongs to the command input it answers. Acknowledge only after that
- * input commits: an ack without its input would leave the transcript out of order.
- */
 async function commitAcknowledgedCommandInput(params: CommandExchangeParams): Promise<boolean> {
   if (!params.persistDeferredInput) {
     return true;
