@@ -1482,14 +1482,16 @@ describe("buildGatewayCronService", () => {
       error: "command exited with code 1",
     },
   ])(
-    "suppresses command cron NO_REPLY before announce delivery (exit $exitCode)",
+    "suppresses command cron NO_REPLY even with stderr (exit $exitCode)",
     async ({ exitCode, status, completionStatus, error }) => {
       const cfg = createCronConfig("server-cron-command-no-reply");
       await withCronService(cfg, async (state) => {
         const job = await addCommandJob(
           state,
           "silent-command",
-          `process.stdout.write('NO_REPLY\\n', () => process.exit(${exitCode}))`,
+          `process.stderr.write('boom\\n', () => {
+            process.stdout.write('NO_REPLY\\n', () => process.exit(${exitCode}));
+          })`,
           {
             deleteAfterRun: false,
             delivery: { mode: "announce", channel: "telegram", to: "123" },

@@ -1,5 +1,6 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
@@ -165,18 +166,18 @@ export async function runCronCommandJob(params: {
       termination !== "no-output-timeout" &&
       termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
+    const silentStdout = !result.stdoutTruncatedBytes && isSilentReplyText(result.stdout);
     const rawSummary = buildCronCommandSummary({
-      stdout: result.stdout,
+      stdout: silentStdout ? "" : result.stdout,
       stderr: result.stderr,
-      preservedStdoutLines: result.preservedStdoutLines,
+      preservedStdoutLines: silentStdout ? undefined : result.preservedStdoutLines,
       preservedStderrLines: result.preservedStderrLines,
     });
-    const rawOutput =
-      result.stdout.trim() && result.stderr.trim()
-        ? `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`
-        : result.stdout.trim()
-          ? result.stdout
-          : result.stderr;
+    const rawOutput = !result.stdout.trim()
+      ? result.stderr
+      : silentStdout || !result.stderr.trim()
+        ? result.stdout
+        : `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`;
     const terminal = prepareAgentRunTerminalReply({ rawText: rawOutput });
     // Honor explicit silence while retaining the existing summary for visible command failures.
     const prepared =
@@ -217,7 +218,8 @@ export async function runCronCommandJob(params: {
       diagnostics: buildDiagnostics({
         command,
         status,
-        summary,
+        // Keep stderr available for inspection when stdout requests silence.
+        summary: silentStdout ? rawSummary : summary,
         code: result.code,
         signal: result.signal,
         stdoutTruncatedBytes: result.stdoutTruncatedBytes,

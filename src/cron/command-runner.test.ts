@@ -223,6 +223,20 @@ it.each<
   },
 );
 
+it("keeps mixed output visible when truncated stdout ends in NO_REPLY", async () => {
+  const result = await runNode(
+    "process.stdout.write('visible output\\nNO_REPLY\\n'); process.stderr.write('boom')",
+    { timeoutSeconds: 5, outputMaxBytes: 9 },
+    123,
+  );
+  expect(result).toMatchObject({
+    status: "ok",
+    replyDisposition: "visible",
+    summary: "stdout:\nNO_REPLY\n\nstderr:\nboom",
+    diagnostics: { entries: [expect.objectContaining({ truncated: true })] },
+  });
+});
+
 it.each([
   {
     script: "process.stderr.write('bad thing'); process.exit(7)",
