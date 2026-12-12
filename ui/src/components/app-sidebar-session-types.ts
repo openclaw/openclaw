@@ -195,6 +195,8 @@ export type SidebarRecentSession = Readonly<{
   hiddenFromInvolvingMe?: boolean;
   lastMessagePreview?: string;
   lastReadAt?: number;
+  markedUnreadAt?: number;
+  lastActivityAt?: number;
   attention: SidebarSessionAttention;
   /** Own state remains distinct from the collapsed-tree projection. */
   ownAttention?: SidebarSessionAttention;

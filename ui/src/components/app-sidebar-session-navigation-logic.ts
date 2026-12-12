@@ -312,6 +312,8 @@ export function buildSidebarSessionNavigationState(input: {
           hiddenFromInvolvingMe: row.hiddenFromInvolvingMe,
           lastMessagePreview: normalizeOptionalString(row.lastMessagePreview),
           lastReadAt: row.lastReadAt,
+          markedUnreadAt: row.markedUnreadAt,
+          lastActivityAt: row.lastActivityAt,
           attention:
             row.archived === true ? SIDEBAR_SESSION_NO_ATTENTION : input.resolveAttention(row),
           agentStatusNote,

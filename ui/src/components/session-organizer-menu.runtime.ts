@@ -69,6 +69,7 @@ export async function runSessionAction(
   organizer: SessionOrganizer,
   session: SidebarRecentSession,
   action: SidebarSessionAction,
+  unread = session.unread,
 ): Promise<unknown> {
   switch (action.kind) {
     case "rename":
@@ -81,7 +82,7 @@ export async function runSessionAction(
     case "toggle-unread":
       return session.subagentSummary?.unreadHiddenRuns?.length
         ? runBatchSessionAction(organizer, action, [session], true)
-        : organizer.patchSession(session, { unread: !session.unread }, { sessionScope: true });
+        : organizer.patchSession(session, { unread: !unread }, { sessionScope: true });
     case "set-color":
       return organizer.patchSession(session, { color: action.color }, { sessionScope: true });
     case "set-icon":

@@ -61,6 +61,8 @@ export type SessionCapability = Pick<
   | "createResult"
   | "patch"
   | "patchMany"
+  | "previewsSidebarRead"
+  | "sidebarReadPreviewRevision"
   | "acknowledgeHiddenRuns"
   | "archiveVisibility"
   | "beginArchive"

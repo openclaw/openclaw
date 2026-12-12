@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
+import type { SessionsPatchManyResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
@@ -123,3 +124,94 @@ it.each([
     expect(sessions.state.result?.sessions[0]?.agentStatus).toEqual(entry.agentStatus);
   },
 );
+
+async function batchReadHarness() {
+  const rows = [key, "agent:main:failed", "agent:main:unselected"].map((rowKey, index) => ({
+    key: rowKey,
+    agentId: "main",
+    sessionId: rowKey + ":session",
+    kind: "direct" as const,
+    updatedAt: 100 + index,
+    lastActivityAt: 50,
+    markedUnreadAt: 100 + index,
+    unread: true,
+  }));
+  const response = createDeferred<SessionsPatchManyResult>();
+  const repeatResponse = createDeferred<SessionsPatchManyResult>();
+  const requestStarted = createDeferred();
+  let attempts = 0;
+  const harness = sessionRpcHarness({
+    "sessions.patchMany": () => {
+      requestStarted.resolve();
+      return (++attempts === 1 ? response : repeatResponse).promise;
+    },
+    "sessions.list": () => sessionsResult(rows),
+  });
+  await harness.sessions.refresh({ force: true });
+  const targets = rows.slice(0, 2).map((row) => ({
+    key: row.key,
+    agentId: row.agentId,
+    expectedSessionId: row.sessionId,
+    expectedMarkedUnreadAt: row.markedUnreadAt,
+  }));
+  const start = () =>
+    harness.sessions.patchMany(targets, { unread: false }, { previewSidebarRead: true });
+  const previews = () => rows.map((row) => harness.sessions.previewsSidebarRead(row));
+  return { ...harness, rows, targets, response, repeatResponse, requestStarted, previews, start };
+}
+
+it("previews only held targets and rolls back only the rejected bulk outcome", async () => {
+  const {
+    sessions,
+    rows,
+    targets,
+    response,
+    repeatResponse,
+    requestStarted,
+    previews,
+    start,
+    request,
+  } = await batchReadHarness();
+  const write = start();
+  expect(previews()).toEqual([true, true, false]);
+  expect(sessions.previewsSidebarRead(rows[0]!, true)).toBe(false);
+  expect(sessions.state.result?.sessions.map((row) => row.unread)).toEqual([true, true, true]);
+  expect(sessions.previewsSidebarRead({ ...rows[0]!, sessionId: "replacement" })).toBe(false);
+  await requestStarted.promise;
+  expect(request).toHaveBeenCalledWith("sessions.patchMany", { targets, patch: { unread: false } });
+  response.resolve({
+    outcomes: [
+      { ok: true, key },
+      { ok: false, key: rows[1]!.key, error: { code: "FORBIDDEN", message: "No write access" } },
+    ],
+  });
+  await write;
+  expect(previews()).toEqual([true, false, false]);
+
+  // No canonical read arrived yet. A subsequent refusal cannot restore the
+  // already accepted row or turn its preview into a canonical roster mutation.
+  const repeat = expect(start()).rejects.toThrow("repeat refused");
+  repeatResponse.reject(new Error("repeat refused"));
+  await repeat;
+  await sessions.refresh({ force: true });
+  expect(previews()).toEqual([true, false, false]);
+  expect(sessions.previewsSidebarRead(rows[0]!, true)).toBe(true);
+  expect(sessions.previewsSidebarRead(rows[1]!, true)).toBe(false);
+  expect(sessions.state.result?.sessions.map((row) => row.unread)).toEqual([true, true, true]);
+});
+
+it("does not hide a newer unread marker or settle over it on whole refusal", async () => {
+  const { sessions, changed, rows, response, requestStarted, previews, start } =
+    await batchReadHarness();
+  const write = start();
+  const rejected = expect(write).rejects.toThrow("batch refused");
+  await requestStarted.promise;
+  const newer = { ...rows[0]!, updatedAt: 999, markedUnreadAt: 999 };
+  changed({ ...newer, sessionKey: key, reason: "patch", session: newer });
+  expect(sessions.previewsSidebarRead(newer)).toBe(false);
+  expect(previews()).toEqual([false, true, false]);
+  response.reject(new Error("batch refused"));
+  await rejected;
+  expect(previews()).toEqual([false, false, false]);
+  expect(sessions.state.result?.sessions.find((row) => row.key === key)?.markedUnreadAt).toBe(999);
+});
