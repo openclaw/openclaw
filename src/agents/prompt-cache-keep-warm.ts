@@ -352,15 +352,14 @@ async function readPlan(
     agentId: candidate.agentId,
   });
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
-  // and a rejected prewarm pauses every session on the provider.
-  const serviceTier = resolveOpenAIResponsesRequestServiceTier(
-    resolved.model,
-    { ...extraParams, fastMode: fastMode.mode },
-    resolved.model.compat && "supportedServiceTiers" in resolved.model.compat
-      ? resolved.model.compat.supportedServiceTiers
-      : undefined,
-  );
-  if (serviceTier === "ultrafast") {
+  // and a rejected prewarm pauses every session on the provider. Decide on the tier the fork asks
+  // for, before any model restriction: a model without Ultrafast refuses the request rather than
+  // sending Fast.
+  const requestedTier = resolveOpenAIResponsesRequestServiceTier(resolved.model, {
+    ...extraParams,
+    fastMode: fastMode.requestMode,
+  });
+  if (requestedTier === "ultrafast") {
     return "prewarm unsupported on the ultrafast tier";
   }
   const ttlMs = resolvePromptCacheLifetimeMs({

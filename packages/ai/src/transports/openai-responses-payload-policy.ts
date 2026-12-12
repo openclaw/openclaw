@@ -196,14 +196,13 @@ function resolveOpenAIRequestedServiceTier(
           : undefined;
 }
 
-/** The service tier a request on this route carries, by the precedence used at request egress. */
+/** The service tier a request asks for on this route, before model tier restrictions apply. */
 export function resolveOpenAIResponsesRequestServiceTier(
   model: OpenAIResponsesPayloadModel,
   extraParams?: Record<string, unknown>,
-  serviceTiers?: readonly string[],
 ): OpenAIServiceTier | undefined {
   return resolveOpenAIResponsesPayloadCapabilities(model).allowsOpenAIServiceTier
-    ? resolveOpenAIRequestedServiceTier(extraParams, serviceTiers)
+    ? resolveOpenAIRequestedServiceTier(extraParams)
     : undefined;
 }
 

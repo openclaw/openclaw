@@ -474,104 +474,125 @@ describe("keep-warm eligibility", () => {
     });
   });
 
-  it("skips an ultrafast session before sending, so the provider's other sessions still get pings", async () => {
-    await withSessionState("keep-warm-ultrafast", async ({ scope, state: fixtureState }) => {
-      const recovered = promptCacheKeepWarmState.recovered;
-      promptCacheKeepWarmState.recovered = true;
-      promptCacheKeepWarmState.candidates.clear();
-      promptCacheKeepWarmState.providerBackoffUntil.clear();
-      const replyTs = 1_700_000_000_000;
-      keepWarmInfo.mockClear();
-      const skipReasons = () =>
-        keepWarmInfo.mock.calls
-          .filter(([message]) => message === "Prompt cache keep-warm skipped")
-          .map(([, meta]) => (meta as { reason: string }).reason);
-      try {
-        for (const [name, fastMode] of [
-          ["ultrafast", "ultrafast"],
-          ["standard", undefined],
-        ] as const) {
-          await seedKeepWarmCandidate({
-            storePath: scope.storePath,
-            sessionKey: `agent:main:dashboard:${name}`,
-            sessionId: `${name}-sid`,
-            promptTokens: 100_000,
-            replyTimestamp: replyTs,
-            ...(fastMode ? { fastMode } : {}),
+  it.each([
+    ["declaring every tier", undefined],
+    // The request wrapper refuses Ultrafast here instead of substituting Fast.
+    ["restricted to default and priority", ["default", "priority"]],
+  ] as const)(
+    "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
+    async (_label, supportedServiceTiers) => {
+      await withSessionState("keep-warm-ultrafast", async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        keepWarmInfo.mockClear();
+        const skipReasons = () =>
+          keepWarmInfo.mock.calls
+            .filter(([message]) => message === "Prompt cache keep-warm skipped")
+            .map(([, meta]) => (meta as { reason: string }).reason);
+        try {
+          for (const [name, fastMode] of [
+            ["ultrafast", "ultrafast"],
+            ["standard", undefined],
+          ] as const) {
+            await seedKeepWarmCandidate({
+              storePath: scope.storePath,
+              sessionKey: `agent:main:dashboard:${name}`,
+              sessionId: `${name}-sid`,
+              promptTokens: 100_000,
+              replyTimestamp: replyTs,
+              ...(fastMode ? { fastMode } : {}),
+            });
+          }
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
           });
-        }
-        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
-          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
-        });
-        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
-        const modelResolver = await import("./embedded-agent-runner/model.js");
-        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
-        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
-          workspaceDir: fixtureState.workspaceDir,
-        });
-        // The provider's answer to a prewarm on the ultrafast tier.
-        const forkSpy = vi
-          .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (params, settle) =>
-            settle(
-              params.source.sessionKey.endsWith("ultrafast")
-                ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
-                : {
-                    ok: true,
-                    result: {
-                      meta: {
-                        durationMs: 1,
-                        agentMeta: {
-                          sessionId: "fork",
-                          provider: "openai",
-                          model: "gpt-5.6",
-                          usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const resolved = resolvedTestModel(400_000);
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(
+            supportedServiceTiers
+              ? {
+                  ...resolved,
+                  model: {
+                    ...resolved.model,
+                    compat: {
+                      ...resolved.model.compat,
+                      supportedServiceTiers: [...supportedServiceTiers],
+                    },
+                  },
+                }
+              : resolved,
+          );
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+          });
+          // The provider's answer to a prewarm on the ultrafast tier.
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (params, settle) =>
+              settle(
+                params.source.sessionKey.endsWith("ultrafast")
+                  ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
+                  : {
+                      ok: true,
+                      result: {
+                        meta: {
+                          durationMs: 1,
+                          agentMeta: {
+                            sessionId: "fork",
+                            provider: "openai",
+                            model: "gpt-5.6",
+                            usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+                          },
                         },
                       },
                     },
-                  },
-            ),
-          );
+              ),
+            );
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
-          "agent:main:dashboard:standard",
-        ]);
-        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-        expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:standard",
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
 
-        // The same session skipped again logs nothing new; a replacement session under the
-        // same key logs its own skip.
-        promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
-          agentId: "main",
-          sessionKey: "agent:main:dashboard:ultrafast",
-          storePath: scope.storePath,
-          dueAtMs: replyTs + 28 * 60_000,
-        });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toHaveLength(1);
-        await seedKeepWarmCandidate({
-          storePath: scope.storePath,
-          sessionKey: "agent:main:dashboard:ultrafast",
-          sessionId: "ultrafast-sid-2",
-          promptTokens: 100_000,
-          replyTimestamp: replyTs,
-          fastMode: "ultrafast",
-        });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toEqual([
-          "prewarm unsupported on the ultrafast tier",
-          "prewarm unsupported on the ultrafast tier",
-        ]);
-      } finally {
-        promptCacheKeepWarmState.candidates.clear();
-        promptCacheKeepWarmState.providerBackoffUntil.clear();
-        promptCacheKeepWarmState.recovered = recovered;
-        vi.restoreAllMocks();
-      }
-    });
-  });
+          // The same session skipped again logs nothing new; a replacement session under the
+          // same key logs its own skip.
+          promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
+            agentId: "main",
+            sessionKey: "agent:main:dashboard:ultrafast",
+            storePath: scope.storePath,
+            dueAtMs: replyTs + 28 * 60_000,
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toHaveLength(1);
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: "agent:main:dashboard:ultrafast",
+            sessionId: "ultrafast-sid-2",
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            fastMode: "ultrafast",
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toEqual([
+            "prewarm unsupported on the ultrafast tier",
+            "prewarm unsupported on the ultrafast tier",
+          ]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      });
+    },
+  );
 
   it("still pings an ultrafast session whose route sends no service tier", async () => {
     await withSessionState(
