@@ -10,12 +10,13 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
+import { pathForMemoryTab, pathForRoute, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { SettingsNavRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { currentConfigObject, currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   loadPluginCatalog,
@@ -26,7 +27,7 @@ import { projectAgentSelection, projectGateway } from "../../lib/reactive/applic
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import { projectMutableSource } from "../../lib/reactive/projection.ts";
+import { projectMutableSource, projectOwner } from "../../lib/reactive/projection.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
 import {
   resolveConfiguredDreaming,
@@ -93,6 +94,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const gateway = projectGateway(application.gateway);
   const agentSelection = projectAgentSelection(application.settingsAgentSelection);
   const runtime = projectRuntimeConfig(application.runtimeConfig);
+  const plugins = projectOwner(application.plugins, (source) => source);
   const dreamingConfigOwner = createMemo(
     () => resolveConfiguredDreaming(currentConfigObject(runtime.read().state)).pluginId,
   );
@@ -550,7 +552,37 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     remove: (path) => application.runtimeConfig.removeFormValue(path),
   });
 
+  function knowledgeSearchLocation() {
+    const config = currentDisplayConfig(runtime.read().state);
+    const agent = agentSelection.read().state.selectedId;
+    if (
+      !config ||
+      !agent ||
+      selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge" ||
+      !plugins
+        .read()
+        .registrations("pages")
+        .some((page) => page.key === "knowledge/overview")
+    ) {
+      return null;
+    }
+    return {
+      pathname: pathForRoute("plugin", application.basePath),
+      search: routeSearch({
+        plugin: "knowledge",
+        id: "overview",
+        "p.agent": agent,
+        "p.view": "search",
+      }),
+    };
+  }
+
   function navigateTab(tab: MemoryTab) {
+    const search = tab === "memories" && knowledgeSearchLocation();
+    if (search) {
+      application.navigate("plugin", search);
+      return;
+    }
     application.navigate("memory", {
       pathname: pathForMemoryTab(tab, application.basePath),
     });
@@ -675,16 +707,30 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           />
         }
         memories={
-          <ControlUiSettingsPresentation
-            application={application}
-            placement={{ section: "memory", panel: "memories" }}
-            readSnapshot={() => readSettingsSnapshot("memories")}
-            subscribe={subscribeSettings}
-            navigate={navigateTab}
-            refreshAgents={() => {
-              void application.agents.ensureList();
-            }}
-          />
+          <Show
+            when={knowledgeSearchLocation()}
+            fallback={
+              <ControlUiSettingsPresentation
+                application={application}
+                placement={{ section: "memory", panel: "memories" }}
+                readSnapshot={() => readSettingsSnapshot("memories")}
+                subscribe={subscribeSettings}
+                navigate={navigateTab}
+                refreshAgents={() => {
+                  void application.agents.ensureList();
+                }}
+              />
+            }
+          >
+            {(destination) => (
+              <SettingsNavRow
+                info
+                title={t("memoryPage.searchKnowledge")}
+                href={destination().pathname + destination().search}
+                onClick={() => application.navigate("plugin", destination())}
+              />
+            )}
+          </Show>
         }
         dreams={
           <Show when={agentId()} keyed>
