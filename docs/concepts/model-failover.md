@@ -665,7 +665,7 @@ When a recorded fallback notice belongs to a different selected model, status an
 
 When the model changes, by an explicit switch or an automatic fallback, OpenClaw hands the new model one bounded view of the conversation. It is chosen without a model call, and nothing is compacted or rewritten:
 
-- A short history is sent whole. So is a history the new model already read, plus the turns it missed when they fit the cap (a warm return).
+- A short history is sent whole. So is a history the new model already read, plus the turns it missed, when they fit the cap and its prompt cache is still alive (a warm return: within 5 minutes of its last reply, or 1 hour when that reply wrote a 1-hour cache). A cold return gets the bounded view, so it never replays a very long transcript at full input price.
 - Otherwise the view is at most 8% of the new model's context window (window tokens × 4 bytes × 0.08), and never more than 64,000 bytes (about 16,000 tokens). `agents.defaults.compaction.maxActiveTranscriptBytes`, when set lower, narrows it further.
 - It keeps whole turns only, and a tool result always stays with its call: the latest compaction summary (left out whole, and named, if it alone is over the cap), the first user message (the original goal), the latest user and assistant turns, then as many of the newest turns as fit.
 - When keep-warm holds a ready idle summary for the previous model, the view uses that summary and the turns it kept instead of the history it covers. The summary is only read; it is still applied only by its own model under the usual idle compaction checks.

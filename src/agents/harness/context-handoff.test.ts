@@ -502,6 +502,7 @@ const viewOf = (messages: AgentMessage[], route: string, pendingStart = messages
     pendingStart,
     route,
     maxBytes: 20_000,
+    now: clock,
     pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
   });
@@ -592,6 +593,62 @@ it("reuses a returning model's prefix when the missed turns fit, and re-anchors 
   expect(cold.messages[0]).not.toEqual(bView.messages[0]);
 });
 
+it("bounds a return after the returning model's cache expired, stable on its later turns", () => {
+  const onA = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const onB = [...onA, ...exchange(B, 40)];
+  clock += 10 * 60_000;
+  // Ten minutes on B: A's 5-minute cache is gone, so A does not replay the whole context.
+  const cold = viewOf(onB, A)!;
+  expect(cold.switched).toBe(true);
+  expect(cold.omitted).toBeGreaterThan(0);
+  const returned = [...onB, ...exchange(A, 41)];
+  const later = viewOf([...returned, ...exchange(A, 42)], A)!;
+  expect(later.switched).toBe(false);
+  expect(later.messages.slice(0, cold.messages.length)).toEqual(cold.messages);
+
+  // A 1h cache written by A's last reply is still alive after the same ten minutes.
+  const lastA = onA.at(-1)!;
+  const hourCache = [
+    ...onA.slice(0, -1),
+    { ...lastA, usage: { ...Reflect.get(lastA, "usage"), cacheWrite1h: 1_000 } } as AgentMessage,
+    ...onB.slice(onA.length),
+  ];
+  expect(viewOf(hourCache, A)).toBeUndefined();
+  clock += 2 * 60 * 60_000;
+  expect(viewOf(hourCache, A)?.switched).toBe(true);
+});
+
+it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold return", (tokens) => {
+  const maxBytes = handoffMaxBytes(1_000_000);
+  // About 4 bytes per token, in 20 KB tool-heavy turns. Serialized bytes include message
+  // metadata the cap does not charge.
+  const history = Array.from({ length: Math.ceil((tokens * 4) / 20_000) }, (_, index) => [
+    userTurn(`step ${index}`),
+    reply(A, `running ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, "r".repeat(20_000)),
+    reply(A, `done ${index}`),
+  ]).flat();
+  const view = (messages: AgentMessage[], route: string) =>
+    selectSwitchView({
+      messages,
+      pendingStart: messages.length,
+      route,
+      maxBytes,
+      now: clock,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    });
+  const sentBytes = (messages: AgentMessage[]) => Buffer.byteLength(JSON.stringify(messages));
+  expect(sentBytes(history)).toBeGreaterThan(tokens * 4);
+  const switched = view(history, B)!;
+  expect(sentBytes(switched.messages)).toBeLessThan(maxBytes * 1.5);
+  const onB = [...history, ...exchange(B, 1)];
+  // Warm return replays A's own context; a cold one stays bounded.
+  expect(view(onB, A)).toBeUndefined();
+  clock += 10 * 60_000;
+  expect(sentBytes(view(onB, A)!.messages)).toBeLessThan(maxBytes * 1.5);
+});
+
 it("keeps each tool result with its call through pins and the fill boundary", () => {
   const items = [
     item("u-1", "user", "goal"),
@@ -638,6 +695,7 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
       pendingStart: messages.length,
       route: B,
       maxBytes: 20_000,
+      now: clock,
       pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
       entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
       checkpoint: () => checkpoint,
@@ -658,6 +716,7 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
     pendingStart: history.length,
     route: B,
     maxBytes: 20_000,
+    now: clock,
     pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
     checkpoint: () => ({ ...checkpoint, firstKeptEntryId: "missing" }),

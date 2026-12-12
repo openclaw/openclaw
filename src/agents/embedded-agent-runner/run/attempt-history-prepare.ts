@@ -323,6 +323,7 @@ export async function prepareEmbeddedAttemptHistory(
         messages: limited,
         pendingStart: historyLengthBeforeUser(limited, admission?.idempotencyKey),
         route: `${attempt.provider}/${attempt.modelId}`,
+        now: Date.now(),
         maxBytes: handoffMaxBytes(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
           resolveMaxActiveTranscriptBytes(attempt.config),
