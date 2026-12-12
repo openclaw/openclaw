@@ -295,7 +295,9 @@ async function deliverReplyWithNormalization(
     return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
   }
   let payload = incomingPayload;
+  let heading: string | undefined;
   if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
+    heading = formatTelegramGroupThreadReply("", info.participant);
     payload = applyTextToPayload(
       payload,
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
@@ -329,6 +331,7 @@ async function deliverReplyWithNormalization(
     ({ payload: effectivePayload, strippedFinalToEmpty } = stripFlaggedModelReasoning(
       effectivePayload,
       info.kind,
+      heading,
     ));
   }
   const onMediaAccepted =

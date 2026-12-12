@@ -86,33 +86,41 @@ function withoutTtsSupplementMedia(payload: ReplyPayload): ReplyPayload {
  * automatic speech before this gate, from text it cannot tell from reasoning, so the
  * speech stays only on a final whose own unstripped text it reads; a block's speech,
  * or a final's speech of earlier blocks, can read reasoning aloud.
+ *
+ * `heading` is presentation Telegram put before the model's text (a group-thread
+ * participant's name). It is kept as is and never counts as model text, so a final
+ * that held only reasoning still reports empty instead of sending the name alone.
  */
 export function stripFlaggedModelReasoning(
   payload: ReplyPayload,
   kind: "block" | "final",
+  heading?: string,
 ): { payload: ReplyPayload; strippedFinalToEmpty: boolean } {
   let next = payload;
   let reasoningStripped = false;
-  if (typeof next.text === "string") {
-    const stripped = stripReasoningTagsFromText(next.text, {
+  const prefix = heading && next.text?.startsWith(heading) ? heading : "";
+  let modelText = next.text?.slice(prefix.length);
+  if (modelText !== undefined) {
+    const stripped = stripReasoningTagsFromText(modelText, {
       mode: "strict",
       trim: "both",
       recoverUnclosed: true,
     });
-    reasoningStripped = stripped !== next.text;
-    next = reasoningStripped ? applyTextToPayload(next, stripped) : next;
+    reasoningStripped = stripped !== modelText;
+    modelText = stripped;
+    next = reasoningStripped ? applyTextToPayload(next, `${prefix}${stripped}`.trimEnd()) : next;
   }
   const speech = getReplyPayloadTtsSupplement(next);
   const dropSpeech =
     speech !== undefined &&
     (kind === "block" ||
       reasoningStripped ||
-      !next.text?.trim() ||
+      !modelText?.trim() ||
       speech.visibleTextAlreadyDelivered === true);
   next = dropSpeech ? withoutTtsSupplementMedia(next) : next;
   return {
     payload: next,
     strippedFinalToEmpty:
-      kind === "final" && (reasoningStripped || dropSpeech) && !next.text?.trim(),
+      kind === "final" && (reasoningStripped || dropSpeech) && !modelText?.trim(),
   };
 }

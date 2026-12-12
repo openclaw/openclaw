@@ -174,7 +174,8 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     },
   );
 
-  it("gates each parallel group participant on its own model's flag", async () => {
+  // Alice and Bob answer one turn in parallel; the dispatcher labels each reply with its name.
+  function createParticipantTurn() {
     const context = http.createContext();
     const cfg: OpenClawConfig = {
       ...flaggedCfg,
@@ -201,6 +202,11 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
         sessionKey: context.route.sessionKey,
       }),
     });
+    return { cfg, context };
+  }
+
+  it("gates each parallel group participant on its own model's flag", async () => {
+    const { cfg, context } = createParticipantTurn();
     const aliceSelected = createDeferred<void>();
     const bobSelected = createDeferred<void>();
     const joinsFinalReply = new Map<string | undefined, boolean | undefined>();
@@ -230,6 +236,26 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     expect(sentAnyContaining("bob block text.")).toBe(true);
     expect(Object.fromEntries(joinsFinalReply)).toEqual({ alice: false, bob: true });
     expect(sentAnyContaining("alice reply.")).toBe(true);
+  });
+
+  it("sends no heading for a participant whose flagged final is only reasoning", async () => {
+    const { cfg, context } = createParticipantTurn();
+    await produce(
+      async ({ ctx, dispatcher, replyOptions }) => {
+        const flagged = ctx.AgentId === "alice";
+        selectModel(replyOptions, flagged ? "leaky" : "well-behaved");
+        dispatcher.sendFinalReply({
+          text: flagged ? "<think>private reasoning</think>" : "bob reply.",
+        });
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { cfg, context },
+    );
+    // Bob's reply carries his heading; Alice's name alone is not a reply.
+    expect(http.texts().filter((text) => text.includes("alice"))).toEqual([]);
+    expect(sentAnyContaining("bob reply.")).toBe(true);
+    expect(sentAnyContaining("private reasoning")).toBe(false);
   });
 
   it("settles a flagged final that strips to nothing as silent and clears its preview", async () => {
