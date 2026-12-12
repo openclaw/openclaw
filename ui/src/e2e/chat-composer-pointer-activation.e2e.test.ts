@@ -238,6 +238,32 @@ suite.define(() => {
     });
   });
 
+  it("keeps the first editor tap focused when interactive-widget=resizes-content shrinks the layout viewport before release", async () => {
+    await withComposer(true, false, async (page) => {
+      const editor = page.locator(".agent-chat__input textarea");
+      const bounds = (await editor.boundingBox())!;
+      expect(bounds.y).toBeGreaterThan(480);
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await expectComposerFocus(page);
+      // Match Android Chrome PWA interactive-widget=resizes-content by shrinking
+      // the layout viewport before touchend so the original tap point falls outside.
+      await touch.send("Emulation.setDeviceMetricsOverride", {
+        deviceScaleFactor: 0,
+        height: 480,
+        mobile: true,
+        width: 393,
+      });
+      await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(480);
+      await expect.poll(async () => (await editor.boundingBox())!.y).toBeLessThan(480);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expectComposerFocus(page);
+      await page.keyboard.type("Layout shrink tap");
+      expect(await editor.inputValue()).toBe("Layout shrink tap");
+    });
+  });
+
   it("sends and stops without moving the action out from under an Android-like tap", async () => {
     await narrowSendAndStop(true);
   });

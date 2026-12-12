@@ -190,6 +190,20 @@ export function createComposerMobileInteraction(
       isEditorTarget(pointerOrigin) &&
       !isEditorTarget(event.composedPath()[0]) &&
       event.detail > 0;
+    const retargetedEditorTouchRelease = (event: TouchEvent) => {
+      if (
+        !props.mobileComposer ||
+        !event.cancelable ||
+        !isEditorTarget(pointerOrigin) ||
+        event.touches.length > 0 ||
+        event.changedTouches.length !== 1
+      ) {
+        return false;
+      }
+      const release = event.changedTouches[0];
+      const releaseTarget = release ? doc.elementFromPoint(release.clientX, release.clientY) : null;
+      return !isEditorTarget(releaseTarget ?? undefined);
+    };
     let disposed = false;
     const stops = [
       listen(
@@ -226,6 +240,21 @@ export function createComposerMobileInteraction(
               // Android can dismiss the keyboard before the compatibility mousedown.
               preserveComposerActionTarget(event);
             }
+          }
+        },
+        true,
+      ),
+      listen(
+        doc,
+        "touchend",
+        (event) => {
+          // Android Chrome PWA (interactive-widget=resizes-content) shrinks the
+          // layout viewport as the keyboard opens. If the original tap point
+          // falls outside the shrunk viewport on release, Chromium blurs the
+          // textarea directly without dispatching mousedown or click.
+          if (retargetedEditorTouchRelease(event)) {
+            event.preventDefault();
+            pointerOrigin = undefined;
           }
         },
         true,
