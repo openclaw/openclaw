@@ -155,6 +155,7 @@ describe("gateway agent handler", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
   });
 
