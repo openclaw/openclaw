@@ -51,6 +51,7 @@ import {
   listSubagentRunsForRequester,
 } from "./registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
+import { isClaimedByLiveRequesterTurn } from "./registry/subagent-requester-turn-liveness.js";
 import {
   captureRequesterContinuationCaller,
   captureRequesterFollowupContinuationCaller,
@@ -61,6 +62,7 @@ import {
 } from "./requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "./spawn/subagent-depth.js";
 import {
+  owesSubagentCompletion,
   subagentCompletionInboxTarget,
   type SubagentCompletionInboxPayload,
 } from "./subagent-completion-inbox.kernel.js";
@@ -111,7 +113,7 @@ function buildCompletionEvent(
     error: `failed: ${payload.error || "unknown error"}`,
     unknown: payload.error || "worker outcome unknown",
     interrupted: payload.error || "worker outcome unknown",
-    killed: `ended without a result: stopped before finishing (${payload.label})`,
+    killed: `ended without a result: 1 stopped, killed, or deleted before finishing (${payload.label})`,
   }[payload.status];
   const replyInstruction =
     payload.completionTarget === "parent"
@@ -143,9 +145,39 @@ function buildCompletionEvent(
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
 ): Promise<readonly SessionInboxMark[]> {
-  const appended = rows.filter((row) => row.state === "appended");
-  if (appended.length > 0) {
-    return [{ ids: appended.map((row) => row.id), state: "delivered" }];
+  // A row accepted before a crash, a completion whose run was later retired, or a pause notice
+  // whose run is no longer paused owes nothing; a yielded cohort still reports a retired member.
+  const settled = rows.filter((row) => {
+    const payload = readCompletionPayload(row);
+    const entry = subagentRuns.get(payload.runId);
+    return (
+      row.state === "appended" ||
+      entry === undefined ||
+      (payload.pausedAcknowledgment === undefined
+        ? !owesSubagentCompletion(entry) && !entry.requesterSettleWake?.requesterYieldBatch
+        : entry.pauseReason !== "sessions_yield" || Boolean(entry.killIntent))
+    );
+  });
+  // A live requester turn owns its own paused child; its notice waits for that turn to end.
+  const claimed = rows.filter((row) => {
+    const payload = readCompletionPayload(row);
+    const entry = subagentRuns.get(payload.runId);
+    return (
+      payload.pausedAcknowledgment !== undefined &&
+      entry !== undefined &&
+      isClaimedByLiveRequesterTurn(entry)
+    );
+  });
+  if (claimed.length > 0 && settled.length === 0) {
+    const rest = rows.filter((row) => !claimed.includes(row));
+    return rest.length > 0 ? await deliverSubagentCompletions(rest) : [];
+  }
+  if (settled.length > 0) {
+    const owed = rows.filter((row) => !settled.includes(row));
+    return [
+      { ids: settled.map((row) => row.id), state: "delivered" },
+      ...(owed.length > 0 ? await deliverSubagentCompletions(owed) : []),
+    ];
   }
   const payloads = rows.map(readCompletionPayload);
   const [first] = payloads;
@@ -261,6 +293,10 @@ export async function deliverSubagentCompletions(
     const wasAccepted = accepted !== undefined;
     await accepted;
     if (delivery.delivered || delivery.path === "steered" || wasAccepted) {
+      // The requester's turn consumes the input after its reply; settle once it has.
+      if (controllerInput.custody.rpcAdopted) {
+        await controllerInput.settlement.promise.catch(() => {});
+      }
       return [{ ids, state: "delivered" as const }];
     }
     throw new Error(delivery.error ?? delivery.reason ?? "subagent completion was not delivered");

@@ -1,5 +1,6 @@
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { owesSubagentCompletion } from "../subagent-completion-inbox.kernel.js";
 import { ensureDeliveryState, clearSubagentPendingDelivery } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -89,8 +90,9 @@ export const finalizeSubagentCleanup = async (
     finalizeDelivery: (draft) => {
       clearSubagentPendingDelivery(draft);
       const delivery = ensureDeliveryState(draft);
-      if (delivery.status !== "delivered") {
-        delivery.status = "not_required";
+      if (delivery.status !== "delivered" && !completionOwed) {
+        // The inbox delivered an owed completion before cleanup finalized it.
+        delivery.status = owesSubagentCompletion(draft) ? "delivered" : "not_required";
         delivery.disposition = undefined;
       }
       draft.suppressCompletionDelivery = undefined;

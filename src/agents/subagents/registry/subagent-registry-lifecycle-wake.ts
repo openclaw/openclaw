@@ -134,7 +134,8 @@ export async function retireSubagentObligationsInContext(
         !requesterNotified &&
         wake.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
-      if (requesterNotified || keepsCohort) {
+      // A kept cohort still owes its requester the inbox row that reports this member ended.
+      if (requesterNotified) {
         next.suppressCompletionDelivery = true;
       }
       if (keepsCohort) {
@@ -397,8 +398,11 @@ export function scheduleRequesterSettleWake(
               return;
             }
             const cohort = [entry];
-            await completeBatch(cohort, admittedWake.rearmGeneration, undefined, () =>
-              finishGoalContinuationSettlement(cohort, true),
+            await completeBatch(
+              cohort,
+              admittedWake.rearmGeneration,
+              { delivered: true, path: "direct" },
+              () => finishGoalContinuationSettlement(cohort, true),
             );
           } catch (error: unknown) {
             if (isGatewayRestartDrainError(error)) {

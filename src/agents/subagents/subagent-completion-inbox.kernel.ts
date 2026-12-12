@@ -97,7 +97,17 @@ export function collectSubagentCompletionInboxRows(
   previous: ReadonlyMap<string, SubagentRunRecord>,
 ): SessionInboxInsert[] {
   const owed = (entry: SubagentRunRecord | null | undefined) =>
-    owesSubagentCompletion(entry) && entry?.delivery?.status === "pending";
+    (owesSubagentCompletion(entry) && entry?.delivery?.status === "pending") ||
+    Boolean(
+      entry &&
+      entry.expectsCompletionMessage === true &&
+      entry.execution.status === "terminal" &&
+      entry.pauseReason === undefined &&
+      entry.suppressCompletionDelivery !== true &&
+      entry.requesterSettleWake?.requesterYieldBatch === true &&
+      !entry.requesterSettleWake.pauseNotice &&
+      !isCronRunSessionKey(entry.requesterSessionKey),
+    );
   const pauseNotice = (entry: SubagentRunRecord | null | undefined) =>
     entry?.pauseReason === "sessions_yield" && entry.execution.status === "terminal"
       ? entry.requesterSettleWake?.pauseNotice?.acknowledgment
