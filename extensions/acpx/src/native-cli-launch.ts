@@ -55,5 +55,5 @@ export function withNativeCliLaunches(
       overrides[agentId] = launch.argv;
     }
   }
-  return { vibe: ["vibe-acp"], ...overrides, ...configured };
+  return { ...overrides, ...configured };
 }

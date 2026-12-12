@@ -186,6 +186,7 @@ async function runAttempt(
   input: AgentHarnessAttemptParamsV2,
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
+  attachToolsOnCreate = false,
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
@@ -195,6 +196,7 @@ async function runAttempt(
       harnessId: "acp-fixture",
       label: "Fixture ACP",
       command,
+      attachToolsOnCreate,
       generationSignal: new AbortController().signal,
     }),
   );
@@ -470,6 +472,21 @@ function toolsRuntime() {
 async function runToolsTurn(input = makeInput(), runtime: CompleteAcpRuntime = toolsRuntime()) {
   return await runAttempt(withTools(input), runtime);
 }
+
+it("attaches tools to the first Vibe session without reloading empty history", async () => {
+  const runtime = toolsRuntime();
+  await runAttempt(withTools(), runtime, ["vibe-acp"], true);
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(1);
+  expect(runtime.ensureSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      bridgeSession: expect.objectContaining({
+        mcpServers: [expect.objectContaining({ name: "openclaw", type: "http" })],
+      }),
+    }),
+  );
+  expect(runtime.close).not.toHaveBeenCalled();
+  expect(toolsMock.close).toHaveBeenCalledOnce();
+});
 
 it("closes the turn's tools when it refuses a prompt-hook tool restriction", async () => {
   initializeGlobalHookRunner(

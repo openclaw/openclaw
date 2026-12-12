@@ -107,6 +107,7 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  attachToolsOnCreate?: boolean;
   containment?: {
     stateDir: string;
     agentProcessEnvAllow?: readonly string[];
@@ -284,6 +285,27 @@ export async function runAcpHarnessAttempt(params: {
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
     expected?: { supportsToolAttachment: boolean; cursor?: string },
   ) {
+    async function attachTools() {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+    }
+    if (params.attachToolsOnCreate && !mcpServers) {
+      await attachTools();
+      assertActive();
+    }
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
@@ -368,21 +390,7 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     if (supportsToolAttachment && !mcpServers) {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
+      await attachTools();
       await runtime.close({
         handle,
         reason: "native-tools-reattach",

@@ -3,6 +3,7 @@ import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
+import { withNativeCliLaunches } from "./native-cli-launch.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -92,4 +93,9 @@ it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator repla
     kind: "installed",
     argv: [path.join(dir, "custom"), "--acp"],
   });
+});
+
+it("leaves the classic vibe command alone unless configured", () => {
+  expect(withNativeCliLaunches({})).not.toHaveProperty("vibe");
+  expect(withNativeCliLaunches({ vibe: ["custom", "--acp"] }).vibe).toEqual(["custom", "--acp"]);
 });
