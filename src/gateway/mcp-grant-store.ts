@@ -12,6 +12,7 @@ import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-pri
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PreparedSessionPermissionPolicy } from "../agents/tool-fs-policy.types.js";
@@ -87,6 +88,7 @@ export type McpLoopbackRequestContext = {
   /** Host-selected pinned authoring capability; never sourced from MCP request headers. */
   pinnedWidgetAuthoring?: boolean;
   currentChannelId?: string;
+  nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
   currentConversationOrigin?: McpCurrentConversationOrigin;
@@ -217,6 +219,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   skillsSnapshot?: SkillSnapshot;
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
+  preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
   /** The local user entry committed for this execution attempt. */
   userTurnEntryId?: string;
@@ -338,6 +341,7 @@ export function mintMcpLoopbackClientGrant(
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
@@ -553,6 +557,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
       skillsSnapshot?: SkillSnapshot;
       bundledTools?: readonly AnyAgentTool[];
+      preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
       /** Identity of the exact grant row; any bind, capture change, or transfer replaces it. */
@@ -595,6 +600,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     userTurnEntryId: grant.userTurnEntryId,
     getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
+    preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
