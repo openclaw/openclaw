@@ -16,7 +16,7 @@ describe("buildCredentialSafetyPrompt", () => {
     expect(prompt.includes("openclaw channels add <channel>")).toBe(lines === 4);
     expect(prompt.includes("User-supplied credentials:")).toBe(lines > 2);
     expect(prompt.includes("without repeating values")).toBe(lines > 2);
-    expect(prompt.includes("factually acknowledge")).toBe(lines > 2);
+    expect(prompt.includes("say how they were used or stored")).toBe(lines > 2);
     expect(prompt).not.toContain("legacy-secrets-tool");
   });
 });
