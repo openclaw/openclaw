@@ -52,6 +52,7 @@ import {
   resolveTelegramConversationReadChatId,
   resolveTelegramMessageMutationChatId,
   type TelegramMessageMutationContext,
+  TOPIC_BINDING_ERROR,
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { resolveTelegramPollVisibility } from "./poll-visibility.js";
@@ -301,6 +302,14 @@ export async function handleTelegramAction(
         remove,
       });
     } catch (err) {
+      if (err instanceof Error && err.message === TOPIC_BINDING_ERROR) {
+        return jsonResult({
+          ok: false,
+          reason: "TOPIC_BINDING_ERROR",
+          emoji,
+          hint: TOPIC_BINDING_ERROR,
+        });
+      }
       const isInvalid = String(err).includes("REACTION_INVALID");
       return jsonResult({
         ok: false,

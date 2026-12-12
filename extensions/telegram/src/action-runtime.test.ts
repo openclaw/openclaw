@@ -245,7 +245,13 @@ describe("Telegram registered action authority and input contracts", () => {
         { ...trusted, toolContext: { ...trusted.toolContext, currentMessageId: "999" } },
       );
       if (action === "react") {
-        await expect(denied).resolves.toMatchObject({ details: { ok: false, reason: "error" } });
+        await expect(denied).resolves.toMatchObject({
+          details: {
+            ok: false,
+            reason: "TOPIC_BINDING_ERROR",
+            hint: expect.stringContaining("provider-observed binding"),
+          },
+        });
       } else {
         await expect(denied).rejects.toThrow(/provider-observed binding/);
       }
@@ -296,7 +302,7 @@ describe("Telegram registered action authority and input contracts", () => {
       };
       await expect(
         invoke("react", { chatId: "-1002", emoji: "👍" }, context),
-      ).resolves.toMatchObject({ details: { ok: false, reason: "error" } });
+      ).resolves.toMatchObject({ details: { ok: false, reason: "TOPIC_BINDING_ERROR" } });
       expect(requests).toEqual([]);
       await invoke("react", { chatId: "-1001", emoji: "👍" }, context);
       expect(requests).toEqual([
@@ -440,8 +446,34 @@ describe("Telegram registered action authority and input contracts", () => {
       actions: { reactions: false },
       accounts: { kitt: { botToken: "654321:default-kitt", actions: { reactions: true } } },
     };
-    await invoke("react", { chatId: "123", messageId: 456, emoji: "👍" });
+    const params = { chatId: "123", messageId: 456, emoji: "👍" };
+    await expect(invoke("react", params)).resolves.toMatchObject({
+      details: { ok: true, added: "👍" },
+    });
     expect(endpoints).toEqual(["/bot654321:default-kitt/setMessageReaction"]);
+  });
+
+  it("reports a missing binding to a delegated caller without Telegram context", async () => {
+    const params = { chatId: "-1001:topic:77", messageId: 456, emoji: "👍" };
+    const result = await invoke("react", params, { conversationReadOrigin: "delegated" });
+    expect(result.details).toMatchObject({
+      ok: false,
+      reason: "TOPIC_BINDING_ERROR",
+      hint: expect.stringContaining("exact current topic and account"),
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps other Telegram API reaction errors generic", async () => {
+    rejections.push("Bad Request: message to react not found");
+    const result = await invoke("react", { chatId: "123", messageId: 456, emoji: "👍" });
+    expect(result.details).toEqual({
+      ok: false,
+      reason: "error",
+      emoji: "👍",
+      hint: "Reaction failed. Do not retry.",
+    });
+    expect(requests.map(({ method }) => method)).toEqual(["setMessageReaction"]);
   });
 
   it("bounds rejected-reaction guidance while preferring portable alternatives", async () => {
@@ -456,7 +488,10 @@ describe("Telegram registered action authority and input contracts", () => {
           }
         : undefined;
     const result = await invoke("react", { chatId: "123", messageId: 456, emoji: "✅" });
-    expect(result.details).toMatchObject({ ok: false });
+    expect(result.details).toMatchObject({
+      ok: false,
+      warning: expect.stringContaining("Reaction unavailable"),
+    });
     const details = JSON.stringify(result.details);
     expect(details).toContain("👍");
     expect(details).toContain("9018");
