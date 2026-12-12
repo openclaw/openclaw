@@ -29,11 +29,16 @@ type ProvisionParams = {
 type GitPolicyReader = (args: string[]) => ReturnType<typeof executeGitCommand>;
 
 function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
-  const quote = (value = "") => `'${value.replaceAll("'", "'\\''")}'`;
+  const quote = (name: string) => {
+    const value = env[name];
+    if (value === undefined) {
+      throw new Error(`Missing ${name} for GIT_CONFIG_COUNT.`);
+    }
+    return `'${value.replaceAll("'", "'\\''")}'`;
+  };
   const entries = Array.from(
     { length: Number(env.GIT_CONFIG_COUNT ?? 0) },
-    (_, index) =>
-      `${quote(env[`GIT_CONFIG_KEY_${index}`])}=${quote(env[`GIT_CONFIG_VALUE_${index}`])}`,
+    (_, index) => `${quote(`GIT_CONFIG_KEY_${index}`)}=${quote(`GIT_CONFIG_VALUE_${index}`)}`,
   );
   delete env.GIT_CONFIG_COUNT;
   env.GIT_CONFIG_PARAMETERS = [...entries, env.GIT_CONFIG_PARAMETERS].filter(Boolean).join(" ");
