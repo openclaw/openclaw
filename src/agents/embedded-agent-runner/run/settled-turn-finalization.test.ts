@@ -927,15 +927,14 @@ it("preserves a preceding input's answer while current delivery remains pending"
 function steeredAttempt(currentText?: string) {
   const earlier = textAssistant("Earlier answer.");
   const toolCall = callAssistant(["tool-exec", "exec"]);
-  const toolResult = makeTextToolResult("tool-exec", "exec", "done");
+  const toolResult = makeTextToolResult("tool-exec", "exec", "done", false, 3);
   const current = currentText
     ? textAssistant(currentText)
-    : {
-        ...textAssistant(""),
+    : textAssistant(undefined, {
         content: [
           { type: "thinking", thinking: "Internal reasoning.", thinkingSignature: "sig-1" },
         ],
-      };
+      });
   return makeAttempt({
     lastAssistant: current,
     currentAttemptAssistant: current,
