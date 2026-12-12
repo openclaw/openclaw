@@ -768,7 +768,7 @@ describe("full tail after a long live turn", () => {
       liveBeforeFallback: [live],
     });
     expect(state.chatMessages).toContainEqual(live);
-    expect(state.chatHistoryPagination.olderCursor).toBe("older:tail");
+    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
   });
 
   const activeTail = () => ({
