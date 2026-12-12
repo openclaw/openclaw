@@ -252,9 +252,7 @@ suite.define(() => {
         // Repeated names keep their text; only the muted position tells them apart.
         const duplicate = rows.nth(1);
         expect(await duplicate.locator(".workspace-desktop__stem").textContent()).toBe("image");
-        expect(await duplicate.locator(".workspace-desktop__occurrence").textContent()).toBe(
-          "2 of 2",
-        );
+        expect(await duplicate.locator(".workspace-occurrence").textContent()).toBe("2 of 2");
         await page
           .getByRole("button", { name: "Show image.png (2 of 2) in chat", exact: true })
           .waitFor();

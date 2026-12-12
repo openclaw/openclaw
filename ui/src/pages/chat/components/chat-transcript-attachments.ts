@@ -123,7 +123,12 @@ export function projectTranscriptAttachments(
   const groups = new Map<string, TranscriptAttachmentEntry[]>();
   for (const entry of entries) {
     const key = entry.label.normalize("NFC");
-    groups.set(key, [...(groups.get(key) ?? []), entry]);
+    const group = groups.get(key);
+    if (group) {
+      group.push(entry);
+    } else {
+      groups.set(key, [entry]);
+    }
   }
   for (const group of groups.values()) {
     if (group.length > 1) {
