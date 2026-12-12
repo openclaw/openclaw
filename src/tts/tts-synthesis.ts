@@ -3,9 +3,11 @@ import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { truncateUtf16Safe } from "../utils.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
 import type { TtsDirectiveOverrides, TtsResult, TtsSynthesisResult } from "./tts-runtime-types.js";
+import { resolveTtsConfig } from "./tts-settings.js";
 import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
@@ -170,7 +172,7 @@ type SpeechSynthesisParams = {
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
   assertSpeechRuntimeAvailable();
-  return synthesizeSpeechInternal(params);
+  return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
 
 /** Host-only Talk synthesis retains its own capability boundary instead of bypassing public TTS. */
@@ -178,15 +180,28 @@ export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
   assertSecretOwnerAvailable("capability", "talk:speech");
-  return synthesizeSpeechInternal(params);
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: params.agentId,
+    channelId: params.channel,
+    accountId: params.accountId,
+  });
+  const spoken = normalizeSpeechText(params.text);
+  const ellipsis = "...".slice(0, maxTextLength);
+  const text =
+    spoken.length > maxTextLength
+      ? truncateUtf16Safe(spoken, maxTextLength - ellipsis.length) + ellipsis
+      : spoken;
+  return synthesizeSpeechInternal(params, text, text);
 }
 
 async function synthesizeSpeechInternal(
   params: SpeechSynthesisParams,
+  requestText: string,
+  synthesisText: string,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
-      text: params.text,
+      text: requestText,
       cfg: params.cfg,
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
@@ -203,7 +218,7 @@ async function synthesizeSpeechInternal(
       const target = resolveTtsSynthesisTarget(params.channel);
       return await executeTtsProviderAttempts({
         ...setup,
-        synthesisText: normalizeSpeechText(params.text),
+        synthesisText,
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,
         target,
