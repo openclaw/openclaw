@@ -912,6 +912,7 @@ async function resolveReplyFromConfig(
           ),
         )
       : new Map<number, string>();
+    let unavailableMediaIndexes: ReadonlySet<number> | undefined;
     // Already-staged facts or SDK projections must remain a single-stage contract.
     if (
       !useFastTestBootstrap &&
@@ -938,6 +939,9 @@ async function resolveReplyFromConfig(
         }),
       );
       stagedAttachmentPaths = stageResult.staged;
+      unavailableMediaIndexes = stageResult.unavailable?.size
+        ? new Set(stageResult.unavailable.keys())
+        : undefined;
     }
 
     if (
@@ -970,6 +974,7 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,
         runtimePolicySessionKey,

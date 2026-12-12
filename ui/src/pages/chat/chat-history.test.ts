@@ -89,8 +89,13 @@ function rewindState(history: ChatHistoryResult, response: Promise<SessionsRewin
     ),
   });
 }
-const rewind = (state: ReturnType<typeof rewindState>) =>
-  rewindChatHistory(state, "user-entry", new ChatAttachmentReadLifecycle(() => {}));
+const rewind = (state: ReturnType<typeof rewindState>, onIncompleteRestore?: () => void) =>
+  rewindChatHistory(
+    state,
+    "user-entry",
+    new ChatAttachmentReadLifecycle(() => {}),
+    onIncompleteRestore,
+  );
 
 it("preserves prepared quiet activity through older pages", async () => {
   const result = {
@@ -213,6 +218,7 @@ it("rewinds cached history and restores only valid composer attachments", async 
       { mimeType: "application/pdf", data: "JVBERi0xLjQK", fileName: "report.pdf" },
       { mimeType: "not a mime", data: "aW1hZ2U=" },
       { mimeType: "image/png", data: "not base64!!" },
+      { mimeType: "image/png", data: "QQ=Q" },
       { mimeType: "image/png", data: "A" },
     ],
   };
@@ -223,7 +229,9 @@ it("rewinds cached history and restores only valid composer attachments", async 
   state.chatMentions = [{ profileId: "alex-profile", start: 0, end: 5 }];
   state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
   const readCache = cached(state);
-  expect(await rewind(state)).toEqual(result);
+  const notice = vi.fn();
+  expect(await rewind(state, notice)).toEqual(result);
+  expect(notice).toHaveBeenCalledOnce();
   expect(state.chatMessage).toBe(result.editorText);
   expect(state.chatMentions).toEqual([]);
   expect(state.chatAttachments).toEqual([
@@ -265,7 +273,6 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   const state = rewindState({ messages: [canonical] }, pending.promise);
   state.chatMessages = [message("assistant", "stale history")];
   const loading = rewind(state);
-  await vi.waitFor(() => expect(state.sessions.rewind).toHaveBeenCalledOnce());
   state.connectionEpoch += 2;
   state.chatMessage = "new connection draft";
   const attachments = [

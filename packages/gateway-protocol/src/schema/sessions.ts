@@ -558,12 +558,14 @@ const SessionEditorAttachmentPayloadSchema = Type.Union([
 export const SessionsRewindResultSchema = closedObject({
   editorText: Type.Optional(Type.String()),
   editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentPayloadSchema)),
+  editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsForkResultSchema = closedObject({
   sessionKey: NonEmptyString,
   editorText: Type.Optional(Type.String()),
   editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentPayloadSchema)),
+  editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 
 export const SessionBranchSchema = closedObject({

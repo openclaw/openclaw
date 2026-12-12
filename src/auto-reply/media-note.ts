@@ -116,10 +116,18 @@ type InboundMediaNoteProjection = {
   mediaIndexes: number[];
 };
 
-/** Formats prompt-visible attachment text and retains facts that still need native hydration. */
-export function buildInboundMediaNoteProjection(ctx: MsgContext): InboundMediaNoteProjection {
+/**
+ * Formats prompt-visible attachment text and retains facts that still need native hydration.
+ * `omitIndexes` are inputs this turn could not copy into its workspace; their note is elsewhere.
+ */
+export function buildInboundMediaNoteProjection(
+  ctx: MsgContext,
+  omitIndexes?: ReadonlySet<number>,
+): InboundMediaNoteProjection {
   const facts = normalizeMediaFacts(ctx.media);
-  const entries = facts.flatMap((fact, index) => (fact.path || fact.url ? [{ fact, index }] : []));
+  const entries = facts.flatMap((fact, index) =>
+    (fact.path || fact.url) && !omitIndexes?.has(index) ? [{ fact, index }] : [],
+  );
   if (entries.length === 0) {
     return { media: [], mediaIndexes: [] };
   }

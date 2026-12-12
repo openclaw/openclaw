@@ -287,7 +287,6 @@ export async function buildBrowserGatewayConnectPlan({
         },
         serverCapabilities,
         caps: [
-          "session-editor-stored-video",
           "agent-kind",
           "approvals",
           "terminal-offset-seq",
@@ -303,6 +302,8 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
+          "session-editor-stored-video",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",

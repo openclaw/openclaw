@@ -2,11 +2,13 @@ import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { saveMediaBuffer } from "../../media/store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { prepareMessageCutEditorReply } from "./session-rewind-editor-media.js";
 
 vi.mock("../payload-limits.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../payload-limits.js")>()),
-  MAX_PAYLOAD_BYTES: 46_000,
+  // Leave room for the encoded 6 MiB PDF and a video reference, but not both inline.
+  MAX_PAYLOAD_BYTES: 8 * 1024 * 1024 + 1024,
 }));
 
 const source = {
@@ -22,7 +24,6 @@ it("refuses a missing managed video but preserves ordinary best-effort media", (
     const plan = (contentType: string) =>
       prepareMessageCutEditorReply({
         requestId: "cut",
-        rewind: true,
         allowStoredVideo: true,
         source,
         editor: {
@@ -49,7 +50,6 @@ it("refuses a Rewind with a managed video beyond the first ten files", () =>
     await expect(
       prepareMessageCutEditorReply({
         requestId: "cut",
-        rewind: true,
         allowStoredVideo: true,
         source,
         editor: {
@@ -62,18 +62,19 @@ it("refuses a Rewind with a managed video beyond the first ten files", () =>
     ).rejects.toThrow(/history has not changed.*fewer files/i);
   }));
 
-it("keeps a later inline file by using compact video metadata when both cannot fit inline", () =>
+it("keeps a 6 MiB PDF and a compact video when both cannot fit inline", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const video = await readFile("ui/src/e2e/fixtures/video-poster.mp4");
-    const document = Buffer.concat([Buffer.from("%PDF-1.3\n"), Buffer.alloc(8_000, 65)]);
+    const document = Buffer.concat([Buffer.from("%PDF-1.3\n"), Buffer.alloc(6 * 1024 * 1024, 65)]);
     const files = await Promise.all([
       saveMediaBuffer(video, "video/mp4", "inbound"),
-      saveMediaBuffer(document, "application/pdf", "inbound"),
+      saveMediaBuffer(document, "application/pdf", "inbound", document.length),
     ]);
     const reply = await prepareMessageCutEditorReply({
       requestId: "cut",
-      rewind: true,
       allowStoredVideo: true,
+      acceptsWarnings: true,
+      client: gatewayConnect([]).client,
       source,
       editor: {
         editorText: "Preserve both files",

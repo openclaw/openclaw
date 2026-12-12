@@ -275,7 +275,6 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.client.buildId).toBe("build-a");
     expect(connectFrame.params?.includeSessionMessageBodies).toBe(true);
     expect(connectFrame.params?.caps).toEqual([
-      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO,
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
       GATEWAY_CLIENT_CAPS.APPROVALS,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
@@ -289,6 +288,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO,
       GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
       GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS,
       GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,

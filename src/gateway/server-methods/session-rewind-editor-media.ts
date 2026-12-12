@@ -1,5 +1,12 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import { mediaKindFromMime } from "@openclaw/media-core/constants";
+import {
+  GATEWAY_CLIENT_IDS,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import type { StoredVideoReference } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionsForkResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { readMessageCutEditorFields } from "../../config/sessions/session-message-cut-plan.js";
@@ -8,166 +15,174 @@ import { MEDIA_MAX_BYTES, readMediaBuffer, resolveMediaBufferPath } from "../../
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 
 const EDITOR_MEDIA_REF_LIMIT = 10;
+const APPLE_EDITOR_MEDIA_MAX_BYTES = 5_000_000;
+const ANDROID_EDITOR_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const APPLE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
 
-type EditorMediaRefs = ReturnType<typeof readMessageCutEditorFields>["editorMediaRefs"];
-
-function* editorMedia(refs: EditorMediaRefs) {
+export async function prepareMessageCutEditorReply(options: {
+  requestId: string;
+  forkKey?: string;
+  client?: ConnectParams["client"];
+  isBrowser?: boolean;
+  acceptsWarnings?: boolean;
+  editor: ReturnType<typeof readMessageCutEditorFields>;
+  source?: Omit<StoredVideoReference, "mediaId" | "targetSessionId">;
+  allowStoredVideo?: boolean;
+  inlineSendMaxBytes?: number;
+}) {
+  type Attachment = NonNullable<SessionsForkResult["editorAttachments"]>[number];
+  const { client, acceptsWarnings, editor, source, forkKey } = options;
+  const payload = {
+    ...(forkKey ? { sessionKey: forkKey } : {}),
+    ...(editor.editorText ? { editorText: editor.editorText } : {}),
+  };
+  const envelopeBytes = Buffer.byteLength(
+    JSON.stringify({
+      type: "res",
+      id: options.requestId,
+      ok: true,
+      payload: {
+        ...payload,
+        editorAttachments: [],
+        ...(acceptsWarnings ? { editorAttachmentsIncomplete: true } : {}),
+      },
+    }),
+  );
+  const nativeApple =
+    !options.isBrowser &&
+    (client?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
+      client?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
+      client?.id === GATEWAY_CLIENT_IDS.WATCHOS_APP);
+  const maxFrameBytes = nativeApple ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
+  const maxMediaBytes = nativeApple ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
+  const maxDocumentBytes =
+    acceptsWarnings && isControlUiClient(client)
+      ? maxFrameBytes
+      : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
+        ? ANDROID_EDITOR_FILE_MAX_BYTES
+        : maxMediaBytes;
+  let remainingWireBytes = maxFrameBytes - envelopeBytes;
+  const attachments: Attachment[] = [];
+  const metadataBytes = (attachment: { mimeType: string; fileName?: string }) =>
+    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + (attachments.length ? 1 : 0);
+  let incomplete = Boolean(editor.editorAttachmentsIncomplete);
+  let inlineSendRemaining = options.inlineSendMaxBytes ?? Infinity;
+  for (const attachment of editor.editorAttachments ?? []) {
+    const size = estimateBase64DecodedBytes(attachment.data);
+    const cost = metadataBytes(attachment) + attachment.data.length;
+    if (cost > remainingWireBytes || size > maxMediaBytes || !isValidBase64(attachment.data)) {
+      incomplete = true;
+      continue;
+    }
+    attachments.push(attachment);
+    remainingWireBytes -= cost;
+    inlineSendRemaining -= size;
+  }
   const seen = new Set<string>();
-  for (const ref of refs ?? []) {
+  for (const ref of editor.editorMediaRefs ?? []) {
     let inbound: ReturnType<typeof parseInboundMediaUri>;
     try {
       inbound = parseInboundMediaUri(ref.path);
     } catch {
+      incomplete = true;
       continue;
     }
     const id = inbound?.id ?? path.basename(ref.path);
     if (seen.has(id)) {
       continue;
     }
-    const overLimit = seen.size === EDITOR_MEDIA_REF_LIMIT;
-    if (!overLimit) {
-      seen.add(id);
+    const video = inbound && ref.contentType.startsWith("video/") ? source : undefined;
+    if (seen.size === EDITOR_MEDIA_REF_LIMIT) {
+      if (video) {
+        throw new MessageCutEditorCarryoverError("too-large");
+      }
+      incomplete = true;
+      if (!source) {
+        break;
+      }
+      continue;
     }
-    yield {
-      id,
-      overLimit,
-      managedVideo: Boolean(inbound && ref.contentType.startsWith("video/")),
-      fields: { mimeType: ref.contentType, ...(ref.fileName ? { fileName: ref.fileName } : {}) },
+    seen.add(id);
+    const metadata = {
+      mimeType: ref.contentType,
+      ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
-  }
-}
-
-export async function resolveEditorMediaAttachments(refs: EditorMediaRefs) {
-  const attachments = [];
-  for (const { id, fields, overLimit } of editorMedia(refs)) {
-    if (overLimit) {
-      break;
+    if (video && options.allowStoredVideo) {
+      const file = await resolveMediaBufferPath(id, "inbound")
+        .then((file) => stat(file))
+        .catch(() => undefined);
+      if (!file?.isFile() || !file.size) {
+        throw new MessageCutEditorCarryoverError("video-unavailable");
+      }
+      // Budget the committed ID lengths before changing history. Inline small videos
+      // only after the other files have had a chance to fit.
+      const attachment = {
+        ...metadata,
+        sizeBytes: file.size,
+        storedVideo: {
+          ...video,
+          mediaId: id,
+          targetSessionId: forkKey ? "00000000-0000-0000-0000-000000000000" : video.sessionId,
+          ...(!forkKey ? { rewindControlId: "00000000" } : {}),
+        },
+      };
+      remainingWireBytes -=
+        Buffer.byteLength(JSON.stringify(attachment)) + (attachments.length ? 1 : 0);
+      if (remainingWireBytes < 0) {
+        throw new MessageCutEditorCarryoverError("too-large");
+      }
+      attachments.push(attachment);
+      continue;
     }
-    const media = await readMediaBuffer(id, "inbound", MEDIA_MAX_BYTES).catch(() => undefined);
-    if (media) {
-      attachments.push({ ...fields, data: media.buffer.toString("base64") });
-    }
-  }
-  return attachments;
-}
-
-export async function prepareMessageCutEditorReply(options: {
-  requestId: string;
-  rewind: boolean;
-  allowStoredVideo: boolean;
-  inlineSendMaxBytes?: number;
-  editor: ReturnType<typeof readMessageCutEditorFields>;
-  source: Omit<StoredVideoReference, "mediaId" | "targetSessionId">;
-}) {
-  type Attachment = NonNullable<SessionsForkResult["editorAttachments"]>[number];
-  const { editor, source, requestId } = options;
-  const attachments: Attachment[] = [];
-  let inlineSendRemaining = options.inlineSendMaxBytes ?? Infinity;
-  const payload: SessionsForkResult = {
-    sessionKey: source.targetSessionKey,
-    ...(editor.editorText ? { editorText: editor.editorText } : {}),
-    editorAttachments: attachments,
-  };
-  let remaining =
-    MAX_PAYLOAD_BYTES -
-    Buffer.byteLength(
-      JSON.stringify({
-        type: "res",
-        id: requestId,
-        ok: true,
-        payload: options.rewind
-          ? { editorText: payload.editorText, editorAttachments: attachments }
-          : payload,
-      }),
+    const overhead = metadataBytes(metadata);
+    const limit = Math.min(
+      mediaKindFromMime(ref.contentType) === "document" ? maxDocumentBytes : maxMediaBytes,
+      Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
-  if (remaining < 0) {
-    throw new MessageCutEditorCarryoverError("too-large");
-  }
-  const wireBytes = (attachment: Attachment) => Buffer.byteLength(JSON.stringify(attachment)) + 1;
-  remaining += 1;
-  const reserve = (bytes: number) => {
-    remaining -= bytes;
-    if (remaining < 0) {
-      throw new MessageCutEditorCarryoverError("too-large");
-    }
-  };
-  for (const attachment of editor.editorAttachments ?? []) {
-    reserve(wireBytes(attachment));
-    inlineSendRemaining -= Buffer.byteLength(attachment.data, "base64");
-    attachments.push(attachment);
-  }
-  const available = [];
-  for (const { id, fields, managedVideo, overLimit } of editorMedia(editor.editorMediaRefs)) {
-    if (overLimit) {
-      if (managedVideo) {
+    if (limit <= 0) {
+      if (video) {
         throw new MessageCutEditorCarryoverError("too-large");
       }
+      incomplete = true;
       continue;
     }
-    const sizeBytes = await resolveMediaBufferPath(id, "inbound")
-      .then((file) => stat(file))
-      .then((file) => file.size)
-      .catch(() => 0);
-    if (sizeBytes <= 0) {
-      if (managedVideo) {
+    try {
+      const media = await readMediaBuffer(id, "inbound", limit);
+      const data = media.buffer.toString("base64");
+      attachments.push({ ...metadata, data });
+      remainingWireBytes -= overhead + data.length;
+      inlineSendRemaining -= media.buffer.length;
+    } catch {
+      if (video) {
         throw new MessageCutEditorCarryoverError("video-unavailable");
       }
-      continue;
+      incomplete = true;
     }
-    const stored =
-      options.allowStoredVideo && managedVideo
-        ? {
-            ...fields,
-            sizeBytes,
-            storedVideo: {
-              ...source,
-              mediaId: id,
-              targetSessionId: options.rewind
-                ? source.sessionId
-                : "00000000-0000-0000-0000-000000000000",
-              ...(options.rewind ? { rewindControlId: "00000000" } : {}),
-            },
-          }
-        : undefined;
-    const inlineBytes =
-      sizeBytes <= MEDIA_MAX_BYTES
-        ? wireBytes({ ...fields, data: "" }) + Math.ceil(sizeBytes / 3) * 4
-        : Infinity;
-    const reserved = Math.min(inlineBytes, stored ? wireBytes(stored) : Infinity);
-    if (!Number.isFinite(reserved)) {
-      if (managedVideo) {
-        throw new MessageCutEditorCarryoverError("too-large");
-      }
-      continue;
-    }
-    reserve(reserved);
-    if (!stored) {
-      inlineSendRemaining -= sizeBytes;
-    }
-    available.push({ id, sizeBytes, fields, stored, inlineBytes, reserved, managedVideo });
   }
-  for (const { id, sizeBytes, fields, stored, inlineBytes, reserved, managedVideo } of available) {
-    if (inlineBytes - reserved <= remaining && (!stored || sizeBytes <= inlineSendRemaining)) {
-      const media = await readMediaBuffer(id, "inbound", sizeBytes).catch(() => undefined);
-      if (managedVideo && !media?.buffer.length) {
-        throw new MessageCutEditorCarryoverError("video-unavailable");
-      }
-      if (media) {
-        const attachment = { ...fields, data: media.buffer.toString("base64") };
-        reserve(wireBytes(attachment) - reserved);
-        if (stored) {
-          inlineSendRemaining -= media.buffer.length;
-        }
-        attachments.push(attachment);
-        continue;
-      }
+  for (const [index, attachment] of attachments.entries()) {
+    if (
+      !("storedVideo" in attachment) ||
+      attachment.sizeBytes > Math.min(maxMediaBytes, inlineSendRemaining)
+    ) {
+      continue;
     }
-    if (stored) {
-      reserve(wireBytes(stored) - reserved);
-      attachments.push(stored);
-    } else {
-      remaining += reserved;
+    const { mimeType, fileName, sizeBytes, storedVideo } = attachment;
+    const extra =
+      Buffer.byteLength(JSON.stringify({ mimeType, fileName, data: "" })) +
+      Math.ceil(sizeBytes / 3) * 4 -
+      Buffer.byteLength(JSON.stringify(attachment));
+    if (extra > remainingWireBytes) {
+      continue;
     }
+    const media = await readMediaBuffer(storedVideo.mediaId, "inbound", sizeBytes).catch(
+      () => undefined,
+    );
+    if (media?.buffer.length !== sizeBytes) {
+      throw new MessageCutEditorCarryoverError("video-unavailable");
+    }
+    attachments[index] = { mimeType, fileName, data: media.buffer.toString("base64") };
+    remainingWireBytes -= extra;
+    inlineSendRemaining -= sizeBytes;
   }
   return {
     hasStoredVideo: attachments.some((attachment) => "storedVideo" in attachment),
@@ -175,15 +190,15 @@ export async function prepareMessageCutEditorReply(options: {
       for (const attachment of attachments) {
         if ("storedVideo" in attachment) {
           attachment.storedVideo.targetSessionId = sessionId;
-          if (options.rewind) {
+          if (!forkKey) {
             attachment.storedVideo.rewindControlId = controlId;
           }
         }
       }
       return {
-        ...(!options.rewind ? { sessionKey: payload.sessionKey } : {}),
-        ...(payload.editorText ? { editorText: payload.editorText } : {}),
+        ...payload,
         ...(attachments.length ? { editorAttachments: attachments } : {}),
+        ...(incomplete && acceptsWarnings ? { editorAttachmentsIncomplete: true } : {}),
       };
     },
   };

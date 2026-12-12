@@ -153,17 +153,6 @@ function lastSecretCall(): SecretCall {
   return call[0] as SecretCall;
 }
 
-const openClawToolsFactoryMocks = vi.hoisted(() => {
-  const tool = (name: string) => ({
-    name,
-    displaySummary: `${name} test stub`,
-    description: `${name} test stub`,
-    parameters: { type: "object", properties: {} },
-    execute: vi.fn(async () => ({ type: "json", data: { ok: true } })),
-  });
-  return { tool };
-});
-
 vi.mock("../../infra/outbound/message-action-runner.js", async () => {
   const actual = await vi.importActual<
     typeof import("../../infra/outbound/message-action-runner.js")
@@ -193,15 +182,6 @@ vi.mock("../../channels/plugins/message-tool-api.js", () => ({
   }),
 }));
 
-vi.mock("./agents-list-tool.js", () => ({
-  createAgentsListTool: () => openClawToolsFactoryMocks.tool("agents"),
-}));
-vi.mock("./cron-tool.js", () => ({
-  createCronTool: () => openClawToolsFactoryMocks.tool("cron"),
-}));
-vi.mock("./gateway-tool.js", () => ({
-  createGatewayTool: () => openClawToolsFactoryMocks.tool("gateway"),
-}));
 // mock-isolation: message discovery does not load image generation providers.
 vi.mock("./image-generate-tool.js", () => ({ createImageGenerateTool: () => null }));
 // mock-isolation: message discovery does not load image inspection providers.
@@ -213,39 +193,16 @@ vi.mock("./manifest-capability-availability.js", () => ({
 }));
 // mock-isolation: message discovery does not load music generation providers.
 vi.mock("./music-generate-tool.js", () => ({ createMusicGenerateTool: () => null }));
-vi.mock("./nodes-tool.js", () => ({
-  createNodesTool: () => openClawToolsFactoryMocks.tool("nodes"),
-}));
 // mock-isolation: message discovery does not load PDF inspection providers.
 vi.mock("./pdf-tool.js", () => ({ createPdfTool: () => null }));
-vi.mock("./session-status-tool.js", () => ({
-  createSessionStatusTool: () => openClawToolsFactoryMocks.tool("session_status"),
-}));
-vi.mock("./sessions-history-tool.js", () => ({
-  createSessionsHistoryTool: () => openClawToolsFactoryMocks.tool("sessions_history"),
-}));
-vi.mock("./sessions-list-tool.js", () => ({
-  createSessionsListTool: () => openClawToolsFactoryMocks.tool("sessions_list"),
-}));
-vi.mock("./sessions-send-tool.js", () => ({
-  createSessionsSendTool: () => openClawToolsFactoryMocks.tool("sessions_send"),
-}));
-vi.mock("./sessions-spawn-tool.js", () => ({
-  createSessionsSpawnTool: () => openClawToolsFactoryMocks.tool("sessions_spawn"),
-}));
-vi.mock("./sessions-yield-tool.js", () => ({
-  createSessionsYieldTool: () => openClawToolsFactoryMocks.tool("sessions_yield"),
-}));
-vi.mock("./subagents-tool.js", () => ({
-  createSubagentsTool: () => openClawToolsFactoryMocks.tool("subagents"),
-}));
-// mock-isolation: provide only the TTS tool identity without loading speech providers.
-vi.mock("./tts-tool.js", () => ({ createTtsTool: () => openClawToolsFactoryMocks.tool("tts") }));
+// mock-isolation: message discovery does not load speech providers.
+vi.mock("./tts-tool.js", () => ({ createTtsTool: () => null }));
 // mock-isolation: message discovery does not load video generation providers.
 vi.mock("./video-generate-tool.js", () => ({ createVideoGenerateTool: () => null }));
+// mock-isolation: message discovery does not load web providers.
 vi.mock("./web-tools.js", () => ({
-  createWebFetchTool: () => openClawToolsFactoryMocks.tool("web_fetch"),
-  createWebSearchTool: () => openClawToolsFactoryMocks.tool("web_search"),
+  createWebFetchTool: () => null,
+  createWebSearchTool: () => null,
 }));
 
 function makeSendResult(
@@ -309,11 +266,8 @@ beforeEach(() => {
   resetDiagnosticSessionStateForTest();
   mocks.dispatch.mockReset();
   bootMocks.agentCommandFromSystem.mockReset();
-  mocks.getConfig.mockReset().mockReturnValue({});
-  mocks.resolveSecrets.mockReset().mockImplementation(async ({ config }) => ({
-    resolvedConfig: config,
-    diagnostics: [],
-  }));
+  mocks.getConfig.mockReset();
+  mocks.resolveSecrets.mockReset();
   mocks.secretTargets.mockClear();
   registerPlugins();
 });

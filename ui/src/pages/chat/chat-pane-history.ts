@@ -18,9 +18,10 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
-  loadChatEditorAttachments,
+  restoreChatEditorDraft,
   rewindChatHistory,
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
@@ -617,12 +618,26 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return isStagedOlderHistoryPageCurrent(state, staged) ? staged.result : null;
   }
 
+  protected showIncompleteEditorRestore(): void {
+    const changed = new AbortController();
+    showToast({
+      message: t("chat.outboxRecoveryAttachmentMissing"),
+      anchor: this.composerShell ?? this.element,
+      severity: "warning",
+      durationMs: null,
+      signal: AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]),
+      onDismiss: this.chatState.composerDraft.subscribe(() => changed.abort()),
+    });
+  }
+
   protected async rewindToMessage(entryId: string): Promise<boolean> {
     const state = this.state;
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads);
+    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
+      this.showIncompleteEditorRestore(),
+    );
     return Boolean(result);
   }
 
@@ -634,34 +649,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const state = scope.state;
     const sourceKey = state.sessionKey;
     const agentParams = scopedAgentParamsForSession(state, sourceKey);
-    const current = () =>
+    const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
       visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
-      const { replaceChatAttachmentsFromEditor } = await loadChatEditorAttachments();
-      if (!current()) {
-        return;
-      }
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
-      const editorText = result.editorText ?? "";
-      if (!current()) {
+      if (!isCurrent()) {
         return;
       }
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
+      const draft = restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
-        draft: editorText,
+        draft: draft.draft,
         mentions: [],
         replyTarget: null,
       });
-      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
-        attachments: replaceChatAttachmentsFromEditor([], result.editorAttachments),
-        draft: editorText,
-      });
+      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, draft);
     } catch (error) {
-      if (!current()) {
+      if (!isCurrent()) {
         return;
       }
       state.lastError = formatUiError(error);

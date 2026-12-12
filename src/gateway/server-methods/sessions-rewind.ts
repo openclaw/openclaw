@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -70,7 +73,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import {
   MessageCutEditorCarryoverError,
   prepareMessageCutEditorReply,
-  resolveEditorMediaAttachments,
 } from "./session-rewind-editor-media.js";
 import { rejectSessionMessageCutFailure } from "./session-rewind-failure-log.js";
 import { prepareRewindRepositoryEntries } from "./session-rewind-repository-entries.js";
@@ -174,6 +176,10 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const includeAttachmentWarnings = hasGatewayClientCap(
+    client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+  );
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -467,6 +473,13 @@ async function mutatePreparedSessionAtMessage({
         });
         return;
       }
+      const recipient = {
+        requestId: options.req.id,
+        forkKey: action === "fork" ? targetKey : undefined,
+        client: client?.connect.client,
+        isBrowser: Boolean(client?.browserOrigin),
+        acceptsWarnings: includeAttachmentWarnings,
+      };
       let editor: ReturnType<typeof readMessageCutEditorFields> | undefined;
       let editorReply: Awaited<ReturnType<typeof prepareMessageCutEditorReply>> | undefined;
       const editorProfileId =
@@ -475,7 +488,7 @@ async function mutatePreparedSessionAtMessage({
           : undefined;
       if (
         action !== "switch" &&
-        client?.connect.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO)
+        hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO)
       ) {
         try {
           const message = await readSessionMessageByIdAsync(
@@ -510,8 +523,7 @@ async function mutatePreparedSessionAtMessage({
             editor = readMessageCutEditorFields(selected);
             if (editor.editorMediaRefs?.some((ref) => ref.contentType.startsWith("video/"))) {
               editorReply = await prepareMessageCutEditorReply({
-                requestId: options.req.id,
-                rewind: action === "rewind",
+                ...recipient,
                 allowStoredVideo: Boolean(editorProfileId),
                 inlineSendMaxBytes: Math.min(
                   resolveChatAttachmentMaxBytes(cfg),
@@ -655,6 +667,7 @@ async function mutatePreparedSessionAtMessage({
                   editorReply?.hasStoredVideo &&
                   !candidate.editorRewindControlId) ||
                 editor.editorText !== candidate.editorText ||
+                editor.editorAttachmentsIncomplete !== candidate.editorAttachmentsIncomplete ||
                 !isDeepStrictEqual(editor.editorAttachments, candidate.editorAttachments) ||
                 !isDeepStrictEqual(editor.editorMediaRefs, candidate.editorMediaRefs)
               ) {
@@ -711,25 +724,23 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
-        const preparedEditorReply = editorReply?.finish(
-          committedResult.entry.sessionId,
-          "editorRewindControlId" in committedResult
-            ? committedResult.editorRewindControlId
-            : undefined,
-        );
-        const editorAttachments =
-          action === "switch" || preparedEditorReply
-            ? []
-            : [
-                ...("editorAttachments" in committedResult
-                  ? (committedResult.editorAttachments ?? [])
-                  : []),
-                ...(await resolveEditorMediaAttachments(
-                  "editorMediaRefs" in committedResult
-                    ? committedResult.editorMediaRefs
-                    : undefined,
-                )),
-              ];
+        if (action !== "switch" && !editorReply) {
+          editorReply = await prepareMessageCutEditorReply({
+            ...recipient,
+            editor: {
+              editorText: "editorText" in committedResult ? committedResult.editorText : undefined,
+              editorAttachments:
+                "editorAttachments" in committedResult
+                  ? committedResult.editorAttachments
+                  : undefined,
+              editorAttachmentsIncomplete:
+                "editorAttachmentsIncomplete" in committedResult &&
+                committedResult.editorAttachmentsIncomplete,
+              editorMediaRefs:
+                "editorMediaRefs" in committedResult ? committedResult.editorMediaRefs : undefined,
+            },
+          });
+        }
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
@@ -744,15 +755,12 @@ async function mutatePreparedSessionAtMessage({
         }
         respond(
           true,
-          action === "switch"
-            ? {}
-            : (preparedEditorReply ?? {
-                ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
-                ...("editorText" in committedResult && committedResult.editorText
-                  ? { editorText: committedResult.editorText }
-                  : {}),
-                ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
-              }),
+          editorReply?.finish(
+            committedResult.entry.sessionId,
+            "editorRewindControlId" in committedResult
+              ? committedResult.editorRewindControlId
+              : undefined,
+          ) ?? {},
           undefined,
         );
         const payload = {

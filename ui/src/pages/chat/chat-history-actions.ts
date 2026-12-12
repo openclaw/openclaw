@@ -1,10 +1,16 @@
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
+import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import type { SessionsRewindResult } from "../../api/types.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { isStoredAttachment } from "../../lib/chat/composer-draft-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
+import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -115,13 +121,53 @@ export function captureChatHistoryView(
   return { sessionKey, agentParams, connectionIsCurrent, viewMatches, sameView, viewIsCurrent };
 }
 
-export const loadChatEditorAttachments = () =>
-  retryControlUiImport(() => import("./chat-editor-attachments.runtime.ts"));
+const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
+
+export function restoreChatEditorDraft(
+  result: SessionsRewindResult,
+  current?: readonly ChatAttachment[],
+) {
+  releaseChatAttachmentPayloads(current);
+  const attachments: ChatAttachment[] = [];
+  let incomplete = result.editorAttachmentsIncomplete;
+  for (const attachment of result.editorAttachments ?? []) {
+    if ("storedVideo" in attachment) {
+      if ("data" in attachment || !isStoredAttachment(attachment)) {
+        incomplete = true;
+        continue;
+      }
+      const { mimeType, fileName, sizeBytes, storedVideo } = attachment;
+      attachments.push({ id: generateAttachmentId(), mimeType, fileName, sizeBytes, storedVideo });
+      continue;
+    }
+    const { mimeType, data, fileName } = attachment;
+    const limit =
+      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+    if (
+      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
+      data.length % 4 !== 0 ||
+      estimateBase64DecodedBytes(data) > limit ||
+      !RESTORED_ATTACHMENT_BASE64.test(data)
+    ) {
+      incomplete = true;
+      continue;
+    }
+    attachments.push({
+      id: generateAttachmentId(),
+      mimeType,
+      ...(fileName ? { fileName } : {}),
+      dataUrl: `data:${mimeType};base64,${data}`,
+    });
+  }
+  return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
+}
 
 export async function rewindChatHistory(
   state: RewindChatHistoryState,
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
+  onIncompleteRestore?: () => void,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -140,10 +186,6 @@ export async function rewindChatHistory(
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   try {
-    const { replaceChatAttachmentsFromEditor } = await loadChatEditorAttachments();
-    if (!viewIsCurrent()) {
-      return null;
-    }
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
@@ -183,14 +225,15 @@ export async function rewindChatHistory(
     }
     state.chatGoalDraftMode = null;
     state.chatReplyTarget = null;
-    state.chatAttachments = replaceChatAttachmentsFromEditor(
-      state.chatAttachments,
-      result.editorAttachments,
-    );
-    state.handleChatDraftChange(editorText, []);
+    const restored = restoreChatEditorDraft(result, state.chatAttachments);
+    state.chatAttachments = restored.attachments;
+    state.handleChatDraftChange(restored.draft, []);
     // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
+    }
+    if (restored.editorAttachmentsIncomplete) {
+      onIncompleteRestore?.();
     }
     await reload();
     return result;
