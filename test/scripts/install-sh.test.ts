@@ -2137,6 +2137,16 @@ EOF
       expected: "/tmp/openclaw-npm/bin",
     },
     {
+      name: "rebuilt openclaw daemon status",
+      executable: "slow-node",
+      timeout: "0.05",
+      fixture: "exec sleep 2",
+      invoke: `mkdir -p "$HOME/checkout/.git"; touch "$HOME/checkout/.git/openclaw-launcher"
+        gateway_status_before="$HOME/before"; touch "$gateway_status_before"; gateway_before_install=""
+        if prepare_stopped_git_gateway "$FIXTURE_COMMAND" "$HOME/checkout" >/dev/null; then echo passed; else echo refused; fi`,
+      expected: "refused",
+    },
+    {
       name: "openclaw daemon status --no-probe --json",
       executable: "openclaw",
       timeout: "0.01",
@@ -3338,6 +3348,250 @@ esac
     const diagnostic = verify("diagnostic-only");
     expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
+  });
+
+  it.each([
+    { service: { loaded: null }, message: "Could not check which release" },
+    { service: { loaded: false, command: {} }, message: "Could not find the release directory" },
+  ])("refuses to publish when both probes fail: $message", ({ service, message }) => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      checkout="$HOME/checkout"
+      mkdir -p "$checkout/dist"
+      git init -q "$checkout"
+      ln -s "$PWD/src" "$checkout/src"
+      git -C "$checkout" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base
+      gateway_status_before="$HOME/before.json"
+      echo '${JSON.stringify({ service })}' > "$gateway_status_before"
+      gateway_before_install=""
+      git_gateway_release_seen=true
+      cat > "$checkout/dist/entry.js" <<'PROBE'
+require("node:fs").writeFileSync(process.env.HOME + "/rebuilt-probed", "");
+console.log(require("node:fs").readFileSync(process.env.HOME + "/before.json", "utf8"));
+PROBE
+      if prepare_stopped_git_gateway "$(type -P node)" "$checkout"; then echo published; else echo refused; fi
+      test -f "$HOME/rebuilt-probed" && echo probed
+    `);
+    expect(result.stdout).toContain("refused");
+    expect(result.stdout).toContain("probed");
+    expect(result.stdout + result.stderr).toContain(message);
+  });
+
+  it("skips a stopped-only probe when the captured Gateway is running", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      gateway_status_before="$HOME/status.json" git_gateway_release_seen=true
+      echo '{"service":{"loaded":true,"runtime":{"status":"running"}}}' > "$gateway_status_before"
+      bounded_probe_output() { exit 124; }
+      prepare_stopped_git_gateway node "$HOME"
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
+  it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      project="$PWD"
+      cd -P "$HOME"
+      INSTALL_METHOD=git GIT_DIR="$PWD/alias" GIT_DIR_EXPLICIT=1 NO_PROMPT=1 NO_ONBOARD=1
+      prefix="$PWD/service state/git-install"
+      slot="$prefix/lib/node_modules/openclaw"
+      mkdir -p "$prefix/lib/node_modules" "$HOME/.openclaw" "$HOME/settings"
+      ln -s "$PWD/service state" state-alias
+      release="$prefix/releases/previous/lib/node_modules/openclaw"
+      git init -q source
+      mkdir -p source/src/daemon source/src/update
+      ln -s "$project/src/infra" source/src/infra
+      cp "$project/src/update/git-reinstall.ts" source/src/update/
+      for owner in store launcher installation-identity; do
+        ln -s "$project/src/update/$owner.ts" source/src/update/
+      done
+      ln -s "$project/src/daemon/runtime-paths.ts" source/src/daemon/runtime-paths.ts
+      ln -s "$project/node_modules" source/node_modules
+      ln -s "$project/tsconfig.json" source/tsconfig.json
+      ln -s "$project/packages" source/packages
+      ln -s "$project/src/config" source/src/config
+      ln -s "$project/src/cli" source/src/cli
+      ln -s "$project/src/daemon/runtime-binary.ts" source/src/daemon/runtime-binary.ts
+      ln -s "$project/src/daemon/service-env-merge.ts" source/src/daemon/service-env-merge.ts
+      echo '{"type":"module"}' > source/package.json
+      cat > source/src/daemon/launchd.ts <<'NATIVE'
+import fs from "node:fs";
+export function readLaunchAgentProgramArguments(_env, options) {
+  options.onEffectiveExecutable?.(process.env.HOME + "/saved/node");
+  const command = JSON.parse(fs.readFileSync(process.env.HOME + "/status.json", "utf8")).service.command;
+  const saved = JSON.parse(fs.readFileSync(process.env.HOME + "/service-env.json", "utf8"));
+  return { ...command, workingDirectory: process.env.HOME + "/settings", environment: saved };
+}
+NATIVE
+      git -C source add .
+      git -C source -c user.name=test -c user.email=test@example.invalid commit -qm previous
+      git -C source worktree add -q --detach "$release"
+      git -C source -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm requested
+      OPENCLAW_VERSION="$(git -C source rev-parse HEAD)"
+      git -C source worktree add -q --detach "$PWD/linked"
+      ln -s "$PWD/linked" "$GIT_DIR"; ln -s "$release" "$slot"
+      echo dist/ >> source/.git/info/exclude
+      mkdir -p linked/dist "$prefix/releases/prepared/openclaw/dist" .local/bin saved
+      echo 'only the installer shell uses this config' > "$HOME/.openclaw/openclaw.json"
+      touch "$HOME/settings/gateway.json"
+      mkdir -p "$HOME/operator-tmp" "$HOME/allow-includes"
+      export TMPDIR="$HOME/operator-tmp"
+      node -e 'const h=process.env.HOME; require("fs").writeFileSync("service-env.json", JSON.stringify({OPENCLAW_STATE_DIR:h+"/service state",OPENCLAW_CONFIG_PATH:"./gateway.json",OPENCLAW_INCLUDE_ROOTS:h+"/allow-includes",TMPDIR:h+"/service-tmp"}))'
+      printf '#!/bin/sh\\necho "$1 $2" >> "$HOME/runtime-calls"\\nexec "%s" "$@"\\n' "$(type -P node)" > saved/node
+      chmod +x saved/node
+      printf '{"config":{"daemon":{"path":"%s/settings/gateway.json","exists":true}},"service":{"loaded":false,"targetRole":"target","command":{"sourcePath":"saved.plist","environment":{"OPENCLAW_CONFIG_PATH":"%s/settings/gateway.json"},"programArguments":["openclaw-gateway","%s/openclaw-launcher.mjs","--log-level","info","--","gateway"]},"layout":{"entrypoint":"%s/state-alias/git-install/lib/node_modules/openclaw/dist/index.js","packageRootReal":"%s"}}}' "$PWD" "$PWD" "$prefix" "$PWD" "$release" > status.json
+      cat > linked/dist/entry.js <<'CLI'
+(async () => {
+  const fs = await import("node:fs");
+  const home = process.env.HOME, prefix = home + "/service state/git-install";
+  const [action, option, sha] = process.argv.slice(2);
+  if (action === "daemon") {
+    if (process.env.MISSING_INITIAL_STATUS && process.argv[1] === prefix + "/openclaw-launcher.mjs") process.exit(124);
+    console.log(fs.readFileSync(home + "/status.json", "utf8"));
+  }
+  else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
+  else if (action === "--version") console.log("OpenClaw 2026.12.8");
+  else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
+    const expectedConfig = process.env.QUEUED_SHA ? undefined :
+      process.env.EXPECT_PROFILE ? home + "/service state/openclaw.json" : home + "/settings/gateway.json";
+    if (process.env.OPENCLAW_STATE_DIR !== home + "/service state" || process.env.OPENCLAW_CONFIG_PATH !== expectedConfig || process.env.OPENCLAW_INCLUDE_ROOTS !== home + "/allow-includes" || process.env.TMPDIR !== home + "/operator-tmp") {
+      fs.writeFileSync(home + "/wrong-state", "called updater with shell selectors"); process.exit(1);
+    }
+    if (process.env.LEGACY_CHECKOUT && process.argv[1] === home + "/linked/dist/entry.js") {
+      console.error("--sha needs a checkout that tracks an upstream branch"); process.exit(1);
+    }
+    fs.copyFileSync(home + "/resident.mjs", prefix + "/openclaw-launcher.mjs");
+    fs.writeFileSync(home + "/prepared", sha);
+    fs.writeFileSync(prefix + "/releases/prepared/openclaw/dist/build-info.json", JSON.stringify({commit: process.env.QUEUED_SHA || sha, buildId:process.env.BAD_BUILD || "requested-build"}));
+    fs.writeFileSync(prefix + "/releases/.trial", '{"v":2,"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}');
+  } else process.exitCode = 91;
+})();
+CLI
+      { echo '// OpenClaw launcher format: 4'; cat linked/dist/entry.js; } > "$prefix/openclaw-launcher.mjs"
+      (cd "$project"; node --import tsx/esm --input-type=module -e '
+        import {writeLauncher} from "./src/update/launcher.ts";
+        await writeLauncher(process.env.HOME);
+      ')
+      mv openclaw-launcher.mjs resident.mjs
+      cp "$prefix/openclaw-launcher.mjs" legacy.mjs
+      wrapper="$HOME/.local/bin/openclaw"
+      printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$(type -P node)" "$prefix/openclaw-launcher.mjs" > "$wrapper"
+      chmod +x "$wrapper"; export PATH="$HOME/.local/bin:$PATH"
+      detect_os_or_die() { OS=macos; }; npm() { return 1; }
+      ensure_node() { :; }; ensure_pnpm() { :; }
+      run_pnpm() { if [[ "$3" == build ]]; then ln -sfn "$release" "$GIT_DIR"; fi; }
+      cp "$wrapper" original-wrapper
+      set +e
+      cp service-env.json explicit-service-env.json
+      node -e 'const fs=require("fs"), env=require("./service-env.json"); delete env.OPENCLAW_CONFIG_PATH; fs.writeFileSync("service-env.json", JSON.stringify(env))'
+      (set -e; export QUEUED_SHA="$(git -C "$release" rev-parse HEAD)"; main) > mismatch.log 2>&1
+      rc=$?; set -e
+      test "$rc" != 0
+      cmp original-wrapper "$wrapper"
+      mv explicit-service-env.json service-env.json
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      set +e
+      (set -e; export BAD_BUILD=another-build; main) > wrong-build.log 2>&1
+      rc=$?; set -e
+      test "$rc" != 0
+      grep -Fq 'Could not verify the requested Git revision and build' wrong-build.log || { cat wrong-build.log; exit 1; }
+      cmp original-wrapper "$wrapper"
+      rm prepared
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      cp service-env.json correct-service-env.json
+      node -e 'const s=require("./service-env.json");s.OPENCLAW_STATE_DIR=process.env.HOME+"/.openclaw";require("fs").writeFileSync("service-env.json",JSON.stringify(s))'
+      set +e
+      (set -e; main) > wrong-owner.log 2>&1
+      rc=$?; set -e
+      test "$rc" != 0
+      grep -Fq 'Could not match the saved Gateway' wrong-owner.log || { cat wrong-owner.log; exit 1; }
+      cmp original-wrapper "$wrapper"
+      mv correct-service-env.json service-env.json
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
+      git -C linked rm -q src/update/git-reinstall.ts src/update/launcher.ts
+      echo 'export function writeLauncher() {}' > linked/src/update/launcher.ts
+      git -C linked add src/update/launcher.ts
+      git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
+      OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
+      LEGACY_CHECKOUT=1 MISSING_INITIAL_STATUS=1 main
+      test "$(cat prepared)" = "$OPENCLAW_VERSION"
+      grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
+      grep -Fxq "$prefix/openclaw-launcher.mjs update" runtime-calls
+      ln -s "$HOME/settings/gateway.json" config-alias
+      node -e 'const fs=require("fs"), f=process.argv[1], t=JSON.parse(fs.readFileSync(f));t.config=process.cwd()+"/config-alias";fs.writeFileSync(f,JSON.stringify(t))' "$prefix/releases/.trial"
+      gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
+      mv prepared saved-prepared
+      prepare_stopped_git_gateway node "$PWD/linked"
+      test ! -e prepared || { echo "rebuilt matching aliased trial"; exit 1; }
+      mv saved-prepared prepared
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      ln -sfn "$PWD/linked" "$slot"
+      original_head="$(git -C "$release" rev-parse HEAD)"
+      git -C linked checkout -q --detach "$original_head"
+      set +e
+      (set -e; main) > rollback.log 2>&1
+      rc=$?; set -e
+      test "$rc" != 0
+      grep -Fq 'needs this checkout for rollback' rollback.log
+      test "$(git -C linked rev-parse HEAD)" = "$original_head"
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      ln -sfn "$release" "$slot"
+      printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw"}' "$release" > "$prefix/releases/.trial"
+      rm prepared
+      main > legacy.log || { cat legacy.log; exit 1; }
+      test ! -f prepared
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      rm -f "$prefix/releases/.trial"
+      echo local > linked/user-edit
+      OPENCLAW_VERSION=main
+      main > dirty.log
+      grep -Fq "The CLI was rebuilt with your local changes" dirty.log
+      test "$(cat linked/user-edit)" = local
+      test ! -e wrong-state
+      test "$(ls -A "$HOME/.openclaw")" = openclaw.json
+      grep -Fxq 'only the installer shell uses this config' "$HOME/.openclaw/openclaw.json"
+      node -e 'const fs=require("node:fs"), status=require("./status.json"), env=require("./service-env.json");
+        status.service.command.programArguments.splice(2, 0, "--profile", "repair");
+        env.OPENCLAW_PROFILE="repair";
+        delete env.OPENCLAW_CONFIG_PATH;
+        fs.writeFileSync("status.json", JSON.stringify(status));
+        fs.writeFileSync("service-env.json", JSON.stringify(env));'
+      rm linked/user-edit
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > profile.log || { cat profile.log; exit 1; }
+      test -s prepared
+      test ! -e wrong-state
+      rm "$release/src/update/git-reinstall.ts"
+      mkdir -p "$release/dist"
+      printf '{"commit":"%s"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
+      cat > "$release/dist/entry.js" <<'CLI'
+import fs from "node:fs";
+fs.writeFileSync("maintenance", "");
+const sha = process.argv[4];
+console.log(JSON.stringify({status:"skipped",reason:"already-current",before:{sha},target:{sha}}));
+CLI
+      gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
+      echo '{"phase":"pending","target":"releases/other/openclaw","buildId":"other"}' > "$prefix/releases/.trial"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      echo '{"phase":"committed"}' > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked"
+      node -e 'const s=require("./status.json");s.service.command.workingDirectory=process.argv[1];s.service.command.programArguments[1]="./openclaw-launcher.mjs";require("fs").writeFileSync("status.json",JSON.stringify(s))' "$prefix"
+      printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
+      grep -Fq 'next time it starts' queued.log
+      node -e 'const s=require("./status.json");s.service.command.programArguments=["node",s.service.layout.packageRootReal+"/dist/entry.js","gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))'
+      echo '{"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
+      grep -Fq 'will keep using it' pinned.log
+      if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
+      test ! -e maintenance
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {

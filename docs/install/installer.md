@@ -162,9 +162,23 @@ arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
 On macOS, rerunning the installer for the same npm installation or Git checkout
-keeps a manually stopped Gateway idle. If the Gateway was running when the
-rerun began and remains enabled, the installer resumes it on its saved port
-and checks that it responds before reporting success. If you run
+keeps a manually stopped Gateway idle. If its LaunchAgent names the release
+launcher directly, reinstalling its clean Git checkout prepares the requested
+commit for the Gateway’s next start. This also works when launchd still has the
+stopped job registered. The installer checks the build ID of a pending release
+against the build on disk. The CLI can use the rebuilt
+checkout immediately. The updater uses the Gateway’s saved runtime, state directory,
+and configuration. The launcher checks the release on the next start. A branch or tag reinstall with local
+edits rebuilds the CLI and leaves the saved Gateway selection in place. If the requested checkout
+predates Git reinstall preparation, the installed release handles the update.
+If it cannot confirm the requested commit, the installer reports the
+failure before publishing the replacement command. If the checkout itself is the
+Gateway’s rollback target, the installer stops before checking out or building the
+requested revision. Prepare the commit with `openclaw update --sha <commit> --no-restart`
+and start the Gateway. Once the release is healthy, rerun the installer.
+
+If the Gateway was running when the rerun began and remains enabled, the
+installer resumes it on its saved port and checks that it responds before reporting success. If you run
 `openclaw gateway stop --disable` while npm or Bun prepares the replacement package,
 the installer leaves the Gateway disabled in launchd. An older version's Doctor
 can still start a stopped Gateway.
