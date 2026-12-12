@@ -24,6 +24,7 @@ export type TrustedAgentToolCaller = Readonly<{
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   /** Exact admitted requester lifetime; identity alone does not establish live authority. */
   assertCurrent?: () => void;
+  onSessionCommitted?: () => void;
 }>;
 
 /** Closure-bound streaming hooks attached only to trusted plugin-owned synthetic clients. */

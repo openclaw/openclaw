@@ -80,6 +80,7 @@ type Outbound = { to: string; text: string; accountId?: string };
 export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
+  sessionCreateParameters?: unknown;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -278,15 +279,27 @@ async function startProviderAndSink() {
         respond(response, undefined, "REPLY_SKIP");
         return;
       }
+      let sessionCreateParameters: unknown;
       const modelRequest = {
         output: toolOutput(body),
-        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) =>
-          isRecord(tool) && typeof tool.name === "string" ? [tool.name] : [],
-        ),
+        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) => {
+          if (!isRecord(tool) || typeof tool.name !== "string") {
+            return [];
+          }
+          if (tool.name === "sessions_create") {
+            sessionCreateParameters = tool.parameters;
+          }
+          return [tool.name];
+        }),
       };
       const script = modelScripts.find((candidate) => prompt.includes(candidate.marker));
       if (script) {
-        const reply = await script.respond({ ...modelRequest, prompt, result: toolResult(body) });
+        const reply = await script.respond({
+          ...modelRequest,
+          sessionCreateParameters,
+          prompt,
+          result: toolResult(body),
+        });
         respond(response, reply.tool, reply.text);
         return;
       }
@@ -370,6 +383,12 @@ async function startProviderAndSink() {
   return `http://127.0.0.1:${port.port}`;
 }
 
+let sessionOrchestrator: string | undefined;
+
+export function enableProofSessionOrchestrator(agentId: string) {
+  sessionOrchestrator = agentId;
+}
+
 beforeAll(async () => {
   resetGatewayState();
   const home = tempDirs.make("openclaw-sessions-provenance-");
@@ -423,7 +442,9 @@ beforeAll(async () => {
         models: { [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
       },
       entries: {
-        main: {},
+        main: sessionOrchestrator
+          ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
+          : {},
         research: { tools: { deny: ["message"] } },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
@@ -478,6 +499,7 @@ beforeAll(async () => {
   try {
     gateway = await startGatewayWithClient({
       cfg,
+      dangerouslyAllowSessionsAsUser: sessionOrchestrator,
       configPath: path.join(stateDir, "openclaw.json"),
       token,
       portClaim: await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] }),

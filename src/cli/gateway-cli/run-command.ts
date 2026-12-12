@@ -79,6 +79,12 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .option("--password-file <path>", "Read gateway password from file")
     .option("--tailscale <mode>", 'Tailscale exposure mode ("off"|"serve"|"funnel")')
     .addOption(new Option("--tailscale-reset-on-exit").hideHelp())
+    .addOption(
+      new Option(
+        "--dangerously-allow-sessions-as-user <agent-id>",
+        "Dangerous: let this agent start sessions as you, with each worker's own permissions",
+      ).hideHelp(),
+    )
     .option(
       "--allow-unconfigured",
       "Allow gateway start without enforcing gateway.mode=local in config (does not repair config)",

@@ -87,7 +87,7 @@ do not yield expecting one.
   succeeds but startup fails, `runError` reports the failure and the session remains
   available. Inspect that session before retrying creation.
 
-`sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
+By default, `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
 requesting session as its parent and inherits its sandbox requirement and permission
@@ -123,6 +123,53 @@ Use `sessions_spawn` for actual delegated helpers. Hidden children are the defau
 needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-up
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
+
+### Let one agent start sessions as you
+
+**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
+Give this permission only to an agent you trust to act as you.
+
+Start the Gateway with the ID of one existing agent you trust, such as `research`.
+OpenClaw rejects agents whose creation record names another agent or a template
+as the creator. If the record is missing, OpenClaw accepts your explicit choice
+at startup. This includes agents installed with Template Add that have no such record.
+
+```sh
+openclaw gateway run --dangerously-allow-sessions-as-user research
+```
+
+As an administrator, start from a top-level chat you created with that agent.
+It must have no parent or spawning session. A new chat opened from another
+conversation can still have a parent. To create a chat without one, run
+this command and open the chat identified by the returned `key`.
+
+```sh
+openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
+```
+
+Ask the agent directly to start work. On eligible requests, `sessions_create`
+starts a top-level session as you by default. The worker uses its own tools,
+model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
+from the first message. The agent can include a `message` or use the returned
+`sessionKey` with `sessions_send` to send the brief later.
+
+Once OpenClaw saves a top-level chat, stopping the coordinator leaves the
+worker’s opening message in place. To cancel that work, stop the worker in
+its own chat. If you stop the coordinator before a child accepts the message,
+the child chat can remain empty.
+
+If your coordinator plugin relies on a parent link for follow-ups or restart
+recovery, leave the startup option off until the plugin can track workers by
+the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
+to create a child session using normal delegation rules. The child keeps a
+parent link. A named worker can still use tools the coordinator lacks if
+the host grants them.
+
+Use `asUser: true` to require this permission and receive an error when it is
+unavailable. Omit `user` when acting as the owner. If someone steers the agent
+while it works, ordinary creation follows the usual delegation rules and an explicit `asUser: true` request
+is refused. Messages from other sessions cannot grant this permission. Leave out
+the flag when starting the Gateway to turn it off.
 
 ## Listing and reading sessions
 

@@ -68,6 +68,26 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
+  const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
+  if (orchestrator !== undefined) {
+    const { captureAgentLifecycleBinding, matchesAgentLifecycleBinding } =
+      await import("../agents/agent-lifecycle-binding.js");
+    const binding = await captureAgentLifecycleBinding(getRuntimeConfig, orchestrator);
+    if (
+      !binding ||
+      binding.agentId !== orchestrator ||
+      (binding.provenance && binding.provenance.createdVia !== "operator")
+    ) {
+      throw new Error(
+        "Choose an existing agent for --dangerously-allow-sessions-as-user. Agents recorded as created by another agent or a template are ineligible.",
+      );
+    }
+    log.warn(
+      `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
+    );
+    gatewayRequestContext.isSessionOrchestrator = (agentId) =>
+      agentId === orchestrator && matchesAgentLifecycleBinding(getRuntimeConfig(), binding);
+  }
   gatewayRequestContext.restartLoopBreakerTripped =
     runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
   let projectionReady: Promise<SessionRowProjection> | undefined;

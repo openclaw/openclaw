@@ -12,8 +12,10 @@ import type { TranscriptPin } from "../../config/sessions/session-delivery-gener
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
@@ -207,8 +209,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const deviceFolderAuthority: { assertCurrent?: () => void } = {};
     const commitGuard = () => {
       assertSessionCreateCurrent();
-      // Agent-created sessions fence the requesting tool at commit only; once committed,
-      // the session owns its opening input and run even if that tool stops.
       if (agentCreated || spawnRequesterSessionKey) {
         toolRequester?.assertCurrent?.();
       }
@@ -267,6 +267,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    const ownerOpening = hasInitialTurn && toolRequester?.onSessionCommitted !== undefined;
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -558,7 +559,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      applyAgentPermissionDefault:
+        isAttendedSessionCreator(client) ||
+        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
         client !== null &&
@@ -615,6 +618,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           source,
         ),
       onCreatedSessionCommitted: (committed) => {
+        toolRequester?.onSessionCommitted?.();
         holdCreatedDashboardSessionTitle(
           naming,
           committed,
@@ -669,7 +673,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
         }
-        await dispatchSessionCreateInitialTurn(options, {
+        const opening: Parameters<typeof dispatchSessionCreateInitialTurn>[1] = {
           opening: prepareSessionCreateOpening({
             client,
             context,
@@ -692,10 +696,18 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             }
             runMeta = meta;
           },
-        });
+        };
+        const dispatchOpening = () => dispatchSessionCreateInitialTurn(options, opening);
+        if (session.isNew && ownerOpening) {
+          await runOutsideAsyncWorkScope(dispatchOpening);
+        } else {
+          await dispatchOpening();
+        }
       },
     };
-    const created = await createGatewaySession(createParams).catch((error: unknown) => {
+    const create = () => createGatewaySession(createParams);
+    const pending = ownerOpening ? runWithRetainedGatewayRootWork(create) : create();
+    const created = await pending.catch((error: unknown) => {
       if (error === catalogWait.unavailable) {
         respond(false, undefined, catalogWait.unavailable.error);
         return undefined;

@@ -122,6 +122,11 @@ describe("sessions_create", () => {
   });
 
   it("never creates a session less contained than the creating turn", async () => {
+    expect(createSessionsCreateTool({ config }).parameters).not.toHaveProperty("properties.asUser");
+    const denied = await createFromChannel({ asUser: true, agentId: "main" });
+    expect(denied.details).toMatchObject({ status: "forbidden" });
+    expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
+
     await createFromChannel(
       {},
       {

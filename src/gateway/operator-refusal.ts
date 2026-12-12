@@ -40,6 +40,10 @@ const refusalCauses = {
     why: "It needs the Gateway owner's authority, and this turn does not run with it.",
     nextStep: "Ask the Gateway owner to do it.",
   },
+  "session-owner-required": {
+    why: "Only a trusted agent can do that when its owner asks directly.",
+    nextStep: "Ask for a child session using normal delegation rules.",
+  },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
     nextStep:

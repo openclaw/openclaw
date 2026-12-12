@@ -705,6 +705,8 @@ describe("gateway run option collisions", () => {
     await runGatewayCli([
       "gateway",
       "--ambient-channels",
+      "--dangerously-allow-sessions-as-user",
+      "research",
       "run",
       "--token",
       "tok_run",
@@ -722,6 +724,7 @@ describe("gateway run option collisions", () => {
     expect(gatewayStartOptions()).toMatchObject({
       auth: { token: "tok_run" },
       bind: "lan",
+      dangerouslyAllowSessionsAsUser: "research",
       ambientEnvTriggers: "allow",
     });
     expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);

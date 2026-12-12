@@ -61,6 +61,7 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  dangerouslyAllowSessionsAsUser?: string;
   /** Internal to this startup; supplies a code-warm, unused state-schema inspector. */
   stateSchemaReader?: ReturnType<
     typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader

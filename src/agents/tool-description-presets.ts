@@ -154,7 +154,7 @@ export function describeSessionsSpawnTool(options?: {
   if (options?.independent) {
     const limits = delegation
       ? `Inherits this conversation's sandbox and permission limits. ${grant}`
-      : "Inherits this conversation's sandbox, tool, and permission limits; not a supervised child or transcript fork.";
+      : "Inherits this conversation's sandbox and permission mode. Normal delegation rules apply to tools. This is not a supervised child or transcript fork.";
     return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.`;
   }
   // Callers that resolve the effective visibility get it rendered as fact;
