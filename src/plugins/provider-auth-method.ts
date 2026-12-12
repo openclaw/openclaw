@@ -11,18 +11,21 @@ export async function runProviderPluginAuthMethodUnpersisted(
   params: Omit<ProviderAuthContext, "oauth" | "openUrl" | "isRemote"> & {
     method: ProviderAuthMethod;
     isRemote?: boolean;
-    openUrl?: (url: string) => Promise<void>;
+    openUrl?: (url: string) => Promise<boolean | void>;
     browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
   },
 ): Promise<ProviderAuthResult> {
   const openBrowser =
     params.openUrl ??
-    (async (url: string) => {
+    (async (url: string): Promise<boolean | undefined> => {
       if (params.prompter.openUrl) {
         await params.prompter.openUrl(url);
-      } else if (params.isRemote !== true) {
-        await openUrl(url);
+        return undefined;
       }
+      if (params.isRemote !== true) {
+        return await openUrl(url);
+      }
+      return undefined;
     });
   const authorize = params.browserAuthorization;
   const assertCurrent = () => {

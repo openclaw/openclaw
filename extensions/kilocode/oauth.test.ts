@@ -607,7 +607,7 @@ describe("browser launch fallback", () => {
     reply(issuedTokens());
     reply(profilePayload());
     const { ctx } = authContext();
-    ctx.openUrl = vi.fn(async () => false as unknown as void);
+    ctx.openUrl = vi.fn(async () => false);
     const pending = loginKilocodeOAuth(ctx);
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(100);
@@ -732,6 +732,15 @@ describe("device code login", () => {
     const error = await loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect(ctx.prompter.note).not.toHaveBeenCalled();
+  });
+
+  it("maps a network failure from /device_authorization to typed retryable network failure", async () => {
+    guardedFetch.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    const { ctx } = authContext({ isRemote: true });
+    const error = await loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "network", recovery: "restart" });
     expect(ctx.prompter.note).not.toHaveBeenCalled();
   });
 

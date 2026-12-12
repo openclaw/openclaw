@@ -18,7 +18,7 @@ type OpenAICodexOAuthLoginParams = {
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
   isRemote: boolean;
-  openUrl: (url: string) => Promise<void>;
+  openUrl: (url: string) => Promise<boolean | void>;
   signal?: AbortSignal;
   onManualCodeInput?: () => Promise<string>;
   localBrowserMessage?: string;

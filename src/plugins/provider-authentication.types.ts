@@ -120,7 +120,7 @@ export type ProviderAuthContext = {
    */
   allowSecretRefPrompt?: boolean;
   isRemote: boolean;
-  openUrl: (url: string) => Promise<void>;
+  openUrl: (url: string) => Promise<boolean | void>;
   /**
    * Paired nodes, present only when sign-in runs inside the Gateway (absent in offline CLI login).
    * Invocations go through Gateway `node.invoke` policy with the sign-in caller's authority.

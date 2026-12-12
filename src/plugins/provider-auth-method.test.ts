@@ -79,4 +79,23 @@ describe("runProviderPluginAuthMethodUnpersisted", () => {
     expect(presentUrl).not.toHaveBeenCalled();
     expect(openHostBrowser).not.toHaveBeenCalled();
   });
+
+  it("propagates host browser launch failure to the auth method", async () => {
+    openHostBrowser.mockResolvedValueOnce(false);
+    let openOutcome: boolean | void = true;
+    await runProviderPluginAuthMethodUnpersisted({
+      ...options,
+      isRemote: false,
+      prompter: createWizardPrompter(),
+      method: {
+        ...browserMethod,
+        run: async (ctx) => {
+          openOutcome = await ctx.openUrl(destination);
+          return { profiles: [] };
+        },
+      },
+    });
+    expect(openHostBrowser).toHaveBeenCalledExactlyOnceWith(destination);
+    expect(openOutcome).toBe(false);
+  });
 });

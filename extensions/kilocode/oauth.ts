@@ -565,7 +565,7 @@ async function loginLoopback(
     );
     assertCurrent();
     try {
-      const openResult: unknown = await ctx.openUrl(authorizeUrl);
+      const openResult = await ctx.openUrl(authorizeUrl);
       if (!ctx.prompter.openUrl && openResult === false) {
         assertCurrent();
         throw new LoopbackUnavailableError("Kilo Gateway browser could not be opened for sign-in.");
@@ -632,7 +632,12 @@ async function loginLoopback(
       throw new Error("Kilo Gateway sign-in was rejected. Sign in again.", { cause });
     }
     const login = await finishLogin(tokens, ctx, assertCurrent);
-    await completeWith(oauthSuccessHtml("Kilo Gateway sign-in complete. Return to OpenClaw."), 200);
+    await completeWith(
+      oauthSuccessHtml(
+        "Kilo Gateway authorization received. Return to OpenClaw to finish connecting your account.",
+      ),
+      200,
+    );
     completed = true;
     return login;
   } finally {
@@ -727,14 +732,20 @@ async function loginDeviceCode(
   assertCurrent: AssertCurrent,
 ): Promise<KilocodeOAuthLogin> {
   assertCurrent();
-  const issued = await utsJsonRequest({
-    url: KILOCODE_OAUTH_DEVICE_URL,
-    method: "POST",
-    form: { client_id: KILOCODE_OAUTH_CLIENT_ID, scope: KILOCODE_OAUTH_SCOPE },
-    signal: ctx.signal,
-    assertCurrent,
-    auditContext: "kilocode.oauth.device_authorization",
-  });
+  let issued: HttpResult;
+  try {
+    issued = await utsJsonRequest({
+      url: KILOCODE_OAUTH_DEVICE_URL,
+      method: "POST",
+      form: { client_id: KILOCODE_OAUTH_CLIENT_ID, scope: KILOCODE_OAUTH_SCOPE },
+      signal: ctx.signal,
+      assertCurrent,
+      auditContext: "kilocode.oauth.device_authorization",
+    });
+  } catch (cause) {
+    assertCurrent();
+    throw new ProviderAuthFailure("network", { cause });
+  }
   assertCurrent();
   if (issued.status === 429) {
     const providerDetail =
