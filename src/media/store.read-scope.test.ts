@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -103,6 +104,27 @@ describe("read-owned media publication", () => {
       }),
     );
     expect(await fs.readFile(saved.path)).toEqual(bytes);
+  });
+
+  it("preserves explicitly admitted saves larger than the filesystem worker queue budget", async () => {
+    const large = Buffer.alloc(DEFAULT_WORKER_PENDING_BYTES + 1);
+    bytes.copy(large);
+    const saved = await saveMediaBuffer(
+      large,
+      pdf,
+      "inbound",
+      large.byteLength,
+      undefined,
+      undefined,
+      {
+        assertCommitAllowed() {},
+      },
+    );
+    await using file = await fs.open(saved.path);
+    expect((await file.stat()).size).toBe(large.byteLength);
+    const prefix = Buffer.alloc(bytes.byteLength);
+    await file.read(prefix);
+    expect(prefix).toEqual(bytes);
   });
 
   it.each(["buffer", "stream"] as const)(

@@ -23,6 +23,7 @@ import {
 } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { DEFAULT_WORKER_PENDING_BYTES, WorkerTaskError } from "@openclaw/worker-runtime";
 import {
   assertFsSafeFilesystemSuccess,
   runFsSafeFilesystemTask,
@@ -543,7 +544,7 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
-  if (readScope) {
+  if (readScope || (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)) {
     const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
     await writeReadScopeMediaBuffer({
       dir,
@@ -555,18 +556,30 @@ export async function saveMediaBuffer(
   } else if (assertCommitAllowed) {
     const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertCommitAllowed));
     try {
-      const reply = await runFsSafeFilesystemTask(
-        {
-          type: "publish-guarded-media-buffer",
-          dir,
-          id,
-          bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),
-          decision: authority.buffer,
-          nativeMode: getFsSafeNativeConfig().mode,
-        },
-        { inputBytes: buffer.byteLength, onNotification: authority.onNotification },
-      );
-      assertFsSafeFilesystemSuccess(reply);
+      const command = {
+        type: "publish-guarded-media-buffer" as const,
+        dir,
+        id,
+        bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),
+        decision: authority.buffer,
+        nativeMode: getFsSafeNativeConfig().mode,
+      };
+      for (;;) {
+        try {
+          const reply = await runFsSafeFilesystemTask(command, {
+            inputBytes: buffer.byteLength,
+            onNotification: authority.onNotification,
+          });
+          assertFsSafeFilesystemSuccess(reply);
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+            throw error;
+          }
+          await error.capacityAvailable;
+          assertCommitAllowed();
+        }
+      }
     } catch (error) {
       authority.throwIfRefused();
       rethrowMediaWriteError(error);
