@@ -63,19 +63,20 @@ async function prepareSessionEventDelivery(
       if (params.replyKind !== "block" || !streamedParts || !isRetainedAnswerContent(payload)) {
         return routeReply({ ...params, ...destination });
       }
+      const parts = resolveSendableOutboundReplyParts(payload);
+      const metadata = getReplyPayloadMetadata(payload);
+      const part: FollowupStreamedPart = {
+        sourceText: metadata?.blockSourceText ?? parts.text,
+        assistantMessageIndex: metadata?.assistantMessageIndex,
+        assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
+        mediaUrls: parts.mediaUrls,
+      };
+      streamedParts.push(part);
       return routeReply({
         ...params,
         ...destination,
         onFinalDelivery: (outcome) => {
-          const parts = resolveSendableOutboundReplyParts(payload);
-          const metadata = getReplyPayloadMetadata(payload);
-          streamedParts.push({
-            sourceText: metadata?.blockSourceText ?? parts.text,
-            assistantMessageIndex: metadata?.assistantMessageIndex,
-            assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
-            mediaUrls: parts.mediaUrls,
-            delivery: outcome,
-          });
+          part.delivery = outcome;
         },
       });
     }

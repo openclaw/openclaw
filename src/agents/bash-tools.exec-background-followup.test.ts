@@ -982,6 +982,7 @@ test.for([
   "confirmed",
   "pending",
   "streamed",
+  "failed block",
   "prior command",
   "message same chat",
   "message other chat",
@@ -1022,7 +1023,7 @@ test.for([
       const multipart = mode === "confirmed" || mode === "pending";
       const byMessage = mode === "message same chat" || mode === "message other chat";
       const blocks: string[] = [];
-      if (mode === "streamed") {
+      if (mode === "streamed" || mode === "failed block") {
         setRuntimeConfigSnapshot({
           ...config,
           agents: {
@@ -1033,6 +1034,14 @@ test.for([
         vi.spyOn(routedReplies, "routeReply").mockImplementation(async (params) => {
           if (params.replyKind === "block" && params.payload.text) {
             blocks.push(params.payload.text);
+            if (mode === "failed block" && params.payload.text.trim() === "finished") {
+              return {
+                ok: false,
+                delivered: false,
+                queueCustody: "released",
+                error: "Block declined",
+              };
+            }
             params.onFinalDelivery?.({
               status: "confirmed",
               route: { channel: params.channel, to: params.to },
@@ -1066,15 +1075,17 @@ test.for([
       model.mockImplementationOnce(async (params) => {
         await admitModelTurn(params);
         expect(params.prompt).toContain("WAITER_DONE");
-        if (mode === "streamed") {
-          await params.onBlockReply?.({ text: answer });
-          await params.onBlockReplyFlush?.({ reason: "message_end" });
+        if (mode === "streamed" || mode === "failed block") {
+          for (const text of mode === "streamed" ? [answer] : ["Command", "finished"]) {
+            await params.onBlockReply?.({ text });
+            await params.onBlockReplyFlush?.({ reason: "message_end" });
+          }
         }
         const ref = { provider: "mock-openai", model: "test" };
         return {
           payloads: [
             { text: "Status update", isStatusNotice: true },
-            ...(byMessage ? [] : [{ text: "Command finished" }]),
+            ...(byMessage || mode === "failed block" ? [] : [{ text: "Command finished" }]),
             ...(multipart ? [{ mediaUrl }] : []),
           ],
           meta: {
@@ -1148,6 +1159,13 @@ test.for([
       });
       if (mode === "streamed") {
         expect(blocks).toContain(answer);
+      }
+      if (mode === "failed block") {
+        expect(blocks).toEqual(["Command", "finished"]);
+        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
+          { method: "send", params: { message: "finished" } },
+        ]);
+        return;
       }
       if (mode === "streamed" || byMessage || otherChat) {
         expect(callGateway).not.toHaveBeenCalled();

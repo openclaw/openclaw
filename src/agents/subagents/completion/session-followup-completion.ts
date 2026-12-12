@@ -120,6 +120,7 @@ export class SessionFollowupCompletion<
   private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
+  private withholdAnswer = false;
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
@@ -214,35 +215,29 @@ export class SessionFollowupCompletion<
         owner.replaceExecution(nextRunId);
         owner.acceptedExecution = true;
         const selfOrigin = owner.request.selfOrigin;
-        const differentDestination =
+        if (
           selfOrigin?.channel &&
           origin?.channel &&
-          !channelRouteTargetsMatchExact({ left: selfOrigin, right: origin });
-        return (reply) =>
-          owner.settleFinishedExecution(
-            nextRunId,
-            differentDestination && reply.status === "ok" && !reply.yielded
-              ? {
-                  status: "ok",
-                  terminalReply: { disposition: "silent" },
-                  sourceReplyDelivered: reply.sourceReplyDelivered,
-                }
-              : reply,
-          );
+          !channelRouteTargetsMatchExact({ left: selfOrigin, right: origin })
+        ) {
+          owner.withholdAnswer = true;
+        }
+        return (reply) => owner.settleFinishedExecution(nextRunId, reply);
       },
       release() {
-        if (--remaining === 0 && owner.execution === predecessor && predecessor.execWake === wake) {
-          predecessor.execWake = undefined;
-          if (predecessor.yielded && !owner.cohort && !owner.terminal) {
-            void predecessor.settled.promise.then(() =>
-              owner.settleFinishedExecution(predecessor.runId, {
-                status: "error",
-                error:
-                  "The command ended before the follow-up could resume. Use process to check its result before running it again.",
-              }),
-            );
-          }
+        if (--remaining !== 0) {
+          return;
         }
+        void predecessor.settled.promise.then(() => {
+          if (wake.active && predecessor.yielded) {
+            predecessor.execWake = undefined;
+            return owner.settleFinishedExecution(predecessor.runId, {
+              status: "error",
+              error:
+                "The command ended before the follow-up could resume. Use process to check its result before running it again.",
+            });
+          }
+        });
       },
     };
     predecessor.execWake = wake;
@@ -402,9 +397,16 @@ export class SessionFollowupCompletion<
     if (!buildAgentRunTerminalOutcomeFromWaitResult(result)) {
       throw new Error("Followup execution has no terminal outcome.");
     }
-    this.terminal ??= this.request.getSourceReplyDeliveryMode
-      ? { ...result, preparedReply: this.execution.preparedReply }
-      : result;
+    this.terminal ??=
+      this.withholdAnswer && result.status === "ok"
+        ? {
+            status: "ok",
+            terminalReply: { disposition: "silent" },
+            sourceReplyDelivered: result.sourceReplyDelivered,
+          }
+        : this.request.getSourceReplyDeliveryMode
+          ? { ...result, preparedReply: this.execution.preparedReply }
+          : result;
     return { kind: "terminal", reply: this.terminal };
   }
   /** A timeout transfers observation, not result consumption. No second observer is launched. */
