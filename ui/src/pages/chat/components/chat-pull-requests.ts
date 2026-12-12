@@ -60,11 +60,14 @@ export function presentedPublication(
   branch: ControlUiSessionBranch | undefined,
 ): GitHubPublicationView | undefined {
   const result = publication?.result;
+  if (!publication || result?.status !== "published") {
+    return publication;
+  }
   const state = publicationPullRequest(publication, pullRequests)?.state;
-  const moved = branch !== undefined && branch.branch !== result?.branch;
-  const finished =
-    result?.status === "published" && (state === "merged" || state === "closed" || moved);
-  return publication && finished ? { ...publication, result: null } : publication;
+  const moved = branch !== undefined && branch.branch !== result.branch;
+  return state === "merged" || state === "closed" || moved
+    ? { ...publication, result: null }
+    : publication;
 }
 
 export function showWorkRow(
