@@ -13,6 +13,7 @@ import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
 } from "../infra/system-events.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
 import {
   captureNodeEventConfig,
@@ -92,17 +93,16 @@ export async function handleNodeNotificationEvent(
     MAX_NOTIFICATION_EVENT_TEXT_CHARS,
   );
 
-  let summary = `Notification ${change} (node=${nodeId} key=${key}`;
+  let header = `Notification ${change} (node=${nodeId} key=${key}`;
   if (packageName) {
-    summary += ` package=${packageName}`;
+    header += ` package=${packageName}`;
   }
-  summary += ")";
-  if (change === "posted") {
-    const messageParts = [title, text].filter(Boolean);
-    if (messageParts.length > 0) {
-      summary += `: ${messageParts.join(" - ")}`;
-    }
-  }
+  header += ")";
+  const message = change === "posted" ? [title, text].filter(Boolean).join(" - ") : "";
+  const summary = message
+    ? `${header}:\n${wrapExternalContent(message, { source: "device_notification" })}`
+    : header;
+  const dedupeText = message ? `${header}: ${message}` : header;
 
   const assertAcceptanceCurrent = () => {
     config.assertCurrent();
@@ -130,6 +130,7 @@ export async function handleNodeNotificationEvent(
       deliveryContext: expectedTarget.deliveryContext,
       // A posted update replaces the still-pending update of the same notification and phone.
       replace: posted,
+      dedupeText,
     },
     agentId,
   );

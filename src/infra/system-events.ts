@@ -83,6 +83,11 @@ const wakeEvents = resolveGlobalSingleton(
   () => new WeakSet<SystemEvent>(),
 );
 
+const systemEventIdentities = resolveGlobalSingleton(
+  Symbol.for("openclaw.systemEvents.identities"),
+  () => new WeakMap<SystemEvent, string>(),
+);
+
 function settleSystemEventReceipt(event: SystemEvent, adopted: boolean): void {
   const settle = receiptSettlements.get(event);
   receiptSettlements.delete(event);
@@ -176,6 +181,7 @@ type SystemEventOptions = {
   deliveryContext?: DeliveryContext;
   /** Replace the pending event for this context and delivery route. Requires contextKey. */
   replace?: boolean;
+  dedupeText?: string;
 };
 
 type ReceiptOptions = { allowDuplicate?: boolean; occurrenceId?: string };
@@ -296,6 +302,9 @@ function enqueueOwnedSystemEventEntry(
   if (!cleaned) {
     return null;
   }
+  const identity = options.dedupeText?.trim() || cleaned;
+  const sameIdentity = (event: SystemEvent) =>
+    (systemEventIdentities.get(event) ?? event.text) === identity;
   if (
     receiptOptions?.occurrenceId &&
     entry.queue.some((event) => event.id === receiptOptions.occurrenceId)
@@ -312,14 +321,14 @@ function enqueueOwnedSystemEventEntry(
       throw new Error("replaced system events require a contextKey");
     }
     const matching = entry.queue.filter(matches);
-    if (matching.length === 1 && matching[0]?.text === cleaned) {
+    if (matching.length === 1 && matching[0] && sameIdentity(matching[0])) {
       return null;
     }
   } else if (receiptOptions?.allowDuplicate !== true) {
     const duplicate = (event: SystemEvent | undefined) =>
       event !== undefined &&
       !turnOwners.get(event)?.automation &&
-      event.text === cleaned &&
+      sameIdentity(event) &&
       matches(event);
     if (
       normalizedContextKey === null ? duplicate(entry.queue.at(-1)) : entry.queue.some(duplicate)
@@ -376,6 +385,9 @@ function enqueueOwnedSystemEventEntry(
   );
   if (wake) {
     wakeEvents.add(event);
+  }
+  if (identity !== cleaned) {
+    systemEventIdentities.set(event, identity);
   }
   entry.queue.push(event);
   // Install the replacement before cancellation callbacks can enqueue more work.
