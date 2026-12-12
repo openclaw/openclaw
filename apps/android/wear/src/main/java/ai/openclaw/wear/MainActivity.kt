@@ -214,6 +214,7 @@ internal fun OpenClawWearApp(
   var interaction by remember(state.draftTarget) { mutableStateOf(WearInteractionState.READY) }
   var themeMode by remember { mutableStateOf(initialSettings.themeMode) }
   var autoSpeak by remember { mutableStateOf(initialSettings.autoSpeak) }
+  var backgroundTalk by remember { mutableStateOf(initialSettings.backgroundTalk) }
 
   fun hasNotificationPermission(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -345,7 +346,8 @@ internal fun OpenClawWearApp(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  // Screen-off stops the activity, and ON_STOP suspends Talk; hold the screen while the mic is live.
+  // Screen-off stops the activity, and ON_STOP suspends Talk unless the user keeps it in the
+  // background; hold the screen while the mic is live.
   val realtimeLive = state.realtimeTalk.active || state.realtimeCapturing
   DisposableEffect(view, realtimeLive) {
     view.keepScreenOn = realtimeLive
@@ -489,6 +491,7 @@ internal fun OpenClawWearApp(
         canAbort = state.hasActiveStream || state.pendingReply != null,
         themeMode = themeMode,
         autoSpeak = autoSpeak,
+        backgroundTalk = backgroundTalk,
         notificationsGranted = notificationsGranted,
         initialPage = initialPage,
         navigationRequest = navigationRequest,
@@ -562,6 +565,15 @@ internal fun OpenClawWearApp(
           autoSpeak = enabled
           settingsStore.writeAutoSpeak(enabled)
           if (!enabled) speaker.stop()
+        },
+        onBackgroundTalkChange = { enabled ->
+          backgroundTalk = enabled
+          settingsStore.writeBackgroundTalk(enabled)
+          viewModel.backgroundTalkChanged(enabled)
+          // Background Talk needs its notification: that is where the call is ended without the app.
+          if (enabled && !notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          }
         },
         onRequestNotifications = {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

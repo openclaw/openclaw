@@ -61,6 +61,11 @@
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
     <string name="auto_speak">Speak replies automatically</string>
+    <!-- The serialized native-locale refresh owns translations for source-only changes. -->
+    <string name="background_live" tools:ignore="MissingTranslation">Background Live</string>
+    <string name="background_live_notification_title" tools:ignore="MissingTranslation">Live is on</string>
+    <string name="background_live_notification_text" tools:ignore="MissingTranslation">Your watch microphone stays in use.</string>
+    <string name="end_live" tools:ignore="MissingTranslation">End Live</string>
     <string name="reply_alerts">Reply alerts</string>
   <string name="enable_alerts">Enable alerts</string>
   <string name="abort_run">Abort run</string>
