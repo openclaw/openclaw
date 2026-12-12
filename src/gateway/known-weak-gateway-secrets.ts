@@ -1,7 +1,6 @@
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { ResolvedGatewayAuth } from "./auth-resolve.js";
 
-// Published Gateway auth examples, including markers from older docs.
 const GATEWAY_SECRET_PLACEHOLDERS: ReadonlySet<string> = new Set([
   "change-me-to-a-long-random-token",
   "change-me-now",

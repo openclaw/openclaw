@@ -203,8 +203,6 @@ function auditConfigMarkdown(
       validateConfigObjectRawWithPlugins(validationInput, validationContext),
     ];
     stats.candidatesValidated += 1;
-    // Schema findings catch retired keys only. Placeholder type errors and incomplete
-    // illustrative values remain outside its contract.
     const seenIssues = new Set<string>();
     for (const result of results) {
       if (result.ok) {
@@ -265,7 +263,6 @@ function listDocsFiles(docsRoot: string): string[] {
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Audits English docs config examples for retired keys and unsafe Gateway auth literals. */
 export function auditDocsConfigExamples(params: { repoRoot: string }): DocsConfigAudit {
   const docsRoot = path.join(params.repoRoot, "docs");
   const findings: DocsConfigFinding[] = [];
