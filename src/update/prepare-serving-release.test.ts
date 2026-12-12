@@ -21,6 +21,7 @@ import * as gatewayCall from "../gateway/call.js";
 import * as fsSafe from "../infra/fs-safe.js";
 import * as gitCommit from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import * as macosGit from "../infra/update-macos-git.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -31,6 +32,7 @@ import {
   isolateGitIdentity,
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -710,7 +712,12 @@ it("uses the admitted Git tag's serving owner when a later kind probe is inconcl
     node,
   });
   expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
-  expect(owner).toHaveBeenCalledWith(await fs.realpath(fixture.updater), expect.any(Object));
+  expect(owner).toHaveBeenCalledWith(
+    await fs.realpath(fixture.updater),
+    expect.any(Object),
+    expect.any(Function),
+    expect.any(AbortSignal),
+  );
   expect(detect).not.toHaveBeenCalled();
   expect(allocate).not.toHaveBeenCalled();
   expect(await readTrial()).toBeNull();
@@ -733,6 +740,7 @@ it.each(["stable", "beta"] as const)(
       if (!observed) return { kind: "package" };
       return actualDetect(...args);
     });
+    const build = vi.spyOn(prepareGitModule, "prepareGit");
     const allocate = vi.spyOn(updateStore, "allocateStaging");
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     const outcome = await prepareUpdate({
@@ -746,7 +754,93 @@ it.each(["stable", "beta"] as const)(
     expect(observed).toBe(true);
     expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
     expect((await getUpdateRunAsync(runId))?.before.version).toBe(targetVersion);
+    expect(allocate).toHaveBeenCalledOnce();
+    expect(build).not.toHaveBeenCalled();
+    expect(await readTrial()).toBeNull();
+    expect(
+      (await fs.readdir(path.join(fixture.prefix, "releases"))).filter((name) =>
+        name.startsWith(".staging"),
+      ),
+    ).toEqual([]);
+  },
+);
+
+it.each([false, true])(
+  "refuses loss of the serving Git classification with its known cause (%s)",
+  async (missingGit) => {
+    const fixture = await selectedRelease();
+    const missingMessage = "Fixture Git requires developer tools; run xcode-select --install.";
+    if (missingGit)
+      vi.spyOn(macosGit, "describeUnavailableMacosSystemGit").mockResolvedValue(missingMessage);
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: targetVersion,
+    });
+    vi.spyOn(installationIdentity, "detectUpdateInstall").mockResolvedValue({ kind: "package" });
+    const target = vi.spyOn(targets, "resolveTarget");
+    const allocate = vi.spyOn(updateStore, "allocateStaging");
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      admittedInstallKind: "git",
+      runningVersion: servingVersion,
+      channel: "stable",
+      node,
+    });
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: missingGit ? "git-version-unsupported" : "installation-mismatch",
+    });
+    if (missingGit) expect(outcome).toMatchObject({ message: missingMessage });
+    expect(target).not.toHaveBeenCalled();
     expect(allocate).not.toHaveBeenCalled();
+    expect(await readTrial()).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "bounds the locked owner read without losing cleanup uncertainty (%s)",
+  async (cleanupUncertain) => {
+    const fixture = await selectedRelease();
+    const now = Date.now;
+    const owner = vi
+      .spyOn(installationIdentity, "readGitUpdateInstallation")
+      .mockImplementation(async (_root, _env, remainingMs, signal) => {
+        assert(remainingMs && signal);
+        expect(remainingMs()).toBeGreaterThan(0);
+        expect(remainingMs()).toBeLessThanOrEqual(60_000);
+        vi.spyOn(Date, "now").mockImplementation(() => now() + 60_001);
+        try {
+          remainingMs();
+        } catch (error) {
+          if (cleanupUncertain) throw new CommandProcessCleanupError({ cause: error });
+          throw error;
+        }
+        throw new Error("Expired owner read continued");
+      });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      admittedInstallKind: "git",
+      runningVersion: servingVersion,
+      channel: "stable",
+      timeoutMs: 60_000,
+      node,
+    });
+    expect(owner).toHaveBeenCalledOnce();
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: cleanupUncertain ? "update-failed" : "timeout",
+    });
+    if (cleanupUncertain) {
+      expect(
+        (await getUpdateRunAsync(runId))?.steps.find(({ step }) => step === "outcome")?.detail,
+      ).toContain("Command cleanup could not confirm");
+    }
+    expect(await readUpdateLock()).toBeNull();
+    expect(await readTrial()).toBeNull();
   },
 );
 

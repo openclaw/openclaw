@@ -247,7 +247,10 @@ async function inspectInstallationOwner(
     const command = await resolveGatewayService()
       .readCommand(env, {
         requireEffective: true,
-        ...(remainingMs ? { timeoutMs: remainingMs() } : {}),
+        // systemd's reader defaults to five seconds; other managers retain their own caps.
+        ...(remainingMs
+          ? { timeoutMs: Math.min(process.platform === "linux" ? 5_000 : Infinity, remainingMs()) }
+          : {}),
       })
       .catch(ignoreNonCleanupCommandError);
     remainingMs?.();

@@ -465,26 +465,29 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
   }
 });
 
-it("passes the remaining check budget to service inspection and rejects expired failure", async () => {
-  const service = ServiceModule.resolveGatewayService();
-  let expired = false;
-  const remainingMs = () => {
-    if (expired) throw new Error("Update installation inspection timed out.");
-    return 1000;
-  };
-  const readCommand = vi.fn(async () => {
-    expired = true;
-    throw new Error("service unavailable");
-  });
-  vi.spyOn(ServiceModule, "resolveGatewayService").mockReturnValue({ ...service, readCommand });
-  await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
-    "inspection timed out",
-  );
-  expect(readCommand).toHaveBeenCalledWith(process.env, {
-    requireEffective: true,
-    timeoutMs: 1000,
-  });
-});
+it.each([1000, 30_000])(
+  "caps service inspection within a %s ms budget and rejects expired failure",
+  async (budget) => {
+    const service = ServiceModule.resolveGatewayService();
+    let expired = false;
+    const remainingMs = () => {
+      if (expired) throw new Error("Update installation inspection timed out.");
+      return budget;
+    };
+    const readCommand = vi.fn(async () => {
+      expired = true;
+      throw new Error("service unavailable");
+    });
+    vi.spyOn(ServiceModule, "resolveGatewayService").mockReturnValue({ ...service, readCommand });
+    await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
+      "inspection timed out",
+    );
+    expect(readCommand).toHaveBeenCalledWith(process.env, {
+      requireEffective: true,
+      timeoutMs: Math.min(process.platform === "linux" ? 5_000 : Infinity, budget),
+    });
+  },
+);
 
 it.each([1000, 30_000])(
   "does not replace an expired live probe with an unknown-version success (%s)",

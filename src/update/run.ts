@@ -50,6 +50,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { getImplicitGitDowngrade } from "../infra/update-runner-git-target.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
@@ -281,7 +282,28 @@ export async function prepareUpdate(params: {
         !params.firstDevSwitch &&
         (target?.kind === "git" || params.admittedInstallKind === "git")
       ) {
-        owner = await readGitUpdateInstallation(admittedRoot, env);
+        const controller = new AbortController();
+        const expired = new Error("Update installation inspection timed out.");
+        const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort(expired));
+        const remainingInspectionMs = () => {
+          if (Date.now() >= deadline) controller.abort(expired);
+          controller.signal.throwIfAborted();
+          return remainingMs();
+        };
+        try {
+          owner = await readGitUpdateInstallation(
+            admittedRoot,
+            env,
+            remainingInspectionMs,
+            controller.signal,
+          );
+        } catch (error) {
+          if (controller.signal.aborted && !hasCommandProcessCleanupError(error))
+            return await timedOut();
+          throw error;
+        } finally {
+          cancelDeadline();
+        }
       }
       if (pin) {
         const version = owner ? owner.version : params.runningVersion;
@@ -396,6 +418,13 @@ export async function prepareUpdate(params: {
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
+      if (params.admittedInstallKind === "git" && install.kind !== "git") {
+        return await fail(
+          missingGit ? "git-version-unsupported" : "installation-mismatch",
+          missingGit ??
+            "The serving Git installation could not be verified. Retry the update from the intended checkout.",
+        );
+      }
       const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
       const residentPackage = install.kind === "package" && (await hasReleaseUpdateOwner(env));
       if (
@@ -725,7 +754,7 @@ export async function prepareUpdate(params: {
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
       const warnings: string[] = [];
       const forwardingRoots = target.kind === "git" ? [target.checkout] : [];
-      if (install.kind === "git") {
+      if (params.admittedInstallKind === "git") {
         forwardingRoots.push(admittedRoot);
       }
       const { launcher, previous } = await attachLauncher({
