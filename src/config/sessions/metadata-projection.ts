@@ -42,6 +42,25 @@ export type PreparedSessionMetaPatch = {
   privateTelegramTopicName?: string;
 };
 
+export function isRouteIdentityOriginLabel(
+  label: string | undefined,
+  from: string | undefined,
+): boolean {
+  const normalizedLabel = normalizeOptionalString(label);
+  const normalizedFrom = normalizeOptionalString(from);
+  if (!normalizedLabel || !normalizedFrom) {
+    return false;
+  }
+  const routeIdentityTail = normalizedFrom.split(":").at(-1);
+  const routeIdentityTailIsOpaque =
+    routeIdentityTail != null &&
+    (routeIdentityTail.includes("@") || /^[+]?[\d\s().-]+$/.test(routeIdentityTail));
+  return (
+    normalizedLabel === normalizedFrom ||
+    (routeIdentityTailIsOpaque && normalizedLabel === routeIdentityTail)
+  );
+}
+
 function hasExternalOriginChange(
   existing: SessionOrigin | undefined,
   next: SessionOrigin | undefined,
@@ -91,6 +110,22 @@ export const mergeSessionOrigin = (
   ) {
     delete merged.avatar;
   }
+  const preservesDirectHumanLabel =
+    existing != null &&
+    next != null &&
+    !hasExternalOriginChange(existing, next) &&
+    existing.chatType === "direct" &&
+    next.chatType === "direct" &&
+    existing.from != null &&
+    next.from != null &&
+    existing.from === next.from &&
+    (existing.nativeDirectUserId == null ||
+      next.nativeDirectUserId == null ||
+      existing.nativeDirectUserId === next.nativeDirectUserId) &&
+    String(existing.threadId ?? "") === String(next.threadId ?? "") &&
+    normalizeOptionalString(existing.label) !== undefined &&
+    !isRouteIdentityOriginLabel(existing.label, existing.from) &&
+    isRouteIdentityOriginLabel(next.label, next.from);
   const mergeField = <K extends keyof SessionOrigin>(field: K, value: SessionOrigin[K]) => {
     if (value) {
       merged[field] = value;
@@ -108,6 +143,9 @@ export const mergeSessionOrigin = (
     "avatar",
     "accountId",
   ] as const) {
+    if (field === "label" && preservesDirectHumanLabel) {
+      continue;
+    }
     mergeField(field, next?.[field]);
   }
   if (next?.threadId != null && next.threadId !== "") {
