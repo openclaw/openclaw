@@ -17,6 +17,7 @@ import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewayRequestTooLarge
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
 import ai.openclaw.app.gateway.QuestionAnswers
@@ -5991,7 +5992,7 @@ class ChatController internal constructor(
   /** Re-queues a failed outbox item and flushes immediately when the gateway is healthy. */
   fun retryOutboxCommand(id: String) {
     val outboxScope = currentCacheScope() ?: return
-    val row = _outboxItems.value.firstOrNull { it.id == id } ?: return
+    val row = _outboxItems.value.firstOrNull { it.id == id && it.canRetry } ?: return
     val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, expected = null, explicitlyRetried = true) else null
     scope.launch {
       val retryOwnerAgentId =
@@ -6776,7 +6777,12 @@ class ChatController internal constructor(
           val stopped =
             err is GatewayRequestRejected && err.gatewayError.code == "INVALID_REQUEST" &&
               err.gatewayError.details?.reason == "chat-input-cancelled" && err.gatewayError.details.endCause == "user-stop"
-          val persisted = if (stopped) persist(ChatOutboxStatus.Stopped, null) else persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+          val persisted =
+            when {
+              stopped -> persist(ChatOutboxStatus.Stopped, null)
+              err is GatewayRequestTooLarge -> persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
+              else -> persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+            }
           if (direct != null) {
             settleOutboxRun(item.id, direct.projection.owner)
             if (!stopped && ownsDirectUi()) updateErrorText(err.message)

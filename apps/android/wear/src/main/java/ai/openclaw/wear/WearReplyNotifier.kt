@@ -27,6 +27,8 @@ import java.util.UUID
 internal class WearReplyNotifier(
   private val context: Context,
 ) {
+  private val store get() = (context.applicationContext as WearApplication).notificationReplies
+
   fun show(
     inbound: WearInboundEvent,
     activityVisible: Boolean = false,
@@ -35,15 +37,7 @@ internal class WearReplyNotifier(
     val sessionKey = event.sessionKey ?: return
     val runId = event.runId
     if (runId != null && isWearNotificationReplyTerminal(runId, event.state)) {
-      val app = context.applicationContext as WearApplication
-      synchronized(app.notificationReplies) {
-        app.notificationReplies.resolve(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute)?.let { pending ->
-          NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
-          if (event.state == "error") {
-            showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text, errorCode = null)
-          }
-        }
-      }
+      resolveReply(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute, failed = event.state == "error")
     }
     if (activityVisible || event.state != "final") return
     val message = event.message ?: return
@@ -71,6 +65,30 @@ internal class WearReplyNotifier(
             .addMessage(message.text, message.timestamp ?: System.currentTimeMillis(), agent),
         ).addAction(replyAction)
         .build()
+    }
+  }
+
+  fun reconcileHistory(
+    transcript: WearTranscript,
+    gatewayRoute: String?,
+  ) {
+    for (runId in store.pendingRunIds(transcript.phoneNodeId, transcript.sessionKey)) {
+      val terminal = transcript.terminalFor(runId) ?: continue
+      resolveReply(runId, transcript.phoneNodeId, transcript.sessionKey, gatewayRoute, failed = terminal.outcome == WearReplyOutcome.Error)
+    }
+  }
+
+  private fun resolveReply(
+    runId: String,
+    phoneNodeId: String,
+    sessionKey: String,
+    gatewayRoute: String?,
+    failed: Boolean,
+  ) {
+    synchronized(store) {
+      val pending = store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute) ?: return
+      NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
+      if (failed) showReplyFailure(sessionKey, runId, phoneNodeId, gatewayRoute, pending.text, errorCode = null)
     }
   }
 

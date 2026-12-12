@@ -37,6 +37,7 @@ type Anchor = {
   messageOffset: number;
   nextOffset: number;
   rowOffset: number;
+  awaitingReadingLine?: true;
   top: number;
   logical: number;
   pinned: false | "control" | "message";
@@ -244,6 +245,22 @@ export class TranscriptReadingPosition {
         return;
       }
     }
+    const bottom = top + element.clientHeight;
+    let fallback: HTMLElement | undefined;
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
+        if (inFlow(row)) {
+          fallback = row;
+          break;
+        }
+        fallback ??= row;
+      }
+    }
+    if (fallback) {
+      this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
+      return;
+    }
     if (rows.length) {
       this.anchor = null;
     }
@@ -411,7 +428,10 @@ export class TranscriptReadingPosition {
         (this.logicalOffset(element) - anchor.logical));
     if (Math.abs(measure()) < 0.5) {
       const top = element.getBoundingClientRect().top;
-      if (!pinned && (actual < top - 0.5 || actual >= top + element.clientHeight)) {
+      if (
+        !pinned &&
+        (anchor.awaitingReadingLine || actual < top - 0.5 || actual >= top + element.clientHeight)
+      ) {
         this.capture();
       }
       return;

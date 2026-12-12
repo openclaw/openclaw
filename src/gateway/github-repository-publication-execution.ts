@@ -379,7 +379,7 @@ export function createRepositoryGitHubPublicationExecution(params: {
                 : (url) => assertParticipantPullRequestReuse(getRequester(), url, assertExecution),
               recordHead: ({ headCommit }) => owned.updateHead(headCommit),
               // The pushed head chains the next publication, even when the PR step then fails.
-              recordPush: (headCommit) => owned.recordEffect("push", { headCommit }),
+              recordPush: owned.recordPush,
             });
             return projectGitHubPublicationResult(
               await owned.complete({

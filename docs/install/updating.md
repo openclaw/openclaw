@@ -156,7 +156,9 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.

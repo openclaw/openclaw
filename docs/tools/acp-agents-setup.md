@@ -303,6 +303,10 @@ tool server with a fresh credential for each turn. Before each prompt, OpenClaw
 restarts the agent process and reattaches the conversation (`session/resume`, or
 `session/load`), so the agent never keeps an earlier turn's credential.
 
+The `openclaw` server also carries the tools of your enabled `mcp.servers`
+entries, named `<server>__<tool>`. The Gateway runs those servers, so the agent
+process never receives their commands, environment or credentials.
+
 OpenClaw's own tool policy and approvals apply inside these tools. When the agent
 asks for permission to call an `openclaw` tool, OpenClaw allows it without a
 prompt. `sessions_yield` is not offered. A message sent to the current
@@ -313,7 +317,9 @@ configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
 When a tool policy makes OpenClaw run Antigravity with its native tools
 blocked, that turn gets none of your configured servers, only the `openclaw`
-server when OpenClaw offers one.
+server when OpenClaw offers one. The turn's instructions tell Antigravity that
+its built-in tools are disabled and ask it to use `openclaw` tools or answer
+without tools; a built-in call it still makes is denied.
 
 ## Required config
 

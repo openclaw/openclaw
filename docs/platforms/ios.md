@@ -455,11 +455,15 @@ creation has a token or password auth path.
 4. The official app connects automatically. If **Pending approval** shows a
    request, review its role and scopes before approving it.
 
-   **Settings → Gateway** shows whether the saved operator connection has
-   **Full** or **Limited** access. Plaintext LAN `ws://` setup is automatically
-   limited for bearer-token safety. If it is limited, configure `wss://` or
-   Tailscale Serve, scan a new full-access code from Control UI or `openclaw qr`,
-   then reconnect to enable settings and upgrades.
+   If **Settings → Gateway** says your role limits access, ask an administrator
+   to change your [role](/gateway/operator-scopes), then reconnect. Pairing
+   again cannot change your role.
+
+   If the device has limited access, choose **Upgrade access** and pair again
+   with a full-access code from Control UI or `openclaw qr`. Plaintext LAN
+   `ws://` setup limits device access, so configure `wss://` or Tailscale Serve
+   first. If the app lists both options and you already used a full-access
+   code, ask an administrator to check your role.
 
    Full-access connections also prepare the **OpenClaw Share** extension
    automatically, so sharing a photo or link does not require a second device

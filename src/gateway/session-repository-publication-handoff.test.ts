@@ -244,7 +244,7 @@ it.each([
         assertCurrent: () => {},
       });
       const settlePrior = () => {
-        prior.recordEffect("push", { headCommit: publishedHead });
+        prior.recordPush(publishedHead);
         prior.complete({
           requestId: row.request_id,
           status: "published",
@@ -254,7 +254,7 @@ it.each([
           headCommit: publishedHead,
         });
       };
-      prior.recordEffect("push");
+      // "unsettled": the push landed but its row has not recorded it yet.
       if (scenario !== "unsettled") {
         settlePrior();
       }
@@ -328,9 +328,7 @@ it.each([
           },
         });
       if (scenario === "unsettled" || scenario === "foreign head") {
-        await expect(move()).rejects.toThrow(
-          scenario === "unsettled" ? "awaiting a GitHub effect" : "differs from its recorded push",
-        );
+        await expect(move()).rejects.toThrow("differs from its recorded push");
         expect(loadSessionEntry(scope)?.repositoryWorkspaceId).toBe(repository.workspaceId);
         expect(await managedWorktrees.findLiveByOwner("session", scope.sessionKey)).toBeUndefined();
         if (scenario === "foreign head") {

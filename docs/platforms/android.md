@@ -112,9 +112,10 @@ any failure. Offline messages still use the durable queue.
 Choose attachments within these Android composer limits (sizes are decoded bytes):
 
 - Documents and audio: up to 8 MiB per file.
-- Video: up to 20 MiB per file.
-- Each message: up to 8 attachments, with at most 20 MiB combined. All non-video
-  attachments, including images, share an 8 MiB combined budget within that message.
+- Video: up to about 11.8 MiB (12,386,304 bytes) per file.
+- Each message: up to 8 attachments, with the same 11.8 MiB combined limit if it
+  includes video. All non-video attachments, including images, share an 8 MiB
+  combined budget within that message.
 
 The per-Gateway offline queue budget does not raise these per-message limits.
 If a file cannot be staged, try a smaller file or split the

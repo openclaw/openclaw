@@ -118,7 +118,6 @@ it.for([
       code: "github_rejected",
       message: "Branch pushed; pull request creation failed.",
       nextAction: "Inspect the existing branch before retrying publication.",
-      effect: { kind: "push", status: "observed", headCommit: "a".repeat(40) },
     } satisfies SessionGitHubPublicationResult;
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true, env: { OPENCLAW_TEST_FAST: "0" } },
