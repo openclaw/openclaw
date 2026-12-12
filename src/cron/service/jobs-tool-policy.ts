@@ -207,6 +207,15 @@ export function reconcileCronOperatorSource(params: {
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
+  const previousExecutionRevision =
+    previousJob && resolveCronOperatorExecutionRevision(previousJob);
+  if (!captured && previous && previous.executionRevision !== previousExecutionRevision) {
+    if (!job.enabled && executionRevision === previousExecutionRevision) {
+      job.operatorSource = previous;
+      return;
+    }
+    throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+  }
   if (source?.kind === "gateway") {
     if (
       !captured &&
@@ -214,14 +223,6 @@ export function reconcileCronOperatorSource(params: {
       (!previousJob?.requiresOperatorSource ||
         previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
     ) {
-      if (
-        !job.enabled &&
-        previousJob &&
-        executionRevision === resolveCronOperatorExecutionRevision(previousJob)
-      ) {
-        job.operatorSource = previous;
-        return;
-      }
       throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {

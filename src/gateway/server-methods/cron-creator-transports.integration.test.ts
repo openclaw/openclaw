@@ -486,47 +486,52 @@ it("edits the requester’s personal automations from any conversation without b
     payload: { message: "Edited dashboard watch" },
   });
   const storePath = fixture.context.cronStorePath;
-  const staleStore = await loadCronStore(storePath);
-  const staleSource = expectDefined(
-    staleStore.jobs.find((job) => job.id === uiJob.id)?.operatorSource,
-    "dashboard sign-in",
-  );
-  staleSource.executionRevision = "retained-stale-execution";
-  await saveCronStore(storePath, staleStore);
-  await turn(
-    alice,
-    byBob,
-    async (tools) => {
-      const update = (job: Record<string, unknown>) =>
-        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: uiJob.id, job });
-      await update({ enabled: false });
-      const paused = await fixture.read();
-      expect(paused.find((job) => job.id === uiJob.id)).toMatchObject({
-        enabled: false,
-        operatorSource: staleSource,
-      });
-      await expect(update({ enabled: true })).rejects.toThrow(
-        /did not change.*sign-in.*Automations/i,
-      );
-      expect(await fixture.read()).toEqual(paused);
-    },
-    "embedded",
-    false,
-    false,
-  );
-  await turn(alice, byBob, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: uiJob.id,
-      job: {
-        enabled: true,
-        payload: { kind: "agentTurn", message: "Reauthorized dashboard watch", toolsAllow: [] },
+  for (const jobId of [uiJob.id, original.id]) {
+    const staleStore = await loadCronStore(storePath);
+    const staleJob = expectDefined(staleStore.jobs.find((job) => job.id === jobId), "saved job");
+    const staleSource = expectDefined(staleJob.operatorSource, "saved sign-in");
+    expect(staleSource.source.kind === "gateway").toBe(jobId === uiJob.id);
+    staleJob.enabled = true;
+    staleSource.executionRevision = "retained-stale-execution";
+    await saveCronStore(storePath, staleStore);
+    await turn(
+      alice,
+      byBob,
+      async (tools) => {
+        const update = (job: Record<string, unknown>) =>
+          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job });
+        await update({ enabled: false });
+        const paused = await fixture.read();
+        expect(paused.find((job) => job.id === jobId)).toMatchObject({
+          enabled: false,
+          operatorSource: staleSource,
+        });
+        await expect(update({ enabled: true })).rejects.toThrow(
+          /did not change.*sign-in.*Automations/i,
+        );
+        await expect(
+          update({ schedule: { kind: "every", everyMs: 7_200_000 } }),
+        ).rejects.toThrow(/sign-in.*Automations/i);
+        expect(await fixture.read()).toEqual(paused);
       },
+      "embedded",
+      false,
+      false,
+    );
+    await turn(alice, byBob, async (tools) => {
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId,
+        job: {
+          enabled: true,
+          payload: { kind: "agentTurn", message: "Reauthorized watch", toolsAllow: [] },
+        },
+      });
     });
-  });
-  const reauthorized = (await fixture.read()).find((job) => job.id === uiJob.id);
-  expect(reauthorized?.enabled).toBe(true);
-  expect(reauthorized?.operatorSource?.executionRevision).not.toBe(staleSource.executionRevision);
+    const reauthorized = (await fixture.read()).find((job) => job.id === jobId);
+    expect(reauthorized?.enabled).toBe(true);
+    expect(reauthorized?.operatorSource?.executionRevision).not.toBe(staleSource.executionRevision);
+  }
   // A transfer does not erase the creator or lend the new owner's credentials.
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
