@@ -35,6 +35,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  parseSystemPromptRouteKey,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
@@ -43,7 +44,10 @@ import {
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
-import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
+import {
+  readToolSurfaceCheckpoint,
+  resolveSessionToolPolicyDigest,
+} from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -149,7 +153,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  const promptRouteKey = buildSystemPromptRouteKey({
+  const promptRoute = {
     provider: attempt.provider,
     model: attempt.modelId,
     api: attempt.model.api,
@@ -158,7 +162,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
     surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
-  });
+  };
+  let promptRouteKey: string;
   const rankingEnabled =
     usesSystemPromptSeries &&
     attempt.config?.agents?.defaults?.experimental?.usageRankedToolIndex === true;
@@ -244,6 +249,17 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
+    if (toolBase.toolFree) {
+      const prior =
+        sessionPromptState.systemPrompt?.routeKey ??
+        readToolSurfaceCheckpoint(prepared.sessionManager[sessionManagerReadTranscriptBranch]())
+          ?.routeKey;
+      const surface = parseSystemPromptRouteKey(prior)?.surface;
+      if (typeof surface === "string") {
+        promptRoute.surface = surface;
+      }
+    }
+    promptRouteKey = buildSystemPromptRouteKey(promptRoute);
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
     return { prepared, sessionPromptState };
   });
@@ -359,7 +375,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             historyBoundaryCount: sessionManager.getBoundaryCount(),
             requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
-          if (toolBase.toolFree && prepared.restart) {
+          if (toolBase.toolFree && prepared.seriesStatus === "restarted:new") {
             return { systemPrompt: freshSystemPrompt };
           }
           // Keep an attempt's restart visible through subsequent continuation preparations.
