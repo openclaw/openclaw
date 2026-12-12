@@ -3125,7 +3125,10 @@ describe("deliverOutboundPayloads", () => {
       }),
     ).rejects.toThrow("HTTP 503");
     expect(text).not.toHaveBeenCalled();
-    expect(queueMocks.failDelivery).toHaveBeenCalledWith("mock-queue-id", "HTTP 503");
+    expect(queueMocks.failDelivery).toHaveBeenCalledExactlyOnceWith(
+      "mock-queue-id",
+      "HTTP 503 | http_error",
+    );
   });
 
   it.each(["dispatch", "receipt"])("never repeats a caption after %s", async (stage) => {
