@@ -202,7 +202,7 @@ if (!gatewayRun) {
         followLegacySlot(true);
       } catch (error) {
         console.warn("openclaw: starting the current release. Check the old installation link and its directory permissions before restarting: " + error.message);
-        owned = null;
+        if (owned?.phase === "pending") owned = null;
       }
     }
     const switching = owned?.phase === "pending";

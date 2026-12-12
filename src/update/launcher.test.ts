@@ -321,6 +321,40 @@ describe("resident update launcher", () => {
     );
   });
 
+  it.each(["trial", "restoring"] as const)(
+    "settles a %s despite a blocked legacy redirect",
+    async (phase) => {
+      const { prefix, launcher } = await fixture("throw new Error('candidate must not start');");
+      const legacy = path.join(prefix, "lib/node_modules/openclaw");
+      const nested = path.join(prefix, "releases/legacy/lib/node_modules/openclaw");
+      await fs.mkdir(path.dirname(legacy), { recursive: true });
+      await fs.mkdir(nested, { recursive: true });
+      await fs.symlink(nested, legacy, "junction");
+      const trial = await pending(prefix);
+      await writeManifest(prefix, []);
+      await writeTrial(
+        {
+          ...trial,
+          phase,
+          attempts: 2,
+          createdAt: Date.now(),
+          outcome: { status: "rolled-back", reason: "interrupted", at: Date.now() },
+        },
+        prefix,
+      );
+      await switchLink(trial.target, prefix);
+      const block = path.join(prefix, "block-active-redirect.mjs");
+      await fs.writeFile(
+        block,
+        `import fs from "node:fs"; fs.mkdirSync(${JSON.stringify(legacy + ".follow-")} + process.pid);`,
+      );
+      const run = start(launcher, undefined, pathToFileURL(block).href);
+      await output(run.child, "OLD", run.stdout);
+      expect(run.stderr()).toContain("EEXIST");
+      expect(await readTrial(prefix)).toMatchObject({ phase: "rolled-back", attempts: 2 });
+    },
+  );
+
   it("measures Gateway downtime from the old child's exit to the new child's ready", async () => {
     // The candidate's real 200 ms boot is the interval under measurement.
     // The old child serves without a ready reply, so no launcher trial read races the test's
