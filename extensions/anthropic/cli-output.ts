@@ -9,6 +9,13 @@ const CLAUDE_RAW_TOOL_OUTPUT_ERROR =
   "Claude CLI returned malformed tool output (invalid request format): raw tool protocol appeared as assistant text. OpenClaw refused to persist or deliver it.";
 
 export function classifyClaudeCliErrorCode(message: string): string | undefined {
+  if (
+    /\bClaude Code \d+\.\d+\.\d+ does not support this model; version \d+\.\d+\.\d+ or newer is required\b/i.test(
+      message,
+    )
+  ) {
+    return "cli_model_version_unsupported";
+  }
   // Claude Code reports refresh-lock contention as server_error, distinct from
   // authentication_failed for a dead refresh token. Keep that recovery fact.
   return /Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh\b/i.test(

@@ -30,6 +30,7 @@ import {
   startDiagnosticRunActivityTracking,
 } from "../../logging/diagnostic-run-activity.js";
 import type {
+  CliBackendPlugin,
   CliBackendParseJsonlEvent,
   CliBackendParsedJsonlEvent,
 } from "../../plugins/cli-backend.types.js";
@@ -42,6 +43,7 @@ import { createStubChildAdapter } from "../../process/supervisor/supervisor.test
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
 import { findCliTerminalStopError } from "../failover-error.js";
@@ -723,6 +725,57 @@ it.each([0, 1])(
     });
   },
 );
+
+const versionRejection =
+  "API Error: 400 Claude Code 2.1.229 does not support this model; version 2.1.290 or newer is required";
+const genericGuidance =
+  "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
+const updateGuidance =
+  "The Claude Code installation running this session is too old for this model. Update Claude Code, then try again.";
+
+it.each([
+  ["plugin result", versionRejection, updateGuidance],
+  ["failed exit", versionRejection, updateGuidance],
+  ["plugin result", "API Error: 400 This account does not support this model", genericGuidance],
+  ["failed exit", "Claude Code 2.1.229 does not support this model", genericGuidance],
+])("renders a safe Claude CLI reply for %s: %s", async (transport, diagnostic, text) => {
+  const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+    buildAnthropicCliBackend: () => CliBackendPlugin;
+  }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+  const backend = buildAnthropicCliBackend();
+  const context = claudeJsonlContext();
+  context.preparedBackend.backend.command = process.execPath;
+  context.backendResolved.classifyErrorCode = backend.classifyErrorCode;
+  context.backendResolved.parseJsonlEvent = backend.parseJsonlEvent;
+  const message = diagnostic + " private-token-canary";
+  const frames = [
+    { type: "system", subtype: "init", cwd: "/private-workspace" },
+    {
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      terminal_reason: "api_error",
+      result: message,
+    },
+  ];
+  if (transport === "plugin result") {
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        yield* frames;
+      },
+    };
+  } else {
+    mockOutput(
+      frames.map((frame) => jsonl(frame)),
+      { exitCode: 1 },
+    );
+  }
+  const error = await executePreparedCliRun(context).catch((caught: unknown) => caught);
+  assert(error instanceof Error);
+  expect(error.message).toBe(message);
+  expect(buildExternalRunFailureReply({ message: error.message, error })).toMatchObject({ text });
+});
 
 it("surfaces a local Claude synthetic empty terminal through the output error path", async () => {
   const stdout =
