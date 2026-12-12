@@ -6,13 +6,16 @@ import SwiftUI
 struct ChatShareSheet: View {
     let viewModel: OpenClawChatViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
     @State private var isSearching = false
     /// The person whose access page is open; screenshots open it with `--openclaw-open-member-access <id>`.
     @State private var shownMemberID: String?
 
     var body: some View {
-        let people = self.viewModel.sessionPeople.filter { $0.isYou || $0.access != nil }
+        let people = self.viewModel.sessionPeople.filter {
+            $0.isYou || $0.access != nil || self.viewModel.canRemoveSessionMember($0.id)
+        }
         // Searching lists everyone who can be invited; typing narrows it.
         let candidates = self.viewModel.canManageSessionSharing && (self.isSearching || !self.query.isEmpty)
             ? self.viewModel.sessionShareCandidates(matching: self.query) : []
@@ -78,7 +81,7 @@ struct ChatShareSheet: View {
             }
         }
         .tint(.primary)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-share-sheet")
         .task {

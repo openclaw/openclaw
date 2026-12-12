@@ -7,8 +7,6 @@ public struct OpenClawChatShareCandidate: Identifiable, Equatable, Sendable {
     public let name: String
 }
 
-/// Sharing a chat (ui/src/pages/chat/chat-pane-sharing-actions.ts): who has access, who can be invited,
-/// and the owner's changes. Every change waits for the Gateway; nothing is removed here.
 extension OpenClawChatViewModel {
     /// You may invite people and change their access: you own or administer the chat, and the
     /// Gateway takes the change.
@@ -58,27 +56,50 @@ extension OpenClawChatViewModel {
         return true
     }
 
+    public func canRemoveSessionMember(_ profileID: String) -> Bool {
+        let presence = self.sessionPresence
+        guard self.canManageSessionSharing, let route = presence.membersRoute,
+              route.target == self.currentSessionTarget,
+              route.lease.canWrite, route.lease.supports("session.members.remove"),
+              profileID != route.lease.userID, profileID != presence.members?.owner?.id
+        else { return false }
+        return presence.members?.members.contains { $0.identityId == profileID } == true
+    }
+
+    @discardableResult
+    public func removeSessionMember(_ profileID: String) async -> Bool {
+        guard self.canRemoveSessionMember(profileID),
+              await self.sendSharingChange("session.members.remove", profileID, nil, reportsErrorToChat: false)
+        else { return false }
+        self.sessionPresence.members?.members.removeAll { $0.identityId == profileID }
+        return true
+    }
+
     private func sendSharingChange(
         _ method: String,
         _ profileID: String,
-        _ access: OpenClawChatSessionAccess) async -> Bool
+        _ access: OpenClawChatSessionAccess?,
+        reportsErrorToChat: Bool = true) async -> Bool
     {
         guard self.canManageSessionSharing, access != .owner else { return false }
         let session = self.currentSessionSnapshot()
         var params = [
             "sessionKey": AnyCodable(session.key),
             "identityId": AnyCodable(profileID),
-            "access": AnyCodable(access.rawValue),
         ]
+        if let access { params["access"] = AnyCodable(access.rawValue) }
         if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
         let request = OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 15000)
         struct Done: Decodable { let ok: Bool }
         do {
-            guard let lease = await self.transport.acquireCollaborationRouteLease(), lease.supports(method)
-            else { throw CancellationError() }
-            return try await lease.request(request, as: Done.self).ok
+            guard let route = self.sessionPresence.membersRoute, route.target == self.currentSessionTarget,
+                  route.lease.supports(method) else { throw CancellationError() }
+            let result = try await route.lease.request(request, as: Done.self)
+            return self.isCurrentSession(session) && result.ok
         } catch {
-            self.errorText = String(localized: "Couldn’t change who has access. Try again.")
+            if reportsErrorToChat {
+                self.errorText = String(localized: "Couldn’t change who has access. Try again.")
+            }
             return false
         }
     }

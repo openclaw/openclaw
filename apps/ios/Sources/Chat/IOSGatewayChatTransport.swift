@@ -755,6 +755,8 @@ ChatPRReaderTransport {
             routeID: facts.routeID,
             methods: facts.methods,
             userID: facts.userID,
+            canWrite: facts.role == "operator" &&
+                (facts.scopes?.contains("operator.write") == true || facts.scopes?.contains("operator.admin") == true),
             connectionID: facts.connectionID,
             hasMultiplePeople: gateway.hasMultipleSessionSharingIdentities(ifCurrentRoute: route),
             hasOperatorWriteAccess: facts.role == "operator" &&

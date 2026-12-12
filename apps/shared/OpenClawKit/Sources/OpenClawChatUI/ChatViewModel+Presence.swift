@@ -29,6 +29,7 @@ final class ChatSessionPresence {
     @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
     /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
     var members: ChatSessionMembers?
+    var membersRoute: (target: OpenClawChatSessionTarget, lease: OpenClawChatCollaborationRouteLease)?
     @ObservationIgnored var membersTask: Task<Void, Never>?
     /// Nil until the first declaration; then the chat last declared, nil once it stopped.
     @ObservationIgnored var declared: OpenClawChatSessionTarget??
@@ -44,6 +45,7 @@ final class ChatSessionPresence {
         if !self.typists.isEmpty { self.typists = [] }
         self.membersTask?.cancel()
         if self.members != nil { self.members = nil }
+        if self.membersRoute != nil { self.membersRoute = nil }
         if !keepingDeclaration { self.declared = nil }
     }
 }

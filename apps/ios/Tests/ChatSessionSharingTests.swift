@@ -57,11 +57,59 @@ final class ChatSessionSharingTests: XCTestCase {
         XCTAssertEqual(draft.first, [.newChat])
     }
 
-    func testChangingAccessNeverOffersRemoval() throws {
+    func testRemovalRequiresManageableMemberAndWritableGatewayMethod() throws {
+        let model = try self.model(role: "admin")
+        defer { model.detachTransport() }
+        let presence = model.sessionPresence
+        let guestID = "obviyus"
+        func bind(_ methods: Set<String>, canWrite: Bool, userID: String = "you") {
+            presence.membersRoute = (model.currentSessionTarget, .init(
+                routeID: UUID(),
+                methods: methods,
+                userID: userID,
+                canWrite: canWrite,
+                isCurrent: { true },
+                send: { _ in throw CancellationError() }))
+        }
+        bind([], canWrite: true)
+        XCTAssertFalse(model.canRemoveSessionMember(guestID))
+        bind(["session.members.remove"], canWrite: false)
+        XCTAssertFalse(model.canRemoveSessionMember(guestID))
+        bind(["session.members.remove"], canWrite: true, userID: guestID)
+        XCTAssertFalse(model.canRemoveSessionMember(guestID))
+        bind(["session.members.remove"], canWrite: true)
+        XCTAssertTrue(model.canRemoveSessionMember(guestID))
+        XCTAssertFalse(model.canRemoveSessionMember("you"))
+        XCTAssertFalse(model.canRemoveSessionMember("sam"))
+        presence.members?.role = "member"
+        XCTAssertFalse(model.canRemoveSessionMember(guestID))
+    }
+
+    func testRemovalOnlyDropsMembershipAfterGatewayConfirmation() async throws {
         let model = try self.model()
         defer { model.detachTransport() }
-        // The levels a person may be given are the only choices; removal is not one of them.
-        XCTAssertFalse(model.sessionAccessOptions(for: "obviyus").contains(.owner))
-        XCTAssertEqual(Set(model.sessionAccessOptions(for: "sam").map(\.rawValue)), ["read", "suggest", "send"])
+        for accepted in [false, true] {
+            let sent = self.expectation(description: "Bound removal request")
+            model.sessionPresence.membersRoute = (model.currentSessionTarget, .init(
+                routeID: UUID(),
+                methods: ["session.members.remove"],
+                userID: "you",
+                canWrite: true,
+                isCurrent: { true },
+                send: { request in
+                    XCTAssertEqual(request.method, "session.members.remove")
+                    XCTAssertEqual(request.params.mapValues { $0.value as? String }, [
+                        "identityId": "obviyus", "sessionKey": "agent:main:a", "agentId": "main",
+                    ])
+                    sent.fulfill()
+                    guard accepted else { throw URLError(.userAuthenticationRequired) }
+                    return Data(#"{"ok":true,"sessionKey":"agent:main:a","identityId":"obviyus"}"#.utf8)
+                }))
+            let removed = await model.removeSessionMember("obviyus")
+            await self.fulfillment(of: [sent], timeout: 1)
+            XCTAssertEqual(removed, accepted)
+            XCTAssertNil(model.errorText)
+            XCTAssertEqual(model.sessionShareCandidates(matching: "obviyus").isEmpty, !accepted)
+        }
     }
 }
