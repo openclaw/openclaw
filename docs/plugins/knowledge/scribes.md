@@ -579,7 +579,9 @@ and the prompt its runs get before anything is saved or run.
   again. If the new conversation has not connected to its server yet, setup
   checks the agent's main catalog again for that configured server. The
   scribe's own tool restrictions still apply. If a check fails, you can
-  retry setup in the same conversation after the tools become available.
+  retry setup in the same conversation after the tools become available. **Repair** and
+  **Enable** check the saved readers in the destination conversation. If a
+  required tool is unavailable, the existing schedule stays unchanged.
 - When removal or replacement is confirmed, or the plugin starts supplying its
   own scribe, the next administrator to open Scribes pauses the draft. An
   incomplete skill inventory leaves the automation unchanged. If a pause

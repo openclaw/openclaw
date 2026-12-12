@@ -24,14 +24,9 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
+import { assessedScribe, offersReading, suggestScribes } from "./scribe-suggestions.js";
 import {
-  assessedScribe,
-  offersReading,
-  readConnectionTools,
-  suggestScribes,
-} from "./scribe-suggestions.js";
-import {
-  ensureScribeConversation,
+  checkScribeActivation,
   needsUpgrade,
   replacesTurnCreated,
   repairScribe,
@@ -340,45 +335,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
       schedule: scheduleText({ kind: "cron", expr: snapshot.scribe.supplied.schedule }),
     }),
     start: async (setup, text) => {
-      const { drafted } = snapshot.scribe;
-      if (snapshot.scribe.requiredTools || drafted) {
-        const preflight = async (sessionKey?: string) => {
-          const { missing: unavailable } = await ui.base.invoke(
-            "scribe_preflight",
-            {
-              agent: agentId,
-              scribe: drafted
-                ? {
-                    readsSkills: drafted.skills.length > 0,
-                    mcpTools: drafted.tools.map((tool) => tool.id),
-                  }
-                : snapshot.scribe.id,
-            },
-            sessionKey ? { agentId, sessionKey } : undefined,
-          );
-          let missing = unavailable;
-          if (sessionKey && drafted?.tools.length && !missing.length) {
-            const current = await readConnectionTools(host, agentId, sessionKey).catch(() => []);
-            const available = new Set(
-              current.filter((tool) => tool.pluginId === drafted.pluginId).map((tool) => tool.id),
-            );
-            missing = drafted.tools
-              .filter((tool) => !available.has(tool.id))
-              .map((tool) => tool.id);
-          }
-          if (missing.length) {
-            throw new ScribeActionError(
-              t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
-            );
-          }
-        };
-        let sessionKey = drafted ? snapshot.session?.key : undefined;
-        if (drafted && !sessionKey) {
-          await preflight();
-          sessionKey = await ensureScribeConversation(host, snapshot, agentId);
-        }
-        await preflight(sessionKey);
-      }
+      await checkScribeActivation(ui, snapshot, agentId);
       await startScribe(host, snapshot, agentId, setup, text, attempt);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
@@ -676,7 +633,10 @@ function detail(
   // A scribe with an automation repairs it; one without starts over from the start dialog.
   // Repairing an automation an agent turn created replaces it, so it asks first, as Upgrade does.
   if (job && !scribe.unavailable && (status === "missing" || status === "failing")) {
-    const repair = () => repairScribe(host, snapshot, job, agentId);
+    const repair = async () => {
+      await checkScribeActivation(ui, snapshot, agentId, job);
+      await repairScribe(host, snapshot, job, agentId);
+    };
     actions.append(
       replacesTurnCreated(snapshot)
         ? replacementButton(ui, snapshot, "Repair…", "Repair", "repaired and turned on", repair)
@@ -700,7 +660,12 @@ function detail(
               ? "knowledge.scribes.stopAndDisable"
               : "knowledge.scribes.disable",
         ),
-        () => setScribePaused(host, job, !paused),
+        async () => {
+          if (paused) {
+            await checkScribeActivation(ui, snapshot, agentId, job);
+          }
+          await setScribePaused(host, job, !paused);
+        },
         t(paused ? "knowledge.scribes.resumed" : "knowledge.scribes.paused", {
           scribe: scribeTitle(scribe),
         }),

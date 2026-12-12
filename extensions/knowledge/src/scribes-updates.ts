@@ -3,7 +3,12 @@ import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
-import { needsUpdate, setScribePaused, updateScribe } from "./scribes-actions.js";
+import {
+  checkScribeActivation,
+  needsUpdate,
+  setScribePaused,
+  updateScribe,
+} from "./scribes-actions.js";
 import { sameTools, type ScribeJob, type ScribeSnapshot } from "./scribes-state.js";
 
 /**
@@ -66,8 +71,16 @@ export function upgradeNotice(ui: Page, snapshot: ScribeSnapshot, job: ScribeJob
     ),
   );
   notice.append(
-    replacementButton(ui, snapshot, "Upgrade automation…", "Upgrade", "automation upgraded", () =>
-      updateScribe(ui.s.context.host, snapshot, job, agentId),
+    replacementButton(
+      ui,
+      snapshot,
+      "Upgrade automation…",
+      "Upgrade",
+      "automation upgraded",
+      async () => {
+        await checkScribeActivation(ui, snapshot, agentId, job);
+        await updateScribe(ui.s.context.host, snapshot, job, agentId);
+      },
     ),
   );
   return notice;

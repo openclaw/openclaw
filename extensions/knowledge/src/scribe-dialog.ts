@@ -732,9 +732,12 @@ export function openConfirmDialog(
       frame.feedback.className = "knowledge-dialog-feedback";
       confirm().then(
         () => frame.close(),
-        () => {
+        (error: unknown) => {
           submit.disabled = false;
-          frame.feedback.textContent = t("knowledge.scribes.actionFailed");
+          frame.feedback.textContent =
+            error instanceof ScribeActionError
+              ? error.message
+              : t("knowledge.scribes.actionFailed");
           frame.feedback.classList.add("knowledge-error");
         },
       );

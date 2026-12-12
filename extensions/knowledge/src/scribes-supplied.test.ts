@@ -680,6 +680,44 @@ const fieldNotesJob = {
 };
 
 it.each([false, true])(
+  "checks the saved reader before repairing in the new conversation (blocked: %s)",
+  async (blocked) => {
+    const payload = {
+      ...fieldNotesJob.payload,
+      toolsAllow: ["skills_read", ...DRAFTED_TOOLS],
+      toolsAllowExact: true,
+      scribeReaders: { pluginId: "field.notes", skills: ["notes"] },
+    };
+    const w = fixture({
+      jobs: [{ ...fieldNotesJob, payload }],
+      plugins: [{ id: "field.notes", name: "Field Notes", origin: "global", enabled: true }],
+      skills: [{ ...usable, name: "notes", pluginId: "field.notes", filePath: "/notes/SKILL.md" }],
+      effective: [
+        { id: "notes__later", source: "mcp", pluginId: "field.notes", mcpReadOnly: true },
+      ],
+      missingTools: blocked ? ["skills_read"] : [],
+    });
+    w.ui.s.scribe = "knowledge:p-field-dnotes";
+    const detail = await w.render();
+    w.preflight.mockResolvedValueOnce({ missing: [] });
+    buttonNamed(detail, "Repair").click();
+    await flush();
+    expect(w.preflight).toHaveBeenCalledWith(
+      "scribe_preflight",
+      { agent: "main", scribe: { readsSkills: true, mcpTools: [] } },
+      { agentId: "main", sessionKey: "agent:main:dock:new" },
+    );
+    if (blocked) {
+      expect(writes(w.calls)).toEqual([]);
+      expect(detail.textContent).toContain("skills_read");
+    } else {
+      expect(writes(w.calls).map(([method]) => method)).toEqual(["cron.remove", "cron.add"]);
+      expect(writes(w.calls)[1]?.[1]?.payload).toEqual(payload);
+    }
+  },
+);
+
+it.each([false, true])(
   "requires complete ClawHub inventory before pausing an absent reader (%s)",
   async (complete) => {
     const w = fixture({

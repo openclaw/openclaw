@@ -137,6 +137,8 @@ export default {
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
     suggested: {
+      reviewAgain:
+        "This scribe’s approved readers could not be verified. Check the source and review setup again.",
       blurb: "Reads what’s new in {source} and saves what’s worth remembering.",
       reading: "Reading {source}…",
       nothing: "Nothing to learn from {source}. {reason}",
