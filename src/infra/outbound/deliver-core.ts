@@ -295,7 +295,7 @@ export async function deliverOutboundPayloadsCore(
     sendHandler: ChannelHandler,
     text: string,
     overrides: OutboundMessageSendOverrides,
-    consumeReplyTo = applyReplyToConsumption,
+    followingMedia?: ReturnType<typeof planOutboundMediaMessageUnits>,
   ) => {
     const units = planOutboundTextMessageUnits({
       text,
@@ -306,7 +306,10 @@ export async function deliverOutboundPayloadsCore(
       textLimit,
       chunkMode,
       formatting: params.formatting,
-      consumeReplyTo,
+      followingMedia,
+      consumeReplyTo: followingMedia
+        ? createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption
+        : applyReplyToConsumption,
     });
     for (const unit of units) {
       throwIfAborted(abortSignal);
@@ -583,7 +586,7 @@ export async function deliverOutboundPayloadsCore(
               baseHandler,
               deliveredSummary.text,
               { ...sendOverrides, audioAsVoice: undefined },
-              createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption,
+              mediaUnits.slice(1),
             );
             mediaMessageIds = undefined;
             continue;

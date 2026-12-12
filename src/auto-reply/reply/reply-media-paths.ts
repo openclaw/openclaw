@@ -88,8 +88,9 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
       return "file-too-large";
     }
     if (
-      (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
-      current.code === "not-found"
+      ((current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
+        current.code === "not-found") ||
+      (current instanceof MediaFetchError && current.status === 404)
     ) {
       return "file-not-found";
     }

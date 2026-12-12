@@ -32,6 +32,36 @@ it("plain text delegates to sendText", async () => {
 describe("Discord starter reply delivery", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("keeps the component caption, warning and controls without the failed file", async () => {
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === "GET") {
+        return Response.json({ id: "789", type: ChannelType.GuildText });
+      }
+      posts.push(await request.text());
+      return Response.json({ id: "790", channel_id: "789" });
+    });
+    const components = {
+      text: "Report",
+      blocks: [
+        { type: "file", file: "attachment://missing.pdf" },
+        { type: "actions", buttons: [{ label: "Open", url: "https://example.org" }] },
+      ],
+    };
+    await sendPayload({
+      cfg: { channels: { discord: { token: "discord-component-fixture" } } },
+      to: "channel:789",
+      text: "Answer",
+      payload: { text: "Answer", channelData: { discord: { components } } },
+      mediaFailures: [{ code: "file-not-found", kind: "document", label: "missing.pdf" }],
+    });
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("Report\\n⚠️ missing.pdf: File not found.");
+    expect(posts[0]).toContain('"label":"Open"');
+    expect(posts[0]).not.toContain("attachment://");
+  });
+
   it.each([
     {
       name: "system starter",

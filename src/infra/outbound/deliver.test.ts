@@ -3039,13 +3039,16 @@ describe("deliverOutboundPayloads", () => {
     const valid = "https://example.org/valid.pdf";
     const sendMedia = vi
       .fn<OutboundMediaSender>()
-      .mockRejectedValueOnce(new MediaFetchError("http_error", "HTTP 404"))
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "HTTP 404", { status: 404 }))
       .mockResolvedValue({ channel: "matrix", messageId: "file" });
     const sendText = installTextOutbound(
-      { channel: "matrix", messageId: "fallback" },
-      { sendMedia },
+      async ({ deliveryPartIndex }) => ({
+        channel: "matrix",
+        messageId: `text-${deliveryPartIndex}`,
+      }),
+      { sendMedia, chunker: (text) => text.split("\n"), textChunkLimit: 4000 },
     );
-    const text = "Answer\n⚠️ missing.pdf: Delivery failed. Try sending this file again.";
+    const warning = "⚠️ missing.pdf: File not found. Check the path and try again.";
     await deliverMatrix({
       payloads: [
         { text: "Answer", mediaUrls: ["https://example.org/missing.pdf?private=1", valid] },
@@ -3053,16 +3056,26 @@ describe("deliverOutboundPayloads", () => {
       replyToId: "question",
       replyToMode: "first",
     });
-    expect(sendText).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ text, replyToId: "question" }),
-    );
+    expect(
+      sendText.mock.calls.map(([{ text, replyToId, deliveryPartIndex, deliveryPartCount }]) => [
+        text,
+        replyToId,
+        deliveryPartIndex,
+        deliveryPartCount,
+      ]),
+    ).toEqual([
+      ["Answer", "question", 0, 3],
+      [warning, undefined, 1, 3],
+    ]);
     expect(sendMedia.mock.calls[1]?.[0]).toMatchObject({
       text: "",
       mediaUrl: valid,
       replyToId: undefined,
+      deliveryPartIndex: 2,
+      deliveryPartCount: 3,
     });
     expect(mocks.commitConfirmedVisibleMessage.mock.calls[0]?.[0].payload).toMatchObject({
-      text,
+      text: `Answer\n${warning}`,
       mediaUrls: [valid],
     });
   });
@@ -3083,6 +3096,9 @@ describe("deliverOutboundPayloads", () => {
       text: expect.stringContaining("Answer\n⚠️ big.pdf: Too large to attach."),
       mediaUrls: undefined,
     });
+    expect(sendPayload.mock.calls[1]?.[0].mediaFailures).toMatchObject([
+      { code: "file-too-large", label: "big.pdf" },
+    ]);
   });
 
   it.each(["dispatch", "receipt"])("never repeats a caption after %s", async (stage) => {
