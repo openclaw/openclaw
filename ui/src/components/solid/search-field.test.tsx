@@ -50,6 +50,23 @@ it("keeps Escape with the surface when the field holds no text", () => {
   expect(document.activeElement).not.toBe(input);
 });
 
+it("leaves query and focus alone for an IME Escape", () => {
+  const { input, query } = mountField("alpha");
+  input.focus();
+
+  const event = new KeyboardEvent("keydown", {
+    key: "Escape",
+    keyCode: 229,
+    bubbles: true,
+    cancelable: true,
+  });
+  input.dispatchEvent(event);
+  flush();
+
+  expect(query()).toBe("alpha");
+  expect(document.activeElement).toBe(input);
+});
+
 it("shows a clear button only while there is a query and refocuses the field", () => {
   const { view, input, query } = mountField();
   expect(view.queryByRole("button", { name: "Clear search" })).toBeNull();

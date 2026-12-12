@@ -48,6 +48,7 @@ export function SearchField(props: SearchFieldProps) {
             event.target === input &&
             !event.defaultPrevented &&
             !event.isComposing &&
+            event.keyCode !== 229 &&
             !event.altKey &&
             !event.ctrlKey &&
             !event.metaKey &&
