@@ -111,7 +111,7 @@ openclaw-assistant-panel {
   --assistant-panel-identity-avatar: 44px;
   --assistant-panel-identity-top: 6px;
   --assistant-panel-identity-clearance: calc(
-    var(--assistant-panel-identity-top) + var(--assistant-panel-identity-avatar) + 16px
+    var(--assistant-panel-identity-top) + var(--assistant-panel-identity-avatar) + 20px
   );
   /* Both sides reserve the actions' width so a long name stays centered and clear. */
   --assistant-panel-identity-inset: calc(
@@ -174,8 +174,8 @@ openclaw-assistant-panel {
 
   & .assistant-panel-identity__name {
     max-width: 100%;
-    margin-top: -5px;
-    padding: 3px 10px 2px;
+    margin-top: -3px;
+    padding: 4px 10px 3px;
     overflow: hidden;
     border-radius: var(--radius-full);
     background: var(--bg-hover);
