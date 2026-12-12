@@ -10,6 +10,7 @@ import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/ind
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
+  MAX_SESSION_LINEAGE_DEPTH,
   normalizeDefaultMainSessionAliasForUi,
   isUiGlobalSessionKey,
   normalizeAgentId,
@@ -17,8 +18,6 @@ import {
   resolveUiSessionNavigationParentKey,
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
-
-const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 type SessionLineageObservation =
   | { source: "observed"; row: GatewaySessionRow }

@@ -106,6 +106,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (
       this.continuation !== entry ||
       !sessions.isConnectionScopeCurrent(connection) ||
+      entry.snapshot.readSucceeded === false ||
       entry.snapshot.error
     ) {
       return undefined;

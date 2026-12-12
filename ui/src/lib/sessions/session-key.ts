@@ -65,6 +65,8 @@ export function parseSessionKeyParts(
     : null;
 }
 
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
+
 export function resolveUiSessionNavigationParentKey(
   row: { parentSessionKey?: string | null; spawnedBy?: string | null } | null | undefined,
 ): string | undefined {

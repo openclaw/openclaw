@@ -85,6 +85,7 @@ export type SessionListSnapshot = Pick<
 > & {
   /** Outcome of the latest settled managed-list read, including suppressed availability errors. */
   readSucceeded?: boolean;
+  workerAncestors?: GatewaySessionRow[];
   /** A typed temporary list failure leaves the sibling child window usable. */
   retryableError?: boolean;
   /** Accepted server-window membership before local visibility and generation filters. */
