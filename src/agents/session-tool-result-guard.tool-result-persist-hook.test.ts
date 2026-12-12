@@ -256,7 +256,10 @@ describe("session persistence hooks", () => {
     });
     const text = "tool output\n".repeat(20_000);
     await sm.appendMessageAsync(call);
-    await sm.appendMessageAsync(makeTextToolResult("call_order", "read", text, false, 1));
+    await sm.appendMessageAsync({
+      ...makeTextToolResult("call_order", "read", text, false, 1),
+      details: { status: "ok" },
+    });
     expect(toolResultText(requirePersistedToolResult(sm))).toBe(text);
   });
 

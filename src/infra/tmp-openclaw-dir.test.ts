@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
         stateDir,
         warn: vi.fn(),
       }),
-    ).toThrow(/writable by group or others/);
+    ).toThrow(/is group\/world writable without sticky protection/);
     expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
   });
 
