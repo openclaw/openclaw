@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   idle: true,
   cleared: 0,
   grantToolsAllow: undefined as string[] | undefined,
+  grantContext: undefined as Record<string, unknown> | undefined,
   contextRun: undefined as Record<string, unknown> | undefined,
   bundleMcpTools: [] as Array<{
     name: string;
@@ -81,11 +82,15 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
       grantAudience: {},
     };
   },
-  prepareCliMcpGrant: (_run: unknown, options: { tools: { name: string }[] }) => {
+  prepareCliMcpGrant: (
+    _run: unknown,
+    options: { tools: { name: string }[]; context: Record<string, unknown> },
+  ) => {
     if (state.grantDisabled) {
       return { mcpGrant: undefined };
     }
     state.grantToolsAllow = options.tools.map((tool) => tool.name);
+    state.grantContext = options.context;
     return {
       mcpGrant: {
         context: { sessionKey: "agent:main:main", senderIsOwner: true },
@@ -170,7 +175,12 @@ const grantOf = ({ headers }: Loopback) => ({
 });
 const resolveGrant = (loopback: Loopback) => resolveMcpLoopbackClientGrant(grantOf(loopback));
 
-async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
+async function open(
+  options = {},
+  attemptOverrides = {},
+  signal?: AbortSignal,
+  nativeTools?: readonly string[],
+) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
       agentId: "main",
@@ -185,6 +195,7 @@ async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
     assertActive: () => {},
     signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
+    nativeTools,
     options,
   });
   if (!loopback || !state.capture) {
@@ -280,6 +291,17 @@ describe("openHarnessToolLoopback", () => {
     expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
   });
 
+  it.each([
+    ["an uncontained turn", {}, {}, ["ls", "read", "edit", "exec"]],
+    ["a narrower turn grant", {}, { toolsAllow: ["read", "message"] }, ["read"]],
+    ["an execution-limited turn", {}, { toolExecutionAllow: ["ls", "read"] }, ["ls", "read"]],
+    ["a contained turn", { hostOwnedTools: [] }, {}, undefined],
+  ])("offers children native coding tools for %s", async (_label, options, attempt, native) => {
+    await open(options, attempt, undefined, ["ls", "read", "edit", "exec", "web_search"]);
+    expect(state.grantContext?.nativeSpawnToolAllowlist).toEqual(native);
+    expect(state.grantContext?.nativeCronCreatorToolAllowlist).toBeUndefined();
+  });
+
   it("opens no loopback for a settle-batch completion turn", async () => {
     const loopback = await openHarnessToolLoopback({
       attempt: {
@@ -366,6 +388,18 @@ describe("openHarnessToolLoopback", () => {
     );
     capture.onToolCallResult({
       toolName: "message",
+      args: { action: "send", message: "Elsewhere", target: "other-chat", final: true },
+      outcome: "completed",
+      result: {
+        details: {
+          messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+        },
+      },
+    });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    const admitted = resolveGrant(loopback);
+    capture.onToolCallResult({
+      toolName: "message",
       args: { action: "send", message: "MSG-OK" },
       outcome: "completed",
       result: {
@@ -374,9 +408,12 @@ describe("openHarnessToolLoopback", () => {
         },
       },
     });
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
+    expect(resolveGrant(loopback)).toBeUndefined();
+    expect(admitted?.isCurrent()).toBe(true);
     expect(await loopback.close()).toMatchObject({
       didDeliverSourceReplyViaMessageTool: true,
-      messagingToolSentTexts: ["MSG-OK"],
+      messagingToolSentTexts: ["Elsewhere", "MSG-OK"],
     });
   });
 
@@ -406,6 +443,7 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     const facts = await loopback.close();
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
     expect(facts.didSendViaMessagingTool).toBe(true);
     expect(facts.didDeliverSourceReplyViaMessageTool).toBeUndefined();
     expect(facts.messagingToolSentTexts).toEqual([]);
@@ -518,6 +556,7 @@ describe("openHarnessToolLoopback", () => {
       },
     });
     expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
+    expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
   });
 
   it("bridges configured MCP tools through projection, the minted grant, and close cleanup", async () => {
