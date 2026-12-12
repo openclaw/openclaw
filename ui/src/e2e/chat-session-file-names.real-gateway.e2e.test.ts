@@ -317,7 +317,9 @@ suite.define(() => {
           lightbox.getByRole("button", { name: "Download image", exact: true }).click(),
         ]);
         expect(download.suggestedFilename()).toBe("image.png");
-        const bytes = await readFile(await download.path());
+        const downloaded = path.join(suite.artifactDir, "second-paste-download.png");
+        await download.saveAs(downloaded);
+        const bytes = await readFile(downloaded);
         expectBlue(
           await page.evaluate(
             async (source) => {
