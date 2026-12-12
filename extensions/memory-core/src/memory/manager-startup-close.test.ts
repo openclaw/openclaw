@@ -11,6 +11,8 @@ import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/se
 import { resolveOpenClawAgentSqlitePath } from "openclaw/plugin-sdk/sqlite-runtime";
 import * as sqliteRuntime from "openclaw/plugin-sdk/sqlite-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
+import type { MemoryIndexDatabase } from "./manager-database-context.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 import * as reindexLock from "./manager-reindex-lock.js";
 
@@ -39,6 +41,24 @@ function pauseCorpusFilesystem() {
       await resume.promise;
     }
     return realpath(...args);
+  });
+  return {
+    entered: entered.promise,
+    resume: () => resume.resolve(),
+  };
+}
+
+function pauseIndexedSessionRead(database: MemoryIndexDatabase) {
+  const entered = createDeferred<void>();
+  const resume = createDeferred<void>();
+  const read = database.readSourceState.bind(database);
+  vi.spyOn(database, "readSourceState").mockImplementation(async (query) => {
+    const rows = await read(query);
+    if (query.source === "sessions") {
+      entered.resolve();
+      await resume.promise;
+    }
+    return rows;
   });
   return {
     entered: entered.promise,
@@ -199,6 +219,71 @@ describe("memory preparation shutdown", () => {
       await Promise.allSettled([searching]);
     }
   });
+
+  it.each(["corpus", "indexed rows"] as const)(
+    "stops periodic session discovery after %s when the manager starts closing",
+    async (stage) => {
+      fixture.provider.forceNoProvider = true;
+      await seed("recovery-marker");
+      const cfg = createConfig();
+      const cli = await fixture.getFreshManager(cfg, "cli");
+      await cli.sync({ reason: "cli", force: true });
+      const hits = await cli.search("violet", { minScore: 0 });
+      expect(hits.map((hit) => hit.path)).toContain("sessions/main/recovery-marker.jsonl");
+      await cli.close();
+
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const manager = await fixture.getFreshManager(cfg);
+      // Let startup and its quiet period finish before the five-minute recovery pass.
+      await vi.advanceTimersByTimeAsync(299_999);
+      await manager["awaitManagerIdle"]();
+      const stats = vi.spyOn(memoryCpuWorkerRuntime, "readMemoryTranscriptStatsInWorker");
+      await vi.advanceTimersByTimeAsync(1);
+      await manager["awaitManagerIdle"]();
+      expect(stats).toHaveBeenCalledWith([
+        expect.objectContaining({ sessionId: "recovery-marker" }),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(299_999);
+      await manager["awaitManagerIdle"]();
+      const reads = vi.spyOn(memoryCpuWorkerRuntime, "runMemoryIndexRead");
+      const barrier =
+        stage === "corpus" ? pauseCorpusFilesystem() : pauseIndexedSessionRead(manager["database"]);
+      let closing: Promise<void> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        await barrier.entered;
+        reads.mockClear();
+        stats.mockClear();
+        let closed = false;
+        closing = manager.close().then(() => {
+          closed = true;
+        });
+        await setImmediate();
+        expect(closed).toBe(false);
+      } finally {
+        barrier.resume();
+        await closing;
+        vi.useRealTimers();
+      }
+      const lateReads = {
+        sources: reads.mock.calls.flatMap(([, command]) =>
+          command.type === "source.state" ? [command.input.source] : [],
+        ),
+        transcripts: stats.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+      };
+      await seed("offline-update");
+      const reopened = await fixture.getFreshManager(cfg, "cli");
+      const firstHits = await reopened.search("violet", { minScore: 0 });
+      expect(firstHits.map((hit) => hit.path)).toEqual(
+        expect.arrayContaining([
+          "sessions/main/recovery-marker.jsonl",
+          "sessions/main/offline-update.jsonl",
+        ]),
+      );
+      expect(lateReads).toEqual({ sources: [], transcripts: [] });
+    },
+  );
 
   it.each(["archive", "identity", "cli"] as const)(
     "joins %s discovery and indexing before releasing the database",

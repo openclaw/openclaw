@@ -211,7 +211,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
 
   protected async markSessionStartupCatchupDirtyFiles(
     inspectSources = false,
-    // Accepted discovery finishes while closing; startup catch-up yields to close instead.
+    // Foreground inspections drain during close. Background discovery yields when closing starts.
     stopped = () => this.closed,
   ): Promise<string[]> {
     if (!this.sources.has("sessions") || stopped()) {
@@ -224,6 +224,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const existingRows = await this.database.readSourceState({
       source: "sessions",
     });
+    if (stopped()) {
+      return [];
+    }
     const indexedPaths = new Set(existingRows.map((row) => row.path));
     const sqliteCorpusEntries = corpusEntries.filter(
       (entry) =>
@@ -503,7 +506,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (recovery) {
           // Recovery bypasses activity deferral, but shares the existing retry settlement.
           this.dirty ||= this.sources.has("memory");
-          await this.markSessionStartupCatchupDirtyFiles();
+          await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });
           }
