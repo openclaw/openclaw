@@ -52,6 +52,7 @@ import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 import {
   resolveEmitsReasoningInContent,
   setTurnEmitsReasoningInContent,
+  turnEmitsReasoningInContent,
 } from "./model-reasoning-compat.js";
 
 const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
@@ -280,6 +281,10 @@ function createTelegramDispatchReplyOptions(
             });
           }
         : undefined,
+    // Core folds block text into a captioned final's caption and speech before Telegram sees
+    // the block. A flagged model's block can be untagged reasoning, so it stays a block,
+    // which the answer-block gate withholds.
+    blockRepliesJoinFinalReply: () => !turnEmitsReasoningInContent(turn),
     onBlockReplyQueued: turn.answerLane.stream
       ? (payload, blockContext) =>
           queueDraftProgress(() => prepareQueuedAnswerBlock(turn, payload, blockContext))

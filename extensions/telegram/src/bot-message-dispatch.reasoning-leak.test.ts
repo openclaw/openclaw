@@ -95,9 +95,12 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     "gates block-streamed text on the model flag ($model, answer: $answer)",
     async ({ model, answer, visible }) => {
       const untagged = "Let me reason through this privately first.";
+      let joinsFinalReply: boolean | undefined;
       await produce(
         async ({ dispatcher, replyOptions }) => {
           selectModel(replyOptions, model);
+          // Core reads this before folding block text into a captioned final and its speech.
+          joinsFinalReply = replyOptions?.blockRepliesJoinFinalReply?.();
           // Untagged reasoning arrives as an ordinary block; no tag marks it.
           dispatcher.sendBlockReply({ text: untagged });
           await dispatcher.waitForIdle();
@@ -110,6 +113,7 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       );
       expect(http.texts()).toEqual(visible);
       expect(sentAnyContaining(untagged)).toBe(model === "well-behaved");
+      expect(joinsFinalReply).toBe(model === "well-behaved");
     },
   );
 
@@ -199,6 +203,7 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     });
     const aliceSelected = createDeferred<void>();
     const bobSelected = createDeferred<void>();
+    const joinsFinalReply = new Map<string | undefined, boolean | undefined>();
     await produce(
       async ({ ctx, dispatcher, replyOptions }) => {
         // Alice's flagged model is still streaming when Bob selects a well-behaved one.
@@ -211,6 +216,8 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
           selectModel(replyOptions, "well-behaved");
           bobSelected.resolve();
         }
+        // Core reads this before folding block text into a captioned final and its speech.
+        joinsFinalReply.set(ctx.AgentId, replyOptions?.blockRepliesJoinFinalReply?.());
         dispatcher.sendBlockReply({ text: `${ctx.AgentId} block text.` });
         await dispatcher.waitForIdle();
         dispatcher.sendFinalReply({ text: `${ctx.AgentId} reply.` });
@@ -221,6 +228,7 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     );
     expect(sentAnyContaining("alice block text.")).toBe(false);
     expect(sentAnyContaining("bob block text.")).toBe(true);
+    expect(Object.fromEntries(joinsFinalReply)).toEqual({ alice: false, bob: true });
     expect(sentAnyContaining("alice reply.")).toBe(true);
   });
 
