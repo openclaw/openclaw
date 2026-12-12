@@ -53,6 +53,38 @@ const isEntry = (entries: readonly string[], file: string) =>
 afterEach(() => vi.restoreAllMocks());
 
 describe("check-deadcode-exports", () => {
+  it("projects only existing session test seams and computed worker benchmark calls", () => {
+    const compile = createDynamicConsumerCompiler();
+    const workerFile = "scripts/perf/worker-frame-receive-measure.mjs";
+    const workerSource = fs.readFileSync(workerFile, "utf8");
+    const workerEdge =
+      /import \{ [^\n]*validateNodeWorkerLaunchInput as [^\n]* \} from "\.\.\/src\/worker\/node-supervisor-protocol\.ts";/u;
+    expect(compile()).toMatch(workerEdge);
+    expect(
+      compile(
+        new Map([
+          [
+            path.resolve(workerFile),
+            replaceFixture(
+              workerSource,
+              "protocol.validateNodeWorkerLaunchInput(",
+              "protocol.otherMember(",
+            ),
+          ],
+        ]),
+      ),
+    ).not.toMatch(workerEdge);
+    for (const [file, symbol] of [
+      ["src/gateway/session-row-projection.list-page.test.ts", "yieldSessionListBackgroundWork"],
+      ["src/gateway/session-row-transcript-backfill.test.ts", "backfillSessionRowTranscriptFields"],
+    ] as const) {
+      expect(compile()).toContain(`${symbol} as `);
+      const removed = fs.readFileSync(file, "utf8").replaceAll(symbol, "unrelatedTestMember");
+      expect(compile(new Map([[path.resolve(file), removed]]))).not.toContain(`${symbol} as `);
+    }
+    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
+  });
+
   it("models the renderer and path-selected native compiler as executable roots", () => {
     expect(knipConfig.workspaces).toHaveProperty(
       "packages/mermaid-renderer.entry",

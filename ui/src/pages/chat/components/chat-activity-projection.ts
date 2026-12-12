@@ -64,7 +64,7 @@ export type ProjectedActivity = ReturnType<typeof readPreparedActivity>[number] 
   sourceOrder?: number;
 };
 
-export function collectActivityGroup(
+function collectActivityGroup(
   groups: readonly MessageGroupData[],
   opts: NativeMessageGroupOptions,
 ) {
