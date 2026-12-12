@@ -332,8 +332,15 @@ successful result includes
 token in `clientSecret`, and the relative
 `offerUrl: "/plugins/openai/realtime/calls"`.
 
-The client sends only `application/sdp` to that route with the broker token. It
-must not create a provider control data channel. The Gateway creates the call,
+The client posts an `application/sdp` body to that route and must not create a
+provider control data channel. The result also carries
+`offerHeaders: { "X-OpenClaw-Realtime-Token": clientSecret }`. Browser clients
+that see it send the token in that header, leave `Authorization` unset, and
+refuse redirects, so a reverse proxy can keep using `Authorization` for its own
+HTTP basic auth. Without it they fall back to a bearer token in
+`Authorization`, which the route still accepts; the dedicated header wins when
+both are present. A failed reservation is `401` with no `WWW-Authenticate`
+challenge. The Gateway creates the call,
 attaches the provider sideband before returning the answer SDP, and owns tool,
 transcript, steering, cancellation, and close lifecycle. Clients that omit the
 capability retain the existing browser session behavior. A Gateway or

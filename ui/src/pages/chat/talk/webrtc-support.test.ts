@@ -53,6 +53,51 @@ describe("RealtimeTalkWebRtcOfferExchange", () => {
     );
   });
 
+  const advertised = { "X-OpenClaw-Realtime-Token": "reservation-token" };
+  const reservationHeader = {
+    "Content-Type": "application/sdp",
+    "X-OpenClaw-Realtime-Token": "reservation-token",
+  };
+  const bearer = { "Content-Type": "application/sdp", Authorization: "Bearer reservation-token" };
+  it.each([
+    {
+      name: "relative Gateway route",
+      session: { offerUrl: "/plugins/openai/realtime/calls", offerHeaders: advertised },
+      url: "https://gateway.example.test/plugins/openai/realtime/calls",
+      init: { headers: reservationHeader, redirect: "error" },
+    },
+    {
+      name: "absolute same-origin Gateway route",
+      session: { offerHeaders: advertised },
+      url: "https://gateway.example.test/realtime/calls",
+      init: { headers: reservationHeader, redirect: "error" },
+    },
+    {
+      name: "direct OpenAI offer",
+      session: {
+        offerUrl: "https://api.openai.com/v1/realtime/calls",
+        offerHeaders: { ...advertised, "OpenAI-Safety-Identifier": "user-hash" },
+      },
+      url: "https://api.openai.com/v1/realtime/calls",
+      init: { headers: { "OpenAI-Safety-Identifier": "user-hash", ...bearer } },
+    },
+    {
+      name: "Gateway that does not advertise the header",
+      session: { offerUrl: "/plugins/openai/realtime/calls" },
+      url: "https://gateway.example.test/plugins/openai/realtime/calls",
+      init: { headers: bearer },
+    },
+  ])("places the reservation for a $name", async ({ session, url, init }) => {
+    const fetchMock = stubFetch(new Response("answer-sdp"));
+    await readAnswer(session);
+    expect(fetchMock).toHaveBeenCalledWith(url, {
+      method: "POST",
+      body: "offer-sdp",
+      ...init,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
   it.each([OPENAI_REALTIME_SDP_ANSWER_MAX_BYTES, undefined])(
     "accepts an SDP answer with provider limit %s",
     async (limit) => {

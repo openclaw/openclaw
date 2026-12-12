@@ -55,7 +55,11 @@ export class FakeSocket extends EventEmitter {
 }
 
 export function createRequest(
-  params: Partial<Record<"method" | "token" | "origin" | "host" | "contentType" | "body", string>>,
+  params: Partial<
+    Record<"method" | "token" | "origin" | "host" | "contentType" | "body", string>
+  > & {
+    headers?: IncomingMessage["headers"];
+  },
 ): IncomingMessage {
   const contentType = params.contentType ?? "application/sdp";
   return Object.assign(createMockIncomingRequest([params.body ?? "v=offer\r\n"]), {
@@ -65,6 +69,7 @@ export function createRequest(
       ...(contentType ? { "content-type": contentType } : {}),
       ...(params.origin ? { origin: params.origin } : {}),
       ...(params.host ? { host: params.host } : {}),
+      ...params.headers,
     },
   });
 }

@@ -286,6 +286,7 @@ describe("redactSensitiveText", () => {
     const accessValue = ["sample", "access", "value", "1234567890"].join("-");
     const googleValue = ["sample", "google", "value", "1234567890"].join("-");
     const openClawToken = "supersecretgatewaytoken1234567890";
+    const realtimeToken = ["synthetic", "realtime", "reservation", "4242"].join("-");
     const pomeriumJwt = "eyJheaderabcd.eyJpayloadabcd.signatureabcd123456";
     const apiKey = "shortsecret";
     const keyHeader = ["api", "-", "key"].join("");
@@ -320,6 +321,16 @@ describe("redactSensitiveText", () => {
         undefined,
         [openClawToken, pomeriumJwt, apiKey],
         ["X-OpenClaw-Token: supers…7890", "x-pomerium-jwt-assertion: eyJhea…3456", "X-Api-Key=***"],
+      ],
+      [
+        [
+          `X-OpenClaw-Realtime-Token: ${realtimeToken}`,
+          `x-openclaw-realtime-token=${realtimeToken}`,
+          JSON.stringify({ "x-openclaw-realtime-token": realtimeToken }),
+        ].join("\n"),
+        undefined,
+        [realtimeToken],
+        ["X-OpenClaw-Realtime-Token: synthe…4242"],
       ],
       [
         `${keyHeader}: ${value}, request_id=example, status=500`,

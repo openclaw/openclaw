@@ -61,9 +61,23 @@ export function applyRealtimeOfferCorsHeaders(
   return true;
 }
 
+/** Reservation for a Gateway-brokered realtime offer.
+ *
+ * The broker advertises it in `offerHeaders`. Browser clients that see it send
+ * the reservation here and leave `Authorization` unset, so a reverse proxy in
+ * front of the Gateway keeps using `Authorization` for HTTP basic auth. The
+ * route still accepts `Authorization: Bearer` from older and native clients.
+ */
+export const REALTIME_OFFER_TOKEN_HEADER = "X-OpenClaw-Realtime-Token";
+
 export function readOfferBearerToken(req: IncomingMessage): string | undefined {
-  const authorization = req.headers.authorization?.trim();
-  return authorization?.match(/^Bearer\s+([^\s]+)$/i)?.[1];
+  // Node joins repeated headers with ", "; a combined value is not a reservation.
+  const dedicated = req.headers[REALTIME_OFFER_TOKEN_HEADER.toLowerCase()];
+  const token = typeof dedicated === "string" ? dedicated.trim() : "";
+  if (/^[^\s,]+$/.test(token)) {
+    return token;
+  }
+  return req.headers.authorization?.trim().match(/^Bearer\s+([^\s]+)$/i)?.[1];
 }
 
 /**
