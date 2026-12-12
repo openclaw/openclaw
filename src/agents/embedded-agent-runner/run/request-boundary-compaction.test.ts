@@ -304,6 +304,7 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true;
+    projectedHistory?: true;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -370,6 +371,7 @@ async function fixture(
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => options.toolSafe ?? true,
+          projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
@@ -531,6 +533,20 @@ describe("warm text compaction at the request boundary", () => {
     const appended = warmMessages.at(-1)!;
     expect(appended.role).toBe("user");
     expect(JSON.stringify(appended)).not.toContain("cache_control");
+  });
+
+  it("summarizes the full branch cold when the request carries a switch view", async () => {
+    // A switch view omits history the cut replaces, so the summary does not extend the request.
+    const plain = await fixture({ boundary: false });
+    await plain.submit();
+    const [normal] = requests;
+    requests = [];
+    replies = ["summary"];
+    const f = await fixture({ projectedHistory: true });
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]!.messages.slice(0, -1)).not.toEqual(normal!.messages);
+    expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
@@ -1692,7 +1708,6 @@ describe("idle summary held by keep-warm", () => {
   it.each([
     ["a reply after the summarized one", "reply"],
     ["a model change", "model_change"],
-    ["another route", "route"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
@@ -1721,12 +1736,40 @@ describe("idle summary held by keep-warm", () => {
     } else if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
-    } else if (change === "route") {
-      heldFor(f.manager)!.route.model = "claude-other";
     }
     await f.submit("what is the codeword?");
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it("keeps another model's held summary for its switch view and never commits it", async () => {
+    const f = await idleSession();
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    // Back on its own route after another reply, the commit check refuses it as before.
+    held.route.model = model.id;
+    await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
+    );
+    const back = await fixture({ history: f.manager, config: idleOn });
+    await back.submit("and now?");
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([
+    ["idle compaction", { compaction: { idle: false } }],
+    ["keep-warm", { promptCacheKeepWarm: false, compaction: { idle: true } }],
+  ] as const)("discards another model's held summary once %s is off", async (_name, defaults) => {
+    const f = await idleSession({ config: { agents: { defaults } } });
+    expectDefined(heldFor(f.manager), "held summary").route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(heldFor(f.manager)).toBeUndefined();
   });
 

@@ -661,6 +661,22 @@ The active run carries its chosen candidate directly. Live reconciliation change
 
 When a recorded fallback notice belongs to a different selected model, status and session lists skip its optional transcript lookup. That stale-notice path no longer surfaces transcript-only errors or starts projection reconciliation. Matching notices use a read-only transcript lookup that neither creates storage nor starts projection reconciliation. If optional storage or projections are unavailable, the lookup omits transcript-derived details. Unexpected read errors still propagate.
 
+### History after a switch
+
+When a direct API model (the embedded runner) takes over a conversation, by an explicit switch or an automatic fallback, OpenClaw sends it one bounded view of the conversation as the history of its request. It is chosen without a model call, and nothing is compacted or rewritten:
+
+- A short history is sent whole. So is a history the new model already read, plus the turns it missed, when they fit the cap and its prompt cache is still alive when the request is sent (a warm return). The lifetime follows the route's cache policy: none when `cacheRetention` is `none`, the configured OpenAI lifetime, or else the tier its latest replies wrote (5 minutes, or 1 hour when only a 1-hour cache was written), counted from its last own reply in the conversation; a keep-warm ping does not extend it, because the view must stay the same on later turns and only the latest ping is recorded. An unknown lifetime counts as cold. A cold return gets the bounded view, so it never replays a very long transcript at full input price.
+- Otherwise the view is at most 8% of the new model's context window (window tokens × 4 bytes × 0.08), and never more than 64,000 bytes (about 16,000 tokens). `agents.defaults.compaction.maxActiveTranscriptBytes`, when set lower, narrows it further.
+- It keeps whole messages only, and a tool result always stays with its call, even when other messages came between them: the latest compaction summary (left out whole, and named, if it alone is over the cap), the first user message (the original goal), the latest user message and assistant reply, then as many of the newest messages as fit. A long turn can therefore be cut between its messages; the pointer says that earlier messages were left out.
+- When keep-warm holds a ready idle summary for the previous model, the view uses that summary and the turns it kept instead of the history it covers. The summary is only read; it is still applied only by its own model under the usual idle compaction checks. With `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm` turned off, a held summary is neither read nor kept.
+- The current request is always sent whole and once. On a fallback, a tool call that already ran for it stays in the view with its result, so the new model does not repeat it.
+- On the new model's later turns the view stays byte-identical, and new turns are appended after it, so its prompt cache keeps working. Keep-warm pings rebuild the same view, with the same lookup guidance, so they warm that prefix. A copied chat (an operator fork) that another model answered is not pinged, because a ping cannot rebuild its working context. When a later turn reaches the compaction threshold, the summary is made from the full transcript in a separate request, not from the cached view, because the view omits messages the compaction replaces.
+- A tool result longer than 4,000 characters stays in the view as a short stub. When `sessions_history` is available, the stub names its message id for lookup; otherwise it says to re-run a read-only tool or ask the user.
+- The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer suggests `sessions_search` if the run has it, and otherwise says that older turns cannot be read and to ask the user.
+- Native harness threads (such as Codex), CLI backends and custom context engines keep their own history handling.
+
+The full transcript stays in the session.
+
 ## User-visible fallback notices
 
 In direct chats with the Gateway owner, OpenClaw sends a status notice in the same reply surface when a session moves onto an auto-selected fallback. When `commands.ownerAllowFrom` names an owner, other people's direct chats get the reply without the notice; with no owner configured, every direct chat gets it:

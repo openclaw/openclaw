@@ -54,10 +54,22 @@ function isProviderContextUsageBarrier(message: AgentMessage): boolean {
 
 function resolveProviderContextBoundary(
   messages: AgentMessage[],
+  model?: Pick<Model, "provider" | "id">,
 ): { index: number; totalTokens: number; unmeasured: AgentMessage[] } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message && isProviderContextUsageBarrier(message)) {
+      return undefined;
+    }
+    // Another model answered a different request, measured or not: a model-switch view
+    // replays less history than an earlier measurement saw, a full replay more.
+    if (
+      model &&
+      message?.role === "assistant" &&
+      message.provider &&
+      message.model &&
+      (message.provider !== model.provider || message.model !== model.id)
+    ) {
       return undefined;
     }
     const contextUsage = message?.role === "assistant" ? message.usage?.contextUsage : undefined;
@@ -106,7 +118,7 @@ function estimateTranscriptBoundaryTokenPressure(
     return { ...boundaryPressure, messages: params.messages };
   }
   const { messages } = params;
-  const boundary = resolveProviderContextBoundary(messages);
+  const boundary = resolveProviderContextBoundary(messages, params.model);
   const measuredTokens = boundary?.totalTokens;
   // The provider total owns transcript items through its assistant record. It has
   // no system-prompt provenance, so the current rendered prompt stays local too.
@@ -212,7 +224,7 @@ export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,
 ): MeasuredRequestContext | undefined {
-  const boundary = resolveProviderContextBoundary(messages);
+  const boundary = resolveProviderContextBoundary(messages, model);
   const measured = boundary ? messages[boundary.index] : undefined;
   if (
     !boundary ||

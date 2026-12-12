@@ -6,6 +6,7 @@ import {
   findSessionTranscriptPrefixAnchor,
   matchesSessionTranscriptAddress,
 } from "../config/sessions/transcript-store-identity.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PromptCacheIdleCompaction } from "./prompt-cache-keep-warm-candidates.js";
 import { sessionManagerReadMessageAnchor } from "./sessions/session-manager-message-anchor.js";
 import {
@@ -13,6 +14,16 @@ import {
   sessionManagerReadTranscriptBranch,
 } from "./sessions/session-manager-view-types.js";
 import type { SessionEntry, SessionManager } from "./sessions/session-manager.js";
+
+/** Settings under which no held idle summary may be read, applied or kept. */
+export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boolean {
+  const defaults = config?.agents?.defaults;
+  return (
+    defaults?.compaction?.enabled === false ||
+    defaults?.compaction?.idle === false ||
+    defaults?.promptCacheKeepWarm === false
+  );
+}
 
 export function resolveIdleCompactionSource(
   idle: PromptCacheIdleCompaction,
@@ -42,6 +53,7 @@ export function matchesIdleCompactionHistory(
   scope: SessionTranscriptRuntimeTarget | undefined,
   manager: SessionManager,
   branch: readonly SessionEntry[],
+  laterReplies = false,
 ): boolean {
   const anchorIndex = findSessionTranscriptPrefixAnchor(idle.source, {
     sessionId: manager.getSessionId(),
@@ -68,8 +80,9 @@ export function matchesIdleCompactionHistory(
         (entry) =>
           entry.type === "compaction" ||
           entry.type === "reset" ||
-          entry.type === "model_change" ||
-          (entry.type === "message" && entry.message.role !== "user"),
+          (!laterReplies &&
+            (entry.type === "model_change" ||
+              (entry.type === "message" && entry.message.role !== "user"))),
       )
   );
 }

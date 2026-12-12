@@ -424,6 +424,20 @@ generated: another reply, compaction, reset or model change, a different
 route, or kept history that is no longer on the branch. This applies to every
 return, including a background result or other automation wake.
 
+One exception: when a request on another model finds a summary held for the
+previous model, it keeps that summary instead of discarding it. A direct API
+model that took over the conversation reads it, read-only, as the prefix of its
+[switch view](/concepts/model-failover#history-after-a-switch), even after its
+own replies. Only the model that the summary was written for can commit it,
+under the checks above, so a reply or model change after the summary still
+means it is never committed. A Gateway restart loses it as usual, and
+turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
+discards it for every model.
+
+A session whose history another model answered (after a switch or a fallback)
+gets keep-warm pings but no idle summary on its current model: its requests may
+carry a bounded switch view, while a summary has to read the whole history.
+
 If applying a held summary fails, the Gateway keeps it for the next eligible
 request. It reloads the transcript before allowing the current request to
 continue, and checks it again before another application. A checkpoint that

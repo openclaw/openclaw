@@ -24,6 +24,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -53,7 +54,10 @@ const mocks = vi.hoisted(() => ({
     >(),
   updateEntry:
     vi.fn<typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore>(),
+  /** Replay rewrites tool call ids, as strict provider id formats do. */
+  rewriteCallIds: { on: false },
 }));
+const rewriteCallId = (id: string) => id.replaceAll("_", "");
 
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryInWorker: mocks.readEntry,
@@ -71,7 +75,21 @@ vi.mock("../../../config/sessions/session-accessor.js", () => ({
 // mock-isolation: Keep normalization real while isolating recovery-history setup.
 vi.mock("../replay-history.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../replay-history.js")>()),
-  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) => [...messages],
+  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) =>
+    mocks.rewriteCallIds.on
+      ? messages.map((message) =>
+          message.role === "toolResult"
+            ? { ...message, toolCallId: rewriteCallId(message.toolCallId) }
+            : message.role === "assistant"
+              ? {
+                  ...message,
+                  content: message.content.map((part) =>
+                    part.type === "toolCall" ? { ...part, id: rewriteCallId(part.id) } : part,
+                  ),
+                }
+              : message,
+        )
+      : [...messages],
   validateReplayTurns: async ({ messages }: { messages: AgentMessage[] }) => messages,
 }));
 
@@ -152,6 +170,7 @@ function createFixture() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.rewriteCallIds.on = false;
 });
 
 it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
@@ -256,10 +275,134 @@ it("publishes restored assistant history without rehashing it on later model req
   }
 });
 
+it("rebuilds the switch view for a cache-read fork under its source session", async () => {
+  const run = async (
+    fork: Record<string, unknown>,
+    tools: { capability?: string[]; built?: string[] } = {},
+    entry?: Awaited<ReturnType<typeof mocks.readEntry>>,
+  ) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(entry);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    for (let turn = 0; turn < 40; turn++) {
+      const assistant = createAssistantOutput(previous);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(tools.capability),
+      replayAllowedToolNames: new Set(tools.built),
+    });
+    Object.assign(fixture.input.attempt, {
+      sessionKey: "agent:main:fork-1",
+      sandboxSessionKey: "agent:main:main",
+      sessionPersistence: "detached",
+      ...fork,
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return fixture.agent.state.messages;
+  };
+  // A prewarm sends the prefix the source session's switched turns cached, and looks up the
+  // held summary under the source's transcript binding.
+  const sourceTarget = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "parent-session",
+    storePath: "/tmp/s11-hierarchy/sessions.json",
+  };
+  const heldGet = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  // Tool Search defers sessions_history, so the pin lacks it; the prewarm executes nothing.
+  const pin = { prefix: "pinned", tools: [{ name: "tool_search" }] };
+  const prewarmFork = { sessionForkRequest: { cachePrewarm: true, sourceTarget, pin } };
+  const prewarm = await run(prewarmFork, { built: ["sessions_history", "tool_search"] });
+  expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
+  expect(prewarm.length).toBeLessThan(81);
+  // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
+  const foreground = await run(
+    { sessionKey: "agent:main:main", sessionPersistence: undefined },
+    { capability: ["sessions_history", "tool_search"] },
+  );
+  expect(JSON.stringify(foreground[0])).toContain("sessions_history");
+  expect(prewarm[0]).toEqual(foreground[0]);
+  expect(prewarm.length).toBe(foreground.length);
+  expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  // A copied chat fork's turns bypass the view, so its prewarm does too.
+  const copiedFork = {
+    sessionId: "parent-session",
+    updatedAt: 1,
+    forkSource: { sessionId: "p", sessionKey: "parent" },
+    createdVia: "operator" as const,
+  };
+  expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
+  // An idle summary (cached reply) and other detached forks read the whole history.
+  expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
+  expect(await run({})).toHaveLength(81);
+  heldGet.mockRestore();
+});
+
+it("names each parallel tool result's own entry in its switch-view stub", async () => {
+  mocks.rewriteCallIds.on = true;
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  for (let turn = 0; turn < 40; turn++) {
+    const assistant = createAssistantOutput(previous);
+    assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+    fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+  }
+  const call = createAssistantOutput(previous);
+  call.content = ["call_a", "call_b"].map((id) => ({
+    type: "toolCall" as const,
+    id,
+    name: "lookup",
+    arguments: {},
+  }));
+  call.stopReason = "toolUse";
+  const results = ["call_a", "call_b"].map((toolCallId) => ({
+    role: "toolResult" as const,
+    toolCallId,
+    toolName: "lookup",
+    content: [{ type: "text" as const, text: `${toolCallId} `.repeat(2_000) }],
+    isError: false,
+    timestamp: 500,
+  }));
+  const done = createAssistantOutput(previous);
+  done.content = [{ type: "text", text: "done" }];
+  fixture.messages.push(
+    { role: "user", content: "look both up", timestamp: 499 },
+    call,
+    ...results,
+    done,
+  );
+  const entries = fixture.messages.map((message, index) => ({
+    type: "message" as const,
+    id: `entry-${index}`,
+    message,
+  }));
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => entries },
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const stubs = fixture.agent.state.messages
+    .filter((message) => message.role === "toolResult")
+    .map((message) => JSON.stringify(message.content).match(/messageId (entry-\d+)/)?.[1]);
+  const ids = results.map((result) => entries.find((entry) => entry.message === result)!.id);
+  expect(stubs).toEqual(ids);
+  mocks.rewriteCallIds.on = false;
+});
+
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const target = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  // The same model continues its own history, so no switch view applies.
+  Object.assign(fixture.input.attempt, { provider: target.provider, modelId: target.id });
   const appendTurn = (turn: number) => {
     const assistant = createAssistantOutput(target);
     assistant.content = [{ type: "toolCall", id: `call_${turn}`, name: "lookup", arguments: {} }];

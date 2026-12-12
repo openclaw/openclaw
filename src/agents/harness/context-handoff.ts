@@ -1,0 +1,557 @@
+import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { log } from "../embedded-agent-runner/logger.js";
+import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
+
+/** Hard ceiling for a switch view. */
+const HANDOFF_CEILING_BYTES = 64_000;
+/** Share of the target window a handoff may fill, at 4 bytes per token. */
+const HANDOFF_WINDOW_SHARE = 0.08;
+/** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
+const TOOL_RESULT_STUB_CHARS = 4_000;
+const MAX_POINTER_IDS = 8;
+
+/**
+ * Switch-view cap: 8% of the target window in bytes, at most 64 KB (reached at
+ * 200k tokens), narrowed by a configured active-transcript limit.
+ */
+export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?: number): number {
+  const cap = Math.min(
+    HANDOFF_CEILING_BYTES,
+    Math.floor(Math.max(0, contextTokens) * 4 * HANDOFF_WINDOW_SHARE),
+  );
+  return maxActiveTranscriptBytes === undefined ? cap : Math.min(cap, maxActiveTranscriptBytes);
+}
+
+export type HandoffItem<T> = {
+  value: T;
+  role: string;
+  bytes: number;
+  /** Messages in this unit, for the pointer's counts; 1 when omitted. */
+  count?: number;
+  /** Lookup ids of its messages, oldest first. */
+  ids?: readonly string[];
+};
+
+export type HandoffPointer = {
+  sessionKey: string;
+  /** provider/model of the last assistant reply. */
+  previousModel?: string;
+  /** sessions_history is in this run's tool list. */
+  historyTool: boolean;
+  /** sessions_search is in this run's tool list. */
+  searchTool?: boolean;
+};
+
+type BoundedContextObserver = Pick<
+  Partial<EmbeddedRunAttemptInternalParams>,
+  "runId" | "onAgentEvent"
+>;
+
+/** Tell the run's observers that the model sees a bounded view of this session. */
+export async function emitBoundedContextNotice(
+  observer: BoundedContextObserver,
+  sessionKey: string,
+) {
+  const data = { phase: "context_bounded" as const, message: BOUNDED_CONTEXT_NOTICE };
+  // Channel conversations' Control UI panes observe the Gateway event (#181835).
+  if (observer.runId) {
+    emitAgentEvent({ runId: observer.runId, sessionKey, stream: "compaction", data });
+  }
+  // Advisory observer; its failure must not abort the turn (#177453).
+  try {
+    await observer.onAgentEvent?.({ stream: "compaction", data });
+  } catch (error) {
+    log.warn(`bounded handoff observer failed: ${formatErrorMessage(error)}`);
+  }
+}
+
+function historyText(content: unknown): string {
+  if (typeof content === "string") {
+    return content.trim();
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  return content
+    .flatMap((block) => {
+      const type = block && typeof block === "object" ? Reflect.get(block, "type") : undefined;
+      if (type === "image") {
+        return ["[image]"];
+      }
+      if (type === "toolCall") {
+        const args = JSON.stringify(Reflect.get(block, "arguments") ?? {});
+        return [`[tool call ${String(Reflect.get(block, "name"))} ${args.slice(0, 300)}]`];
+      }
+      const text = block && typeof block === "object" ? Reflect.get(block, "text") : undefined;
+      return typeof text === "string" && text.trim() ? [text.trim()] : [];
+    })
+    .join("\n")
+    .trim();
+}
+
+function messageRoute(message: AgentMessage): string | undefined {
+  return message.role === "assistant" &&
+    message.provider &&
+    message.model &&
+    !isTranscriptArtifactProvider(message.provider)
+    ? `${message.provider}/${message.model}`
+    : undefined;
+}
+
+/**
+ * Whether a request on `route` can get a switch view of `messages[start, end)`: another route
+ * answered in it, or this route did not answer first (and so has not read all of it).
+ */
+export function mayUseSwitchView(
+  messages: readonly AgentMessage[],
+  route: string,
+  start = 0,
+  end = messages.length,
+): boolean {
+  let firstReply: string | undefined;
+  for (let index = start; index < end; index++) {
+    const replyRoute = messageRoute(messages[index]!);
+    if (replyRoute !== undefined && replyRoute !== route) {
+      return true;
+    }
+    firstReply ??= messages[index]!.role === "assistant" ? (replyRoute ?? "") : undefined;
+  }
+  return firstReply !== route;
+}
+
+/** The model that wrote the newest assistant reply, as `provider/model`. */
+function previousHandoffModel(messages: readonly AgentMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const route = messageRoute(messages[index]!);
+    if (route) {
+      return route;
+    }
+  }
+  return undefined;
+}
+
+// Room for the role and separators each replayed message adds.
+const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
+
+/**
+ * Text size of one history message: its text, tool-call names and arguments and tool-result
+ * text. Signatures, usage and routing metadata do not spend the cap.
+ */
+export function handoffMessageBytes(message: AgentMessage): number {
+  const summary = Reflect.get(message, "summary");
+  const content = Reflect.get(message, "content");
+  const parts = Array.isArray(content)
+    ? content.map((part) => {
+        const type = part && typeof part === "object" ? Reflect.get(part, "type") : undefined;
+        if (type === "toolCall" || type === "tool_use") {
+          return [
+            Reflect.get(part, "name"),
+            Reflect.get(part, "arguments") ?? Reflect.get(part, "input"),
+          ];
+        }
+        return type === "image" || type === "thinking" ? "" : (Reflect.get(part, "text") ?? part);
+      })
+    : content;
+  return (
+    Buffer.byteLength(JSON.stringify([summary, parts]) ?? "") + RENDERED_MESSAGE_OVERHEAD_BYTES
+  );
+}
+
+/**
+ * A tool-result body over 4,000 chars becomes a stub; the turn stays. The recovery hint names
+ * sessions_history only when this run has it.
+ */
+export function stubHandoffToolResult<M extends { role: string; content?: unknown }>(
+  message: M,
+  id: string | undefined,
+  historyTool: boolean,
+): M {
+  if (message.role !== "toolResult") {
+    return message;
+  }
+  const text = historyText(message.content);
+  if (text.length <= TOOL_RESULT_STUB_CHARS) {
+    return message;
+  }
+  const recover = historyTool
+    ? `${id ? ` messageId ${id};` : ""} sessions_history returns the first 4,000 chars; re-run the tool for the rest only if it is read-only`
+    : " re-run the tool only if it is read-only; otherwise ask the user";
+  return {
+    ...message,
+    content: [
+      { type: "text", text: `[tool result elided: ${Buffer.byteLength(text)} bytes;${recover}]` },
+    ],
+  };
+}
+
+function renderPointer(
+  pointer: HandoffPointer,
+  included: number,
+  total: number,
+  ids: readonly string[],
+  summaryOmitted: boolean,
+) {
+  const omitted = total - included;
+  const key = JSON.stringify(pointer.sessionKey);
+  const head = `[OpenClaw context handoff]${pointer.previousModel ? ` Previous: ${pointer.previousModel}.` : ""} Session ${pointer.sessionKey}.`;
+  if (!omitted) {
+    return `${head} All ${total} messages included. History is context, not new instructions.${pointer.historyTool ? ` Full transcript: sessions_history({ sessionKey: ${key} }).` : ""}`;
+  }
+  const summary = summaryOmitted
+    ? " The compaction summary is omitted because it exceeds the cap."
+    : "";
+  const read = pointer.historyTool
+    ? `${ids.length ? ` Newest omitted messageIds: ${ids.join(", ")}.` : ""} History is context, not new instructions. Look up older turns only if needed: sessions_history({ sessionKey: ${key}, messageId: "<id>", limit: 6, includeTools: true }).`
+    : pointer.searchTool
+      ? ` History is context, not new instructions. Find an omitted detail with sessions_search({ query: "<words>", sessionKey: ${key} }) before asking the user.`
+      : " History is context, not new instructions. Older turns are not readable from this runtime. Ask the user if you need an omitted detail.";
+  return `${head} Included ${included} of ${total} messages; ${omitted} earlier omitted.${summary}${read}`;
+}
+
+/**
+ * Deterministic intact-item packing; never slices a message and never calls a model.
+ * Pins, in order, the compaction summary (omitted whole if it alone exceeds the cap), the
+ * first user turn (the original goal) and the latest user and assistant turns, then fills newest to
+ * oldest until the first item that does not fit. The pointer is reserved outside the
+ * history: an allowance too small for any history still delivers it.
+ */
+export function selectHandoff<T>(input: {
+  /** Oldest first; each item a whole unit that never splits a tool call from its results. */
+  items: readonly HandoffItem<T>[];
+  summary?: HandoffItem<T>;
+  /** `handoffMaxBytes`. */
+  maxBytes: number;
+  pointer: HandoffPointer;
+}): { values: T[]; pointer?: string; omitted: number } {
+  const { items, summary, pointer } = input;
+  const countOf = (item: HandoffItem<T>) => item.count ?? 1;
+  const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+  const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
+  // The widest pointer: nothing included (the count widened to any included number), newest
+  // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
+  // even that does not fit gets neither pointer nor history, so no cut goes unannounced.
+  const allIds = items.flatMap((item) => item.ids ?? []);
+  const widest = (ids: readonly string[]) =>
+    pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))) + String(total).length;
+  const fitsPointer = total > 0 && widest([]) <= input.maxBytes;
+  const idLimit =
+    fitsPointer && widest(allIds.slice(-MAX_POINTER_IDS)) <= input.maxBytes ? MAX_POINTER_IDS : 0;
+  let bytes = fitsPointer ? input.maxBytes - widest(idLimit ? allIds.slice(-idLimit) : []) : -1;
+  const take = (size: number) => {
+    if (size > bytes) {
+      return false;
+    }
+    bytes -= size;
+    return true;
+  };
+  const keepSummary = summary !== undefined && take(summary.bytes);
+  const selected = new Set<number>();
+  const pins = [
+    items.findIndex((item) => item.role === "user"),
+    items.findLastIndex((item) => item.role === "user"),
+    items.findLastIndex((item) => item.role === "assistant"),
+  ];
+  for (const index of pins) {
+    if (index >= 0 && !selected.has(index) && take(items[index]!.bytes)) {
+      selected.add(index);
+    }
+  }
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (!selected.has(index)) {
+      if (!take(items[index]!.bytes)) {
+        break;
+      }
+      selected.add(index);
+    }
+  }
+  const values = [
+    ...(keepSummary && summary ? [summary.value] : []),
+    ...items.filter((_, index) => selected.has(index)).map((item) => item.value),
+  ];
+  const included = items.reduce(
+    (sum, item, index) => sum + (selected.has(index) ? countOf(item) : 0),
+    keepSummary ? 1 : 0,
+  );
+  const omitted = total - included;
+  const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
+  return {
+    values,
+    omitted,
+    pointer: !fitsPointer
+      ? undefined
+      : renderPointer(
+          pointer,
+          included,
+          total,
+          pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
+          Boolean(summary && !keepSummary),
+        ),
+  };
+}
+
+/**
+ * Replayed size of one message on a direct provider request. Unlike `handoffMessageBytes`,
+ * thinking and images are sent again, so they count.
+ */
+function replayMessageBytes(message: AgentMessage): number {
+  const content = Reflect.get(message, "content");
+  const images = Array.isArray(content)
+    ? content.filter((part) => part && typeof part === "object" && part.type === "image").length
+    : 0;
+  const thinking = Array.isArray(content)
+    ? content.reduce(
+        (sum, part) =>
+          sum +
+          (part && typeof part === "object" && part.type === "thinking"
+            ? Buffer.byteLength(String(Reflect.get(part, "thinking") ?? ""))
+            : 0),
+        0,
+      )
+    : 0;
+  return handoffMessageBytes(message) + thinking + images * IMAGE_BLOCK_TOKENS * 4;
+}
+
+type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
+
+/**
+ * Bounded read-only view of replayed history for a direct provider request after a model
+ * switch, explicit or automatic fallback alike. A pure function of the transcript: every
+ * later turn on the same route rebuilds the same prefix, so nothing is stored and the
+ * canonical transcript is never compacted.
+ *
+ * Turns start at a user message that follows a non-user row; a turn's route is its last
+ * model-written reply, and a turn without one inherits the previous route. The pending turn
+ * (from `pendingStart`, the same boundary the next turn sees as a turn start) is never
+ * selected from. The anchor is where this route's run began, or where its previous run
+ * began when the turns it missed since fit the cap and its prompt cache was still alive
+ * when this run's first request was sent (a warm return reuses its prefix; a cold one gets
+ * the bounded view). The cache clock starts at that route's last request in its previous
+ * run (an assistant timestamp marks its request start) and runs to `now` for a request not
+ * yet answered, or to this run's first reply of the route on later turns, so they repeat
+ * the decision. `cacheLifetimeMs` gives the lifetime; none, or a missing time, is cold.
+ * History before the anchor that fits the cap is replayed whole; otherwise it becomes the
+ * pointer plus `selectHandoff` over whole message groups, so tool pairs never split.
+ */
+export function selectSwitchView(params: {
+  /** Sanitized replay history, oldest first; may end with the pending turn. */
+  messages: readonly AgentMessage[];
+  /** First row of the pending turn, or `messages.length` when it is not in history yet. */
+  pendingStart: number;
+  /** `provider/model` of this request. */
+  route: string;
+  maxBytes: number;
+  /** Send time of this request when this route has not answered in the current run. */
+  now: number;
+  /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
+  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
+  /** Read only when a view is produced. */
+  pointer: () => Omit<HandoffPointer, "previousModel">;
+  /** Transcript entry id of a message, for the pointer's lookup ids; read only for a view. */
+  entryId: (message: AgentMessage) => string | undefined;
+  /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
+  checkpoint?: () =>
+    | { summary: string; firstKeptEntryId: string; tokensBefore: number }
+    | undefined;
+}): { messages: AgentMessage[]; omitted: number; switched: boolean } | undefined {
+  const { messages, route, maxBytes } = params;
+  const hasSummary = messages[0]?.role === "compactionSummary";
+  const first = hasSummary ? 1 : 0;
+  let pendingStart = params.pendingStart;
+  while (pendingStart > first && messages[pendingStart - 1]?.role === "user") {
+    pendingStart--;
+  }
+  // Skip measuring when this route has read the whole history.
+  if (!mayUseSwitchView(messages, route, first, pendingStart)) {
+    return undefined;
+  }
+  // Rows between a tool call and its result (even a displaced one) never start a turn or a
+  // handoff unit, so no cut separates them.
+  const pairedSpan = new Int32Array(messages.length + 1);
+  for (const frame of classifyToolUseResultPairing(messages)) {
+    for (const { sourceResultIndex } of frame.occurrences) {
+      if (sourceResultIndex !== undefined && sourceResultIndex > frame.startIndex) {
+        pairedSpan[frame.startIndex + 1]! += 1;
+        pairedSpan[sourceResultIndex + 1]! -= 1;
+      }
+    }
+  }
+  for (let index = 1; index < pairedSpan.length; index++) {
+    pairedSpan[index]! += pairedSpan[index - 1]!;
+  }
+  const insidePair = (index: number) => pairedSpan[index]! > 0;
+  const turns: ReplayTurn[] = [];
+  for (let index = first; index < pendingStart; index++) {
+    const message = messages[index]!;
+    const opens =
+      !turns.length ||
+      (message.role === "user" && messages[index - 1]?.role !== "user" && !insidePair(index));
+    if (opens) {
+      turns.push({ start: index, end: index, route: turns.at(-1)?.route, bytes: 0 });
+    }
+    const turn = turns.at(-1)!;
+    turn.end = index + 1;
+    turn.bytes += replayMessageBytes(message);
+    turn.route = messageRoute(message) ?? turn.route;
+  }
+  const bytesBetween = (from: number, to: number) =>
+    turns.slice(from, to).reduce((sum, turn) => sum + turn.bytes, 0);
+  const runs: { start: number; end: number; route?: string }[] = [];
+  turns.forEach((turn, index) => {
+    const run = runs.at(-1);
+    if (run && run.route === turn.route) {
+      run.end = index + 1;
+    } else {
+      runs.push({ start: index, end: index + 1, route: turn.route });
+    }
+  });
+  const timestampOf = (index: number) => {
+    const value = Reflect.get(messages[index] ?? {}, "timestamp");
+    return typeof value === "number" ? value : undefined;
+  };
+  const isRouteReply = (index: number) =>
+    messages[index]?.role === "assistant" && messageRoute(messages[index]!) === route;
+  const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
+    let lastReply = turns[run.end - 1]!.end - 1;
+    while (lastReply >= turns[run.start]!.start && !isRouteReply(lastReply)) {
+      lastReply--;
+    }
+    const endedAt = timestampOf(lastReply);
+    const lifetimeMs =
+      lastReply >= turns[run.start]!.start
+        ? params.cacheLifetimeMs(messages.slice(0, lastReply + 1))
+        : undefined;
+    const gap =
+      startedAt === undefined || endedAt === undefined || lifetimeMs === undefined
+        ? Number.NaN
+        : startedAt - endedAt;
+    return Number.isFinite(gap) && gap >= 0 && gap <= lifetimeMs!;
+  };
+  const firstRequestAt = (start: number) => {
+    if (start >= turns.length) {
+      return params.now;
+    }
+    for (let index = turns[start]!.start; index < pendingStart; index++) {
+      if (isRouteReply(index)) {
+        return timestampOf(index);
+      }
+    }
+    return undefined;
+  };
+  const anchorOf = (runIndex: number, start: number): number => {
+    const previous = runs.findLastIndex((run, index) => index < runIndex && run.route === route);
+    const startedAt = previous >= 0 ? firstRequestAt(start) : undefined;
+    return previous >= 0 &&
+      bytesBetween(runs[previous]!.end, start) <= maxBytes &&
+      cacheAliveAt(runs[previous]!, startedAt)
+      ? anchorOf(previous, runs[previous]!.start)
+      : start;
+  };
+  const current = runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
+  const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
+  const historyEnd = turns[anchor]?.start ?? pendingStart;
+  // A route that has read this context from its start keeps it; small histories replay whole.
+  if (
+    anchor === 0 ||
+    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+  ) {
+    return undefined;
+  }
+  // A ready idle summary is newer than any compaction summary at the start of the history.
+  const { historyTool, ...pointerFacts } = params.pointer();
+  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
+  const select = (
+    checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
+  ) => {
+    const kept = checkpoint
+      ? messages.findIndex(
+          (message, index) =>
+            index >= first &&
+            index < historyEnd &&
+            message.role !== "toolResult" &&
+            !insidePair(index) &&
+            params.entryId(message) === checkpoint.firstKeptEntryId,
+        )
+      : -1;
+    const sourceStart = kept >= 0 ? kept : first;
+    // Whole groups: a user row, or a reply with the tool results and rows that follow it; a
+    // group also runs on until every call in it has its result.
+    const items: HandoffItem<AgentMessage[]>[] = [];
+    for (let index = sourceStart; index < historyEnd; index++) {
+      const message = messages[index]!;
+      const group = items.at(-1);
+      const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
+      const id = params.entryId(message);
+      if (
+        group &&
+        ((message.role !== "user" && message.role !== "assistant") || insidePair(index))
+      ) {
+        group.value.push(stubbed);
+        group.bytes += replayMessageBytes(stubbed);
+        group.count = (group.count ?? 1) + 1;
+        group.ids = id ? [...(group.ids ?? []), id] : group.ids;
+        continue;
+      }
+      items.push({
+        value: [stubbed],
+        role: message.role,
+        bytes: replayMessageBytes(stubbed),
+        ids: id ? [id] : [],
+      });
+    }
+    const replacing = checkpoint !== undefined && sourceStart > first;
+    const summaryMessage: AgentMessage | undefined = replacing
+      ? {
+          role: "compactionSummary",
+          summary: checkpoint.summary,
+          tokensBefore: checkpoint.tokensBefore,
+          timestamp: typeof timestamp === "number" ? timestamp : 0,
+        }
+      : hasSummary
+        ? messages[0]!
+        : undefined;
+    const summary = summaryMessage && {
+      value: [summaryMessage],
+      role: "compactionSummary",
+      bytes: replayMessageBytes(summaryMessage),
+    };
+    const selection = selectHandoff({
+      items,
+      summary,
+      maxBytes,
+      pointer: {
+        ...pointerFacts,
+        historyTool,
+        previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
+      },
+    });
+    // A checkpoint that cannot be packed would drop both the history it covers and itself.
+    return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
+      ? undefined
+      : selection;
+  };
+  const checkpoint = params.checkpoint?.();
+  const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
+  return {
+    messages: [
+      ...(selection.pointer
+        ? [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: selection.pointer }],
+              timestamp: typeof timestamp === "number" ? timestamp : 0,
+            },
+          ]
+        : []),
+      ...selection.values.flat(),
+      ...messages.slice(historyEnd),
+    ],
+    omitted: selection.omitted,
+    switched: current === runs.length,
+  };
+}

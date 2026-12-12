@@ -20,6 +20,7 @@ import { prepareSessionTranscriptHydration } from "../config/sessions/session-tr
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -106,6 +107,8 @@ type SessionForkRunParams = {
    * session's pinned prompt, since a rebuilt prompt would write a new prefix instead.
    */
   cachePrewarm?: true;
+  /** The source's transcript binding, passed to a prewarm for its switch view's held summary. */
+  sourceTarget?: SessionTranscriptTargetBinding;
   /**
    * Answer the prompt in one tool-free request on the session's cached prefix (an idle summary):
    * the same pin, embedded route and no-compaction rules as a prewarm, but with output. The
@@ -782,6 +785,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
+        ...(params.cachePrewarm && params.sourceTarget
+          ? { sourceTarget: params.sourceTarget }
+          : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),

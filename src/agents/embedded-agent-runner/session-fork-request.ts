@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
@@ -212,6 +213,8 @@ export type SessionForkRequest = {
   ownOutputLimit: boolean;
   /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
+  /** The source session's transcript binding, so a prewarm finds the state its turns read. */
+  sourceTarget?: SessionTranscriptTargetBinding;
   /** One reply on the session's cached prefix; its prompt takes no cache checkpoint. */
   cachedReply?: true;
 };

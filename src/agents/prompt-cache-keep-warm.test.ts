@@ -233,6 +233,12 @@ describe("keep-warm eligibility", () => {
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
+    /** Provider of the earlier answers, when another model answered them. */
+    earlierProvider?: string;
+    /** The first earlier answer comes from another provider and is this large. */
+    firstAnswer?: { provider: string; bytes: number };
+    /** An operator copied this chat from another session. */
+    copiedFork?: true;
   }) {
     const scope = {
       agentId: "main",
@@ -250,6 +256,12 @@ describe("keep-warm eligibility", () => {
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
       ...(params.direct ? { chatType: "direct" as const } : {}),
+      ...(params.copiedFork
+        ? {
+            forkSource: { sessionId: "copied-parent", sessionKey: "agent:main:parent" },
+            createdVia: "operator" as const,
+          }
+        : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -272,9 +284,20 @@ describe("keep-warm eligibility", () => {
       });
       await manager.appendMessageAsync({
         role: "assistant",
-        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        content: [
+          {
+            type: "text",
+            text:
+              turn === 0 && params.firstAnswer
+                ? "x".repeat(params.firstAnswer.bytes)
+                : `earlier answer ${turn}. `.repeat(200),
+          },
+        ],
         api: "openai-responses",
-        provider: "openai",
+        provider:
+          turn === 0 && params.firstAnswer
+            ? params.firstAnswer.provider
+            : (params.earlierProvider ?? "openai"),
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -500,6 +523,95 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    // A switch view reads another model's summary; this model's series still pings.
+    {
+      name: "a session switched away from its held summary's model",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      slot: "ping",
+    },
+    // Its own summary would replace the one the switch view reads, so it waits.
+    {
+      name: "a large session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      slot: "ping",
+    },
+    // Another model answered earlier, so this route may get a bounded switch view: pings warm
+    // that view, and no summary is built from the whole history.
+    {
+      name: "a large session another model answered earlier",
+      promptTokens: 160_000,
+      pings: 2,
+      earlier: "anthropic",
+      slot: "ping",
+    },
+    // The same, when that answer lies before the bounded suffix the plan reads: the summary
+    // refuses on the full source and the slot pings instead.
+    {
+      name: "a large session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "ping",
+    },
+    // An automation session was eligible only for the summary, so the refusal ends its series.
+    {
+      name: "a large automation session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // Another model's held summary suppresses this automation session's own summary.
+    {
+      name: "a large automation session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      heldOther: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // A copied chat checks its whole history before its first pings too.
+    {
+      name: "a copied chat in its first pings, answered before the planning window",
+      promptTokens: 160_000,
+      pings: 1,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // The full source refuses the summary, and the copied chat still gets no ping.
+    {
+      name: "a copied chat another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // A prewarm cannot rebuild a copied chat's working-context projection.
+    {
+      name: "a copied chat another model answered earlier",
+      promptTokens: 100_000,
+      pings: 2,
+      earlier: "anthropic",
+      copiedFork: true,
+      slot: "none",
+    },
+    // Turning idle summaries off retires another model's summary too.
+    {
+      name: "a session switched away from its held summary's model with idle compaction off",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      idleOff: true,
+      slot: "ping",
+    },
     {
       name: "inputs appended through a store alias during generation and validation",
       promptTokens: 160_000,
@@ -595,6 +707,9 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
+          ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
+          ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
@@ -615,7 +730,7 @@ describe("keep-warm eligibility", () => {
             replyTs,
           );
         }
-        if ("heldBefore" in row) {
+        if ("heldBefore" in row || "heldOther" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
@@ -627,7 +742,7 @@ describe("keep-warm eligibility", () => {
           }
           promptCacheKeepWarmState.held.prepare(key, target, source.storePath).hold({
             source,
-            route: { provider: "openai", model: "gpt-5.6" },
+            route: { provider: "heldOther" in row ? "anthropic" : "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
             endedAt: replyTs,
             result: {
@@ -865,6 +980,18 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("heldOther" in row) {
+          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
+            "idleOff" in row ? undefined : "anthropic",
+          );
+        }
+        if (row.slot === "ping") {
+          // The ping rebuilds the source's switch view, held summary included.
+          expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
+            sessionKey,
+            sessionId: "slot-sid",
+          });
+        }
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
             replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
@@ -1002,7 +1129,7 @@ describe("keep-warm eligibility", () => {
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
-        } else if (!("pending" in row && row.pending === "alias")) {
+        } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
           expect(held).toBeUndefined();
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
