@@ -368,6 +368,9 @@ export function buildElevenLabsSpeechProvider({
     ),
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeElevenLabsProviderConfig(baseTtsConfig);
+      const ttsProviderConfig = asOptionalRecord(
+        asOptionalRecord(baseTtsConfig.providers)?.elevenlabs,
+      );
       const talkVoiceSettings = asOptionalRecord(talkProviderConfig.voiceSettings);
       const resolvedTalkApiKey =
         talkProviderConfig.apiKey === undefined
@@ -378,12 +381,14 @@ export function buildElevenLabsSpeechProvider({
             });
       return {
         ...base,
+        voiceId:
+          trimToUndefined(talkProviderConfig.voiceId) ??
+          trimToUndefined(ttsProviderConfig?.voiceId),
         ...(resolvedTalkApiKey === undefined ? {} : { apiKey: resolvedTalkApiKey }),
         ...(trimToUndefined(talkProviderConfig.baseUrl) == null
           ? {}
           : { baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(talkProviderConfig.baseUrl)) }),
         ...definedSettings({
-          voiceId: trimToUndefined(talkProviderConfig.voiceId),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
           outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),

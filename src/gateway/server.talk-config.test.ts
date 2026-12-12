@@ -1,9 +1,13 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { validateTalkConfigResult } from "../../packages/gateway-protocol/src/index.js";
 import type { TalkConfigResult } from "../../packages/gateway-protocol/src/schema/channels.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
+import type { PluginCapabilityCatalogHostEntry } from "../plugins/capability-catalog-context.types.js";
+import { resolvePluginCapabilityCatalogContext } from "../plugins/loader-runtime-load.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withSpeechProviders } from "./talk/test-helpers.js";
 import {
@@ -12,6 +16,7 @@ import {
   installGatewayTestHooks,
   rpcReq,
 } from "./test-helpers.js";
+import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 
 installGatewayTestHooks({ scope: "suite" });
 type GatewayHarness = Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
@@ -102,6 +107,56 @@ function withSecretRefProvider(run: () => Promise<void>) {
     withSpeechProviders([{ pluginId: "acme-talk-test", source: "test", provider }], run),
   );
 }
+
+it("publishes ElevenLabs voice choices without a synthesis-only default", async () => {
+  const { default: entry } = await loadBundledPluginFacade<{
+    default: PluginCapabilityCatalogHostEntry;
+  }>({ pluginId: "elevenlabs", artifactBasename: "capability-catalog.ts" });
+  const catalog =
+    typeof entry === "function" ? entry(resolvePluginCapabilityCatalogContext()) : entry;
+  const provider = expectDefined(
+    catalog.speechProviders?.find((candidate) => candidate.id === "elevenlabs"),
+    "ElevenLabs speech provider",
+  );
+  const { writeConfigFile } = await import("../config/config.js");
+  const registry = getTestPluginRegistry();
+  const previous = registry.speechProviders;
+  registry.speechProviders = [{ pluginId: "elevenlabs", source: "test", provider }];
+  try {
+    for (const [ttsVoice, talkVoice, voice] of [
+      [undefined, undefined, undefined],
+      ["aaaaaaaaaa", undefined, "aaaaaaaaaa"],
+      ["aaaaaaaaaa", "bbbbbbbbbb", "bbbbbbbbbb"],
+    ]) {
+      await writeConfigFile({
+        tts: { providers: { elevenlabs: { speakerVoiceId: ttsVoice } } },
+        talk: {
+          provider: "elevenlabs",
+          providers: {
+            elevenlabs: { speakerVoiceId: talkVoice },
+          },
+        },
+      });
+      for (const includeSecrets of [false, true]) {
+        const payload = await readConfig({ includeSecrets }, [
+          "operator.read",
+          "operator.write",
+          "operator.talk.secrets",
+        ]);
+        expect(validateTalkConfigResult(payload)).toBe(true);
+        const resolved = payload?.config.talk?.resolved?.config;
+        expect(resolved).toHaveProperty("modelId", "eleven_multilingual_v2");
+        if (voice === undefined) {
+          expect(resolved).not.toHaveProperty("voiceId");
+        } else {
+          expect(resolved).toHaveProperty("voiceId", voice);
+        }
+      }
+    }
+  } finally {
+    registry.speechProviders = previous;
+  }
+});
 
 it("returns redacted talk config for read scope", async () => {
   const { writeConfigFile } = await import("../config/config.js");

@@ -88,6 +88,39 @@ describe("elevenlabs speech provider", () => {
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
   });
 
+  it.each([
+    [undefined, undefined, undefined],
+    ["  ", "  ", undefined],
+    ["aaaaaaaaaa", undefined, "aaaaaaaaaa"],
+    [undefined, "bbbbbbbbbb", "bbbbbbbbbb"],
+    ["aaaaaaaaaa", "bbbbbbbbbb", "bbbbbbbbbb"],
+  ])(
+    "preserves Talk voice selection with TTS %s and Talk %s",
+    async (ttsVoice, talkVoice, voice) => {
+      const config = expectDefined(
+        provider.resolveTalkConfig?.({
+          cfg: {},
+          baseTtsConfig: {
+            providers: { elevenlabs: { ...request.providerConfig, voiceId: ttsVoice } },
+          },
+          talkProviderConfig: { voiceId: talkVoice },
+          timeoutMs: request.timeoutMs,
+        }),
+        "resolved Talk config",
+      );
+      const payload: Record<string, unknown> = await Response.json(config).json();
+      if (voice === undefined) {
+        expect(payload).not.toHaveProperty("voiceId");
+      } else {
+        expect(payload).toHaveProperty("voiceId", voice);
+      }
+      await provider.synthesize({ ...request, providerConfig: config });
+      expect(sentRequest().url.pathname).toBe(
+        `/v1/text-to-speech/${voice ?? "pMsXgVXv3BLzUgSXRplE"}`,
+      );
+    },
+  );
+
   it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
       cfg: {},
