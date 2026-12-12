@@ -9,6 +9,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { reconcileToolsAllowAuthority } from "./service/jobs-tool-policy.js";
 import {
   assertCronJobsStoreUnchanged,
   CronJobsStoreChangedError,
@@ -21,6 +22,7 @@ import {
 import { createStorePathFixture, makeStore } from "./store.test-support.js";
 import { cronStoreKey } from "./store/key.js";
 import { loadCronStoreFromDatabase } from "./store/load.kernel.js";
+import { resolveCronRunToolsAllow } from "./tools-allow.js";
 
 const makeStorePath = createStorePathFixture();
 type Job = Parameters<typeof saveCronStore>[1]["jobs"][number];
@@ -173,6 +175,34 @@ it("round-trips the restrict-only exec target and drops foreign shapes", async (
     }).toEqual({ target: expectedTarget, tools: toolsAllow });
   }
 });
+
+it.each([
+  { tools: ["*"], expected: [] },
+  { tools: ["*", " ExEc "], expected: ["exec"] },
+])(
+  "restores only explicitly pinned exact exec after reloading $tools",
+  async ({ tools, expected }) => {
+    const { storePath } = await makeStorePath();
+    const store = makeAuthorityStore("exact-pinned-exec");
+    const job = store.jobs[0];
+    job.payload = {
+      kind: "agentTurn",
+      message: "scheduled run",
+      toolsAllow: tools,
+      toolsAllowExact: true,
+    };
+    reconcileToolsAllowAuthority({
+      job,
+      previouslyUsedToolRuntime: true,
+      explicitlyMutatesToolsAllow: true,
+      toolsAllowExecTarget: EXEC_TARGET,
+    });
+    await saveCronStore(storePath, store);
+    const reloaded = expectDefined((await loadCronStore(storePath)).jobs[0], "saved job");
+    expect(resolveCronRunToolsAllow(reloaded)).toEqual({ mode: "exact", allow: expected });
+    expect(reloaded.toolsAllowExecTarget).toEqual(expected.length ? EXEC_TARGET : undefined);
+  },
+);
 
 it("never stores broad exec when a required target is already damaged", async () => {
   const { storePath, job } = await savedAuthority("damaged-exec-target-save", {

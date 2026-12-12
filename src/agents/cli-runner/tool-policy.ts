@@ -1,6 +1,6 @@
 import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import { normalizeToolPolicyName } from "../tool-policy.js";
+import { normalizeToolPolicyName, readToolAllowlistIntersection } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 /** Match provider-native names against the canonical tool hook and policy ids. */
@@ -12,13 +12,14 @@ export function normalizeCliToolName(toolName: string): string {
 
 /** Keeps only explicit runtime caps for backend-owned exact translation. */
 export function resolveCliRuntimeToolsAllow(toolsAllow?: ToolGrant): ToolGrant | undefined {
-  if (toolsAllow === undefined) {
-    return undefined;
+  if (toolsAllow === undefined || isExactToolGrant(toolsAllow)) {
+    return toolsAllow;
   }
-  return !isExactToolGrant(toolsAllow) &&
-    toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
-    ? undefined
-    : toolsAllow;
+  const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];
+  const unrestricted = restrictions.every((list) =>
+    list.some((name) => normalizeToolPolicyName(name) === "*"),
+  );
+  return unrestricted ? undefined : toolsAllow;
 }
 
 /**

@@ -255,14 +255,7 @@ export async function createCopilotToolBridge(
     promptToolPolicy: {
       requireExplicitMessageTarget: toolOptions.requireExplicitMessageTarget,
       apply: (params: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-        const result = compactedTools.promptToolPolicy.apply({
-          ...params,
-          toolsAllow: buildEmbeddedAttemptToolRunContext({
-            ...attemptParams,
-            toolsAllow: params.toolsAllow,
-            forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
-          }).runtimeToolAllowlist,
-        });
+        const result = compactedTools.promptToolPolicy.apply(params);
         return {
           tools: result.tools.map((tool) =>
             convertOpenClawToolToSdkTool(

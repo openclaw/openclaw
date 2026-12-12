@@ -158,6 +158,25 @@ it("keeps the Gateway's managed tool bridges away when core serves a native sess
   });
 }, 25_000);
 
+it.each([[undefined], [[gatewayServer("turn-1")]]])(
+  "gives a contained session only the Gateway tool server it offers: %j",
+  async (offered) => {
+    await withProcessRuntime(
+      "acpx-contained-tools",
+      async ({ runtime }) => {
+        const input = nativeInput(offered);
+        const handle = await runtime.ensureSession({
+          ...input,
+          bridgeSession: { ...input.bridgeSession, contained: true },
+        });
+        expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: offered ?? [] });
+      },
+      { args: ["--http-mcp"], mcpServers: [{ ...userServer, name: "openclaw" }] },
+    );
+  },
+  25_000,
+);
+
 it("fails the launch when a configured server already uses the Gateway tool server's name", async () => {
   await withProcessRuntime(
     "acpx-native-tools-collision",

@@ -92,6 +92,12 @@ const mergeCases = [
     { kind: "agentTurn", toolsAllow: ["Exec", "web_fetch"] },
     { ...agent, toolsAllow: ["Exec", "web_fetch"], toolsAllowExact: true },
   ],
+  [
+    "clears creator-default provenance when changing the matching mode",
+    { ...agent, ...defaultTools, toolsAllowExact: true },
+    { kind: "agentTurn", ...tools, toolsAllowExact: false },
+    { ...agent, ...tools },
+  ],
 ] satisfies MergeCase[];
 
 it.each(mergeCases)("%s", (_label, existing, patch, expected) => {

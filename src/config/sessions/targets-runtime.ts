@@ -62,8 +62,9 @@ export async function listKnownSessionStoreAgentIdsAsync(
 export async function resolveExistingAgentSessionStoreTargetsAsync(
   cfg: OpenClawConfig,
   agentId: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<readonly Readonly<SessionStoreTarget>[]> {
-  const request = prepareSessionStoreTargetInventory(cfg, [agentId]);
+  const request = prepareSessionStoreTargetInventory(cfg, [agentId], env);
   return prepareSessionStoreTargetInventoryRead(request).withRead(async (inventory) => {
     const selected = inventory.agents[0];
     if (

@@ -62,6 +62,9 @@ export function applyCronToolsAllowExact(
       "Changing toolsAllowExact requires toolsAllow. Include the complete tool list.",
     );
   }
+  if (toolsAllowExact !== undefined && toolsAllowExact !== wasExact) {
+    delete next.toolsAllowIsDefault;
+  }
   if (toolsAllowExact ?? wasExact) {
     next.toolsAllowExact = true;
   } else {

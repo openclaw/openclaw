@@ -39,6 +39,7 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { isToolExecutionAllowed, copyToolGrant } from "../tool-policy-shared.js";
@@ -489,6 +490,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return bindHarnessNativeSpawnAuthority(personalToolParticipants, assertActive);
     },
     ...(bindModelExecution ? { bindModelExecution } : {}),
+    cyberAccessPrograms: Object.freeze(
+      resolvePermittedOperatorCyberAccessPrograms(
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext),
+      ),
+    ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
     reportOutputTokens: (outputTokens) => {

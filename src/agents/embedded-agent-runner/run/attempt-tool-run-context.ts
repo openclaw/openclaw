@@ -57,7 +57,7 @@ type AttemptToolRunFacts = Pick<
  * Builds the shared tool-run context for embedded and plugin harness attempts.
  * Pass per-run overrides separately to avoid copying the complete attempt.
  */
-export function buildEmbeddedAttemptToolRunContext(
+function buildToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
@@ -156,4 +156,16 @@ export function buildEmbeddedAttemptToolRunContext(
     // rewrite the facts attached to tool calls already in flight.
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
+}
+
+type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
+type ToolRunContext = ReturnType<typeof buildToolRunContext>;
+
+export function buildEmbeddedAttemptToolRunContext(
+  params: ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined },
+  overrides?: ToolRunContextParams[1],
+): Omit<ToolRunContext, "runtimeToolAllowlist"> & { runtimeToolAllowlist?: string[] };
+export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext;
+export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
+  return buildToolRunContext(...args);
 }

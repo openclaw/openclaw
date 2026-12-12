@@ -505,6 +505,7 @@ export function planCronJobUpdatePatch(params: {
   const reusesDefaultAuthority =
     explicitToolsAllow === "absent" &&
     (startsToolPayload || startsToolTrigger) &&
+    !(existingPayloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true) &&
     (existingPayloadRecord?.toolsAllowIsDefault === true ||
       !Array.isArray(existingPayloadRecord?.toolsAllow) ||
       // Scripts reach MCP only through named servers, so a `*` job gaining one

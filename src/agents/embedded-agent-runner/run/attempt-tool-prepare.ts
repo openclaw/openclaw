@@ -17,7 +17,7 @@ import { extractModelCompat } from "../../../plugins/provider-model-compat.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
-import { readToolGrant, toolGrantNames, toolGrantPolicy } from "../../../shared/tool-grant.js";
+import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -106,6 +106,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
+  getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
   reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
@@ -403,6 +404,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
@@ -444,6 +446,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
         computerTransport,
         pairedNodeComputerUse,
+        boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,
@@ -630,8 +633,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       },
       cronCreatorToolAllowlist,
       cronCreatorToolAllowlistCaptureRef,
-      effectiveToolGrant: effectiveToolsAllow,
-      effectiveToolsAllow: toolGrantNames(effectiveToolsAllow),
+      effectiveToolsAllow,
       forceDirectMessageTool,
       requireExplicitMessageTarget,
       inheritedToolAllowlist,
