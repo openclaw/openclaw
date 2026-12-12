@@ -373,6 +373,11 @@ it("excludes a standalone Deep Sleep report from diary evidence", async () => {
   await expect(progress(diaryReview(sha(report), review(1, quote)))).rejects.toThrow(
     /noGroundedObservations/,
   );
+  const spaced = report.replace("## Deep Sleep\n", "## Deep Sleep\n  \n");
+  writeFileSync(diaryPath, spaced);
+  await expect(progress(diaryReview(sha(spaced), review(1, "Deep Sleep")))).rejects.toThrow(
+    /noGroundedObservations/,
+  );
   expect((await progress({ operation: "check" })).completed).toEqual([]);
   const observation = "The gate stuck.";
   const mixed = report + "\n" + observation;

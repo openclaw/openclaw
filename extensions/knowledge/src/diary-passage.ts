@@ -116,8 +116,9 @@ export function diaryEntries(source: string): DiaryEntry[] {
     const line = file[index]!;
     const marker = line.trim();
     if (/^<!--\s*openclaw:dreaming:deep:start\s*-->$/.test(marker)) {
-      if (lines.at(-1)?.trim() === "## Deep Sleep") {
-        lines.pop();
+      const headingIndex = lines.findLastIndex((text) => text.trim() !== "");
+      if (lines[headingIndex]?.trim() === "## Deep Sleep") {
+        lines.length = headingIndex;
       }
       finish();
       inReport = true;
