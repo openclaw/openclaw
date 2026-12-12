@@ -56,6 +56,7 @@ import {
   isPluginRegistryRecordSetAdmitting,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
+import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -401,6 +402,8 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       request.scheduledToolPolicy ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,
+      // A publication can add tools without retiring the registry retained by this job.
+      getActivePluginRegistryVersion(),
     ]);
     const cached = runtimeCache.get(request.jobId);
     if (
