@@ -118,7 +118,7 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
 function readHistoryBlocks(source: InternalFollowupRun) {
   const history = source.pendingGroupHistory;
   if (!history?.active) {
-    return;
+    return undefined;
   }
   const { readBody, close } = history.active;
   const changes = new Map<string, string>();
@@ -144,7 +144,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   }
   try {
     if (source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
-      return;
+      return undefined;
     }
     if (history.ownBlock) {
       readBlock(history.ownBlock, history.own);
