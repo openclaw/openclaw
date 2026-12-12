@@ -35,6 +35,7 @@ import {
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
+import { formatDisabledNativeAgentRecoveryMessage } from "../../harness/selection-decision.js";
 import { selectAgentHarnessDecision } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
@@ -463,19 +464,17 @@ export async function resolveEmbeddedRunModelSetup(params: {
       (candidate) => candidate.id === provider && candidate.disabledInModels,
     );
     const userMessage = disabled
-      ? `${disabled.label} is disabled. Enable it in Models settings or choose another model.`
+      ? formatDisabledNativeAgentRecoveryMessage(disabled.label)
       : undefined;
-    throw new FailoverError(
-      userMessage ?? modelResolution.error ?? `Unknown model: ${provider}/${modelId}`,
-      {
-        reason: "model_not_found",
-        userMessage,
-        provider,
-        model: modelId,
-        sessionId: runParams.sessionId,
-        lane: params.globalLane,
-      },
-    );
+    const error = userMessage ?? modelResolution.error ?? `Unknown model: ${provider}/${modelId}`;
+    throw new FailoverError(error, {
+      reason: "model_not_found",
+      userMessage,
+      provider,
+      model: modelId,
+      sessionId: runParams.sessionId,
+      lane: params.globalLane,
+    });
   }
   const { model, authStorage, modelRegistry } = modelResolution;
   if (!nativeSessionRuntime) {

@@ -184,8 +184,13 @@ export function installEmbeddedRunnerFastRunE2eMocks(
       runAttempt: vi.fn(),
     };
   };
+  // mock-isolation: Fast runner fixtures supply synthetic harnesses without loading live selection machinery.
   vi.doMock("../harness/selection.js", () => ({
     selectAgentHarness: vi.fn(createMockAgentHarness),
+    selectAgentHarnessDecision: vi.fn((params: Parameters<typeof createMockAgentHarness>[0]) => ({
+      harness: createMockAgentHarness(params),
+      candidates: [],
+    })),
     selectAgentHarnessForPreparedModelProviders: vi.fn(createMockAgentHarness),
     resolveAgentHarnessPolicy: vi.fn(() => ({ runtime: "openclaw" })),
     runAgentHarnessAttempt: (params: EmbeddedRunAttemptParams) =>

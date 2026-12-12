@@ -2,6 +2,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderRefOwnership } from "../../plugins/providers.js";
+import { FailoverError } from "../failover/error.js";
 import { isCliRuntimeAliasForProvider } from "../model-runtime-aliases.js";
 import { resolveAgentHarnessAvailabilityDecision } from "./availability.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
@@ -69,6 +70,10 @@ export type AgentHarnessSelectionDecision = {
   | { builtIn: false; harness: AgentHarnessImplementation; ownerPluginId: string }
 );
 
+export function formatDisabledNativeAgentRecoveryMessage(label: string): string {
+  return `${label} is disabled. Enable it in Models settings or choose another model.`;
+}
+
 /** Reads delivery policy from the same validated decision used for execution. */
 export function resolveAgentHarnessDeliveryDefaults(
   params: AgentHarnessSelectionParams,
@@ -131,6 +136,15 @@ export function resolveAgentHarnessSelectionDecision(
         return finishSelection("forced_plugin", forced);
       }
       if (!isCliRuntimeAliasForProvider({ runtime, provider: params.provider })) {
+        if (support.disabledInModels && forced.id === params.provider && params.modelId) {
+          const message = formatDisabledNativeAgentRecoveryMessage(forced.label);
+          throw new FailoverError(message, {
+            reason: "model_not_found",
+            userMessage: message,
+            provider: params.provider,
+            model: params.modelId,
+          });
+        }
         const providerModel = params.modelId
           ? `${params.provider}/${params.modelId}`
           : params.provider;
