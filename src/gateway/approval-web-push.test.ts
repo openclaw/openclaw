@@ -1,10 +1,15 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { encodePngRgba } from "../media/png-encode.js";
+import { captureGatewayAuthPolicy, captureGatewayCredentialAuthPolicy } from "./auth-policy.js";
+import { resolveGatewayAuth } from "./auth-resolve.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.types.js";
 import { createExecApprovalRecord } from "./exec-approval-registration.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 const mocks = vi.hoisted(() => ({
   pairings: vi.fn(),
@@ -150,9 +155,15 @@ function createRecord(id: string, request: ExecApprovalRecord["request"] = { com
   return createExecApprovalRecord(request, 60_000, id);
 }
 
-async function createDelivery(getRuntimeConfig: () => OpenClawConfig = () => ({})) {
+async function createDelivery(
+  getRuntimeConfig: () => OpenClawConfig = () => ({}),
+  options?: Omit<
+    Parameters<typeof import("./approval-web-push.js").createApprovalWebPushDelivery>[0],
+    "getRuntimeConfig"
+  >,
+) {
   const { createApprovalWebPushDelivery } = await import("./approval-web-push.js");
-  return createApprovalWebPushDelivery({ getRuntimeConfig });
+  return createApprovalWebPushDelivery({ getRuntimeConfig, ...options });
 }
 
 function boundSubscription(
@@ -522,8 +533,9 @@ it.each([
     if (authority === "current") {
       mocks.send.mockResolvedValueOnce([success(delivered)]);
     }
+    const warn = vi.fn();
     let cfg: OpenClawConfig = {};
-    const delivery = await createDelivery(() => cfg);
+    const delivery = await createDelivery(() => cfg, { log: { warn } });
     await expect(delivery.handleRequested(record)).resolves.toBe(true);
     if (authority === "revoked-device") {
       const active = pairedOperator(delivered.deviceId);
@@ -547,6 +559,13 @@ it.each([
       await delivery.handleResolved(record);
     }
     expect(mocks.send).toHaveBeenCalledTimes(authority === "current" ? 2 : 1);
+    if (authority === "tightened-policy") {
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /terminal replacement suppressed approvalId=exec:terminal-authority count=1\b/,
+        ),
+      );
+    }
     if (authority === "current") {
       expect(mocks.send).toHaveBeenNthCalledWith(
         2,
@@ -562,3 +581,101 @@ it.each([
     }
   },
 );
+
+it("requests and replaces an approval only for the current shared-auth owner", async () => {
+  const auth = { mode: "token", token: "approval-push-test-token" } as const;
+  const cfg = roleConfig();
+  cfg.gateway = { ...cfg.gateway, auth };
+  const configuredGeneration = resolveSharedGatewaySessionGeneration(
+    resolveGatewayAuth({ authConfig: auth, env: {} }),
+  );
+  if (!configuredGeneration) {
+    throw new Error("Expected a configured shared gateway generation");
+  }
+  const generation = "live-approval-generation";
+  const issuer = { kind: "shared-gateway-auth", generation } as const;
+  const browserGrants = {
+    current: { issuer },
+    unissued: {},
+    stale: { issuer: { ...issuer, generation: configuredGeneration } },
+    personal: {
+      issuer,
+      person: {
+        profileId: "profile-person",
+        authPolicy: captureGatewayCredentialAuthPolicy(
+          captureGatewayAuthPolicy(cfg, {
+            role: "operator",
+            authMethod: "trusted-proxy",
+            authModeOverride: "trusted-proxy",
+            verifiedIdentity: "person@example.test",
+            delegation: undefined,
+            browserOrigin: { origin: "https://gateway.example.test" },
+          }),
+        ),
+        deviceScopes: ["operator.approvals", "operator.read"],
+      },
+    },
+  } satisfies Record<string, Partial<DeviceAuthToken>>;
+
+  const grants = Object.entries(browserGrants);
+  const boundSubscriptions = grants.map(([deviceId]) =>
+    boundSubscription(deviceId, GATEWAY_OWNER_PROFILE_ID),
+  );
+  const [current] = boundSubscriptions;
+  mocks.subscriptions.mockResolvedValue(boundSubscriptions);
+  mocks.pairings.mockReturnValue({
+    pending: [],
+    paired: grants.map(([deviceId, grant]) => {
+      const device = pairedOperator(deviceId);
+      Object.assign(device.tokens.operator, grant);
+      return device;
+    }),
+  });
+
+  const getRuntimeConfig = () => cfg;
+  const withoutGeneration = await createDelivery(getRuntimeConfig, {
+    readSharedGatewaySessionGeneration: () => undefined,
+  });
+  await expect(
+    withoutGeneration.handleRequested(createRecord("exec:no-live-generation")),
+  ).resolves.toBe(false);
+  expect(mocks.send).not.toHaveBeenCalled();
+
+  mocks.send.mockImplementation(
+    async ({ subscriptions }: { subscriptions: BoundWebPushSubscription[] }) =>
+      subscriptions.map(success),
+  );
+  const record = createRecord("exec:shared-owner");
+  const delivery = await createDelivery(getRuntimeConfig, {
+    readSharedGatewaySessionGeneration: () => generation,
+  });
+  await expect(delivery.handleRequested(record)).resolves.toBe(true);
+  const onlyCurrent = expect.objectContaining({ subscriptions: [current] });
+  expect(mocks.send).toHaveBeenNthCalledWith(1, onlyCurrent);
+  await delivery.handleResolved(record);
+  expect(mocks.send).toHaveBeenNthCalledWith(2, onlyCurrent);
+  expect(mocks.send).toHaveBeenCalledTimes(2);
+});
+
+it("warns when recipient authority changes before approval request", async () => {
+  const skipped = boundSubscription("skipped-device", null);
+  const retained = boundSubscription("retained-device", null);
+  bindSubscriptions(skipped, retained);
+  const persist = mocks.prepareDeliveries.getMockImplementation()!;
+  mocks.prepareDeliveries.mockImplementationOnce(async (input: DeliveryPreparation) => {
+    const ids = await persist(input);
+    mocks.pairings.mockReturnValue({ pending: [], paired: [pairedOperator(retained.deviceId)] });
+    return ids;
+  });
+  mocks.send.mockResolvedValue([success(retained)]);
+  const record = createRecord("exec:authority-changed");
+  const warn = vi.fn();
+  const delivery = await createDelivery(() => ({}), { log: { warn } });
+  await expect(delivery.handleRequested(record)).resolves.toBe(true);
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ subscriptions: [retained] }),
+  );
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/request skipped approvalId=exec:authority-changed count=1\b/),
+  );
+});

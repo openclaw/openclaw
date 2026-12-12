@@ -70,6 +70,7 @@ export function createWebPushNotificationDestination(
   getRuntimeConfig: () => OpenClawConfig,
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,
   getSessionRowProjection?: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
+  readSharedGatewaySessionGeneration?: () => string | undefined,
 ): NotificationDestination {
   return {
     deliver(intent: NotificationIntent): void {
@@ -88,7 +89,13 @@ export function createWebPushNotificationDestination(
             ? undefined
             : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
         const groupedResults = await withCurrentWebPushAuthority(
-          { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
+          {
+            getRuntimeConfig,
+            readSharedGatewaySessionGeneration,
+            sessionKeys,
+            agentId,
+            preparePublication: recipient?.prepare,
+          },
           (authority) => {
             const { cfg } = authority;
             const recipientProfileId = currentNotificationRecipientProfileId(

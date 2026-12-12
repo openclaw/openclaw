@@ -164,6 +164,7 @@ export function createGatewayAuxHandlers(
   });
   const approvalWebPushDelivery = createApprovalWebPushDelivery({
     getRuntimeConfig,
+    readSharedGatewaySessionGeneration: params.sharedGatewaySessionGenerationState.reader,
     log: params.log,
   });
   const approvalChannelDelivery = createChannelNotificationDestination({

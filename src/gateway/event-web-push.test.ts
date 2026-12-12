@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -1055,6 +1056,77 @@ describe("event Web Push classification", () => {
       createDelivery().deliverMention(humanMention());
       await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
       expect(order).toEqual(["current", "send", "next-microtask"]);
+    });
+  });
+
+  describe("shared-auth local owner", () => {
+    const owner = GATEWAY_OWNER_PROFILE_ID;
+    const generation = "event-owner-generation";
+    const cfg: OpenClawConfig = {
+      gateway: {
+        roles: {
+          default: "guest",
+          definitions: {
+            guest: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+          },
+        },
+      },
+    };
+    const browser = makeSubscription("owner-browser", owner);
+
+    function pairedOwner(revokedAtMs?: number) {
+      const device = pairedOperator(browser.deviceId, undefined, revokedAtMs);
+      return {
+        ...device,
+        tokens: {
+          operator: {
+            ...device.tokens.operator,
+            issuer: { kind: "shared-gateway-auth" as const, generation },
+          },
+        },
+      };
+    }
+
+    const destination = () =>
+      createWebPushNotificationDestination(
+        () => cfg,
+        undefined,
+        undefined,
+        () => generation,
+      );
+
+    beforeEach(async () => {
+      const [roles, sharing] = await Promise.all([
+        vi.importActual<typeof import("./operator-role-policy.js")>("./operator-role-policy.js"),
+        vi.importActual<typeof import("./session-sharing.js")>("./session-sharing.js"),
+      ]);
+      mocks.rolePolicy.mockImplementation(roles.resolveOperatorRolePolicyForAssignment);
+      mocks.canReceive.mockImplementation(sharing.canReceiveSessionEvent);
+      setSubscriptions(browser);
+      setPaired(pairedOwner());
+    });
+
+    it("delivers a shared-session completion to the locally paired owner", async () => {
+      setCompletionSession();
+      finishAgent(createNotificationDelivery([destination()]), {}, researchContext);
+      await authorityCompleted.promise;
+      expectSend({ subscriptions: [browser] });
+    });
+
+    it("delivers a detailed owner completion using the authority admitted before summarizing", async () => {
+      setCompletionSession();
+      const subscription = makeSubscription(browser.deviceId, owner, { detailLevel: "detailed" });
+      setSubscriptions(subscription);
+
+      const summary = createDeferred<string>();
+      const body = "Build succeeded and no follow-up is needed.";
+      const delivery = createNotificationDelivery([destination()], () => summary.promise);
+      finishAgent(delivery, { sessionKey: researchContext.sessionKeys[0] }, researchContext);
+      await authorityCompleted.promise;
+      setPaired(pairedOwner(1));
+      summary.resolve(body);
+      await summary.promise;
+      expectSend({ subscriptions: [subscription], payload: expect.objectContaining({ body }) });
     });
   });
 });
