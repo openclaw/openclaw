@@ -280,6 +280,21 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
 }
 
 describe("CI check failure collection", () => {
+  it("runs the legacy-store check in the PR guards row after sibling failures", () => {
+    const guard = ciStep("check-shard", "Check database-first legacy stores");
+    const admitted = {
+      ...failedContext,
+      matrix: { task: "guards" },
+      steps: { check_setup: { outputs: {}, outcome: "success" as const } },
+    };
+    expectAdmission(guard.if, admitted, [
+      { ...admitted, matrix: { task: "guards-architecture" } },
+      { ...admitted, eventName: "schedule" },
+      { ...admitted, eventName: "workflow_dispatch" },
+      { ...admitted, steps: { check_setup: { outputs: {}, outcome: "failure" } } },
+    ]);
+  });
+
   it.each([
     ["native-i18n", "Check native app generated locale parity", "node_setup"],
     ["control-ui-i18n", "Check Control UI locale parity", "node_setup"],

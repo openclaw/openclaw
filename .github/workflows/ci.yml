@@ -4470,6 +4470,11 @@ jobs:
           esac
           finish_checks
 
+      - name: Check database-first legacy stores
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.task == 'guards' && steps.check_setup.outcome == 'success' }}
+        shell: bash
+        run: pnpm check:database-first-legacy-stores --base "$CHECKOUT_BASE_SHA"
+
   check-lint-hosted-core-shard:
     permissions:
       contents: read
