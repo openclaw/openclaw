@@ -380,6 +380,7 @@ export function deliveryRoutesShareConversation(params: {
   channel: string;
   left: DeliveryRoute;
   right: DeliveryRoute;
+  allowMissingRightThread?: boolean;
 }): boolean | undefined {
   const channel = resolveChannelId(params.channel);
   // Bundled fallback keeps matching before the channel registers.
@@ -411,8 +412,16 @@ export function deliveryRoutesShareConversation(params: {
   const [left, right] = [params.left, params.right].map(resolveRoute);
   const same = (a?: string, b?: string) =>
     normalizeOptionalString(a) === normalizeOptionalString(b);
-  return left?.conversationId && right?.conversationId
-    ? same(left.conversationId, right.conversationId) &&
-        same(left.parentConversationId, right.parentConversationId)
-    : undefined;
+  if (!left?.conversationId || !right?.conversationId) {
+    return undefined;
+  }
+  return (
+    (same(left.conversationId, right.conversationId) &&
+      same(left.parentConversationId, right.parentConversationId)) ||
+    (params.allowMissingRightThread === true &&
+      params.right.threadId == null &&
+      Boolean(left.parentConversationId) &&
+      same(left.parentConversationId, right.conversationId) &&
+      (!right.parentConversationId || same(right.parentConversationId, right.conversationId)))
+  );
 }

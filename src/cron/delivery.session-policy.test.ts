@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
+import type {
+  DurableMessageBatchSendResult,
+  DurableMessageSendContextParams,
+} from "../channels/message/send.js";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
@@ -27,7 +32,27 @@ vi.mock("../logging/subsystem.js", () => ({
 }));
 // mock-isolation: Confirm transport success without queue custody or a network channel.
 vi.mock("../channels/message/runtime.js", () => ({
-  sendDurableMessageBatchCore: vi.fn(async () => ({ status: "sent" })),
+  sendDurableMessageBatchCore: vi.fn(
+    async (
+      params: DurableMessageSendContextParams,
+      _target?: unknown,
+      _context?: unknown,
+      _generation?: unknown,
+      _reasoning?: true,
+      onDeliveryBatch?: (confirmed: boolean) => void,
+    ): Promise<DurableMessageBatchSendResult> => {
+      const results = params.payloads.map((_payload, index) => ({
+        channel: params.channel,
+        messageId: `notification-${index + 1}`,
+      }));
+      onDeliveryBatch?.(true);
+      return {
+        status: "sent",
+        results,
+        receipt: createMessageReceiptFromOutboundResults({ results }),
+      };
+    },
+  ),
   durableMessageBatchMayHaveReachedRecipient: () => true,
 }));
 // mock-isolation: Announcement identity must not read an agent workspace.
