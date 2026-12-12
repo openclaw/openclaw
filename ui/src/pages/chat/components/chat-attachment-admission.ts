@@ -10,7 +10,6 @@ import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { getChatAttachmentDataUrl } from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
-import { canResizeChatAttachment } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
@@ -71,7 +70,7 @@ export function admitAttachmentFiles(
       (reservation <= 0 ||
         (file.size > reservation &&
           !compressible &&
-          !(options.resizeImages && canResizeChatAttachment(file))) ||
+          !(options.resizeImages && file.type === "image/png")) ||
         total + reservation > limits.maxBatchBytes)
     ) {
       oversized.push(file);
