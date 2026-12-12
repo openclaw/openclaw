@@ -96,7 +96,7 @@ it("keeps session rows clean during lease-only worktree finalization", async () 
       startTime: null,
       now: 1,
     });
-    using foreground = holdForeground();
+    using _ = holdForeground();
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     const worktreeStates = async () =>
       Object.fromEntries(
