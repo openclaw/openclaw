@@ -3259,7 +3259,7 @@ resolve_openclaw_version() {
 }
 
 gateway_service_refresh_mode() {
-    local claw="$1" status_runtime=node
+    local claw="$1" report_port="${2:-}" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
@@ -3270,12 +3270,13 @@ try {
   if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart");
   else console.log(state === "inactive" ? "stage" : "unknown");
-   const port = gateway?.port;
-   if (gateway?.portSource === "service args" && Number.isInteger(port) && port > 0 && port <= 65535) console.log(port);
+  const port = gateway?.port;
+  if (process.argv[1] === "port" && gateway?.portSource === "service args" &&
+      Number.isInteger(port) && port > 0 && port <= 65535) console.log(port);
 } catch {
   console.log("unknown");
 }
-'
+' "$report_port"
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3287,10 +3288,9 @@ refresh_gateway_service_if_loaded() {
         return 0
     fi
 
-    local mode
+    local status mode port
     local -a install_args=(gateway install --force)
-    local status port
-    status="$(gateway_service_refresh_mode "$claw")"
+    status="$(gateway_service_refresh_mode "$claw" port)"
     mode="${status%%$'\n'*}"
     port=""
     if [[ "$status" == *$'\n'* ]]; then

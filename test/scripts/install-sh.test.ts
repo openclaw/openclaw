@@ -3122,14 +3122,13 @@ EOF
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=record_claw
       bounded_probe_output() { echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"portSource":"service args","port":19442}}'; }
-      record_claw() { echo "$*" >&2; }
-      run_quiet_step() { :; }
-      sed() { command tee /dev/stderr | command sed "$@"; }
+      record_claw() { if [[ "$1 $2" == "gateway install" ]]; then echo "$*" > "$HOME/service-refresh-args"; fi; }
+      [[ "$(gateway_service_refresh_mode "$OPENCLAW_BIN")" == restart ]]
       refresh_gateway_service_if_loaded
+      [[ "$(cat "$HOME/service-refresh-args")" == "gateway install --force --port 19442" ]]
       `,
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stderr).toContain("gateway install --force --port 19442");
   });
 
   it.runIf(process.platform === "linux")(
