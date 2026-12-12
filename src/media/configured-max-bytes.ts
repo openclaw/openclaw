@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountKey } from "../routing/account-lookup.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { STAGED_INPUT_MAX_BYTES } from "./staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "./store.js";
 import { formatExactMediaSize } from "./store.shared.js";
@@ -46,22 +47,28 @@ function readConfiguredChannelMediaMaxMb(params: {
   accountId?: string | null;
 }): { mb: number; source: "account" | "channel"; configKey: string } | undefined {
   const channelId = params.channel?.trim();
+  if (!channelId) {
+    return undefined;
+  }
   const accountId = params.accountId?.trim();
-  const channelObj = asOptionalObjectRecord(
-    channelId ? params.cfg.channels?.[channelId] : undefined,
-  );
+  const channelObj = asOptionalObjectRecord(params.cfg.channels?.[channelId]);
   const accounts = asOptionalObjectRecord(channelObj?.accounts);
-  const accountKey =
-    accountId && channelId
-      ? resolveChannelAccountKey(accounts, accountId, channelId, normalizeAccountId)
-      : undefined;
+  const accountKey = accountId
+    ? resolveChannelAccountKey(accounts, accountId, channelId, normalizeAccountId)
+    : undefined;
   const accountCfg =
     accountKey === undefined ? undefined : asOptionalObjectRecord(accounts?.[accountKey]);
-  if (typeof accountCfg?.mediaMaxMb === "number") {
+  if (accountKey !== undefined && typeof accountCfg?.mediaMaxMb === "number") {
     return {
       mb: accountCfg.mediaMaxMb,
       source: "account",
-      configKey: `channels.${channelId}.accounts.${accountKey}.mediaMaxMb`,
+      configKey: formatConcreteConfigPath([
+        "channels",
+        channelId,
+        "accounts",
+        accountKey,
+        "mediaMaxMb",
+      ]),
     };
   }
   return typeof channelObj?.mediaMaxMb === "number"

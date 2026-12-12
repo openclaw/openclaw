@@ -11,6 +11,7 @@ import {
   resolveGeneratedMediaMaxBytes,
 } from "../plugin-sdk/media-generation-runtime.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { parseConcreteConfigPath } from "../shared/dot-path.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   formatChannelMediaLimitExceeded,
@@ -155,6 +156,26 @@ describe("resolveChannelMediaLimit", () => {
         accountId: "work",
       }),
     ).toMatchObject(expected);
+  });
+
+  it("names a dotted account key as one path segment the config CLI can set", () => {
+    registerChannel({ inbound: 1024 });
+    const limit = resolveChannelMediaLimit({
+      cfg: {
+        channels: { roomchat: { accounts: { "work.eu": { mediaMaxMb: 2 } } } },
+      } as OpenClawConfig,
+      channel: "roomchat",
+      accountId: "work-eu",
+    });
+    expect(limit).toMatchObject({ maxBytes: 2 * MB, source: "account" });
+    expect(limit.configKey).toBe('channels.roomchat.accounts["work.eu"].mediaMaxMb');
+    expect(parseConcreteConfigPath(limit.configKey)).toEqual([
+      "channels",
+      "roomchat",
+      "accounts",
+      "work.eu",
+      "mediaMaxMb",
+    ]);
   });
 
   it("falls back to the core default when the channel declares no platform limit", () => {
