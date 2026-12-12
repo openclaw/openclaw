@@ -274,10 +274,10 @@ running. Live member profile reads are best-effort: new membership selections
 replace unfinished reads without waiting for EOSE. A failed or stalled profile
 read can leave fallback labels until the next selection change or reconnect.
 
-Archived rooms are omitted from directory results and live room subscriptions.
-If a configured room is archived or restored while OpenClaw is connected, the
-plugin recycles only its Buzz connection so the subscription set matches the
-relay's current metadata. The Gateway keeps running.
+When you archive a Buzz room, OpenClaw stops work in that room, removes it from
+the directory, and closes its subscription. Replies in other rooms continue on
+the same connection. When you restore the room, OpenClaw checks the relay's
+signed roster for the Bot role before subscribing again.
 
 Each configured room uses one room-scoped relay subscription. OpenClaw reserves
 four of Buzz's 1,024 connection subscriptions for membership notifications and

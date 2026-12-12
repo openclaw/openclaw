@@ -200,17 +200,17 @@ export class BuzzDirectoryState {
     return true;
   }
 
-  applyRoomEvent(event: Event): boolean {
+  applyRoomEvent(event: Event): string | undefined {
     const room = parseBuzzDirectoryRoomEvent(event);
     if (
       !room ||
       !this.#configuredRoomIds.has(room.roomId) ||
       !isNewerBuzzRevision(room, this.#rooms.get(room.roomId))
     ) {
-      return false;
+      return undefined;
     }
     this.#rooms.set(room.roomId, room);
-    return true;
+    return room.roomId;
   }
 
   resolveSenderName(publicKey: string): string {
