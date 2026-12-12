@@ -785,6 +785,7 @@ function* createMessageToolSteps(
                 media: [
                   {
                     path: sourcePath,
+                    fileName: normalizeOptionalString(details.fileName),
                     contentType:
                       normalizeOptionalString(details.contentType) ??
                       normalizeOptionalString(media.contentType),
@@ -833,7 +834,11 @@ function* createMessageToolSteps(
                     ? jsonResult(nextDetails)
                     : { ...response, details: nextDetails };
               } else if (unavailableNote) {
-                response = jsonResult({ ok: false, error: unavailableNote });
+                response = jsonResult({
+                  ok: false,
+                  ...(typeof details.fileId === "string" ? { fileId: details.fileId } : {}),
+                  error: unavailableNote,
+                });
               }
             }
           }

@@ -358,11 +358,18 @@ it.each(["none", "ro"] as const)("stages download-file into sandbox (%s)", async
       expect(await readStr(local, rBridge, rPath)).toContain("[application/pdf]");
       await fs.writeFile(f("big.zip"), "");
       await fs.truncate(f("big.zip"), 60 * 1024 * 1024);
-      reply = () => mkRes(f("big.zip"), "application/zip");
+      reply = () =>
+        jsonResult({
+          ok: true,
+          fileId: "F1",
+          fileName: "report.zip",
+          path: f("big.zip"),
+          media: { mediaUrl: f("big.zip"), contentType: "application/zip", outbound: false },
+        });
       const big = await dl(local, rBridge);
       const note =
-        "[media unavailable: big.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]";
-      expect(big.details).toEqual({ ok: false, error: note });
+        "[media unavailable: report.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]";
+      expect(big.details).toEqual({ ok: false, fileId: "F1", error: note });
       expect(JSON.stringify(big.content)).not.toContain(f("big.zip"));
     }
   });

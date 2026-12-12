@@ -688,6 +688,7 @@ export async function handleSlackAction(
             fileId,
             path: downloaded.path,
             contentType: downloaded.contentType,
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             placeholder: downloaded.placeholder,
             media: {
               mediaUrl: downloaded.path,
