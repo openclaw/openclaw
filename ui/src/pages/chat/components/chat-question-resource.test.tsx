@@ -157,16 +157,16 @@ it("publishes uploaded resource selections and follows controlled selections", a
     files: [{ name: "notes.txt", mimeType: "text/plain", content: "ZXhhbXBsZQ==" }],
   });
   const remove = await waitForSolid(() =>
-    view.getByRole<HTMLButtonElement>("button", { name: "Remove" }),
+    view.getByRole<HTMLButtonElement>("button", { name: "Remove notes.txt" }),
   );
   request.mockResolvedValueOnce({
     resources: [{ uri: "parts://notes", name: "updated-notes.txt" }],
   });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await waitForSolid(() => expect(view.getByText("updated-notes.txt")).toBeTruthy());
-  expect(view.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
-  expect(view.getByRole("button", { name: "Remove" })).toBe(remove);
-  expect(view.queryByText("notes.txt")).toBeNull();
+  expect(view.getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
+  expect(view.getByRole("button", { name: "Remove updated-notes.txt" })).toBe(remove);
+  expect(view.queryByRole("button", { name: "Remove notes.txt" })).toBeNull();
   expect(selections).toHaveBeenLastCalledWith(["parts://notes"]);
   request.mockRejectedValueOnce(new Error("Resource upload failed"));
   input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -174,7 +174,7 @@ it("publishes uploaded resource selections and follows controlled selections", a
     expect(view.getByRole("alert").textContent).toBe("Resource upload failed"),
   );
   expect(view.getByText("updated-notes.txt")).toBeTruthy();
-  expect(view.getByRole("button", { name: "Remove" })).toBe(remove);
+  expect(view.getByRole("button", { name: "Remove updated-notes.txt" })).toBe(remove);
   expect(selections).toHaveBeenCalledTimes(2);
   setDisabled(true);
   await waitForSolid(() => expect(remove.disabled).toBe(true));
@@ -187,9 +187,9 @@ it("publishes uploaded resource selections and follows controlled selections", a
   expect(selections).toHaveBeenLastCalledWith([]);
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await waitForSolid(() => expect(selections).toHaveBeenCalledTimes(4));
-  expect(view.getByText("notes.txt")).toBeTruthy();
+  expect(view.getAllByText("notes.txt").length).toBeGreaterThan(0);
   setRequestId("replacement-request");
-  await waitForSolid(() => expect(view.queryByText("notes.txt")).toBeNull());
+  await waitForSolid(() => expect(view.queryAllByText("notes.txt")).toHaveLength(0));
   expect(view.getByLabelText("Part")).toBe(input);
   expect(selections).toHaveBeenCalledTimes(4);
 });

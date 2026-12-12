@@ -185,7 +185,8 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     }
     // Message disclosures, links and file pickers retain their native keyboard behavior.
     if (
-      (event.target instanceof Element && event.target.closest(".chat-question-message")) ||
+      (event.target instanceof Element &&
+        (event.target.localName === "summary" || event.target.closest(".chat-question-message"))) ||
       event.target instanceof HTMLAnchorElement ||
       (event.target instanceof HTMLInputElement && event.target.type === "file")
     ) {

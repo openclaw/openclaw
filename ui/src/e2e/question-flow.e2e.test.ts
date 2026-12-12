@@ -866,50 +866,140 @@ suite.define(() => {
     await page.locator("openclaw-app-shell").waitFor();
   });
 
-  it("keeps the file field and question actions inside the phone panel before and after selection", async () => {
+  it("keeps uploaded filenames compact, inspectable, and removable in the phone question", async () => {
     const page = await newPage({ width: 390, height: 844 }, true);
     const request = questionRecord("file-question-layout", {
       header: "Notes file",
       question: "Which notes file should be included?",
       options: [],
       presentation: "form",
-      isOther: true,
+      multiSelect: true,
       resource: { viewId: "file-review", selection: "explicit", userOptions: { kind: "file" } },
     });
-    const name =
-      "chapter07_revision0426_reviewannotations_editorialreadingorder_sourceappendix.txt";
-    await installMockGateway(page, {
-      featureMethods: ["question.get", "mcp.app.formResource"],
+    const shared = "chapter07_revision0426_reviewannotations_editorialreadingorder_sourceappendix";
+    const amber = { uri: "review://notes/amber", name: `${shared}_amber.txt` };
+    const violet = { uri: "review://notes/violet", name: `${shared}_violet.txt` };
+    const files = [
+      { ...amber, start: "chapter07", end: "_amber.txt" },
+      { ...violet, start: "chapter07", end: "_violet.txt" },
+      {
+        uri: "review://notes/north",
+        name: `North_${shared}_final.tar.gz`,
+        start: "North_",
+        end: "_final.tar.gz",
+      },
+      {
+        uri: "review://notes/south",
+        name: `South_${shared}_final.tar.gz`,
+        start: "South_",
+        end: "_final.tar.gz",
+      },
+      { uri: "review://notes/short", name: "notes.txt", start: "notes", end: ".txt" },
+      {
+        uri: "review://notes/long-extension",
+        name: "NorthEast.markdown-with-a-long-synthetic-test-extension",
+        start: "NorthEast",
+        end: "extension",
+      },
+      {
+        uri: "review://notes/same-long-extension",
+        name: "NorthWest.markdown-with-a-long-synthetic-test-extension",
+        start: "NorthWest",
+        end: "extension",
+      },
+    ];
+    const answers = { answers: { deploy_target: files.slice(1).map(({ uri }) => uri) } };
+    const gateway = await installMockGateway(page, {
+      featureMethods: ["question.get", "question.resolve", "mcp.app.formResource"],
       methodResponses: {
         "question.get": { question: request },
-        "mcp.app.formResource": { resources: [{ uri: "review://notes", name }] },
+        "mcp.app.formResource": { resources: files.map(({ uri, name }) => ({ uri, name })) },
+        "question.resolve": { status: "answered", answers },
       },
     });
     await page.goto(new URL("ask/" + request.id, suite.server.baseUrl).toString());
     const panel = page.locator(".chat-question-panel");
     const input = panel.getByLabel("Notes file");
-    const remove = button(panel, "Remove");
     await input.waitFor();
     const checkFit = async () => {
       const overflow = await panel.evaluate((el) => el.scrollWidth - el.clientWidth);
       expect(overflow).toBeLessThanOrEqual(1);
     };
     await checkFit();
-    await input.setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Notes") });
-    await remove.waitFor();
+    const chooser = page.waitForEvent("filechooser");
+    await input.tap();
+    await (
+      await chooser
+    ).setFiles(
+      files.map(({ name }) => ({ name, mimeType: "text/plain", buffer: Buffer.from("Notes") })),
+    );
+    for (const { name, start: expectedStart, end: expectedEnd } of files) {
+      const row = panel.locator(".chat-question-panel__selected-resource").filter({
+        has: page.getByRole("button", { name: `Remove ${name}`, exact: true }),
+      });
+      const label = row.locator("summary > span");
+      await label.waitFor();
+      const layout = await label.evaluate(
+        (element, { start, end }) => {
+          const [head, tail] = element.children;
+          const rect = element.getBoundingClientRect();
+          if (!head || !tail) {
+            throw new Error("Expected leading and trailing filename segments");
+          }
+          const first = head.textContent ? head : tail;
+          const visible = (segment: Element, value: string, fromEnd = false) => {
+            const node = segment.firstChild;
+            const text = node?.textContent ?? "";
+            if (!node || !(fromEnd ? text.endsWith(value) : text.startsWith(value))) {
+              return false;
+            }
+            const offset = fromEnd ? text.length - value.length : 0;
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + value.length);
+            const ink = range.getBoundingClientRect();
+            const clip = segment.getBoundingClientRect();
+            return ink.width > 0 && ink.left >= clip.left - 1 && ink.right <= clip.right + 1;
+          };
+          return {
+            compact: rect.height <= Number.parseFloat(getComputedStyle(element).lineHeight) + 1,
+            start: visible(first, start),
+            end: visible(tail, end, true),
+            right: rect.right,
+          };
+        },
+        { start: expectedStart, end: expectedEnd },
+      );
+      expect(layout, name).toMatchObject({ compact: true, start: true, end: true });
+      const action = await button(row, `Remove ${name}`).boundingBox();
+      expect(action?.width).toBeGreaterThanOrEqual(44);
+      expect(action?.height).toBeGreaterThanOrEqual(44);
+      expect(action?.x).toBeGreaterThan(layout.right);
+    }
     await checkFit();
-    const filename = panel.getByText(name, { exact: true });
-    const label = await filename.boundingBox();
-    const action = await remove.boundingBox();
-    expect(await filename.getAttribute("title")).toBe(name);
-    expect(await filename.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-    expect(label!.x + label!.width).toBeLessThan(action!.x);
-    expect(label!.y).toBeGreaterThanOrEqual(action!.y - 1);
-    expect(label!.y + label!.height).toBeLessThanOrEqual(action!.y + action!.height + 1);
-    await remove.tap();
-    await remove.waitFor({ state: "detached" });
-    await checkFit();
-    expect(await button(panel, "Submit").isDisabled()).toBe(true);
+    const removeAmber = button(panel, `Remove ${amber.name}`);
+    const amberSummary = removeAmber.locator("..").locator("summary");
+    expect(await amberSummary.getAttribute("aria-label")).toBe(amber.name);
+    const fullName = amberSummary.locator("..").locator(":scope > span");
+    await amberSummary.tap();
+    expect(await fullName.isVisible()).toBe(true);
+    expect(await fullName.textContent()).toBe(amber.name);
+    await amberSummary.tap();
+    expect(await fullName.isVisible()).toBe(false);
+    await input.press("Tab");
+    await expectFocused(amberSummary);
+    await page.keyboard.press("Enter");
+    expect(await fullName.isVisible()).toBe(true);
+    await page.keyboard.press("Space");
+    expect(await fullName.isVisible()).toBe(false);
+    await page.keyboard.press("Tab");
+    await expectFocused(removeAmber);
+    expect(await gateway.getRequests("question.resolve")).toEqual([]);
+    await removeAmber.tap();
+    await removeAmber.waitFor({ state: "detached" });
+    await button(panel, `Remove ${violet.name}`).waitFor();
+    await button(panel, "Submit").tap();
+    await expectResolution(gateway, { id: request.id, answers });
   });
 
   it("keeps a long /ask document on one scroller with reachable answers at phone width", async () => {
