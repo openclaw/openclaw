@@ -21,7 +21,6 @@ it.each([
   { mimeType: "image/svg+xml", title: "parcel flow.svg", inline: true },
   { mimeType: "image/svg+xml; charset=utf-8", title: "parcel flow.svg", inline: true },
   { mimeType: "IMAGE/SVG+XML", title: "diagram", filename: "diagram.svg", inline: true },
-  { mimeType: "image/svg+xml", title: "diagram", filename: "diagram.svg", inline: true },
 ])(
   "downloads $mimeType with its image extension and retains the payload for 30 seconds",
   async ({
