@@ -1,4 +1,4 @@
-import type { proto } from "baileys";
+import { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -38,13 +38,16 @@ function revoke(id: string, target: string, group: string, n: number, sender = "
   };
 }
 
-it("applies direct chat edits and withdrawals only to buffered messages", async () => {
-  const onMessage = vi.fn<InboxOnMessage>(async () => {});
-  const { listener, sock } = await startInboxMonitor(onMessage, { debounceMs: 250 });
+it("preserves buffered DM edits and withdrawals across a failed callback and restart", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+  const options = { debounceMs: 500, durableInboundQueue: queue };
+  const onMessage = vi.fn<InboxOnMessage>(async () => {}).mockRejectedValueOnce(new Error("retry"));
+  const { listener, sock } = await startInboxMonitor(onMessage, options);
   const direct = (id: string, n: number, message: proto.IMessage) => ({
     key: { remoteJid: "999@s.whatsapp.net", fromMe: false, id },
     messageTimestamp: 1_700_000_000 + n,
-    message,
+    message: proto.Message.fromObject(message),
   });
   try {
     sock.ev.emit("messages.upsert", {
@@ -64,13 +67,31 @@ it("applies direct chat edits and withdrawals only to buffered messages", async 
           },
         }),
         direct("withdraw", 3, { protocolMessage: { type: 0, key: { id: "b" } } }),
+        direct("c", 4, { conversation: "survivor" }),
       ],
     });
     await waitForInboundWorkDrained();
   } finally {
     await listener.close();
   }
-  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(["corrected"]);
+  expect(onMessage).toHaveBeenCalledTimes(1);
+  expect(sock.readMessages).not.toHaveBeenCalled();
+  expect(await queue.listPending({ limit: "all" })).toHaveLength(5);
+
+  vi.setSystemTime(Date.now() + 3_000);
+  const retry = await startInboxMonitor(onMessage, options);
+  try {
+    await waitForInboundWorkDrained();
+  } finally {
+    await retry.listener.close();
+  }
+  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual([
+    "corrected\nsurvivor",
+    "corrected\nsurvivor",
+  ]);
+  expect(retry.sock.readMessages).toHaveBeenCalledTimes(5);
+  expect(await queue.listPending({ limit: "all" })).toEqual([]);
+  expect(await queue.listClaims()).toEqual([]);
 });
 
 it("uses the latest text and native mention for edits to buffered group messages", async () => {

@@ -80,10 +80,12 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       if (!protocol?.key?.id) {
         return null;
       }
-      if (protocol.type === proto.Message.ProtocolMessage.Type.REVOKE) {
+      // Baileys writes enum names to the durable queue but delivers numbers on the socket.
+      const type = proto.Message.ProtocolMessage.fromObject({ type: protocol.type }).type;
+      if (type === proto.Message.ProtocolMessage.Type.REVOKE) {
         revision = { id: protocol.key.id, message: null };
       } else if (
-        protocol.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT &&
+        type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT &&
         protocol.editedMessage &&
         hasInboundUserContent(protocol.editedMessage)
       ) {
