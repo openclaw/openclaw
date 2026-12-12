@@ -33,8 +33,8 @@ export type DoctorDeprecationCompatRecord = {
   notes?: string;
 };
 
-const DOCTOR_COMPAT_RENEWED_AT = "2026-08-29";
-const DOCTOR_COMPAT_RENEWED_REMOVE_AFTER = "2026-11-29";
+const DOCTOR_COMPAT_RENEWED_AT = "2026-12-12";
+const DOCTOR_COMPAT_RENEWED_REMOVE_AFTER = "2027-03-12";
 
 type CompatRecordInput = Omit<
   DoctorDeprecationCompatRecord,
@@ -81,7 +81,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-10-16",
     deprecated: "2026-10-16",
     warningStarts: "2026-10-16",
-    removeAfter: "2026-11-29",
+    previousRemoveAfter: "2026-11-29",
+    renewedAt: DOCTOR_COMPAT_RENEWED_AT,
+    removeAfter: "2027-03-12",
     source:
       "pre-July JSON runtime state, OAuth sidecars, cron jobs, queues, and sandbox registries",
     migration: "src/commands/doctor-retired-state-repair.ts",

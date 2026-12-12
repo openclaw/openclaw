@@ -1,4 +1,4 @@
-// Temporary #174343 OAuth upgrade dead-end repair; remove after 2026-11-29 with
+// Temporary #174343 OAuth upgrade dead-end repair; remove after 2027-03-12 with
 // Doctor compat record doctor-pre-july-retired-state.
 import * as childProcess from "node:child_process";
 import { createDecipheriv, hash } from "node:crypto";
