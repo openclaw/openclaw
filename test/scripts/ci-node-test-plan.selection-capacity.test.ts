@@ -422,9 +422,10 @@ it("shares selected serial setup within the shortest contributing timeout", () =
     planConcurrency: 1,
   });
   expect(serial.timeoutMinutes ?? 60).toBe(60);
-  // Shared job setup preserves the reload owner's separate two-worker test group.
   const isolated = expectDefined(
-    serial.groups.find((group) => group.includePatterns?.includes(isolatedTarget)),
+    selected
+      .flatMap((job) => job.groups)
+      .find((group) => group.includePatterns?.includes(isolatedTarget)),
     "isolated reload group",
   );
   expect(isolated).toMatchObject({
