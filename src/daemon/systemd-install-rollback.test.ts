@@ -69,20 +69,26 @@ async function createInstallFixture() {
   return { env, unit, environment, originals, installArgs };
 }
 
-it("does not replace a colliding legacy name whose effective command is a Node host", async () => {
-  const { env, unit, installArgs } = await createInstallFixture();
-  const legacy = path.join(path.dirname(unit), "openclaw-node-work.service");
-  const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
-  await fs.writeFile(legacy, original, { mode: 0o600 });
-  native.read.mockResolvedValue({ programArguments: ["/usr/bin/openclaw", "node", "run"] });
-  await expect(
-    stageSystemdService({
-      ...installArgs,
-      env: { ...env, OPENCLAW_PROFILE: "node-work", OPENCLAW_SYSTEMD_UNIT: undefined },
-    }),
-  ).rejects.toThrow("Gateway service identity could not be verified");
-  expect(await fs.readFile(legacy, "utf8")).toBe(original);
-});
+it.each([undefined, "gateway"])(
+  "does not replace an effective Node host with a %s service marker",
+  async (kind) => {
+    const { env, unit, installArgs } = await createInstallFixture();
+    const legacy = path.join(path.dirname(unit), "openclaw-node-work.service");
+    const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
+    await fs.writeFile(legacy, original, { mode: 0o600 });
+    native.read.mockResolvedValue({
+      programArguments: ["/usr/bin/openclaw", "node", "run"],
+      environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : undefined,
+    });
+    await expect(
+      stageSystemdService({
+        ...installArgs,
+        env: { ...env, OPENCLAW_PROFILE: "node-work", OPENCLAW_SYSTEMD_UNIT: undefined },
+      }),
+    ).rejects.toThrow("Gateway service identity could not be verified");
+    expect(await fs.readFile(legacy, "utf8")).toBe(original);
+  },
+);
 
 it.each([false, true])(
   "retains generated input referenced by a concurrent unit edit (replacement=%s)",

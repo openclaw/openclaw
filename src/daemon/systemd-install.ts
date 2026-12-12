@@ -242,6 +242,7 @@ async function writeSystemdUnit(
           : undefined;
         const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
         if (
+          (entrypoint !== undefined && command?.programArguments[entrypoint + 1] === "node") ||
           (kind && kind !== GATEWAY_SERVICE_KIND) ||
           (kind !== GATEWAY_SERVICE_KIND &&
             (entrypoint === undefined || command?.programArguments[entrypoint + 1] !== "gateway"))
