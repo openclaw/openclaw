@@ -275,6 +275,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
         await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
           refreshPreparedModelRuntimeSnapshots(cfg, {
             agentIds: new Set([agentId]),
+            startup: "background",
             defaultWorkspaceDir,
             catalogMode: "static",
             allowGatewaySubagentBinding: true,
