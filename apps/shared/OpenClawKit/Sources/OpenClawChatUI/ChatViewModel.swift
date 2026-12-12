@@ -253,14 +253,7 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = [] {
-        didSet {
-            if !oldValue.elementsEqual(self.legacySessions, by: { $0.key == $1.key && $0.agentId == $1.agentId }) {
-                self.sessionRosterIndex = nil
-            }
-        }
-    }
-
+    var legacySessions: [OpenClawChatSessionEntry] = []
     @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
