@@ -393,8 +393,12 @@ export function createGitHubPublicationCoordinator(params: {
                 requester: policy,
                 assertCurrent,
               })
-                .then(({ result }) =>
-                  writeBinding(
+                .then(({ result }) => {
+                  // A head repository deleted right after the push has no head to bind.
+                  if (!result.head) {
+                    throw new Error("published pull request has no head repository");
+                  }
+                  return writeBinding(
                     {
                       owner: { agentId: row.agent_id, sessionKey: row.session_key },
                       storePath: owner.loaded.storePath,
@@ -408,8 +412,8 @@ export function createGitHubPublicationCoordinator(params: {
                       origin: "session-publication",
                       preparedHeadCommit: published.headCommit,
                     },
-                  ),
-                )
+                  );
+                })
                 .catch((error: unknown) => {
                   log.warn("Published pull request was not bound to the session", {
                     requestId: row.request_id,
