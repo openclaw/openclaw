@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseTelegramThreadId } from "./src/outbound-params.js";
 import {
   normalizeTelegramLookupTarget,
@@ -8,17 +9,20 @@ import {
 import { resolveTelegramSendThreadSpec } from "./src/thread-spec.js";
 
 type Route = { to?: string; threadId?: string | number | null };
-type Fact = Readonly<Record<string, string | number | undefined>>;
+type Fact = Readonly<{
+  requestedTo: string;
+  requestedThreadId?: number;
+  chatId: string;
+  threadId?: number;
+  threadScope?: string;
+}>;
 
 export function captureTransportContext(result: {
   meta?: Record<string, unknown>;
 }): Fact | undefined {
-  const value = result.meta?.telegramPreparedRoute;
-  if (!value || typeof value !== "object") {
-    return undefined;
-  }
-  const route = value as Record<string, unknown>;
+  const route = asOptionalRecord(result.meta?.telegramPreparedRoute);
   if (
+    !route ||
     typeof route.requestedTo !== "string" ||
     typeof route.chatId !== "string" ||
     !normalizeTelegramChatId(route.chatId) ||
@@ -69,12 +73,12 @@ export function resolveDeliveryPlacement(params: {
   ) {
     return undefined;
   }
-  const chatId = (facts[0]?.chatId as string | undefined) ?? requestedChat;
+  const chatId = facts[0]?.chatId ?? requestedChat;
   if (!chatId) {
     return undefined;
   }
   const thread = facts[0]
-    ? { id: facts[0].threadId as number | undefined, scope: facts[0].threadScope }
+    ? { id: facts[0].threadId, scope: facts[0].threadScope }
     : resolveTelegramSendThreadSpec({
         targetMessageThreadId: target.messageThreadId,
         targetDirectMessagesTopicId: target.directMessagesTopicId,

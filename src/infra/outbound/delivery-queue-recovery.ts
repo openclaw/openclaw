@@ -687,7 +687,7 @@ async function drainQueuedEntry(
         retainSpoolArtifacts: true,
         onPostSendMarkerError: (error) => {
           opts.log.warn(
-            `Delivery entry ${entry.id} failed to persist post-send state: ${formatErrorMessage(error)}`,
+            `Delivery entry ${entry.id} failed to persist post-send state${producerClaimId ? "" : "; falling back to direct ack"}: ${formatErrorMessage(error)}`,
           );
         },
       },

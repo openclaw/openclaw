@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
@@ -20,7 +21,9 @@ type RecordedPlacement = DeliveryPlacementEvidence & {
 type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
 type PlacementProof = { canonicalTo?: string };
 type PlacementApi = {
-  captureTransportContext?: (result: OutboundDeliveryResult) => TransportContext | undefined;
+  captureTransportContext?: (result: {
+    meta?: Record<string, unknown>;
+  }) => TransportContext | undefined;
   resolveDeliveryPlacement?: (params: {
     intended: PlacementContext;
     reported: DeliveryPlacementEvidence;
@@ -58,7 +61,8 @@ export function resolveDeliveryPlacementEvidence(
       ? {}
       : undefined;
   }
-  const preparedThreadId = (placement as RecordedPlacement).preparedThreadId;
+  const recorded: RecordedPlacement = placement;
+  const preparedThreadId = recorded.preparedThreadId;
   const intended =
     context.threadId == null && preparedThreadId != null
       ? { ...context, threadId: preparedThreadId }
@@ -68,7 +72,7 @@ export function resolveDeliveryPlacementEvidence(
     return api.resolveDeliveryPlacement({
       intended,
       reported: placement,
-      contexts: (placement as RecordedPlacement).transportContexts ?? [],
+      contexts: recorded.transportContexts ?? [],
     });
   }
   const targets = placement.targets.length ? placement.targets : [intended.to];
@@ -126,12 +130,13 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
         }
         // SAFETY: only optional receipt fields are read after excluding primitives and arrays.
         const record = item as Record<string, unknown>;
-        if (channel && record.meta) {
+        const meta = asOptionalRecord(record.meta);
+        if (channel && meta) {
           if (!apiLoaded) {
             api = placementApi(channel);
             apiLoaded = true;
           }
-          const fact = api?.captureTransportContext?.(record as OutboundDeliveryResult);
+          const fact = api?.captureTransportContext?.({ meta });
           if (fact) {
             transportContexts.push(Object.freeze({ ...fact }));
           }
