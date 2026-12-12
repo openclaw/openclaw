@@ -86,7 +86,34 @@ describe("elevenlabs speech provider", () => {
       timeoutMs: 1_000,
     });
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
+    expect(config?.voiceId).toBeUndefined();
   });
+
+  it.each([
+    [undefined, "macLocalVoice123", "macLocalVoice123"],
+    ["gatewayVoice456", undefined, "gatewayVoice456"],
+    [undefined, undefined, "pMsXgVXv3BLzUgSXRplE"],
+  ])(
+    "synthesizes Talk with configured voice %s and client voice %s",
+    async (configured, client, expected) => {
+      const config = expectDefined(
+        provider.resolveTalkConfig,
+        "resolveTalkConfig",
+      )({
+        cfg: {},
+        baseTtsConfig: { providers: { elevenlabs: request.providerConfig } },
+        talkProviderConfig: configured === undefined ? {} : { voiceId: configured },
+        timeoutMs: request.timeoutMs,
+      });
+      await provider.synthesize({
+        ...request,
+        target: "audio-file",
+        providerConfig: config,
+        providerOverrides: client === undefined ? {} : { voiceId: client },
+      });
+      expect(sentRequest().url.pathname).toBe("/v1/text-to-speech/" + expected);
+    },
+  );
 
   it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
