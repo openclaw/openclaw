@@ -135,7 +135,9 @@ availability. Select Luna independently of the conversational model:
 
 An agent override selects its own decision model; an empty string disables
 that agent's decisions instead of inheriting the default. This does not change
-primary, fallback, utility, thinking, or Fast settings.
+primary, fallback, utility, thinking, or Fast settings. If ClawRouter explicitly
+rejects a faster Responses tier before accepting the request, OpenClaw retries at
+a slower tier for that request only.
 
 The bundled `clawrouter` owner implements native OpenAI Decisions for Boolean,
 choice, and score questions. Inputs are explicit text/JSON or inline PNG, JPEG,

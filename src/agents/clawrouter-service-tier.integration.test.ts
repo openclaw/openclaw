@@ -138,7 +138,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
               requestId: request.headers["x-request-id"],
               body: JSON.parse(bodyText),
             });
-            if (mode === "reject-tier") {
+            if (mode === "reject-tier" && requests.at(-1)?.body.service_tier !== "default") {
               respondJson(
                 reply,
                 {
@@ -424,9 +424,28 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     expect(requests).toHaveLength(before);
   });
 
-  it("surfaces a disallowed requested tier with allowed tiers and never silently downgrades", async () => {
-    const request = await rejectedCall("reject-tier", { override: { fastMode: true } });
-    expect(request.body.service_tier).toBe("priority");
+  it("retries an explicitly rejected Fast request at Standard without changing the next turn", async () => {
+    const before = requests.length;
+    const params = { override: { fastMode: true } };
+    mode = "reject-tier";
+    try {
+      const result = await call(params);
+      expect(result.stopReason).toBe("stop");
+      expect(result.content).toMatchObject([{ type: "text", text: "fixture answer" }]);
+    } finally {
+      mode = "complete";
+    }
+    const first = requests[before]!;
+    expect(first.body.service_tier).toBe("priority");
+    expect(requests.slice(before + 1)).toEqual([
+      { ...first, body: { ...first.body, service_tier: "default" } },
+    ]);
+    expect((await call(params)).stopReason).toBe("stop");
+    expect(requests.at(-1)?.body.service_tier).toBe("priority");
+  });
+
+  it("does not promote a rejected Flex tier", async () => {
+    await rejectedCall("reject-tier", { configured: { serviceTier: "flex" } });
   });
 
   it.each([true, "ultrafast"] as const)(

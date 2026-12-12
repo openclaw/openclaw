@@ -37,6 +37,13 @@ export function nextResponsesServiceTier(
   if (!isResponsesServiceTierRejection(error)) {
     return undefined;
   }
+  return lowerResponsesServiceTier(requestedTier, model);
+}
+
+export function lowerResponsesServiceTier(
+  requestedTier: unknown,
+  model?: Model,
+): "priority" | "default" | undefined {
   if (requestedTier === "ultrafast") {
     const tiers =
       model?.compat && "supportedServiceTiers" in model.compat

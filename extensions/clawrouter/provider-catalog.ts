@@ -488,11 +488,9 @@ function buildRoutedModel(
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
     // A family comes from the bundled catalog's declaration, never from this row's id.
     ...(identityFacts?.family ? { family: identityFacts.family } : {}),
-    input:
-      parseCatalogInput(endpointFacts?.input) ??
+    input: parseCatalogInput(endpointFacts?.input) ??
       parseCatalogInput(row?.input) ??
-      identityFacts?.input ??
-      ["text"],
+      identityFacts?.input ?? ["text"],
     cost: pricing
       ? {
           input: microsPerMillionToCost(
@@ -659,6 +657,11 @@ export function normalizeClawRouterResolvedModel(
   };
 }
 
+// Private in-process handoff to the Responses transport; never serialized or configurable.
+const retryRejectedClawRouterTier = Symbol.for(
+  "openclaw.internal.clawrouter.retryOnServiceTierNotAllowed",
+);
+
 export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): ProviderRuntimeModel {
   // OpenAI Responses treats omitted tool strictness as strict, so every optional tool input
   // becomes required. Configured and catalog rows both dispatch here; declaring support makes
@@ -669,12 +672,16 @@ export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): Prov
     model.compat?.supportsStrictMode === undefined
       ? { ...model, compat: { ...model.compat, supportsStrictMode: true } }
       : model;
-  const route = readRouteMetadata(prepared.params);
+  const requestModel =
+    prepared.api === "openai-responses"
+      ? { ...prepared, [retryRejectedClawRouterTier]: true }
+      : prepared;
+  const route = readRouteMetadata(requestModel.params);
   if (!route) {
-    return prepared;
+    return requestModel;
   }
   return {
-    ...prepared,
+    ...requestModel,
     params: stripRouteMetadata(prepared.params),
     ...(route.upstreamModel && route.upstreamModel !== model.id ? { id: route.upstreamModel } : {}),
   };
