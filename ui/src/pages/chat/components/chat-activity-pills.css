@@ -175,6 +175,14 @@
 .chat-activity-pills [data-family="progress"] .activity-pill__label {
   flex: 1;
 }
+/* The Home dock sizes the task to its title; long titles keep the mobile cap and the count. */
+.chat-activity-pills[data-navigates="true"] [data-family="progress"][data-counted="true"] {
+  width: auto;
+  max-width: min(224px, calc(100cqw - 4px));
+}
+.chat-activity-pills[data-navigates="true"] [data-family="progress"] .activity-pill__label {
+  flex: 0 1 auto;
+}
 .chat-activity-pills .activity-pill__label[data-overflow] {
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
 }

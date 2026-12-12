@@ -578,6 +578,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
       class="chat-activity-pills"
       hidden={!hasVisibleChatActivityPills(props)}
       data-presented={props.presented ? "true" : "false"}
+      data-navigates={props.navigates ? "true" : undefined}
       role="group"
       aria-label={t("chat.activityPills.label")}
       onKeyDown={navigate}

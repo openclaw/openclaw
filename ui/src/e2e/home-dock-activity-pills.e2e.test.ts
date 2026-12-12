@@ -66,6 +66,21 @@ function pullRequest(
   };
 }
 
+function progressGeometry(pill: Locator) {
+  return pill.evaluate((element) => {
+    const box = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
+    const pill = element.getBoundingClientRect();
+    const label = box(".activity-pill__label");
+    const count = box(".activity-pill__count");
+    return {
+      width: pill.width,
+      labelToCount: count.left - label.right,
+      countInset: pill.right - count.right,
+      labelOverflow: element.querySelector(".activity-pill__label")!.hasAttribute("data-overflow"),
+    };
+  });
+}
+
 async function capture(page: Page, dock: Locator, name: string) {
   if (!captureUiProofEnabled) {
     return;
@@ -156,6 +171,10 @@ suite.define(() => {
         const strip = (await pills.boundingBox())!;
         const input = (await dock.locator(".agent-chat__input").boundingBox())!;
         expect(strip.y + strip.height).toBeLessThanOrEqual(input.y + 1);
+        // The dock sizes the task pill to its title instead of the fixed mobile width.
+        const short = await progressGeometry(progress);
+        expect(short.labelToCount).toBeLessThanOrEqual(12);
+        expect(short.width).toBeLessThan(224);
         await capture(page, dock, "after-activity");
         await prs.last().focus();
         await pills.press("End");
@@ -163,6 +182,36 @@ suite.define(() => {
           .poll(() => pills.evaluate((el) => el.hasAttribute("data-fade-right")))
           .toBe(false);
         await capture(page, dock, "after-activity-end");
+
+        await prs.last().press("Home");
+        await expect.poll(() => pills.evaluate((el) => el.scrollLeft)).toBe(0);
+        await gateway.setMethodResponse("progressCard.get", {
+          card: {
+            ...progressCard.card,
+            revision: 4,
+            steps: [
+              { step: "Inspect the release branch", status: "completed" },
+              {
+                step: "Verify the release fix on every supported desktop and mobile target",
+                status: "in_progress",
+              },
+              { step: "Report the result", status: "pending" },
+            ],
+          },
+        });
+        await gateway.emitGatewayEvent("progressCard.changed", {
+          sessionKey: homeKey,
+          revision: 4,
+        });
+        await progress.getByText("Verify the release fix", { exact: false }).waitFor();
+        await expect.poll(async () => (await progressGeometry(progress)).labelOverflow).toBe(true);
+        const long = await progressGeometry(progress);
+        expect(long.width).toBeLessThanOrEqual(224.5);
+        expect(long.labelToCount).toBeGreaterThanOrEqual(0);
+        expect(long.countInset).toBeGreaterThan(0);
+        await expect.poll(() => subagents.isVisible()).toBe(true);
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await capture(page, dock, "after-long-title");
 
         await page
           .context()
@@ -184,7 +233,7 @@ suite.define(() => {
         await gateway.setMethodResponse("progressCard.get", { card: null });
         await gateway.emitGatewayEvent("progressCard.changed", {
           sessionKey: homeKey,
-          revision: 2,
+          revision: 5,
         });
         await emitPullRequests(gateway, watchedKey, []);
         await expect.poll(() => dock.locator(".activity-pill").count()).toBe(0);
@@ -194,7 +243,7 @@ suite.define(() => {
         await gateway.setMethodResponse("progressCard.get", progressCard);
         await gateway.emitGatewayEvent("progressCard.changed", {
           sessionKey: homeKey,
-          revision: 3,
+          revision: 6,
         });
         await progress.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(homeKey));
