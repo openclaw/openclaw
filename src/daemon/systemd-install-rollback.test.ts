@@ -69,21 +69,34 @@ async function createInstallFixture() {
   return { env, unit, environment, originals, installArgs };
 }
 
-it.each([undefined, "gateway"])(
-  "does not replace an effective Node host with a %s service marker",
-  async (kind) => {
+it.each([
+  { kind: undefined, explicit: false, profileArg: false },
+  { kind: "gateway", explicit: false, profileArg: true },
+  { kind: "gateway", explicit: true, profileArg: true },
+])(
+  "does not replace an effective Node host ($kind, explicit=$explicit, profileArg=$profileArg)",
+  async ({ kind, explicit, profileArg }) => {
     const { env, unit, installArgs } = await createInstallFixture();
     const legacy = path.join(path.dirname(unit), "openclaw-node-work.service");
     const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
     await fs.writeFile(legacy, original, { mode: 0o600 });
     native.read.mockResolvedValue({
-      programArguments: ["/usr/bin/openclaw", "node", "run"],
+      programArguments: [
+        "/usr/bin/openclaw",
+        ...(profileArg ? ["--profile", "work"] : []),
+        "node",
+        "run",
+      ],
       environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : undefined,
     });
     await expect(
       stageSystemdService({
         ...installArgs,
-        env: { ...env, OPENCLAW_PROFILE: "node-work", OPENCLAW_SYSTEMD_UNIT: undefined },
+        env: {
+          ...env,
+          OPENCLAW_PROFILE: "node-work",
+          OPENCLAW_SYSTEMD_UNIT: explicit ? "openclaw-node-work.service" : undefined,
+        },
       }),
     ).rejects.toThrow("Gateway service identity could not be verified");
     expect(await fs.readFile(legacy, "utf8")).toBe(original);
