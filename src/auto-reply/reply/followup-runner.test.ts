@@ -183,6 +183,34 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it.each([false, true])(
+    "counts a notice as visible but not terminal (answer: %s)",
+    async (answer) => {
+      const onQueuedFollowupSettled = vi.fn();
+      const onObservedReplyDelivery = vi.fn();
+      state.execute.mockImplementationOnce(async ({ onCompactionNoticePayload }) => {
+        await onCompactionNoticePayload({ text: "Compacting" });
+        return createExecution("settled");
+      });
+      state.deliver
+        .mockImplementationOnce(async ({ onObservedReplyDelivery: observe }) => {
+          await observe(false);
+          return { kind: "completed", payloads: [] };
+        })
+        .mockImplementationOnce(async ({ onObservedReplyDelivery: observe }) => {
+          if (answer) {
+            await observe(true);
+          }
+          return { kind: "completed", payloads: [] };
+        });
+      await createRunner({ opts: { onObservedReplyDelivery, onQueuedFollowupSettled } })(
+        turn.queued,
+      );
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+      expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("completed", answer);
+    },
+  );
+
   it.each([
     { kind: "pending", failed: false, visible: false },
     { kind: "pending", failed: true, visible: false },

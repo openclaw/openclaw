@@ -282,13 +282,8 @@ export function createSlackProgressRuntime(runtimeParams: {
     await draftStream?.dropDetachedMessages();
   };
 
-  const appendNativeProgressCompletion = async (isError: boolean) => {
+  const appendNativeProgressCompletion = async () => {
     const session = delivery.streamSession;
-    if (isError) {
-      nativeProgressTerminalStatus = "error";
-    } else if (nativeProgressTerminalStatus === "silent") {
-      nativeProgressTerminalStatus = "complete";
-    }
     if (!session || delivery.streamFailed || nativeStream.completionSent) {
       return;
     }
@@ -349,6 +344,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     resolveSummaryActivity,
     getSnapshot: () => withCommentaryNotes(progressDraft.getSnapshot()),
     resolveTitle: resolveNativeProgressTitle,
+    answerStatus: () => nativeProgressTerminalStatus,
     resolveSessionLinks: () => progressCard.resolveSessionLinks(),
     onRolled: (throughCard) => reasoningCards.rollover(throughCard),
     pendingRows: () => reasoningCards.pendingRows(),
@@ -648,12 +644,17 @@ export function createSlackProgressRuntime(runtimeParams: {
     // Optional progress may still be buffered locally. Join its stream so
     // final delivery cannot leave a second message to be flushed by stop.
     const canFinishInStream = delivery.canFinishNativeFinal(payload, streamReady);
+    if (payload.isError) {
+      nativeProgressTerminalStatus = "error";
+    } else if (nativeProgressTerminalStatus === "silent") {
+      nativeProgressTerminalStatus = "complete";
+    }
     if (canFinishInStream) {
       await nativeStream.prepareForAnswer(payload);
       progressDraft.markFinalReplyStarted();
       // Flush the terminal task row before buffering the answer so Slack
       // preserves narration -> plan -> final answer ordering.
-      await appendNativeProgressCompletion(false);
+      await appendNativeProgressCompletion();
       return await delivery.deliverWithStreaming({
         payload,
         kind,
@@ -667,7 +668,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       kind,
       forcedThreadTs: finalThreadTs,
     });
-    await appendNativeProgressCompletion(payload.isError === true);
+    await appendNativeProgressCompletion();
     return result;
   };
 

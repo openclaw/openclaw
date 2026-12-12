@@ -219,6 +219,10 @@ const finalStates = {
 } as const;
 export type SlackProgressFinalStatus = keyof typeof finalStates;
 
+export function isSlackUnansweredTitle(title: string): boolean {
+  return title === finalStates.waiting.title || title === finalStates.silent.title;
+}
+
 function formatProgressAttentionTitle(
   line: ChannelProgressDraftLine,
   finalStatus: SlackProgressFinalStatus | undefined,

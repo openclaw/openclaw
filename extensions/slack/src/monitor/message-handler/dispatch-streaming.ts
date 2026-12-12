@@ -9,6 +9,7 @@ import { trackSlackDraftMessage } from "../../draft-message-boundaries.js";
 import { formatSlackError } from "../../errors.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
 import { emitSlackMessageSentHooks } from "../../message-sent-hook.js";
+import { isSlackUnansweredTitle } from "../../progress-blocks.js";
 import {
   prepareSlackReply,
   resolveSlackReplyBlocks,
@@ -286,7 +287,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
    * then still shows its last streamed state. `chunksRejected`: closeout
    * chunks did not reach the message, so the caller still owns that content.
    */
-  const finishStream = async (chunks?: AnyChunk[]) => {
+  const finishStream = async (chunks?: AnyChunk[], continuing = false) => {
     state.streamBoundary?.stop();
     state.streamBoundary = null;
     const session = state.streamSession;
@@ -298,15 +299,29 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
           state.observedReplyDelivery ||= session.delivered;
         } catch (error) {
           if (error instanceof SlackStreamMessageTooLongError && chunks?.length) {
-            // The closeout pushed the message past Slack's size. Stop without
-            // it so the message still leaves streaming state.
-            runtime.error?.(
-              danger(
-                "slack-stream: Slack rejected the closeout with msg_too_long; stopping without it",
-              ),
-            );
             markSlackStreamFallbackDelivered(session);
-            await stopStream(session);
+            const title = chunks.find((chunk) => chunk.type === "plan_update");
+            const unanswered =
+              !continuing && title && isSlackUnansweredTitle(title.title) ? title : undefined;
+            if (unanswered && chunks.length > 1) {
+              try {
+                landed = !(await stopStream(session, [unanswered])).rejected;
+              } catch (retryError) {
+                if (!(retryError instanceof SlackStreamMessageTooLongError)) {
+                  throw retryError;
+                }
+                markSlackStreamFallbackDelivered(session);
+              }
+            }
+            if (!landed && !session.stoppedBySlack) {
+              await stopStream(session);
+              if (unanswered && !session.stoppedBySlack) {
+                await deliverPreparedReply(
+                  prepareSlackReply({ text: unanswered.title }, markdownOptions),
+                  session.threadTs,
+                );
+              }
+            }
             state.observedReplyDelivery ||= session.delivered;
           } else if (error instanceof SlackStreamNotDeliveredError) {
             await deliverPendingStreamFallback(session, error);
@@ -331,7 +346,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
    */
   const sealStream = async (chunks?: AnyChunk[]) => {
     const threadTs = state.streamSession?.threadTs ?? state.nativeProgressStreamThreadTs;
-    const finished = await finishStream(chunks);
+    const finished = await finishStream(chunks, true);
     if (state.streamSession?.stoppedBySlack) {
       return undefined;
     }
