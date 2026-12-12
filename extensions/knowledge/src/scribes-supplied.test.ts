@@ -4,9 +4,9 @@ import { Check } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { parseScribeRecipe } from "./scribe-contributions.js";
-import { DRAFTED_TOOLS } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
+  DRAFTED_TOOLS,
   defaultOptions,
   ongoingSetup,
   runPrompt,

@@ -226,6 +226,41 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 
 const isBuiltIn = (id: string): id is BuiltInScribeId => SCRIBES.some((scribe) => scribe.id === id);
 
+export const DRAFTED_TOOLS = [
+  "skills_read",
+  ...[
+    "annotate",
+    "attach",
+    "attachment",
+    "connections",
+    "correct",
+    "create_claim",
+    "create_relationship",
+    "edit_body",
+    "evidence_read",
+    "extract_section",
+    "grep",
+    "history",
+    "lookup",
+    "merge",
+    "mutation",
+    "ontology",
+    "publish_batch",
+    "record",
+    "records",
+    "remember",
+    "resume",
+    "save_page",
+    "scribe_checkpoint",
+    "source_check",
+    "status",
+    "supersede",
+    "timeline",
+    "verify",
+    "withdraw",
+  ].map((tool) => `knowledge_${tool}`),
+];
+
 export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const SCRIBE_ID = /^([a-z0-9][a-z0-9._-]{0,63}:)?[a-z][a-z0-9-]{0,47}$/;

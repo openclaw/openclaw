@@ -2,45 +2,16 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord, truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 import { SCRIBE_ASSESSMENT_LIMITS as limits } from "./limits.js";
-import { listWords, SCRIBE_NAME, SCRIBES, type ScribeDefinition } from "./scribes-catalog.js";
+import {
+  DRAFTED_TOOLS,
+  listWords,
+  SCRIBE_NAME,
+  SCRIBES,
+  type ScribeDefinition,
+} from "./scribes-catalog.js";
 
 const DRAFTED_SCHEDULE = "0 7 * * *";
 const DRAFTED_PREFIX = "knowledge:";
-
-export const DRAFTED_TOOLS = [
-  "skills_read",
-  ...[
-    "annotate",
-    "attach",
-    "attachment",
-    "connections",
-    "correct",
-    "create_claim",
-    "create_relationship",
-    "edit_body",
-    "evidence_read",
-    "extract_section",
-    "grep",
-    "history",
-    "lookup",
-    "merge",
-    "mutation",
-    "ontology",
-    "publish_batch",
-    "record",
-    "records",
-    "remember",
-    "resume",
-    "save_page",
-    "scribe_checkpoint",
-    "source_check",
-    "status",
-    "supersede",
-    "timeline",
-    "verify",
-    "withdraw",
-  ].map((tool) => `knowledge_${tool}`),
-];
 
 const ESCAPES: Record<string, string> = { "-": "--", ".": "-d", _: "-u" };
 const draftId = (kind: "p" | "s", id: string) => {
