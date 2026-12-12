@@ -10,7 +10,7 @@ import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { statIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../security/scan-paths.js";
 import { escapeRegExp } from "../../shared/regexp.js";
-import { findCodeRegions } from "../../shared/text/code-ranges.js";
+import { type CodeRegion, findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
 
 const LITERAL_SECRET_PATTERN =
   /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])|-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----\r?\n(?=(?:[A-Za-z0-9+/=]\r?\n?){48,}-----END \1-----)(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----/;
@@ -86,25 +86,15 @@ export function isScannable(filePath: string): boolean {
   return SCANNABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
-type MarkdownCodePayloadRange = {
-  start: number;
-  end: number;
-};
-
-function findMarkdownCodePayloadRanges(source: string): MarkdownCodePayloadRange[] | null {
+/** Code payloads exclude fence info strings; a parse failure keeps every finding. */
+function findMarkdownCodePayloads(source: string): CodeRegion[] | undefined {
   try {
-    const regions = findCodeRegions(source, { includeFenceBounds: true });
-    const ranges: MarkdownCodePayloadRange[] = [];
-    for (const region of regions) {
-      const start = region.fence?.openEnd ?? region.start;
-      const end = region.fence?.closeStart ?? region.end;
-      if (start < end) {
-        ranges.push({ start, end });
-      }
-    }
-    return ranges;
+    return findCodeRegions(source, { includeFenceBounds: true }).map((region) => ({
+      start: region.fence?.openEnd ?? region.start,
+      end: region.fence?.closeStart ?? region.end,
+    }));
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -428,8 +418,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
   const findings: SkillScanFinding[] = [];
   const lines = source.split("\n");
   const heuristicSource = stripCommentsForHeuristics(source);
-  const markdownFile = MARKDOWN_EXTENSIONS.has(path.extname(filePath).toLowerCase());
-  let markdownCodeRanges: MarkdownCodePayloadRange[] | null | undefined;
+  const markdownCode = MARKDOWN_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+    ? findMarkdownCodePayloads(source)
+    : undefined;
 
   const { methodAliases, namespaceAliases } = collectChildProcessBindings(heuristicSource);
 
@@ -438,9 +429,8 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
       continue;
     }
 
-    const filterMarkdownEval = markdownFile && rule.ruleId === "dynamic-code-execution";
+    const proseExempt = markdownCode && rule.ruleId === "dynamic-code-execution";
     let lineOffset = 0;
-    let markdownRangeIndex = 0;
 
     let acceptedMatches = 0;
     let omittedMatches = 0;
@@ -484,21 +474,12 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           }
         }
 
-        if (filterMarkdownEval && match[0].startsWith("eval")) {
-          if (markdownCodeRanges === undefined) {
-            markdownCodeRanges = findMarkdownCodePayloadRanges(source);
-          }
-          if (markdownCodeRanges !== null) {
-            const matchOffset = lineOffset + match.index;
-            let currentRange = markdownCodeRanges[markdownRangeIndex];
-            while (currentRange && currentRange.end <= matchOffset) {
-              markdownRangeIndex += 1;
-              currentRange = markdownCodeRanges[markdownRangeIndex];
-            }
-            if (!currentRange || matchOffset < currentRange.start) {
-              continue;
-            }
-          }
+        if (
+          proseExempt &&
+          match[0].startsWith("eval") &&
+          !isInsideCode(lineOffset + match.index, markdownCode)
+        ) {
+          continue;
         }
 
         addFinding(line, i + 1);
@@ -516,9 +497,7 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
           addFinding(line, i + 1);
         }
       }
-      if (filterMarkdownEval) {
-        lineOffset += line.length + 1;
-      }
+      lineOffset += line.length + 1;
     }
     if (lastOmittedLine !== undefined) {
       findings.push({
