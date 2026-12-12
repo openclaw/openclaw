@@ -17,6 +17,7 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -172,10 +173,13 @@ it("keeps linked-number and participant edits current without admitting outbound
       whatsapp: {
         groupPolicy: "allowlist",
         groupAllowFrom: ["+123", "+111", "+222"],
-        groups: { "*": { requireMention: true } },
+        groups: { "501@g.us": { requireMention: true }, "502@g.us": { requireMention: true } },
       },
     },
   };
+  let current = cfg;
+  const until = new AbortController();
+  let read = () => "";
   const turns: Array<[string | undefined, string[]]> = [];
   const backgroundTasks = new Set<Promise<unknown>>();
   const handler = createWebOnMessageHandler({
@@ -184,18 +188,50 @@ it("keeps linked-number and participant edits current without admitting outbound
     replyLogger: getChildLogger({ module: "linked-group-edit-test" }),
     verbose: false,
     connectionId: "linked-group-edit",
+    loadConfig: () => current,
     maxMediaBytes: 1024,
     groupHistoryLimit: 10,
     groupHistories: new Map(),
     groupMemberNames: new Map(),
     backgroundTasks,
     replyResolver: async () => undefined,
-    dispatchReplyFromConfig: async ({ ctx }) => {
+    dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+      if (ctx.MessageSid === "mention-502") {
+        const entries = ctx.InboundHistory!;
+        const readBody = replyOptions!.pendingGroupHistory!.retainQueuedRows!(
+          () => entries,
+          until.signal,
+        );
+        read = () => readBody(entries[0]!);
+      }
       turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
       return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
     },
   });
-  const { sock, listener } = await startInboxMonitor(handler, { cfg, debounceMs: 0 });
+  const { sock, listener } = await startInboxMonitor(
+    async (msg) => {
+      if (msg.payload.body === "Denied") {
+        expect(msg.admission.ingress.admission).toBe("dispatch");
+        current = { channels: { whatsapp: { groupPolicy: "disabled" } } };
+      } else if (msg.payload.body === "Removed group") {
+        expect(msg.admission.senderAccess.allowed).toBe(true);
+        current = {
+          channels: {
+            whatsapp: {
+              ...cfg.channels!.whatsapp,
+              groups: { "501@g.us": { requireMention: true } },
+            },
+          },
+        };
+      }
+      try {
+        await handler(msg);
+      } finally {
+        current = cfg;
+      }
+    },
+    { cfg, loadConfig: () => current, debounceMs: 0 },
+  );
   try {
     for (const [sender, group] of [
       ["123", "501"],
@@ -205,27 +241,30 @@ it("keeps linked-number and participant edits current without admitting outbound
       original.key.fromMe = sender === "123";
       sock.ev.emit("messages.upsert", { type: "notify", messages: [original] });
       await waitForInboundWorkDrained();
-      sock.ev.emit("messages.upsert", {
-        type: "notify",
-        messages: [
-          {
-            ...original,
-            key: { ...original.key, id: "edit" },
-            message: {
-              editedMessage: {
-                message: {
-                  protocolMessage: {
-                    type: 14,
-                    key: original.key,
-                    editedMessage: { conversation: "The delivery is Friday." },
+      const edit = async (day: string, participant = original.key.participant) => {
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            {
+              ...original,
+              key: { ...original.key, participant, id: "edit-" + day },
+              message: {
+                editedMessage: {
+                  message: {
+                    protocolMessage: {
+                      type: 14,
+                      key: original.key,
+                      editedMessage: { conversation: day },
+                    },
                   },
                 },
               },
             },
-          },
-        ],
-      });
-      await waitForInboundWorkDrained();
+          ],
+        });
+        await waitForInboundWorkDrained();
+      };
+      await edit("The delivery is Friday.");
       const sent = await listener.sendMessage(group + "@g.us", "Gateway outbound text");
       sock.ev.emit("messages.upsert", {
         type: "notify",
@@ -258,6 +297,23 @@ it("keeps linked-number and participant edits current without admitting outbound
         ],
       });
       await waitForInboundWorkDrained();
+      if (group === "502") {
+        await edit("Removed group");
+        expect([
+          read(),
+          lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body,
+        ]).toEqual(["The delivery is Friday.", "The delivery is Friday."]);
+        await edit("Denied");
+        await edit("Wrong sender", "222@s.whatsapp.net");
+        expect(read()).toBe("The delivery is Friday.");
+        await edit("Saturday");
+        expect(read()).toBe("Saturday");
+        until.abort();
+        await edit("Sunday");
+        expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
+          "Saturday",
+        );
+      }
     }
   } finally {
     await listener.close();

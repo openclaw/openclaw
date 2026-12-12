@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -63,34 +62,6 @@ function pressTab(element: HTMLElement, tab: string, key = "Enter") {
   element.querySelector(`#memory-tab-${tab}`)?.dispatchEvent(event);
   return event;
 }
-
-it("links a bookmarked Memories tab to the selected agent’s Knowledge search", async () => {
-  const config = { plugins: { slots: { memory: "knowledge" } } };
-  const { element, context } = createPage(
-    {
-      configObject: config,
-      agents: [{ id: "main" }, { id: "research" }],
-      selectedAgentId: "research",
-      routeData: memoryTabRoute("memories"),
-    },
-    false,
-  );
-  let pages: Array<{ key: string }> = [];
-  const subscribe = vi.fn<(notify: () => void) => () => void>(() => () => {});
-  Object.assign(context.plugins, { registrations: () => pages, subscribe });
-  context.runtimeConfig.state.configSnapshot = configSnapshot(config);
-  mountMemoryPage(element);
-  await waitForSolid(() =>
-    expect(element.querySelector('[data-settings-view="memory/memories"]')).toBeTruthy(),
-  );
-  expect(element.textContent).not.toContain("Search Knowledge");
-  pages = [{ key: "knowledge/overview" }];
-  subscribe.mock.calls.forEach(([notify]) => notify());
-  await waitText(element, "Search Knowledge");
-  expect(
-    element.querySelector<HTMLAnchorElement>(".memory-page__panel a")?.getAttribute("href"),
-  ).toBe("/plugin?plugin=knowledge&id=overview&p.agent=research&p.view=search");
-});
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));

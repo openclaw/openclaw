@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { LocalWorkspacePausePhase } from "../agents/sandbox/types.js";
 import type { WorktreeGitPolicy } from "../agents/worktrees/checkout-git-config.js";
@@ -585,35 +584,13 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
   }
 }
 
-const GITHUB_CREDENTIAL_ARGS = [
+export const GITHUB_CREDENTIAL_ARGS = [
   "git",
   "-c",
   "credential.helper=",
   "-c",
   "credential.helper=!gh auth git-credential",
 ] as const;
-
-export async function readGitHubPublicationCoauthorTrailers(params: {
-  cwd: string;
-  headCommit: string;
-  command: typeof requirePublicationCommand;
-}): Promise<string[]> {
-  const output = await params.command(
-    [
-      "git",
-      "-c",
-      "trailer.separators=:",
-      "-c",
-      "trailer.co-authored-by.key=Co-authored-by",
-      "show",
-      "-s",
-      "--format=%(trailers:key=Co-authored-by,only,unfold)",
-      params.headCommit,
-    ],
-    { cwd: params.cwd },
-  );
-  return output.split(/\r?\n/u);
-}
 
 export function appendGitHubPublicationMessage(base: string, lines: readonly string[]): string {
   const footer = [...new Set(lines)].join("\n");
@@ -634,58 +611,4 @@ export function hasGitHubPublicationMessageFooter(
   const actual = lines.slice(separator + 1, -1);
   const expected = new Set(coauthorTrailers);
   return actual.length === expected.size && [...expected].every((line) => actual.includes(line));
-}
-
-export function githubPublicationPushArgs(
-  remote: string,
-  headCommit: string,
-  branch: string,
-  expectedRemoteHead: string,
-): string[] {
-  return [
-    ...GITHUB_CREDENTIAL_ARGS,
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "push.pushOption=",
-    "-c",
-    "push.negotiate=false",
-    "push",
-    "--porcelain",
-    "--no-signed",
-    // The executor proves ancestry first. Pin that proof to this exact remote
-    // value (or absence); the lease never substitutes for the fast-forward check.
-    `--force-with-lease=refs/heads/${branch}:${expectedRemoteHead}`,
-    "--no-follow-tags",
-    "--recurse-submodules=no",
-    "--",
-    remote,
-    `${headCommit}:refs/heads/${branch}`,
-  ];
-}
-
-export function githubPublicationRemoteHeadArgs(remote: string, branch: string): string[] {
-  return [...GITHUB_CREDENTIAL_ARGS, "ls-remote", "--refs", remote, `refs/heads/${branch}`];
-}
-
-/** Advances whatever HEAD names (a renamed branch or a detached HEAD), never a branch by name. */
-export function githubPublicationUpdateRefArgs(commit: string, previousHead: string): string[] {
-  return [
-    "git",
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "core.fsmonitor=false",
-    "update-ref",
-    "HEAD",
-    commit,
-    previousHead,
-  ];
-}
-
-export function gitHubPublicationObjectSha(value: unknown): string {
-  if (!isRecord(value) || typeof value.sha !== "string" || !/^[a-f0-9]{40}$/u.test(value.sha)) {
-    throw new Error("GitHub returned an invalid Git object identity.");
-  }
-  return value.sha;
 }
