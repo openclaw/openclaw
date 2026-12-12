@@ -273,6 +273,7 @@ async function prepareTurn(
   signal: AbortSignal,
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability,
   agentId = "main",
+  toolsAllow?: string[],
 ) {
   const sessionId = "configured-" + name;
   const sessionKey = "agent:" + agentId + ":" + sessionId;
@@ -320,6 +321,7 @@ async function prepareTurn(
     prompt: "Use the probe server.",
     skillsSnapshot: { prompt: "", skills: [] },
     senderIsOwner: true,
+    toolsAllow,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
     runId,
     timeoutMs: 60_000,
@@ -525,10 +527,11 @@ it.for([
         .toSorted();
     const before = await snapshot();
     const name = "workshop-" + agentId;
+    const toolsAllow = ["skill_workshop", "skill_library"];
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, human, agentId),
+      await prepareTurn(name, false, signal, human, agentId, toolsAllow),
     );
-    const completionTurn = await prepareTurn(name, true, signal, undefined, agentId);
+    const completionTurn = await prepareTurn(name, true, signal, undefined, agentId, toolsAllow);
     // The plugin withholds Workshop in sandboxed runs even when tool policy allows it.
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();

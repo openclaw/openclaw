@@ -11,6 +11,7 @@ import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-de
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PreparedSessionPermissionPolicy } from "../agents/tool-fs-policy.types.js";
@@ -216,6 +217,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   skillsSnapshot?: SkillSnapshot;
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
+  preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
   /** The local user entry committed for this execution attempt. */
   userTurnEntryId?: string;
@@ -349,6 +351,7 @@ export function mintMcpLoopbackClientGrant(
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
@@ -576,6 +579,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
       skillsSnapshot?: SkillSnapshot;
       bundledTools?: readonly AnyAgentTool[];
+      preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
     }
@@ -615,6 +619,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     captureKey: grant.activeCaptureKey,
     userTurnEntryId: grant.userTurnEntryId,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
+    preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
