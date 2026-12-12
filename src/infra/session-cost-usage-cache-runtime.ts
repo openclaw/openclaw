@@ -141,6 +141,9 @@ async function flushPendingUsageCostRefresh(
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
+  if (maxPublicationWaitMs <= 0) {
+    return;
+  }
   const key = prepared.location.databasePath;
   const pending: Promise<void>[] = [];
   for (const refreshes of usageCostRefreshes.values()) {
@@ -334,18 +337,23 @@ export async function runUsageReportAfterRefresh<
     });
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
-  let missing = false;
+  const missing = new Set<string>();
   const handleMissing = (error: unknown) => {
     if (!(error instanceof MissingUsageTranscriptsError)) {
       throw error;
     }
-    missing = true;
+    for (const file of error.sessionFiles) {
+      missing.add(file);
+    }
   };
   const read = async () => {
     const result = await run();
     signal?.throwIfAborted();
-    if (missing && result.kind === "summary" && result.summary.cacheStatus) {
-      result.summary.cacheStatus.status = "partial";
+    if (missing.size > 0) {
+      result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+      if (result.kind === "summary" && result.summary.cacheStatus) {
+        result.summary.cacheStatus.status = "partial";
+      }
     }
     return result;
   };
@@ -961,6 +969,7 @@ async function runQueuedUsageCostRefresh(
         const waiting = state.readingSessionFiles.size;
         if (error instanceof MissingUsageTranscriptsError) {
           for (const file of error.sessionFiles) {
+            state.pendingSessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.reject(error);
             state.readingSessionFiles.delete(file);
             state.dirtySessionFiles.delete(file);

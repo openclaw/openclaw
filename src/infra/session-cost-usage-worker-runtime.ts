@@ -78,6 +78,11 @@ export type PreparedUsageCostWorker = {
   memory?: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
 };
 
+export function resolveUsageCostSignal(report?: AbortSignal): AbortSignal | undefined {
+  const owner = getAsyncWorkSignal();
+  return report && owner ? AbortSignal.any([owner, report]) : (report ?? owner);
+}
+
 export function prepareUsageCostWorker(params: {
   reportSignal?: AbortSignal;
   agentId: string;
@@ -90,12 +95,8 @@ export function prepareUsageCostWorker(params: {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
 }): PreparedUsageCostWorker {
-  const owner = getAsyncWorkSignal();
-  const reportSignal =
-    params.reportSignal && owner
-      ? AbortSignal.any([owner, params.reportSignal])
-      : params.reportSignal;
-  const signal = reportSignal ?? owner;
+  const signal = resolveUsageCostSignal(params.reportSignal);
+  const reportSignal = params.reportSignal ? signal : undefined;
   const authority = { assertCurrent: () => signal?.throwIfAborted(), authorize() {} };
   let memory: ReturnType<typeof captureSessionActorStorageOwner>;
   for (const scope of [

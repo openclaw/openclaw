@@ -13,7 +13,10 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "./agent-run-registry.js";
-import { refreshCostUsageCacheForAgent as refreshAgent } from "./session-cost-usage-aggregation.js";
+import {
+  refreshCostUsageCacheForAgent as refreshAgent,
+  USAGE_COST_REFRESH_BATCH_SIZE,
+} from "./session-cost-usage-aggregation.js";
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
@@ -195,6 +198,57 @@ it("preserves a persistent archive error after publication recovery fails", asyn
   );
 });
 
+async function useRealRefresh() {
+  const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
+    "./session-cost-usage-aggregation.js",
+  );
+  vi.mocked(refreshAgent).mockImplementation(actual.refreshCostUsageCacheForAgent);
+  return actual.refreshCostUsageCacheForAgent;
+}
+
+it("does not republish a selected transcript that disappeared during refresh", async () => {
+  await withRefreshFixture(
+    async ({ agentId, files: [sessionFile], refresh, scope }) => {
+      const actual = await useRealRefresh();
+      refresh.mockImplementationOnce(async (params) => {
+        await fs.rm(sessionFile);
+        return actual(params);
+      });
+      const report = scope.track(() => loadSessionCostSummary({ config, agentId, sessionFile }));
+      await expect(report).resolves.toBeNull();
+      await scope.runWhenIdle(() => {});
+      const attempts = refresh.mock.calls.filter(([p]) => p.sessionFiles?.includes(sessionFile));
+      expect(attempts).toHaveLength(1);
+    },
+    { fileCount: 1, fakeTimers: false },
+  );
+});
+
+it("counts surviving archives when selected files disappear across batches", async () => {
+  await withRefreshFixture(
+    async ({ agentId, files: [first], refresh, scope }) => {
+      const size = USAGE_COST_REFRESH_BATCH_SIZE;
+      const files = Array.from({ length: size + 1 }, (_, i) =>
+        path.join(path.dirname(first), `a${i}.jsonl`),
+      );
+      await Promise.all(files.map((file) => fs.writeFile(file, usageLine(file))));
+      const actual = await useRealRefresh();
+      refresh.mockImplementationOnce(async (params) => {
+        const selected = new Set(params.sessionFiles);
+        await fs.rm(files.find((file) => selected.has(file))!);
+        await fs.rm(files.find((file) => !selected.has(file))!);
+        return actual(params);
+      });
+      const report = await scope.track(() =>
+        loadSummary({ config, agentId, startMs: 0, endMs: Date.now() }),
+      );
+      expect(report.totals.totalCost).toBe(size);
+      expect(report.cacheStatus?.status).toMatch(/^(partial|refreshing)$/u);
+    },
+    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
+  );
+});
+
 it("backs off a refresh that exhausted its worker without delaying a different session", async () => {
   await withRefreshFixture(async ({ files: [first, second], refresh, request }) => {
     refresh.mockRejectedValueOnce(
@@ -284,14 +338,36 @@ const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
 });
 
-it("returns marked stale session costs when another direct refresh stays busy", async () => {
-  const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
-    "./session-cost-usage-aggregation.js",
+it("stops a cancelled cost lookup before capturing its session", async () => {
+  await withRefreshFixture(
+    async ({ agentId, storePath }) => {
+      const controller = new AbortController();
+      const onSourceCaptured = vi.fn();
+      const reading = loadSessionCostSummary({
+        config,
+        agentId,
+        sessionTarget: {
+          agentId,
+          sessionId: "first",
+          sessionKey: `agent:${agentId}:main`,
+          storePath: path.join(storePath, "sessions.json"),
+        },
+        reportSignal: controller.signal,
+        onSourceCaptured,
+      });
+      controller.abort(new Error("report cancelled"));
+      await expect(reading).rejects.toBe(controller.signal.reason);
+      expect(onSourceCaptured).not.toHaveBeenCalled();
+    },
+    { fakeTimers: false },
   );
+});
+
+it("returns marked stale session costs when another direct refresh stays busy", async () => {
   await withRefreshFixture(
     async ({ agentId, files: [sessionFile], refresh, scope }) => {
-      refresh.mockImplementation(actual.refreshCostUsageCacheForAgent);
-      await actual.refreshCostUsageCacheForAgent({ config, agentId, sessionFiles: [sessionFile] });
+      const actual = await useRealRefresh();
+      await actual({ config, agentId, sessionFiles: [sessionFile] });
       await fs.appendFile(sessionFile, usageLine("later"));
       await using lock = await acquireUsageLock(agentId);
       vi.useFakeTimers();

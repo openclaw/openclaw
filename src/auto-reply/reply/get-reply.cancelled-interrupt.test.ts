@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -6,9 +5,6 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import * as usage from "../../infra/session-cost-usage-aggregation.js";
-import { acquireUsageLock } from "../../infra/session-cost-usage-cache.fixtures.test-support.js";
-import { createUsageTranscriptEntry } from "../../infra/session-cost-usage-fixtures.test-support.js";
 import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -84,41 +80,6 @@ function sdkMessage(body = "/usage cost") {
     CommandAuthorized: true,
   });
 }
-
-it("counts surviving archives when selected files disappear across batches", async () => {
-  const { cfg, state } = await setupReply("followup");
-  const entry = createUsageTranscriptEntry(10, { cost: 1, timestamp: new Date().toISOString() });
-  const write = (name: string) =>
-    state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
-  await write("kept");
-  const report = async () => {
-    const reply = await getSdkReply(sdkMessage(), undefined, cfg);
-    return (Array.isArray(reply) ? reply[0] : reply)?.text;
-  };
-  expect(await report()).toContain("Last 30d $1.00");
-  await using lock = await acquireUsageLock("main");
-  const size = usage.USAGE_COST_REFRESH_BATCH_SIZE;
-  const files = await Promise.all(
-    Array.from({ length: size + 1 }, (_, i) => write(`archive-${i}`)),
-  );
-  const refresh = usage.refreshCostUsageCacheForAgent;
-  let removed = false;
-  using _ = vi.spyOn(usage, "refreshCostUsageCacheForAgent").mockImplementation(async (params) => {
-    const result = await refresh(params);
-    if (result === "busy" && !removed && params.sessionFiles?.length === size) {
-      const selected = new Set(params.sessionFiles);
-      await fs.rm(files.find((file) => selected.has(file))!);
-      await fs.rm(files.find((file) => !selected.has(file))!);
-      removed = true;
-      await lock.release();
-    }
-    return result;
-  });
-  const text = await report();
-  expect(removed).toBe(true);
-  expect(text).toContain(`Last 30d $${size}.00`);
-  expect(text).toContain("Usage totals may be incomplete");
-});
 
 it("settles the session read without releasing input after the aggregate fails", async () => {
   const { cfg } = await setupReply("followup");

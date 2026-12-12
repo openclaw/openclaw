@@ -30,8 +30,8 @@ import {
 } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/restart.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
-import { isUsageCostArgument } from "../commands-registry.data.js";
 import { normalizeCommandBody } from "../commands-registry.js";
+import { isUsageCostArgument } from "../commands-registry.shared.js";
 import { parseActivationCommand } from "../group-activation.js";
 import {
   isSessionDefaultDirectiveValue,

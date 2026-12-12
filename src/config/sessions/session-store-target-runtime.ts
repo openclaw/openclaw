@@ -155,6 +155,7 @@ export async function withSessionStoreTarget<T>(
               },
             },
             pointRead,
+            signal,
           );
           assertCurrent();
         },
@@ -172,6 +173,7 @@ export async function prepareSessionStoreReaderCandidates(
   options: {
     inspection: boolean;
     allowDirect: boolean;
+    signal?: AbortSignal;
     pointRead?: true;
     preparedSource?: SessionStoreWorkerReadScope["preparedSource"];
   },
@@ -211,6 +213,7 @@ export async function prepareSessionStoreReaderCandidates(
               ...(!options.inspection ? { captureIdentity: false as const } : {}),
             },
             options.pointRead,
+            options.signal,
           )
         ).candidates;
   const direct =

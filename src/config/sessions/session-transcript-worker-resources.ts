@@ -502,6 +502,7 @@ export function acquireSessionTranscriptReadResource(storePath: string): History
 export async function prepareSessionStoreCandidatesInWorker(
   request: SessionStoreTargetPreparationRequest,
   pointRead?: true,
+  signal?: AbortSignal,
 ) {
   const { request: prepared, inputBytes } = prepareSessionStoreTargetDiscovery(request);
   const lane = sessionStoreLane;
@@ -515,6 +516,7 @@ export async function prepareSessionStoreCandidatesInWorker(
       },
       {
         diagnosticOperation: "session-target-prepare",
+        signal,
         pointRead,
         inputBytes,
         timeoutMs: 60_000,
