@@ -179,7 +179,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       return;
     }
     batchDecision.decided = true;
-    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), wrappedParams);
     params.onDeliveryBatch?.(Boolean(batchDecision.proof));
   };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
@@ -346,8 +346,16 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
 
   try {
     throwIfProducerLeaseLost();
+    const send = () => deliverOutboundPayloadsCore(wrappedParams);
+    let sendPrepared = send;
     if (queueOwner && params.beforeQueuedSend) {
-      await params.beforeQueuedSend(params.abortSignal);
+      const preparedTo = await params.beforeQueuedSend(params.abortSignal);
+      if (typeof preparedTo === "string") {
+        // Keep the durable intent and replay key intact. Only this live attempt uses the confirmed recipient.
+        wrappedParams.to = preparedTo;
+      } else if (preparedTo) {
+        sendPrepared = () => preparedTo.run(send);
+      }
       throwIfProducerLeaseLost();
       throwIfAborted(params.abortSignal);
     }
@@ -383,7 +391,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     }
     let results: OutboundDeliveryResult[];
     try {
-      results = await deliverOutboundPayloadsCore(wrappedParams);
+      results = await sendPrepared();
       deliveredResults = results;
     } finally {
       decideDeliveryBatch(true);

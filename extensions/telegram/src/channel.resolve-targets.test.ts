@@ -3,12 +3,29 @@ import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runt
 import { describe, expect, it, vi } from "vitest";
 import { lookupTelegramChatId } from "./api-fetch.js";
 import { telegramPlugin } from "./channel.js";
+import { queuedChatId, withQueuedRecipient } from "./queued-recipient.js";
 
 vi.mock("./api-fetch.js", () => ({
   lookupTelegramChatId: vi.fn(),
 }));
 
 describe("telegram target resolution", () => {
+  it("isolates concurrent handle lookups by attempt and sending account", async () => {
+    const accountId = "orders";
+    const handle = "@pickup_reports";
+    await Promise.all(
+      ["-100123", "-100456"].map((chatId) =>
+        withQueuedRecipient({ accountId, handle, chatId }, async () => {
+          await Promise.resolve();
+          expect(queuedChatId(accountId, handle)).toBe(chatId);
+          expect(queuedChatId("other", handle)).toBeUndefined();
+          expect(queuedChatId(accountId, "@other")).toBeUndefined();
+        }),
+      ),
+    );
+    expect(queuedChatId(accountId, handle)).toBeUndefined();
+  });
+
   it.each([
     ["@pickup_reports", "-100123"],
     ["pickup_reports", "-100123"],
@@ -22,7 +39,7 @@ describe("telegram target resolution", () => {
     };
     const lookup = vi.mocked(lookupTelegramChatId).mockResolvedValue("-100123");
     const resolve = telegramPlugin.messaging?.targetResolver?.resolveConversationTarget;
-    expect(await resolve?.({ cfg, accountId: "orders", to })).toBe(expected);
+    expect(await resolve?.({ cfg, accountId: "orders", to })).toMatchObject({ to: expected });
     expect(lookup).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: "@pickup_reports", token: "123456:ABC-DEF" }),
     );

@@ -14,7 +14,10 @@ import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
 import { makeJob } from "../../cron/isolated-agent.test-harness.js";
-import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent/delivery-dispatch-policy.js";
+import {
+  buildDirectCronDeliveryIdempotencyKey,
+  prepareCronDeliveryConversation,
+} from "../../cron/isolated-agent/delivery-dispatch-policy.js";
 import { dispatchCronDelivery } from "../../cron/isolated-agent/delivery-dispatch.js";
 import {
   makeBaseParams,
@@ -143,11 +146,14 @@ describe("durable outbound queue delivery", () => {
         await Promise.race([waiting.promise, pending]);
         expect(send).not.toHaveBeenCalled();
         const [row] = await loadPendingDeliveries(tmpDir);
+        if (!row) {
+          throw new Error("Expected a queued report before delivery");
+        }
         expect(row).toMatchObject({
           recoveryState: "producer_claimed",
           cronRunReceipt: { receiptId: handle.receiptId },
         });
-        expect(acceptedPreparedOutboundEntries(row.preparedBatch)[0].payload.text).toContain(
+        expect(acceptedPreparedOutboundEntries(row.preparedBatch)[0]?.payload.text).toContain(
           "Prepared report",
         );
         const recover = () =>
@@ -732,12 +738,33 @@ describe("durable outbound queue delivery", () => {
   });
 
   it.each([
+    {
+      name: "busy topic",
+      busy: "-100123",
+      reportedChat: -100123,
+      confirmed: true,
+      retargeted: false,
+    },
+    {
+      name: "unrelated busy chat",
+      busy: "-100456",
+      reportedChat: -100123,
+      confirmed: true,
+      retargeted: false,
+    },
+    {
+      name: "wrong prepared chat",
+      busy: "-100123",
+      reportedChat: -100999,
+      confirmed: false,
+      retargeted: false,
+    },
     { name: "correct chat", reportedChat: -100123, confirmed: true, retargeted: false },
     { name: "operator retarget", reportedChat: -100123, confirmed: true, retargeted: true },
     { name: "wrong chat", reportedChat: -100999, confirmed: false, retargeted: false },
   ])(
     "confirms Telegram from actual lookup evidence: $name",
-    async ({ reportedChat, confirmed, retargeted }) => {
+    async ({ reportedChat, confirmed, retargeted, busy }) => {
       for (const key of [
         "ALL_PROXY",
         "HTTP_PROXY",
@@ -755,11 +782,17 @@ describe("durable outbound queue delivery", () => {
       let cron: CronService | undefined;
       const server = createServer((request, response) => {
         void (async () => {
-          const fields = JSON.parse((await buffer(request)).toString("utf8")) as Record<
-            string,
-            unknown
-          >;
-          const method = request.url?.split("/").at(-1) ?? "";
+          const url = new URL(request.url ?? "/", "http://localhost");
+          const fields =
+            request.method === "GET"
+              ? Object.fromEntries(url.searchParams)
+              : (JSON.parse((await buffer(request)).toString("utf8")) as Record<string, unknown>);
+          const method = url.pathname.split("/").at(-1) ?? "";
+          if (busy === "-100456" && method === "getChat") {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 1200);
+            });
+          }
           requests.push({ method, fields });
           if (method === "sendMessage") {
             await retarget?.();
@@ -792,6 +825,14 @@ describe("durable outbound queue delivery", () => {
         );
       });
       const http = await listenLoopback(server);
+      const turn = createReplyOperation({
+        sessionKey: "agent:main:telegram:group:" + busy,
+        sessionId: "topic",
+        resetTriggered: false,
+      });
+      if (busy) {
+        trackReplyDestination(turn, { channel: "telegram", to: busy, threadId: 71 });
+      }
       try {
         const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
           {
@@ -830,16 +871,36 @@ describe("durable outbound queue delivery", () => {
         }
         const receipts = vi.fn();
         const states: string[] = [];
-        const result = await sendCronAnnouncePayloadStrict({
-          cfg: {
-            channels: {
-              telegram: {
-                botToken: "123456:source-prep-fixture",
-                richMessages: false,
-                apiRoot: http.url,
-              },
+        const cfg = {
+          channels: {
+            telegram: {
+              botToken: "123456:source-prep-fixture",
+              richMessages: false,
+              apiRoot: http.url,
             },
           },
+        };
+        let held = false;
+        const result = await sendCronAnnouncePayloadStrict({
+          cfg,
+          beforeQueuedSend: busy
+            ? (signal) =>
+                prepareCronDeliveryConversation(
+                  {
+                    cfgWithAgentDefaults: cfg,
+                    job: storedJob,
+                    resolvedDelivery: { ok: true, mode: "explicit", ...target },
+                    onLaneWait: (info) => {
+                      if (info?.waiting && info.stage === "delivery-conversation") {
+                        held = true;
+                        expect(requests.some((r) => r.method === "sendMessage")).toBe(false);
+                        turn.complete();
+                      }
+                    },
+                  },
+                  signal,
+                )
+            : undefined,
           deps: {},
           agentId: "main",
           jobId: storedJob.id,
@@ -857,6 +918,7 @@ describe("durable outbound queue delivery", () => {
           (value) => ({ value }),
           (error: unknown) => ({ error }),
         );
+        expect(held).toBe(busy === "-100123");
         expect(requests.filter(({ method }) => method !== "getMe")).toMatchObject([
           { method: "getChat", fields: { chat_id: "@OPSUpdates" } },
           { method: "sendMessage", fields: { chat_id: "-100123", message_thread_id: 71 } },
@@ -898,6 +960,7 @@ describe("durable outbound queue delivery", () => {
           expect(states).not.toContain("delivered");
         }
       } finally {
+        turn.complete();
         cron?.stop();
         await cron?.waitForIdle();
         vi.unstubAllEnvs();

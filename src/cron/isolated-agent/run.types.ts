@@ -19,7 +19,8 @@ import type {
  */
 export type CronLaneWaitCallback = (info?: {
   waiting?: boolean;
-  stage?: "session-preparation" | "delivery-conversation";
+  stage?: "session-preparation" | "delivery-preparation" | "delivery-conversation";
+  destination?: import("../../infra/outbound/source-delivery-plan.types.js").SourceDeliveryTarget;
 }) => void;
 
 /** Pre-run disposition returned when isolated cron work never enters an agent runner. */

@@ -206,7 +206,7 @@ export function registerCronRunWaitTests({
       transportKey: "agent:main:main",
       from: "-100123",
       to: "@pickup_reports",
-      waits: false,
+      waits: true,
       schedule: { kind: "every" as const, everyMs: 60000 },
       payload: { kind: "agentTurn" as const, message: "Report" },
     },
@@ -255,16 +255,12 @@ export function registerCronRunWaitTests({
         sessionId: "caller",
         resetTriggered: false,
       });
+      const prepare = vi.fn(async () => "-100123");
       const lookup =
         to === "@pickup_reports"
           ? vi.spyOn(channels, "getChannelPlugin").mockReturnValue({
               ...routePlugin(channel, routeFixture()),
-              messaging: {
-                targetResolver: {
-                  resolveConversationTarget: async ({ to: address }) =>
-                    address === "@pickup_reports" ? "-100123" : undefined,
-                },
-              },
+              messaging: { targetResolver: { resolveConversationTarget: prepare } },
             })
           : undefined;
       trackReplyDestination(turn, { channel, to: from });
@@ -276,6 +272,7 @@ export function registerCronRunWaitTests({
           delivery: { mode: "announce", channel, to },
         });
         await runAsAdministrator("ops", callerKey, job, waits);
+        expect(prepare).not.toHaveBeenCalled();
       } finally {
         turn.complete();
         lookup?.mockRestore();
@@ -346,6 +343,13 @@ export function registerCronRunWaitTests({
         }),
       );
       expect(context.cron.enqueueRun).toHaveBeenCalledOnce();
+      if (job.delivery?.to === "@pickup_reports") {
+        expect(context.cron.waitForManualRun.mock.calls[0]).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ agentId: callerAgentId, sessionKey: callerSessionKey }),
+          ]),
+        );
+      }
       expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
       expectCronReply(respond, {
         ok: true,

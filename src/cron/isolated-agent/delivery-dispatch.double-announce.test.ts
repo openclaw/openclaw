@@ -72,9 +72,11 @@ vi.mock("./run-subagent-registry.runtime.js", () => ({
 vi.mock("../../infra/outbound/deliver.js", () => ({
   deliverOutboundPayloads: deliverOutboundPayloadsMock,
   deliverOutboundPayloadsInternal: async (delivery: InternalDeliverOutboundPayloadsParams) => {
-    await delivery.beforeQueuedSend?.(delivery.abortSignal);
+    const prepared = await delivery.beforeQueuedSend?.(delivery.abortSignal);
     delivery.abortSignal?.throwIfAborted();
-    return deliverOutboundPayloadsMock(delivery);
+    return typeof prepared === "object"
+      ? prepared.run(() => deliverOutboundPayloadsMock(delivery))
+      : deliverOutboundPayloadsMock(prepared ? { ...delivery, to: prepared } : delivery);
   },
 }));
 
@@ -568,11 +570,17 @@ describe("dispatchCronDelivery", () => {
           accountId,
           threadId,
         });
-        const onLaneWait = vi.fn(() => turn.complete());
+        const onLaneWait = vi.fn<NonNullable<typeof params.onLaneWait>>((info) => {
+          if (info?.stage === "delivery-conversation") {
+            turn.complete();
+          }
+        });
         params.onLaneWait = onLaneWait;
         try {
           expectDelivered(await dispatchCronDelivery(params));
-          expect(onLaneWait).toHaveBeenCalledTimes(holds ? 2 : 0);
+          expect(
+            onLaneWait.mock.calls.filter(([info]) => info?.stage === "delivery-conversation"),
+          ).toHaveLength(holds ? 2 : 0);
           expect(send).toHaveBeenCalledOnce();
           expect(params.resolvedDelivery.to).toBe("@pickup_reports");
         } finally {
@@ -581,6 +589,94 @@ describe("dispatchCronDelivery", () => {
         }
       },
     );
+
+    it("sends once after one slow lookup with two seconds left and another busy chat", async () => {
+      const turn = chatTurn("agent:ops:telegram:group:-100456", {
+        channel: "telegram",
+        to: "-100456",
+      });
+      const run = new AbortController();
+      const watchdog = createCronAgentWatchdog({
+        deferUntilRunner: false,
+        jobTimeoutMs: 2000,
+        triggerTimeout: (reason) => run.abort(new Error(reason)),
+      });
+      const lookup = vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 1200);
+        });
+        return "-100123";
+      });
+      const plugin = routePlugin("telegram", routeFixture());
+      plugin.messaging = { targetResolver: { resolveConversationTarget: lookup } };
+      const registry = vi.spyOn(channels, "getChannelPlugin").mockReturnValue(plugin);
+      const params = makeBaseParams({ synthesizedText: "Report" });
+      params.abortSignal = run.signal;
+      params.resolvedDelivery = makeResolvedDelivery({ to: "@pickup_reports" });
+      params.onLaneWait = (info) =>
+        info?.waiting === false ? watchdog.noteLaneAdmitted() : watchdog.noteLaneWait();
+      const deliver = deliverOutboundPayloadsMock.getMockImplementation()!;
+      const posted = vi.fn();
+      deliverOutboundPayloadsMock.mockImplementationOnce(
+        async (delivery: InternalDeliverOutboundPayloadsParams) => {
+          const to = delivery.to === "@pickup_reports" ? await lookup() : delivery.to;
+          delivery.abortSignal?.throwIfAborted();
+          posted(to);
+          return deliver(delivery);
+        },
+      );
+      try {
+        watchdog.start();
+        const result = await dispatchCronDelivery(params);
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(posted).toHaveBeenCalledExactlyOnceWith("-100123");
+        expectDelivered(result);
+      } finally {
+        watchdog.dispose();
+        turn.complete();
+        registry.mockRestore();
+      }
+    });
+
+    it.each(["cancel", "timeout"])("aborts pending recipient preparation on %s", async (mode) => {
+      const run = new AbortController();
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      const plugin = routePlugin("telegram", routeFixture());
+      const aborted = vi.fn();
+      plugin.messaging = {
+        targetResolver: {
+          resolveConversationTarget: ({ signal }) =>
+            new Promise<undefined>((resolve) => {
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  aborted();
+                  resolve(undefined);
+                },
+                { once: true },
+              );
+              if (mode === "cancel") {
+                run.abort();
+              }
+            }),
+        },
+      };
+      const registry = vi.spyOn(channels, "getChannelPlugin").mockReturnValue(plugin);
+      const params = makeBaseParams({ synthesizedText: "Report" });
+      params.abortSignal = run.signal;
+      params.resolvedDelivery = makeResolvedDelivery({ to: "@pickup_reports" });
+      try {
+        await dispatchCronDelivery(params);
+        expect(aborted).toHaveBeenCalledOnce();
+        expect(send).toHaveBeenCalledTimes(mode === "cancel" ? 0 : 1);
+        if (mode === "timeout") {
+          expect(send.mock.calls[0]?.[0].to).toBe("@pickup_reports");
+        }
+      } finally {
+        turn.complete();
+        registry.mockRestore();
+      }
+    });
 
     it.each(destinationReplyCases)(
       "checks the busy destination for $schedule.kind / $payload.kind (hold=$holds)",

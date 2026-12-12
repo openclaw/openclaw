@@ -403,15 +403,15 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }
     };
     const noteLaneState: CronLaneWaitCallback = (info) => {
-      if (
-        info?.stage === "delivery-conversation" &&
-        info.waiting &&
-        opts?.activeJobMarker &&
-        opts.runReceipt
-      ) {
-        opts.activeJobMarker.deliveryReceiptId = opts.runReceipt.receiptId;
-        releaseCronExtraRunCharge(opts.runReceipt.receiptId);
-        wakeCronRunQueues(state);
+      if (info?.stage === "delivery-conversation" && info.waiting && opts?.runReceipt) {
+        if (info.destination) {
+          state.manualRunDeliveryWaits.get(opts.runReceipt.receiptId)?.resolve(info.destination);
+        }
+        if (opts.activeJobMarker) {
+          opts.activeJobMarker.deliveryReceiptId = opts.runReceipt.receiptId;
+          releaseCronExtraRunCharge(opts.runReceipt.receiptId);
+          wakeCronRunQueues(state);
+        }
       }
       if (info?.waiting === false) {
         watchdog?.noteLaneAdmitted();

@@ -7,6 +7,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
 import {
   captureGatewayDeviceRevocation,
   closeGatewayDeviceRevocation,
@@ -25,6 +26,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { createCronMutationCompletion } from "../mutation-completion.js";
@@ -215,6 +217,51 @@ it("rejects queueing when detached admission is already closed", async () => {
     caller.release();
     closeGatewayDeviceRevocation(context);
     resetGatewayWorkAdmission();
+  }
+});
+
+it("ends only the waiting caller's outcome wait when the queue confirms its recipient", async ({
+  signal,
+}) => {
+  vi.useRealTimers();
+  const caller = { agentId: "ops", sessionKey: "agent:ops:telegram:group:-100123" };
+  const turn = createReplyOperation({ ...caller, sessionId: "caller", resetTriggered: false });
+  const destination = { channel: "telegram", to: "-100123" };
+  trackReplyDestination(turn, destination);
+  const job = recurringJob("manual-alias", Date.now() + 60000);
+  const started = createDeferred();
+  const result = createDeferred<{ status: "ok" }>();
+  const state = await prepareJob(job, {
+    runIsolatedAgentJob: async ({ onLaneWait }) => {
+      onLaneWait?.({ waiting: true, stage: "delivery-conversation", destination });
+      started.resolve();
+      return result.promise;
+    },
+  });
+  try {
+    const runId = expectQueuedRunAck(await enqueueRun(state, job.id, "force"));
+    await withinTest(started.promise, signal);
+    const independent = waitForManualRun(state, runId, 60000, signal, {
+      ...caller,
+      sessionKey: "agent:ops:main",
+    });
+    // A timeout also returns false. The dependency must settle before the next turn.
+    await expect(
+      Promise.race([
+        waitForManualRun(state, runId, 60000, signal, caller),
+        new Promise((resolve) => {
+          setImmediate(() => resolve("still waiting"));
+        }),
+      ]),
+    ).resolves.toBe(false);
+    expect(state.queuedManualRuns.has(runId)).toBe(true);
+    result.resolve({ status: "ok" });
+    await expect(independent).resolves.toBe(true);
+    expect(state.manualRunDeliveryWaits.has(runId)).toBe(false);
+  } finally {
+    turn.complete();
+    result.resolve({ status: "ok" });
+    await Promise.allSettled(state.queuedManualRuns.values());
   }
 });
 

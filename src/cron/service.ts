@@ -199,8 +199,13 @@ export class CronService implements CronServiceContract {
     return result;
   }
 
-  async waitForManualRun(runId: string, timeoutMs: number, signal?: AbortSignal) {
-    return await runOps.waitForManualRun(this.state, runId, timeoutMs, signal);
+  async waitForManualRun(
+    runId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    caller?: { agentId: string; sessionKey: string },
+  ) {
+    return await runOps.waitForManualRun(this.state, runId, timeoutMs, signal, caller);
   }
 
   getJob(id: string): CronStoredJob | undefined {

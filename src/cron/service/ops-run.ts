@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { callerReplyTargets } from "../../auto-reply/reply/active-reply-destinations.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { retainGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import {
@@ -113,6 +114,10 @@ export async function enqueueRun(
   const trackAdmission = captureCronRunAdmissionTracker();
   return runWithoutOwnedSessionTranscriptWrites(() =>
     runWithGatewayIndependentRootWorkContinuation(async () => {
+      // requestManualCronRun can start the job before returning its acknowledgment.
+      if (!opts?.event) {
+        state.manualRunDeliveryWaits.set(runId, createDeferredCore());
+      }
       let eventTransferred = false;
       const result = await requestManualCronRun(state, id, mode, {
         ...opts,
@@ -126,6 +131,7 @@ export async function enqueueRun(
         terminalTracker: { emitted: false },
       });
       if (!("requested" in result)) {
+        state.manualRunDeliveryWaits.delete(runId);
         releaseCaller?.();
         return result;
       }
@@ -147,6 +153,7 @@ export async function enqueueRun(
         .finally(() => {
           releaseCaller?.();
           state.queuedManualRuns.delete(runId);
+          state.manualRunDeliveryWaits.delete(runId);
         });
       state.queuedManualRuns.set(runId, completion);
       if (opts?.event) {
@@ -159,6 +166,7 @@ export async function enqueueRun(
       return { ok: true, enqueued: true, runId } as const;
     }, "cron:manual-run"),
   ).catch((error: unknown) => {
+    state.manualRunDeliveryWaits.delete(runId);
     releaseCaller?.();
     throw error;
   });
@@ -166,13 +174,14 @@ export async function enqueueRun(
 
 /**
  * Resolves true once an accepted manual run has written its terminal history row,
- * or false when the timeout or caller signal ends the wait first.
+ * or false on timeout, cancellation or a delivery waiting on the caller's reply.
  */
 export async function waitForManualRun(
   state: CronServiceState,
   runId: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  caller?: { agentId: string; sessionKey: string },
 ): Promise<boolean> {
   const settled = state.queuedManualRuns.get(runId);
   if (!settled) {
@@ -185,6 +194,15 @@ export async function waitForManualRun(
   const timer = setSafeTimeout(() => resolve(false), timeoutMs);
   const onAbort = () => resolve(false);
   signal?.addEventListener("abort", onAbort, { once: true });
+  // An alias may only become comparable when the queue prepares the recipient.
+  // End just the caller's wait when its own answer blocks this exact run.
+  if (caller) {
+    void state.manualRunDeliveryWaits.get(runId)?.promise.then((target) => {
+      if (callerReplyTargets(caller, target)) {
+        resolve(false);
+      }
+    });
+  }
   // Background failures are logged by the run owner; the waiter only needs settlement.
   settled.then(
     () => resolve(true),

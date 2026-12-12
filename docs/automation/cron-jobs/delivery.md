@@ -38,7 +38,7 @@ footer.
 
 An announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
 
-For an `agentTurn` job with an `every` or `cron` schedule and an `isolated` or `current` target, a queued announcement waits for an answer already underway in the destination chat. It sends after five minutes even if the answer is still pending. This includes recurring reminders. Activity in other chats does not delay delivery.
+For an `agentTurn` job with an `every` or `cron` schedule and an `isolated` or `current` target, a queued announcement waits for an answer already underway in the destination chat. It sends after five minutes even if the answer is still pending. This includes recurring reminders. Replies in other chats do not trigger the hold. When a reply is active on the sending account, OpenClaw can spend up to two seconds resolving a Telegram handle, a Matrix room alias, or a Matrix user with an existing direct room. If the channel cannot confirm a match, normal delivery continues.
 
 Timed one-shots (`at`), exit watchers (`on-exit`), streams and plugin events skip this wait. Command and script jobs also skip it. A `session:<key>` run waits before it starts.
 

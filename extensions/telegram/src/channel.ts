@@ -92,6 +92,7 @@ import { parseTelegramThreadId } from "./outbound-params.js";
 import type { TelegramProbe } from "./probe.js";
 import * as probeModule from "./probe.js";
 import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
+import { withQueuedRecipient } from "./queued-recipient.js";
 import { resolveTelegramStartupProbeTimeoutMs } from "./request-timeouts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { telegramSecurityAdapter } from "./security.js";
@@ -523,18 +524,27 @@ export const telegramPlugin = createChatChannelPlugin({
         };
       },
       targetResolver: {
-        resolveConversationTarget: async ({ cfg, accountId, to, signal }) => {
+        resolveConversationTarget: ({ cfg, accountId, to, signal }) => {
           const handle = normalizeTelegramLookupTarget(parseTelegramTarget(to).chatId);
           if (!handle?.startsWith("@")) {
             return undefined;
           }
-          const account = resolveTelegramAccount({ cfg, accountId });
-          if (!account.token.trim()) {
-            return undefined;
-          }
-          const id = await lookupAccountChatId(account, handle, signal);
-          const chatId = id && normalizeTelegramChatId(id);
-          return chatId ? replaceTelegramTargetChatId(to, chatId) : undefined;
+          return (async () => {
+            const account = resolveTelegramAccount({ cfg, accountId });
+            if (!account.token.trim()) {
+              return undefined;
+            }
+            const id = await lookupAccountChatId(account, handle, signal);
+            const chatId = id && normalizeTelegramChatId(id);
+            if (!chatId) {
+              return undefined;
+            }
+            const recipient = { accountId: account.accountId, handle, chatId };
+            return {
+              to: replaceTelegramTargetChatId(to, chatId),
+              run: <T>(send: () => Promise<T>) => withQueuedRecipient(recipient, send),
+            };
+          })();
         },
         looksLikeId: looksLikeTelegramTargetId,
         hint: "<chatId>",

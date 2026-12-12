@@ -374,7 +374,7 @@ export async function sendDurableMessageBatchCore(
   admittedReasoning?: true,
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
   cronRunReceipt?: CronRunDeliveryReceipt,
-  beforeQueuedSend?: (signal?: AbortSignal) => Promise<void>,
+  beforeQueuedSend?: import("../../infra/outbound/deliver-contracts.js").InternalDeliverOutboundPayloadsParams["beforeQueuedSend"],
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,

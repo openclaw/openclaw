@@ -67,7 +67,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   payload: ReplyPayload | ReplyPayload[];
   /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
-  beforeQueuedSend?: (signal?: AbortSignal) => Promise<void>;
+  beforeQueuedSend?: import("../infra/outbound/deliver-contracts.js").InternalDeliverOutboundPayloadsParams["beforeQueuedSend"];
   abortSignal: AbortSignal;
   bestEffort?: boolean;
   jobName?: string;
@@ -290,8 +290,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
         cronRunReceipt,
         beforeQueuedSend &&
           (async (signal) => {
-            await beforeQueuedSend?.(signal);
+            const to = await beforeQueuedSend?.(signal);
             beforeQueuedSend = undefined;
+            return to;
           }),
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {

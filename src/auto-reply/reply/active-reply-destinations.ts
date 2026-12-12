@@ -1,5 +1,3 @@
-import { getChannelPlugin } from "../../channels/plugins/index.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import type { SourceDeliveryTarget } from "../../infra/outbound/source-delivery-plan.types.js";
 import { normalizeAccountId, normalizeAgentId } from "../../routing/session-key.js";
@@ -24,6 +22,18 @@ export function trackReplyDestination(operation: ReplyOperation, route: SourceDe
   }
 }
 
+export function hasReplyOnAccount(destination: SourceDeliveryTarget) {
+  for (const route of activeReplies().values()) {
+    if (
+      route.channel === destination.channel &&
+      normalizeAccountId(route.accountId) === normalizeAccountId(destination.accountId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function matchesDestination(route: SourceDeliveryTarget, destination: SourceDeliveryTarget) {
   return (
     normalizeAccountId(route.accountId) === normalizeAccountId(destination.accountId) &&
@@ -38,41 +48,10 @@ function matchesDestination(route: SourceDeliveryTarget, destination: SourceDeli
   );
 }
 
-async function comparisonTarget(
-  cfg: OpenClawConfig,
-  destination: SourceDeliveryTarget,
-  signal?: AbortSignal,
-) {
-  const { channel, to, accountId } = destination;
-  if (
-    !channel ||
-    !to ||
-    !Array.from(activeReplies().values()).some(
-      (route) =>
-        route.channel === channel &&
-        normalizeAccountId(route.accountId) === normalizeAccountId(accountId),
-    )
-  ) {
-    return destination;
-  }
-  try {
-    const resolve = getChannelPlugin(channel)?.messaging?.targetResolver?.resolveConversationTarget;
-    const confirmed = await resolve?.({ cfg, accountId, to, signal });
-    if (confirmed) {
-      return { ...destination, to: confirmed };
-    }
-  } catch {
-    // Unconfirmed aliases cannot prove a match. Transport still owns send errors and retries.
-  }
-  return destination;
-}
-
-export async function callerReplyTargets(
-  cfg: OpenClawConfig,
+export function callerReplyTargets(
   caller: { agentId: string; sessionKey: string },
   destination: SourceDeliveryTarget,
-): Promise<boolean | undefined> {
-  const target = await comparisonTarget(cfg, destination);
+): boolean | undefined {
   let matched: boolean | undefined;
   for (const [operation, route] of activeReplies()) {
     if (
@@ -81,7 +60,7 @@ export async function callerReplyTargets(
     ) {
       continue;
     }
-    if (matchesDestination(route, target)) {
+    if (matchesDestination(route, destination)) {
       return true;
     }
     matched = false;
@@ -89,15 +68,10 @@ export async function callerReplyTargets(
   return matched;
 }
 
-export async function pendingRepliesTo(
-  cfg: OpenClawConfig,
-  destination: SourceDeliveryTarget,
-  signal?: AbortSignal,
-): Promise<Promise<void>[]> {
-  const target = await comparisonTarget(cfg, destination, signal);
+export function pendingRepliesTo(destination: SourceDeliveryTarget): Promise<void>[] {
   const pending: Promise<void>[] = [];
   for (const [operation, route] of activeReplies()) {
-    if (matchesDestination(route, target)) {
+    if (matchesDestination(route, destination)) {
       pending.push(operation.ownerSettlement);
     }
   }

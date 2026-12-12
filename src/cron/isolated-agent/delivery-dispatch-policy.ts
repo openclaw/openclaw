@@ -1,7 +1,11 @@
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 /** Formatting, retry, and idempotency policy for direct cron delivery. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { pendingRepliesTo } from "../../auto-reply/reply/active-reply-destinations.js";
+import {
+  hasReplyOnAccount,
+  pendingRepliesTo,
+} from "../../auto-reply/reply/active-reply-destinations.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
@@ -411,25 +415,86 @@ export async function retryTransientDirectCronDelivery<T>(params: {
   });
 }
 
+// Resolve only under queue custody, before the platform-attempt marker. A timed-out
+// lookup leaves the original route to the sender and cannot consume the run budget.
+export async function prepareCronDeliveryConversation(
+  params: Pick<
+    DispatchCronDeliveryParams,
+    "job" | "resolvedDelivery" | "onLaneWait" | "cfgWithAgentDefaults"
+  >,
+  signal?: AbortSignal,
+) {
+  const route = params.resolvedDelivery;
+  if (!route.ok || !waitsForCronDestinationReply(params.job) || !hasReplyOnAccount(route)) {
+    return;
+  }
+  signal?.throwIfAborted();
+  let prepared: import("../../channels/plugins/types.core.js").PreparedQueuedRecipient | undefined;
+  try {
+    const prepare = getChannelPlugin(route.channel)?.messaging?.targetResolver
+      ?.resolveConversationTarget;
+    if (prepare) {
+      const controller = new AbortController();
+      const lookupSignal = signal
+        ? AbortSignal.any([signal, controller.signal])
+        : controller.signal;
+      const lookup = prepare({
+        cfg: params.cfgWithAgentDefaults,
+        to: route.to,
+        accountId: route.accountId,
+        signal: lookupSignal,
+      });
+      if (lookup) {
+        params.onLaneWait?.({ waiting: true, stage: "delivery-preparation" });
+        try {
+          prepared = await raceWithTimeout(lookup, 2000, () => undefined, {
+            signal,
+            onAbort: () => undefined,
+            ref: false,
+          });
+        } finally {
+          controller.abort();
+          params.onLaneWait?.({ waiting: false, stage: "delivery-preparation" });
+        }
+      }
+    }
+  } catch {
+    // Transport owns unresolved addresses and retry classification.
+  }
+  signal?.throwIfAborted();
+  const to = typeof prepared === "string" ? prepared : prepared?.to;
+  await waitForCronDeliveryConversation({
+    ...params,
+    abortSignal: signal,
+    resolvedDelivery: to ? { ...route, to } : route,
+  });
+  return prepared;
+}
+
 export async function waitForCronDeliveryConversation(
   params: Pick<
     DispatchCronDeliveryParams,
-    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait" | "cfgWithAgentDefaults"
+    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
   >,
   timeoutMs = 5 * 60_000,
 ): Promise<"idle" | "waited" | "timed-out"> {
   if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
     return "idle";
   }
-  const pending = await pendingRepliesTo(
-    params.cfgWithAgentDefaults,
-    params.resolvedDelivery,
-    params.abortSignal,
-  );
+  const pending = pendingRepliesTo(params.resolvedDelivery);
   if (!pending.length) {
     return "idle";
   }
-  params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });
+  params.onLaneWait?.({
+    waiting: true,
+    stage: "delivery-conversation",
+    destination: {
+      channel: params.resolvedDelivery.channel,
+      accountId: params.resolvedDelivery.accountId,
+      to: params.resolvedDelivery.to,
+      threadId: params.resolvedDelivery.threadId,
+    },
+  });
   try {
     const settled = await raceWithTimeout(
       Promise.all(pending).then(() => true),

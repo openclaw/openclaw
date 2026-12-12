@@ -1,0 +1,22 @@
+title: Matrix recurring announcements follow the answer in the resolved room
+scenario:
+  id: matrix-cron-announce-order
+  surface: channels
+  coverage:
+    primary: [matrix.conversation-routing-and-delivery]
+  execution:
+    kind: flow
+    channel: matrix
+    providerMode: mock-openai
+    suiteIsolation: isolated
+    isolationReason: Creates a private room alias and selects the existing direct room for a scheduled report.
+    timeoutMs: 180000
+    retryCount: 0
+    config:
+      matrixConfigOverrides:
+        toolProfile: coding
+flow:
+  module: ./live-transports/matrix/scenarios/scenario-runtime-dm.js
+  call: runMatrixCronOrderScenario
+  args:
+    - expr: "scenarioContext"

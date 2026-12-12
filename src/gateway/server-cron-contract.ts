@@ -24,8 +24,13 @@ export type GatewayCronServiceContract = CronServiceContract & {
     family: { declarationKey: string; name: string; ownerPluginTag: string },
     opts?: { commitGuard?: () => void },
   ): Promise<number>;
-  /** True once an accepted manual run wrote its terminal history row; false on timeout or abort. */
-  waitForManualRun(runId: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
+  /** True once an accepted manual run wrote its terminal history row; false on timeout, abort or delivery blocked on this caller. */
+  waitForManualRun(
+    runId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    caller?: { agentId: string; sessionKey: string },
+  ): Promise<boolean>;
   readScratch(
     id: string,
     options?: { assertCurrent?: () => void; signal?: AbortSignal },

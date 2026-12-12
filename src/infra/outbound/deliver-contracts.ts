@@ -285,7 +285,9 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   deliveryQueueOwner?: QueuedDeliveryOwner;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
-  beforeQueuedSend?: (signal?: AbortSignal) => Promise<void>;
+  beforeQueuedSend?: (
+    signal?: AbortSignal,
+  ) => Promise<import("../../channels/plugins/types.core.js").PreparedQueuedRecipient | undefined>;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;

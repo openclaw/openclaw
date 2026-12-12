@@ -11,7 +11,15 @@ import type { CoreConfig } from "./types.js";
 
 const resolveRoom = vi.hoisted(() => vi.fn());
 vi.mock("./matrix/client-bootstrap.js", () => ({
-  withResolvedRuntimeMatrixClient: vi.fn(async (_options, run) => run({ resolveRoom })),
+  withResolvedRuntimeMatrixClient: vi.fn(async (_options, run) =>
+    run({
+      resolveRoom,
+      getUserId: async () => "@bot:example.org",
+      getAccountData: async () => ({ "@ops:example.org": ["!dm:example.org"] }),
+      getJoinedRooms: async () => ["!dm:example.org"],
+      getJoinedRoomMembers: async () => ["@ops:example.org", "@bot:example.org"],
+    }),
+  ),
 }));
 
 function config(matrix: NonNullable<CoreConfig["channels"]>["matrix"]): CoreConfig {
@@ -57,16 +65,24 @@ describe("matrix target classification", () => {
       "!room:example.org",
     );
     expect(withResolvedRuntimeMatrixClient).toHaveBeenCalledWith(
-      expect.objectContaining({ cfg: params.cfg, accountId: "ops", readiness: "none" }),
+      expect.objectContaining({ cfg: params.cfg, accountId: "ops", readiness: "started" }),
       expect.any(Function),
     );
     expect(resolveRoom).toHaveBeenCalledExactlyOnceWith("#pickup:example.org");
     expect(await resolve?.({ ...params, to: "!room:example.org" })).toBeUndefined();
     expect(await resolve?.({ ...params, to: "pickup" })).toBeUndefined();
-    expect(await resolve?.({ ...params, to: "@ops:example.org" })).toBeUndefined();
+    expect(await resolve?.({ ...params, to: "@incomplete" })).toBeUndefined();
     expect(resolveRoom).toHaveBeenCalledOnce();
     expect(await resolve?.({ ...params, to: "#unknown:example.org" })).toBeUndefined();
   });
+
+  it.each(["@ops:example.org", "room:@ops:example.org", "user:@ops:example.org"])(
+    "selects the existing direct room for %s",
+    async (to) => {
+      const resolve = matrixPlugin.messaging?.targetResolver?.resolveConversationTarget;
+      expect(await resolve?.({ cfg: {}, to })).toBe("!dm:example.org");
+    },
+  );
 
   it("distinguishes users from rooms", () => {
     expect(inferType({ to: "@owner:example.org" })).toBe("direct");
