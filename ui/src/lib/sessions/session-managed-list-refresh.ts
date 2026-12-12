@@ -118,6 +118,7 @@ export function createSessionManagedListRefresh(
     publishPrimary: (result: SessionsListResult | null) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
+      demanded: () => boolean;
       prepare: (
         read: SessionListRead,
         options: SessionRefreshOptions,
@@ -344,14 +345,7 @@ export function createSessionManagedListRefresh(
         }
       }
       release(entry);
-      if (!primaryRead && queuedPrimary) {
-        const next = queuedPrimary;
-        if (next.intent !== "explicit" && !next.foreground) {
-          void host.background(next, () => admitPrimary());
-        } else {
-          void admitPrimary();
-        }
-      }
+      resumePrimary();
     }
   };
 
@@ -436,7 +430,11 @@ export function createSessionManagedListRefresh(
     bootstrap = false,
     isErrorCurrent?: () => boolean,
   ): Promise<SessionRefreshAttempt | null> => {
-    if (primaryRead || (!explicitOptions && !queuedPrimary)) {
+    if (
+      primaryRead ||
+      (!explicitOptions &&
+        (!queuedPrimary || (queuedPrimary.requiresRoster && !primary.demanded())))
+    ) {
       return Promise.resolve(null);
     }
     const snapshot = host.snapshot();
@@ -477,18 +475,35 @@ export function createSessionManagedListRefresh(
     admit(open(prepared), undefined, undefined, consumer, acceptedBootstrap, acceptedErrorCurrent);
     return consumer.completion.promise;
   };
+  const resumePrimary = () => {
+    const next = queuedPrimary;
+    if (!next || primaryRead || (next.requiresRoster && !primary.demanded())) {
+      return;
+    }
+    if (next.intent !== "explicit" && !next.foreground) {
+      void host.background(next, () => admitPrimary());
+    } else {
+      void admitPrimary();
+    }
+  };
   const refreshPrimary = (
     options: SessionRefreshOptions,
     bootstrap = false,
     isErrorCurrent?: () => boolean,
     intent: QueuedSessionRefresh["intent"] = "explicit",
-    foreground = false,
+    {
+      foreground = false,
+      requiresRoster = false,
+    }: { foreground?: boolean; requiresRoster?: boolean } = {},
   ): Promise<SessionRefreshAttempt | null> => {
     if (!host.connection.capture()) {
       return Promise.resolve(null);
     }
     if (primaryRead || intent !== "explicit") {
-      const completion = createDeferredCore<SessionRefreshAttempt | null>();
+      const completion =
+        requiresRoster && !primary.demanded()
+          ? null
+          : createDeferredCore<SessionRefreshAttempt | null>();
       queuedPrimary = coalesceSessionRefresh(
         queuedPrimary,
         {
@@ -497,23 +512,18 @@ export function createSessionManagedListRefresh(
           intent,
           foreground,
           bootstrap,
-          completions: [
-            { options, reconcile: intent === "reconcile", complete: completion.resolve },
-          ],
+          requiresRoster,
+          completions: completion
+            ? [{ options, reconcile: intent === "reconcile", complete: completion.resolve }]
+            : [],
         },
         host.snapshot(),
       );
       if (isForegroundReplacement(options) && isForegroundReplacement(queuedPrimary.options)) {
         primary.retirePublication();
       }
-      if (!primaryRead) {
-        if (queuedPrimary.foreground) {
-          void admitPrimary();
-        } else {
-          void host.background(queuedPrimary, () => admitPrimary());
-        }
-      }
-      return completion.promise;
+      resumePrimary();
+      return completion?.promise ?? Promise.resolve(null);
     }
     const hasOverrides = Object.entries(options).some(
       ([key, value]) => key !== "force" && key !== "backgroundHydrate" && value !== undefined,
@@ -597,6 +607,7 @@ export function createSessionManagedListRefresh(
       });
     },
     refreshPrimary,
+    resumePrimary,
     get primaryPending() {
       return primaryRead?.completion.promise ?? null;
     },
@@ -617,11 +628,12 @@ export function createSessionManagedListRefresh(
         await request.completion.promise;
       }
       if (scope && host.connection.isCurrent(scope) && isCurrent() && !queuedPrimary) {
-        if (!isPageActive()) {
-          return;
+        if (!isPageActive() || !primary.demanded()) {
+          return false;
         }
         await admitPrimary(primary.options());
       }
+      return true;
     },
   };
 }

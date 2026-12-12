@@ -68,6 +68,73 @@ function recordAgents(sessions: Sessions) {
 describe("session selection hydration", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it("drops a previous profile's admitted drawer read when the new profile is hidden", async () => {
+    const old = createDeferred<SessionsListResult>();
+    let reads = 0;
+    const result = sessionsResult([row("agent:main:new-profile")]);
+    const request = listRequest(() => (++reads === 1 ? old.promise : result));
+    const client = createTestGatewayClient((method) => request(method));
+    const h = createGatewayHarness(client, undefined, { selfUser: { id: "first" } });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    sessions.setNavigationRosterVisible(true);
+    expect(reads).toBe(1);
+    sessions.setNavigationRosterVisible(false);
+    h.update({ selfUser: { id: "second" } });
+    old.resolve(sessionsResult([row("agent:main:old-profile")]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions.state.result).toBeNull();
+    expect(sessions.presentation.result).toBeNull();
+    sessions.setNavigationRosterVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expectRoster(sessions, "main", result);
+    expect(reads).toBe(2);
+  });
+  it("parks hidden roster reads without retiring an in-flight window or an explicit consumer", async () => {
+    const pending = createDeferred<SessionsListResult>();
+    const agents: unknown[] = [];
+    const request = listRequest((params) => {
+      agents.push(params?.agentId);
+      return agents.length === 1
+        ? pending.promise
+        : sessionsResult([row(`agent:${params?.agentId}:active`)]);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
+    onTestFinished(() => h.sessions.dispose());
+    h.connect();
+    h.disconnect();
+    h.connect();
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(agents).toEqual([]);
+    h.sessions.setNavigationRosterVisible(true);
+    h.sessions.setNavigationRosterVisible(false);
+    h.sessions.setNavigationRosterVisible(true);
+    expect(agents).toEqual(["main"]);
+    h.sessions.setNavigationRosterVisible(false);
+    h.selection.set("writer");
+    pending.resolve(sessionsResult([row("agent:main:retired")]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.sessions.state.result?.sessions ?? []).toEqual([]);
+    expect(agents).toEqual(["main"]);
+    const release = h.sessions.subscribeList({ agentId: "writer" }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expectRoster(h.sessions, "writer", sessionsResult([row("agent:writer:active")]));
+    h.sessions.setNavigationRosterVisible(true);
+    h.sessions.setNavigationRosterVisible(false);
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(agents).toEqual(["main", "writer", "writer"]);
+    release();
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(agents).toHaveLength(3);
+  });
   it.each([
     { finalAgent: "main" },
     { finalAgent: "research" },

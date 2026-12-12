@@ -42,7 +42,12 @@ import type {
   SessionRefreshOptions,
 } from "./session-types.ts";
 
-export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
+export function createSessionRosterRefresh(
+  host: SessionRosterRefreshHost & { initialRosterVisible?: boolean },
+) {
+  const navigation = {};
+  const consumers = new Set<object>(host.initialRosterVisible === false ? [] : [navigation]);
+  const demanded = () => consumers.size > 0;
   let gatewayAvailable = isGatewayAvailable(host.snapshot());
   let requestRevision = 0;
   // A queued foreground replacement owns publication; older loads may only finish for callers.
@@ -133,6 +138,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     publishPrimary: (result) =>
       host.publish({ ...host.readState(), result: host.decorate(result, primaryList) }),
     primary: {
+      demanded,
       prepare: (read, options, bootstrap, isErrorCurrent) =>
         preparePrimary(read, options, bootstrap, isErrorCurrent),
       retirePublication: () => {
@@ -329,21 +335,41 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     requests.refreshPrimary(options).then(() => undefined);
 
   const eventRefreshCoordinator = createSessionEventRefreshCoordinator({
-    active: pageActive,
+    active: pageActive && demanded(),
     refresh: (isCurrent) =>
-      host.background(eventRefreshCoordinator, () => {
-        if (!pageActive) {
+      host.background(eventRefreshCoordinator, async () => {
+        if (!pageActive || !demanded()) {
           eventRefreshCoordinator.setActive(false, true);
-          return Promise.resolve();
+          return;
         }
-        return requests.refreshEvent(isCurrent);
+        if (!(await requests.refreshEvent(isCurrent))) {
+          eventRefreshCoordinator.schedule();
+        }
       }),
   });
+
+  const setPrimaryDemand = (consumer: object, active: boolean) => {
+    const before = demanded();
+    if (active) {
+      consumers.add(consumer);
+    } else {
+      consumers.delete(consumer);
+    }
+    if (before !== demanded()) {
+      eventRefreshCoordinator.setActive(pageActive && demanded());
+      if (active) {
+        requests.resumePrimary();
+      }
+    }
+  };
 
   const handlePageLifecycle = (event: Event) => {
     const markDirty = event.type === "pagehide";
     pageActive = !markDirty && document.visibilityState !== "hidden";
-    eventRefreshCoordinator.setActive(pageActive, markDirty || requests.primaryPending !== null);
+    eventRefreshCoordinator.setActive(
+      pageActive && demanded(),
+      markDirty || requests.primaryPending !== null,
+    );
     for (const entry of managedLists.values()) {
       if (entry.listeners.size > 0) {
         entry.coordinator.setActive(pageActive, markDirty || entry.pending !== null);
@@ -374,6 +400,8 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     read: listReader.reconcile,
   });
   return {
+    setPrimaryDemand,
+    setNavigationRosterVisible: (visible: boolean) => setPrimaryDemand(navigation, visible),
     observeGateway(snapshot: SessionGateway["snapshot"], connectionChanged: boolean) {
       const available = isGatewayAvailable(snapshot);
       if (available && !gatewayAvailable && !connectionChanged) {
@@ -471,10 +499,10 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         true,
         undefined,
         "automatic",
-        foreground,
+        { foreground, requiresRoster: true },
       ),
     refreshAutomatic: (options: SessionRefreshOptions) =>
-      requests.refreshPrimary(options, false, undefined, "automatic"),
+      requests.refreshPrimary(options, false, undefined, "automatic", { requiresRoster: true }),
     refreshReplacement: () =>
       requests
         .refreshPrimary(replacementOptions(), false, undefined, "automatic")
@@ -489,7 +517,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         false,
         undefined,
         selectedAgent,
-        foreground,
+        { foreground, requiresRoster: true },
       );
     },
     reconcileMutation,
