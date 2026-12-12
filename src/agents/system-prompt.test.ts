@@ -15,6 +15,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
+import * as contextFiles from "./system-prompt-context-files.js";
 import { buildSystemPromptParams } from "./system-prompt-params.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
@@ -52,6 +53,30 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("rerenders evicted large prefixes while keeping the newest warm", () => {
+    const params = (label: string) => ({
+      contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
+    });
+    const oldest = params("oldest");
+    const newest = params("newest");
+    const oldestPrompt = renderPrompt(oldest);
+    const newestPrompt = renderPrompt(newest);
+
+    const renderContext = vi.spyOn(contextFiles, "buildProjectContextSection");
+    try {
+      const cached = renderPrompt(newest);
+      const hotRenders = renderContext.mock.calls.length;
+      const reread = renderPrompt(oldest);
+      const oldRenders = renderContext.mock.calls.length - hotRenders;
+
+      expect(cached).toBe(newestPrompt);
+      expect(hotRenders).toBe(0);
+      expect(reread).toBe(oldestPrompt);
+      expect(oldRenders).toBe(1);
+    } finally {
+      renderContext.mockRestore();
+    }
+  });
   it.each<Partial<PromptParams>>([
     {},
     { promptMode: "minimal", promptSurface: "subagent" },
