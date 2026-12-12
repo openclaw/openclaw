@@ -24,10 +24,16 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
   };
 }
 
-/** A media-only reply ends with no text message; its attachment is still the run's answer. */
-export function markMediaReply(
+export function completeNotificationRunFacts(
   facts: NotificationRunFacts | undefined,
   mediaOnly: boolean,
+  completionMessageId?: string,
 ): NotificationRunFacts | undefined {
-  return facts && mediaOnly ? { ...facts, replied: true } : facts;
+  return facts
+    ? {
+        ...facts,
+        ...(mediaOnly ? { replied: true } : {}),
+        ...(completionMessageId ? { completionMessageId } : {}),
+      }
+    : undefined;
 }

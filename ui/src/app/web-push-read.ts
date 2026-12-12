@@ -60,7 +60,6 @@ export function createWebPushReadTracker(gateway: ApplicationGateway) {
         if (
           completion &&
           asNullableRecord(data?.completion)?.profileId === profileId &&
-          notification.tag === `openclaw-agent-finished-${completion.runId}` &&
           receipts.has(webPushCompletionKey(completion))
         ) {
           notification.close();

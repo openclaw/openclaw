@@ -259,7 +259,7 @@ export function resolveEventNotificationIntent(
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
-    const messageId = completionMessageId(value.message);
+    const messageId = run.completionMessageId ?? completionMessageId(value.message);
     const completion =
       agentId && sessionKey && messageId && typeof value.runId === "string"
         ? { agentId, sessionKey, runId: value.runId, messageId }

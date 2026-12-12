@@ -103,6 +103,8 @@ Browser notifications open inside the browser that subscribed. A browser that su
 When you view a final reply in the foreground, the browser dismisses its matching completion alert.
 Opening a session or loading history alone does not count. Unseen replies, other profiles,
 and older alerts without matching message identity remain untouched.
+If matching metadata would exceed the push service’s payload limit, the Gateway sends
+the alert without it. That alert needs manual dismissal.
 
 An open page remembers up to 512 exact viewed replies for six minutes to dismiss late-arriving alerts.
 Closing all pages or changing the connection or profile clears those temporary acknowledgments.

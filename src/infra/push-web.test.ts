@@ -880,6 +880,37 @@ describe("sending", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves delivery when completion metadata exceeds the byte budget (icon=%s)",
+    async (withIcon) => {
+      const selected = await registerSubscription("https://push.example.com/completion");
+      const send = await prepareWebPushNotificationSender(tmpDir);
+      const payload = {
+        title: "Agent finished",
+        body: "Your agent finished.",
+        url: "/chat/research",
+        ...(withIcon ? { icon: "data:image/png;base64,AA" } : {}),
+        completion: {
+          agentId: "main",
+          sessionKey: "🌱".repeat(500),
+          runId: "r".repeat(1000),
+          messageId: "m".repeat(1000),
+          profileId: "alice",
+        },
+      };
+      await send({ subscriptions: [selected], payload });
+      const encoded = sendNotification.mock.calls[0]?.[1] as string;
+      expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
+      expect(JSON.parse(encoded)).toMatchObject({
+        title: payload.title,
+        body: payload.body,
+        url: payload.url,
+      });
+      expect(JSON.parse(encoded)).not.toHaveProperty("completion");
+      expect(JSON.parse(encoded).icon).toBe(payload.icon);
+    },
+  );
+
   it.each([404, 410, 401, 403, 413, 429, 503, undefined])(
     "keeps successful sends alongside a failed delivery (status=%s)",
     async (statusCode) => {
