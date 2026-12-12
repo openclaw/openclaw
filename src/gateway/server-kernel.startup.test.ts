@@ -1,13 +1,19 @@
+import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { resolveCronStoreKeyAsync } from "../cron/store/paths.js";
 import { getPairedDevice, withPairedDeviceRecords } from "../infra/device-pairing.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
+import {
+  PROXY_FIXTURE_KEY,
+  PROXY_FIXTURE_SERVER_CERTIFICATE,
+} from "../test-helpers/proxy-tls-fixture.js";
 import { getDeterministicFreePortBlock } from "../test-utils/ports.js";
 import { CLI_DEFAULT_OPERATOR_SCOPES } from "./method-scopes.js";
 import * as coreRuntime from "./server-core-runtime.js";
@@ -18,6 +24,50 @@ import * as lifecycleRuntime from "./server-lifecycle.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 import { reportPlacementTransition } from "./worker-environments/placement-record.js";
+
+it.each([
+  ["no-eku", true],
+  ["renewed-issuer", true],
+  ["client-only-issuer", false],
+] as const)("checks the complete %s TLS chain before startup", async (purpose, accepted) => {
+  const fixture = await createKernelFixture(`gateway-startup-tls-${purpose}`);
+  const { state } = fixture;
+  let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+  try {
+    const cert =
+      purpose === "no-eku"
+        ? TEST_TLS_CERT_PEM
+        : `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${await fs.readFile(
+            new URL(`../infra/tls/fixtures/${purpose}.pem`, import.meta.url),
+            "utf8",
+          )}`;
+    const certPath = state.statePath("gateway-cert.pem");
+    const keyPath = state.statePath("gateway-key.pem");
+    await Promise.all([
+      fs.writeFile(certPath, cert),
+      fs.writeFile(keyPath, purpose === "no-eku" ? TEST_TLS_KEY_PEM : PROXY_FIXTURE_KEY, {
+        mode: 0o600,
+      }),
+    ]);
+    await fixture.configure({
+      gateway: { tls: { enabled: true, autoGenerate: false, certPath, keyPath } },
+    });
+    const startup = fixture.open().then((created) => {
+      kernel = created;
+      return created;
+    });
+    if (accepted) {
+      await expect(startup).resolves.toBeDefined();
+    } else {
+      await expect(startup).rejects.toThrow(
+        "certificate chain extended key usage does not allow TLS server authentication",
+      );
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    }
+  } finally {
+    await closeKernelFixture(kernel, state);
+  }
+});
 
 it("projects current worker placement through registered session reads", async () => {
   const fixture = await createKernelFixture("gateway-kernel-placement-projection", {
