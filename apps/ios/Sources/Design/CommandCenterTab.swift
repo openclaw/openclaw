@@ -175,8 +175,7 @@ struct CommandSessionsScreen: View {
     @State private var archiveLoadFailed = false
     /// Notice for a partially loaded archive; rendered alongside the retained rows, never instead of them.
     @State private var partialLoadText: String?
-    /// Bumped by the partial-load retry button; part of `refreshID` so `.task(id:)` refetches.
-    @State private var refreshNonce = 0
+    @State private var archiveRefreshNonce = 0
     @State private var statusScope: SessionStatusScope = .active
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
@@ -715,8 +714,9 @@ struct CommandSessionsScreen: View {
 
     /// Reloads whichever list is on screen: the archive here, the live roster through its owner.
     private func retry() {
-        self.refreshNonce += 1
-        if self.statusScope != .archived {
+        if self.statusScope == .archived {
+            self.archiveRefreshNonce += 1
+        } else {
             Task { await self.sidebarModel.refreshSessions(appModel: self.appModel) }
         }
     }
@@ -784,7 +784,7 @@ struct CommandSessionsScreen: View {
     }
 
     private var refreshID: String {
-        "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.refreshNonce)"
+        "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.archiveRefreshNonce)"
     }
 
     private func openSessionKey(_ key: String, preview: OpenClawChatSessionEntry? = nil) {
