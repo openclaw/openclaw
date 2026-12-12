@@ -35,13 +35,16 @@ export const SHORT_SESSION_ID_RE = /^[0-9a-f]{8,32}$/iu;
 
 function agentSessionKeyParts(sessionKey: string): { agentId: string; rest: string } | null {
   const parsed = parseAgentSessionKeyParts(sessionKey);
-  if (!parsed || parsed.rest.split(":").some((segment) => !segment)) {
+  if (!parsed) {
     return null;
   }
   return { agentId: normalizeAgentId(parsed.agentId), rest: parsed.rest };
 }
 
 function encodePathSegment(segment: string): string {
+  if (!segment) {
+    return "~empty";
+  }
   if (segment === ".") {
     return "~dot";
   }
@@ -84,7 +87,7 @@ export function buildControlUiSessionPath(params: {
     return `${namespace}/${encodedAgentId}`;
   }
   const segments = rest.split(":");
-  if (segments.some((segment) => !segment)) {
+  if (!segments[0]) {
     return null;
   }
   // Incognito is excluded from discovery, so its URLs must retain the exact key.
