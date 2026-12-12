@@ -79,16 +79,17 @@ struct WideAreaGatewayDiscoveryTests {
                 case "PTR":
                     args.contains("@100.100.100.100") ? "lab._openclaw-gw._tcp.openclaw.internal.\n" : ""
                 case "SRV": "0 0 18789 lab.openclaw.internal."
-                // dig presentation format: \" is a quote, \\ a backslash.
-                case "TXT": #""displayName=Lab \"A\" \\nightly" "gatewayPort=18789""#
+                // One dig TXT token combines quoted punctuation, a literal backslash, and decimal UTF-8 bytes.
+                case "TXT": #""displayName=Lab \"A\" \\nightly\226\128\153s" "gatewayPort=28443""#
                 default: ""
                 }
             })
         let beacons = await TestIsolation.withEnvValues(["OPENCLAW_WIDE_AREA_DOMAIN": "openclaw.internal"]) {
             await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
         }
-        #expect(beacons.first?.displayName == #"Lab "A" \nightly"#)
-        #expect(beacons.first?.gatewayPort == 18789)
+        #expect(beacons.first?.displayName == #"Lab "A" \nightly’s"#)
+        #expect(beacons.first?.port == 18789)
+        #expect(beacons.first?.gatewayPort == 28443)
     }
 
     @Test func `attacker peer cannot become nameserver`() async {
