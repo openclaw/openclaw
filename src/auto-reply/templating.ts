@@ -14,7 +14,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
 import type { CommandArgs } from "./commands-args.types.js";
 import type { GroupThreadMentionFacts } from "./group-thread.types.js";
-import type { HistoryEntry } from "./reply/history.types.js";
+import type { ChannelStructuredContextEntry, HistoryEntry } from "./reply/history.types.js";
 import type { ReplyThreadingPolicy } from "./types.js";
 
 /** Valid message channels for routing. */
@@ -42,18 +42,7 @@ type StickerContextMetadata = {
   isVideo?: boolean;
 } & Record<string, unknown>;
 
-export type ChannelStructuredContextEntry = {
-  label: string;
-  source?: string;
-  type?: string;
-  payload: unknown;
-  /** Keeps this provider-owned window independent of bounded canonical transcript enrichment. */
-  sessionTranscriptMode?: "preserve";
-  /** Internal exact-id hints for canonical transcript/live-cache deduplication. */
-  sessionTranscriptDedupeMessageIds?: string[];
-  /** Internal visible-text hints for legacy assistant rows without transcript ids. */
-  sessionTranscriptAssistantTextDedupeKeys?: string[];
-};
+export type { ChannelStructuredContextEntry } from "./reply/history.types.js";
 
 export type SessionTranscriptContext = {
   chatWindow?: boolean;

@@ -45,14 +45,7 @@ export type ActiveWebListener = {
   close?: () => Promise<void>;
 };
 
-export type WhatsAppStructuredContactContext = {
-  kind: "contact" | "contacts";
-  total: number;
-  contacts: Array<{
-    name?: string;
-    phones?: string[];
-  }>;
-};
+export type { WhatsAppStructuredContactContext } from "../vcard.js";
 
 export type WhatsAppGroupText = {
   id?: string;
