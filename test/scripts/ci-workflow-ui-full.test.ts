@@ -2,6 +2,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
+  createUiRealGatewayTestShards,
+  createUiTestShardGroups,
+} from "../../scripts/lib/ci-ui-test-plan.mts";
+import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import {
   CI_MANIFEST_FIXTURE_TARGETS as targets,
   runCiManifestFixture,
 } from "./ci-workflow-manifest.test-support.js";
@@ -57,4 +62,22 @@ it.each([true, false])("ci:full selects all UI tests with runNode=%s", (runNode)
 
 it("ci:full matches scheduled main UI coverage", () => {
   expect(runUi("pull_request")).toEqual(runUi("schedule"));
+});
+
+it("partitions the real Gateway release suite across three nonempty shards", () => {
+  const shards = createUiRealGatewayTestShards(createUiTestShardGroups().e2e, {}, 3);
+  expect(
+    shards.map(({ shard, shard_count, run_desktop }) => [shard, shard_count, run_desktop]),
+  ).toEqual([
+    [1, 3, true],
+    [2, 3, false],
+    [3, 3, false],
+  ]);
+  const assignments = shards.map(({ groups }) => groups.flatMap((group) => group.includePatterns));
+  expect(assignments.every((files) => files.length > 0)).toBe(true);
+  expect(assignments.flat().toSorted()).toEqual(
+    uiE2eRealGatewayTestFiles
+      .filter((file) => !file.endsWith("/desktop-resize.real-gateway.e2e.test.ts"))
+      .toSorted(),
+  );
 });

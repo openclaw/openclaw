@@ -1499,7 +1499,15 @@ const plannedUiRealGatewayShards =
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
+    ? uiTestPlan.createUiRealGatewayTestShards(
+        uiTestGroups.e2e,
+        process.env,
+        releaseGate ||
+          (workflowEventName === "workflow_dispatch" &&
+            process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
+          ? 3
+          : 2,
+      )
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
