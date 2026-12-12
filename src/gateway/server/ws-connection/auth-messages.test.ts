@@ -4,7 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { truncateCloseReason } from "../close-reason.js";
-import { formatGatewayAuthFailureMessage } from "./auth-messages.js";
+import { formatGatewayAuthFailureMessage, trustedProxyRejectionReasons } from "./auth-messages.js";
 
 type MessageParams = Parameters<typeof formatGatewayAuthFailureMessage>[0];
 const cli = { id: GATEWAY_CLIENT_IDS.CLI, mode: GATEWAY_CLIENT_MODES.CLI };
@@ -18,6 +18,37 @@ function nodeRejection(reason: string): Partial<MessageParams> {
   return { authMode: "trusted-proxy", authProvided: "none", reason, client: node };
 }
 
+it("keeps a configured missing header in the operator log only", () => {
+  expect(
+    trustedProxyRejectionReasons("trusted_proxy_missing_header_x-example", ["x-example"]),
+  ).toEqual({
+    client: "trusted_proxy_missing_header",
+    log: "trusted_proxy_missing_header_x-example",
+  });
+});
+
+it.each(["x-unconfigured", "not a header"])(
+  "omits non-header detail from both outputs: %s",
+  (name) => {
+    expect(
+      trustedProxyRejectionReasons(`trusted_proxy_missing_header_${name}`, ["not a header"]),
+    ).toEqual({
+      client: "trusted_proxy_missing_header",
+      log: "trusted_proxy_missing_header",
+    });
+  },
+);
+
+it.each(["trusted_proxy_user_not_allowed", "trusted_proxy_loopback_source"])(
+  "preserves the fixed check name %s without any identity",
+  (reason) => expect(trustedProxyRejectionReasons(reason)).toEqual({ client: reason, log: reason }),
+);
+
+it.each([undefined, "trusted_proxy_unknown_example", "token_missing", "password_mismatch"])(
+  "omits unrelated or unrecognized reasons: %s",
+  (reason) => expect(trustedProxyRejectionReasons(reason)).toBeUndefined(),
+);
+
 it.each(["token_redacted_config", "password_redacted_config"])(
   "names redaction corruption and its remedy for %s within the close limit",
   (reason) => {
@@ -29,6 +60,18 @@ it.each(["token_redacted_config", "password_redacted_config"])(
 );
 
 it.each<[Partial<MessageParams>, string, boolean?, string?]>([
+  [
+    { authProvided: "device-token", reason: "issuer-generation-stale" },
+    "The Gateway secret changed. Pair this browser again.",
+    true,
+    "rotate",
+  ],
+  [
+    { authProvided: "device-token", reason: "legacy-browser-token" },
+    "This browser’s pairing is out of date. Pair this browser again.",
+    true,
+    "rotate",
+  ],
   [{ authProvided: "bootstrap-token", reason: "bootstrap_token_invalid" }, setupRejected, true],
   [{ authProvided: "bootstrap-token" }, setupRejected, true],
   [
@@ -41,7 +84,7 @@ it.each<[Partial<MessageParams>, string, boolean?, string?]>([
       reason: "token_missing",
       client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
     },
-    "unauthorized: gateway token missing (paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart)",
+    "unauthorized: gateway token missing (run openclaw dashboard on the Gateway host for a one-time sign-in link)",
     true,
   ],
   [

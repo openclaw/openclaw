@@ -119,6 +119,7 @@ async function completeSuppressedReasoning(params: {
   sessionKey?: string;
   model?: string;
   suppressed?: boolean;
+  reasoning?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -147,6 +148,7 @@ async function completeSuppressedReasoning(params: {
     provider: "ollama",
     id: params.model ?? "qwen3:4b",
     baseUrl: "http://localhost:11434",
+    reasoning: params.reasoning ?? false,
   });
   const stream = await wrap(source, {
     ...(params.sessionId === null ? {} : { sessionId: params.sessionId ?? "session-1" }),
@@ -983,6 +985,12 @@ describe("model diagnostic lifecycle", () => {
 });
 
 describe("suppressed reasoning diagnostics", () => {
+  it("does not report a configuration mismatch when a thinking model hides reasoning", async () => {
+    const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+    await completeSuppressedReasoning({ reasoning: true });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => resetDiagnosticSessionStateForTest());
   afterEach(() => {
     resetDiagnosticSessionStateForTest();

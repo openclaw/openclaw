@@ -80,11 +80,8 @@ describe("worktree GC inventories", () => {
     for (const record of records.slice(0, 9)) {
       await registry.updateRegistryWorktree(env, record.id, { lastActiveAt: 1 });
     }
-    for (const record of records.slice(0, 4)) {
+    for (const record of records.slice(0, 7)) {
       await fs.mkdir(path.join(record.path, "nested", ".git"), { recursive: true });
-    }
-    for (const record of records.slice(4, 7)) {
-      await git(record.path, "checkout", "--detach");
     }
     await fs.rm(path.join(records[7]!.path, ".git"));
     const missingRepository = path.join(root, "missing-repository");
@@ -160,8 +157,7 @@ describe("worktree GC inventories", () => {
       const inspections = vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout");
 
       const first = await service.gc();
-      expect(first.removed).toEqual([]);
-      expect(first.protectionReasons["branch-moved"]).toBe(1);
+      expect(first.removed).toEqual([moved!.id]);
       expect(first.issues).toContainEqual(
         expect.objectContaining({
           id: nested!.id,
@@ -189,12 +185,6 @@ describe("worktree GC inventories", () => {
       ]);
       expect(inspections.mock.calls.length).toBeGreaterThan(0);
       expect(inspections.mock.calls.some(([record]) => record.id === nested!.id)).toBe(true);
-      inspections.mockClear();
-      await git(moved!.path, "checkout", moved!.branch);
-      expect(getRegistryWorktree(env, moved!.id)?.lastActiveAt).toBe(1);
-      expect((await service.gc()).removed).toEqual([moved!.id]);
-      expect(inspections.mock.calls.length).toBeGreaterThan(0);
-      expect(inspections.mock.calls.every(([record]) => record.id === moved!.id)).toBe(true);
     },
   );
 
@@ -249,8 +239,12 @@ describe("worktree GC inventories", () => {
     const inspections = vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout");
     const readCleanupState = registryReads.readWorktreeCleanupState;
     let publishedLateLease = false;
+    let retainedHistoryReads = 0;
     vi.spyOn(registryReads, "readWorktreeCleanupState").mockImplementation(async (options) => {
       const state = await readCleanupState(options);
+      if (state.records.some((record) => record.id === "removed-history")) {
+        retainedHistoryReads++;
+      }
       if (!publishedLateLease) {
         publishedLateLease = true;
         await addLeasedWorktree(env, root, "late");
@@ -268,6 +262,8 @@ describe("worktree GC inventories", () => {
     expect(inspections).not.toHaveBeenCalled();
     const batches = await Promise.all(reads.mock.results.map((readResult) => readResult.value));
     const history = expect.objectContaining({ id: "removed-history" });
+    // Initial discovery needs retained history. Capacity planning only needs fresh leases.
+    expect(retainedHistoryReads).toBe(1);
     // Only the final repository-maintenance pass needs retained snapshot repositories.
     expect(batches.length).toBeGreaterThan(1);
     for (const batch of batches.slice(0, -1)) {

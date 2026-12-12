@@ -33,7 +33,6 @@ metadata:
 
 Use `wacli` only when the user explicitly asks you to message someone else on WhatsApp or when they ask to sync/search WhatsApp history.
 Do NOT use `wacli` for normal user chats; OpenClaw routes WhatsApp conversations automatically.
-If the user is chatting with you on WhatsApp, you should not reach for this tool unless they ask you to contact a third party.
 
 Safety
 
@@ -72,7 +71,7 @@ Send
 
 Notes
 
-- Store dir: `~/.wacli` (override with `--store`).
+- Store dir: `--store DIR`, else `--account NAME`, else `$WACLI_STORE_DIR`, else the configured default account, else the platform default. On Linux the platform default is `$XDG_STATE_HOME/wacli` when `XDG_STATE_HOME` is absolute; otherwise it is `~/.local/state/wacli`, except that an existing legacy `~/.wacli` stays in use while `~/.local/state/wacli` does not exist. Other platforms use `~/.wacli`.
 - Use `--json` for machine-readable output when parsing.
 - Backfill requires your phone online; results are best-effort.
 - WhatsApp CLI is not needed for routine user chats; it's for messaging other people.

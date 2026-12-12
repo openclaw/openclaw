@@ -110,11 +110,26 @@ it.each([
           .run(appVersion);
         await closeOpenClawStateDatabaseAsync();
       }
-      const authored = JSON.stringify({
+      const input = JSON.stringify({
         ...startupPrimaryConfig,
         ...(version ? { meta: { lastTouchedVersion: version } } : {}),
       });
-      fs.writeFileSync(state.configPath, authored);
+      fs.writeFileSync(state.configPath, input);
+      const io = createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      });
+      await io.writeConfigFile({
+        ...JSON.parse(input),
+        gateway: { mode: "local", port: 19097 },
+      });
+      const authored = fs.readFileSync(state.configPath, "utf8");
+      expect(JSON.parse(authored).agents?.defaults?.model).toBeUndefined();
+      expect(JSON.parse(authored).meta?.lastTouchedVersion).toBe(
+        version === "2026.11.7" ? VERSION : version,
+      );
       const info = vi.fn();
       const lock = await acquireGatewayLock({
         env: state.env,
@@ -142,7 +157,7 @@ it.each([
         }
       } else {
         expect(saved).toBe(authored);
-        expect(fs.existsSync(`${state.configPath}.bak`)).toBe(false);
+        expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(input);
       }
     });
   },
@@ -263,6 +278,7 @@ it.each([
       gateway: { mode: "local" },
       agents: { defaults: { workspace } },
       models: layout === "inline" ? models : { $include: include },
+      ...(trial ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
     });
     fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, authored);
     fs.mkdirSync(path.join(stateDir, "state"));
@@ -313,9 +329,10 @@ it.each([
       }
       await upgradeStateOnGatewayStart(env, ({ mode }) => mode === "local");
       expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject(
-        JSON.parse(authored),
-      );
+      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject({
+        ...JSON.parse(authored),
+        ...(trial ? { meta: { lastTouchedVersion: VERSION } } : {}),
+      });
       if (layout !== "inline") {
         expect(fs.readFileSync(includePath, "utf8")).toBe(JSON.stringify(models));
       }
@@ -323,6 +340,10 @@ it.each([
         const encoded = fs.readFileSync(manifestFile, "utf8");
         const manifest = JSON.parse(encoded);
         expect(manifest.runId).toBe("startup-trial");
+        const configPreimage = manifest.files.find(
+          (entry: { live: string }) => entry.live === env.OPENCLAW_CONFIG_PATH,
+        ).preimage;
+        expect(fs.readFileSync(configPreimage, "utf8")).toBe(authored);
         const previous = manifest.files.find(
           (entry: { live: string }) =>
             entry.live === path.join(stateDir, "state", "openclaw.sqlite"),

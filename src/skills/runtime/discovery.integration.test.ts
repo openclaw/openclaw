@@ -195,7 +195,10 @@ it("serves published skills while discovery is scanning another workspace", asyn
 });
 
 it("does no discovery work during five unchanged minutes", async () => {
+  const admission = observeWatchAdmission();
   await descriptions();
+  await admission.ready;
+  await completePassiveScan(50);
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
@@ -614,6 +617,18 @@ it("refreshes supporting resources without publishing an unchanged catalog", asy
   expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
 });
 
+it("keeps the resource revision when an equivalent registration follows a watched edit", async () => {
+  await write("Original");
+  expect(await descriptions()).toEqual(["Original"]);
+  await write("Edited");
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Edited"]);
+  const revision = getSkillsResourceVersion(workspace);
+  const executionWorkspaceDir = temporary.make("empty-execution-");
+  await descriptions({ ...request(), executionWorkspaceDir });
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
+});
+
 it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
   const target = temporary.make("skills-sandbox-");
   const skill = path.join(workspace, "skills", "guide");
@@ -665,8 +680,11 @@ it("invalidates an evicted workspace before accepting its next snapshot", async 
   expect(await descriptions(input)).toEqual(["Changed while evicted"]);
 });
 
-it("discovers new agent-plugin children during the passive worker pass", async () => {
-  const pluginRoot = path.join(workspace, "plugin");
+it("discovers new agent-plugin children before the safety rescan", async () => {
+  const watches = vi
+    .spyOn(directoryWatch, "watchDirectory")
+    .mockReturnValue({ close() {}, on() {} });
+  const pluginRoot = temporary.make("external-agent-plugin-");
   const skillRoot = path.join(pluginRoot, "skills");
   await write("First", skillRoot, "first");
   const input = request();
@@ -695,6 +713,12 @@ it("discovers new agent-plugin children during the passive worker pass", async (
   expect(await names()).toContain("first");
   expect(await names()).not.toContain("second");
   await write("Second", skillRoot, "second");
-  await completePassiveScan();
+  const child = path.join(skillRoot, "second");
+  for (const [dir, notify, recursive] of watches.mock.calls) {
+    if (dir === skillRoot || (recursive && child.startsWith(dir + path.sep))) {
+      notify("rename", path.relative(dir, child));
+    }
+  }
+  await completePassiveScan(50);
   expect(await names()).toContain("second");
 });

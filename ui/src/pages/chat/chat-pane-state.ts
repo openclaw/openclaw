@@ -92,10 +92,13 @@ export function createChatPaneRunRecoveryActions(
     canSend: boolean;
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
+    model: () => readonly [string | undefined, string | undefined];
+    cancelRetry?: () => void;
     onStartNewSession?: (summary: string) => Promise<boolean>;
   },
 ): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
   const sessionKey = state.sessionKey;
+  const [provider, model] = options.model();
   const ownsFailure = (runId: string) =>
     options.isCurrent() &&
     state.sessionKey === sessionKey &&
@@ -106,10 +109,13 @@ export function createChatPaneRunRecoveryActions(
   return {
     onRetryRun: options.canSend
       ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
+          const currentModel = options.model();
+          if (ownsFailure(runId) && currentModel[0] === provider && currentModel[1] === model) {
+            options.cancelRetry?.();
+            void state.handleSendChat(
+              "Continue from where you stopped. Check which actions already completed before retrying anything.",
+              { recoveryRunId: runId },
+            );
           }
         }
       : undefined,
@@ -226,9 +232,8 @@ export class SessionParticipationTracker {
     // can still write to, so inferring a block would wrongly disable a valid
     // session. Block only on a positively observed restricted state above.
     // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
+    // session does not flicker enabled; a completed absence never blocks. A
+    // session hidden from a non-owner needs an explicit revocation signal.
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }

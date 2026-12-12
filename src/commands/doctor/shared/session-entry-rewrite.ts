@@ -3,7 +3,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { sql } from "kysely";
+import { sql, type SqlBool } from "kysely";
 import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { publishSessionEntryCacheInvalidation } from "../../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { invalidateSessionEntryMaintenanceAgeFact } from "../../../config/sessions/session-accessor.sqlite-maintenance-age.js";
@@ -81,6 +81,7 @@ const DOCTOR_SESSION_REWRITE_BATCH_SIZE = 64;
 
 type StartupSessionRow = Parameters<typeof parseSqliteSessionEntryRecord>[0] & {
   session_key: string;
+  has_cut_leaf: SqlBool;
 };
 
 export function iterateDoctorSessionKeyBatches(sessionKeys: readonly string[]): string[][] {
@@ -153,7 +154,19 @@ export async function scanDoctorSessionEntryRecords(
             database.db,
             query
               .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state")),
+              .select(legacyState.as("legacy_state"))
+              // Only cuts append leaf events; one indexed probe spares the rest a per-row query.
+              .select((eb) =>
+                eb
+                  .exists(
+                    eb
+                      .selectFrom("transcript_event_identities as leaf")
+                      .select("leaf.seq")
+                      .whereRef("leaf.session_id", "=", "session_nodes.current_session_id")
+                      .where("leaf.event_type", "=", "leaf"),
+                  )
+                  .as("has_cut_leaf"),
+              ),
           )) {
             visitStartupRow(row, database);
             if (row.legacy_state) {
@@ -309,7 +322,7 @@ export async function repairLegacyStartupSessionEntries(
     (row, database) => {
       const entry = parseSqliteSessionEntryRecord(row);
       visitStartupEntry(entry, row.session_key);
-      if (readUncountedCutWindow(database, entry) !== undefined) {
+      if (row.has_cut_leaf && readUncountedCutWindow(database, entry) !== undefined) {
         cutKeys.add(row.session_key);
       }
     },

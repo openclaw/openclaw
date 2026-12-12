@@ -1,11 +1,5 @@
-import type {
-  ModelAuthStatusProfile,
-  ModelAuthStatusResult,
-  WizardNextResult,
-} from "../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { isWizardNotFoundError } from "../../lib/gateway-errors.ts";
-import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
 import {
   canonicalModelAuthProviderId,
   listEffectiveModelAuthProviders,
@@ -74,8 +68,7 @@ export function createLoginSignIn(
   let record: FirstRunActivationReceipt | null = null;
   let restoring = false;
   let resumeAdmission: object | undefined;
-  // Auth status when the running sign-in started, or when this page reopened it; unknown
-  // status never confirms a lost result.
+  // Auth status when the running sign-in started, or when this page reopened it.
   let startStatus: ModelAuthStatusResult | null | undefined;
 
   const receiptContext = ({ context, agentId }: LoginScope) => ({
@@ -326,23 +319,6 @@ export function createLoginSignIn(
       return startStatus
         ? signedInProfile(startStatus, page.getScope().authStatus)?.email
         : undefined;
-    },
-    /**
-     * A sign-in the Gateway no longer has, because its result went to a closed socket, finished
-     * if its provider gained or renewed a usable account since it started.
-     */
-    async readLostSession(error: unknown): Promise<WizardNextResult> {
-      const { context, agentId } = page.getScope();
-      const client = context.gateway.snapshot.client;
-      if (!isWizardNotFoundError(error) || !startStatus || !client || !agentId) {
-        throw error;
-      }
-      invalidateModelAuthStatusRequests(client);
-      const after = await loadModelAuthStatus(client, { agentId }).catch(() => null);
-      if (!signedInProfile(startStatus, after)) {
-        throw error;
-      }
-      return { done: true, status: "done" };
     },
     /** A running sign-in its owner can still resume survives a connection or agent change. */
     get active(): boolean {

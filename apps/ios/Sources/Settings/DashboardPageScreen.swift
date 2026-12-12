@@ -72,7 +72,9 @@ struct DashboardPageScreen: View {
                     }
                 }
         } else {
+            // Without a Dashboard (offline, or no admin scope), the page opens the native Connection screen.
             SettingsProTab(
+                directRoute: .gateway,
                 registersNavigationDestinations: false,
                 headerSidebarAction: self.headerSidebarAction,
                 onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)

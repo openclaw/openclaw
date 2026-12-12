@@ -22,6 +22,7 @@
  * --fixture-agent-db and --workspace use an existing synthetic fixture. Use a fresh
  * fixture copy per run. --save-authority saves synthetic frames for interleaved replay
  * using --compare-authority-file <base-output>/authority.v8 on the candidate.
+ * That comparison runs five interleaved rounds with two arms replaying the same baseline.
  * --writer-profile replaces replay with native writer profiling after warmup.
  * Use --mode timing for CPU and --mode allocation for a collected heap profile.
  */
@@ -131,7 +132,7 @@ registerHooks({
         ...result,
         source: result.source.replace(
           anchor,
-          `$& globalThis[Symbol.for("openclaw.benchmark.authorityCapture")](wire, admission.requestClass);`,
+          `$& globalThis[Symbol.for("openclaw.benchmark.authorityCapture")]?.(wire, admission.requestClass);`,
         ),
       };
     }
@@ -572,7 +573,7 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
       eval: true,
       workerData: {
         receipts: values.authority
-          ? (arm === "base" && baselineAuthorityFrames) || authorityFrames
+          ? (arm !== "candidate" && baselineAuthorityFrames) || authorityFrames
           : captured,
         iterations,
         authority: values.authority,
@@ -676,15 +677,20 @@ if (values.mode !== "census" && !values["writer-profile"]) {
   for (const arm of baselineAuthorityFrames
     ? [
         "base",
+        "control",
         "candidate",
+        "candidate",
+        "control",
+        "base",
+        "control",
         "candidate",
         "base",
         "base",
         "candidate",
+        "control",
         "candidate",
         "base",
-        "base",
-        "candidate",
+        "control",
       ]
     : baselineMetrics
       ? values["extra-pair"]

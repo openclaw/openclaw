@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../src/config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
@@ -234,15 +234,33 @@ ownerSuite.define(() => {
           page.on("pageerror", (error) => pageErrors.push(String(error)));
 
           const gatewayUrl = new URL(`ws://127.0.0.1:${ownerPort}`).href;
-          let sessionRequests = 0;
+          const nameLookups: string[] = [];
           page.on("websocket", (socket) => {
             if (socket.url() !== gatewayUrl) {
               return;
             }
             socket.on("framesent", ({ payload }) => {
-              const frame: { type: string; method?: string } = JSON.parse(payload.toString());
-              if (frame.type === "req" && frame.method?.startsWith("sessions.")) {
-                sessionRequests++;
+              const frame: {
+                type: string;
+                method: string;
+                params?: { key?: string; sessionId?: string; search?: string; label?: string };
+              } = JSON.parse(payload.toString());
+              const params = frame.params;
+              if (
+                frame.type === "req" &&
+                [
+                  "sessions.describe",
+                  "sessions.get",
+                  "sessions.resolve",
+                  "sessions.list",
+                  "sessions.usage",
+                ].includes(frame.method) &&
+                (params?.key === scenario.storeKey ||
+                  params?.sessionId === scenario.sessionId ||
+                  params?.search === scenario.storeKey ||
+                  params?.label === scenario.label)
+              ) {
+                nameLookups.push(frame.method);
               }
             });
           });
@@ -289,6 +307,16 @@ ownerSuite.define(() => {
             }
             await read;
           });
+          await page.mouse.move(0, 0);
+          await row.scrollIntoViewIfNeeded();
+          const title = namedButton.locator(".session-bar-title");
+          expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+            true,
+          );
+          nameLookups.length = 0;
+          await title.hover();
+          await page.getByRole("tooltip", { name: scenario.label, exact: true }).waitFor();
+
           for (const [ownerRow, agentId] of [
             [row, "main"],
             [otherRow, "opus"],
@@ -303,18 +331,7 @@ ownerSuite.define(() => {
           }
           await expect.poll(() => page.locator(".session-bar-row").count()).toBe(4);
 
-          await page.mouse.move(0, 0);
-          await row.scrollIntoViewIfNeeded();
-          const title = namedButton.locator(".session-bar-title");
-          expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
-            true,
-          );
-          const requestsBeforeHover = sessionRequests;
-          expect(requestsBeforeHover).toBeGreaterThan(0);
-          await title.hover();
-          const tooltip = page.getByRole("tooltip").filter({ hasText: scenario.label });
-          await tooltip.waitFor({ state: "visible" });
-          expect(sessionRequests).toBe(requestsBeforeHover);
+          expect(nameLookups).toEqual([]);
           await capture(page, "02-current-owner.png", ownerSuite);
           expect(pageErrors).toEqual([]);
         },
@@ -329,14 +346,12 @@ suite.define(() => {
     async (pointCount, context) => {
       let fixture: OpenClawTestState | undefined;
       let gateway: Promise<GatewayServer> | undefined;
-      let restoreClock: (() => void) | undefined;
       await suite.runScenario(context, {
         retainedState: () => fixture?.root,
         close: async () => {
           await (await gateway)?.close({ reason: "usage detail instance e2e cleanup" });
         },
         release: async () => {
-          restoreClock?.();
           await fixture?.cleanup();
           resetLogger();
         },
@@ -568,12 +583,7 @@ suite.define(() => {
               );
               expect(replacementId).not.toBe(originalId);
 
-              // Age the real cache without replacing its loader or advancing asynchronous timers.
-              const realNow = Date.now.bind(Date);
-              const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 31_000);
-              restoreClock = () => clock.mockRestore();
               const overviewParams = initialOverview.params;
-              // The first stale-while-refresh read may still return the retired instance.
               await expect
                 .poll(async () => {
                   const overview = await requestGateway<SessionsUsageResult>(

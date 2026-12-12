@@ -631,7 +631,7 @@ export class DiscordVoiceManager {
       ? lifecycle.instance === entry
       : lifecycle.status === "starting" &&
           lifecycle.instance.channelId === entry.channelId &&
-          this.sessions.get(entry.guildId) === entry;
+          (this.sessions.get(entry.guildId) === entry || entry.pendingRealtime !== undefined);
   }
 
   private resolveAutoJoinTarget(guildId: string): VoiceChannelResidency | undefined {

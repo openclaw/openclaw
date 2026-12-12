@@ -23,20 +23,22 @@ function quoteSelectionAttachments(
   submitted: { text: string; mentions?: readonly HumanMention[] },
   attachments: readonly ChatAttachment[],
 ) {
-  const annotations = attachments.flatMap((item) =>
-    item.selectionAnnotation ? [item.selectionAnnotation] : [],
-  );
-  if (!annotations.length) {
+  const sources = new Set<string>();
+  const parts: string[] = [];
+  for (const { selectionAnnotation } of attachments) {
+    if (selectionAnnotation) {
+      parts.push(formatChatSelectionQuote(selectionAnnotation));
+      sources.add(selectionAnnotation.sessionKey);
+    }
+  }
+  if (!parts.length) {
     return submitted;
   }
-  const sources = [...new Set(annotations.map((annotation) => annotation.sessionKey))];
-  const text = [
-    ...annotations.map(formatChatSelectionQuote),
-    `From ${sources.join(", ")}`,
-    submitted.text,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  parts.push(`From ${[...sources].join(", ")}`);
+  if (submitted.text) {
+    parts.push(submitted.text);
+  }
+  const text = parts.join("\n\n");
   const offset = text.length - submitted.text.length;
   return {
     text,
@@ -70,10 +72,9 @@ export function prepareDraftSubmission(
   );
   // Pasted text follows the draft, so mention offsets stay valid.
   const body = foldPastedTextAttachments(quoted.text, draft.attachmentDraft.attachments);
-  const submitted = { text: body.text, mentions: quoted.mentions };
-  const message = startup?.params.message ?? (pendingPlacement ? pending.message : submitted.text);
+  const message = startup?.params.message ?? (pendingPlacement ? pending.message : body.text);
   const mentions = (
-    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : submitted.mentions
+    startup ? startup.params.mentions : pendingPlacement ? pending.mentions : quoted.mentions
   )?.map(({ profileId, start, end, access }) => ({
     profileId,
     start,

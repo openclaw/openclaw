@@ -44,6 +44,14 @@ unchanged registry state; final writers retain trust, approval, content, and rea
 checks. Pre-fanout budgeting cannot prevent later job/attempt growth exceeding final
 artifact limits: fail sealing, never truncate evidence.
 
+## Changelog-only reuse
+
+`split-changelog-release-v1` requires a successful direct-root Code parent:
+`.evidenceReuse == null`, `.directRoot == true`, and every child’s
+`sourceParentRunId` must equal the Code parent run ID. A waiver reseal or a parent
+that reused evidence cannot seed this policy. Per-child reuse is exact-target
+only; it does not carry children across Code and Release SHAs.
+
 ## Stable-qualified beta to final
 
 A regular prerelease such as `2026.11.24-beta.2` can supply product evidence for
@@ -151,6 +159,10 @@ workflow changes still use the normal tooling-change process. Keep authorization
 and detailed diagnostics in the release handoff, not the ledger or public docs;
 Q branches in a public repository are public, not private storage. Main contains
 an empty ledger; actual grants belong only on the selected release Q branch.
+For nonpublishing extended-stable plugin npm preflight, a pinned `release-ci/*`
+ref may run at a Q descended from the exact canonical candidate when the only
+tree change from C is a modification to the waiver ledger. This exception does
+not apply to trusted-publisher preflight or npm publication.
 Missing or malformed Q ledgers, failed authentication, and transport errors remain
 blocking. There is no fallback to historical grants from main or another revision.
 
@@ -234,12 +246,22 @@ exit and reconcile the same file again. If it is still prepared with no matching
 resolve the original error and use a new private request file for a fresh recovery.
 An `attempted` request may already have reached GitHub. Continue reconciling that file.
 
+GitHub dispatches recovery by branch (`main`), not by commit. The request pins exact
+P so the runner and reconciliation can authenticate the same workflow SHA. If the
+command reports that main moved **before sending**, fetch `origin` and retry from
+trusted main with the current `--workflow-sha` and a new private `--request-file`.
+Keep the original run, policy Q, and policy admission run unchanged. If a POST
+may have been attempted, reconcile the original file instead.
+
 ### Recover with a later waiver ledger
 
 Use a separately admitted policy Q only when an authorized operator approved new
 waivers for the original candidate. It must be a signed direct child of the
 original Q that modifies only the waiver ledger, preserves existing entries, and
-appends grants bound to the original candidate, version, and admitted child roles.
+appends grants for the original version and admitted child roles. A grant may omit
+`targetSha`; if present, it must equal the original candidate SHA. For a specific
+cancelled step, use `jobName` and `step`, not the legacy `cancelledStep` and `aggregates`
+fields. The tooling revision that reads the ledger must support `step`.
 It cannot change unwaived coverage. A whole-child grant does not require a receipt.
 
 1. Generate the exact admission request without dispatching anything:
@@ -254,13 +276,16 @@ It cannot change unwaived coverage. A whole-child grant does not require a recei
    Release Prepare workflow at trusted P with `operation=admit-qualification`.
    Retain the successful admission run ID. The policy transport ref in this
    request is a locator only; do not create it or dispatch validation at it.
-3. Pass both pins to receipt recovery:
+3. Pass the admission run ID to receipt recovery. It reads policy Q from the
+   admission receipt, not from the SHA that ran the Release Prepare workflow.
 
    ```bash
    pnpm frv recover --run <original> --workflow-sha <P> \
-     --policy-sha <policy-Q> --policy-admission-run <admission-run> \
+     --policy-admission-run <admission-run> \
      --request-file <private-request-path>
    ```
+
+   Optionally pass `--policy-sha <policy-Q>` to require an exact match.
 
 Recovery and publisher verification both authenticate the separate admission and
 reevaluate the original raw jobs against exactly that ledger.

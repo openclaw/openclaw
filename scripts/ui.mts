@@ -391,17 +391,14 @@ async function buildAndPublishUi(
     }),
     signal: null,
   });
-  const validation = await run(
-    resolveSpawnCall(
-      process.execPath,
-      [path.join(here, "generate-control-ui-validators.mts"), "--check"],
-      env,
-      { cwd: repoRoot },
-    ),
+  const preparation = await run(
+    resolveSpawnCall(process.execPath, [path.join(here, "prepare-protocol-validators.mjs")], env, {
+      cwd: repoRoot,
+    }),
     false,
   );
-  if (validation.signal || validation.status !== 0) {
-    return validation;
+  if (preparation.signal || preparation.status !== 0) {
+    return preparation;
   }
   // Prepare before cache input capture: presenter source edits must change the
   // canonical bytes and inventory even when the UI bundle can otherwise be reused.
@@ -497,14 +494,12 @@ async function buildAndPublishUi(
         return result;
       }
     }
-    for (const call of [
-      validator("check-control-ui-precompressed-assets.mts", staging),
-      // The report measures bundle bytes and never fails; a hit reuses bytes it already
-      // measured, and the identity refresh above changes only release metadata.
-      ...(!reuseOutput
-        ? [validator("check-control-ui-performance.mts", "--report-only", "--dist", staging)]
-        : []),
-    ]) {
+    const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
+    // Budgets are maintainer gates; `pnpm ui:check-performance` reports them on demand.
+    if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
+      validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
+    }
+    for (const call of validators) {
       const result = await run(call);
       if (result.status !== 0) {
         return result;
@@ -659,6 +654,19 @@ export async function runUiCli(argv: string[] = process.argv.slice(2)): Promise<
     return;
   }
 
+  exitForSpawnResult(
+    runSpawnCallSync(
+      resolveSpawnCall(
+        process.execPath,
+        [path.join(here, "prepare-protocol-validators.mjs")],
+        env,
+        {
+          cwd: repoRoot,
+        },
+      ),
+      "protocol validators",
+    ),
+  );
   runSpawnCall(toolCall, tool);
 }
 

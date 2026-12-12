@@ -67,7 +67,10 @@ import {
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-checkpoint.js";
-import { readStateLeaseProcessOwnerStatus } from "./state-lease-process-owner.js";
+import {
+  readSameNamespaceProcessOwnerStatus,
+  readStateLeaseProcessOwnerStatus,
+} from "./state-lease-process-owner.js";
 
 const log = createSubsystemLogger("gateway");
 
@@ -86,15 +89,17 @@ function resolveStoppedGatewayOwnerLease(previous: GatewayOwnerLeaseIdentity | u
   }
   if (
     previous.state === "dead" ||
-    // This runs after the caller has physical Gateway custody. Expiry only makes
-    // the retained SQLite lease eligible for replacement; it never proves that a
-    // namespace-less Linux file-lock holder stopped.
-    (process.platform === "linux" &&
+    // Physical custody precedes this check. For a legacy Windows lease, also
+    // verify the recorded process on its own host; expiry alone cannot retire it.
+    (previous.processNamespace === undefined &&
+      typeof previous.expiresAt === "number" &&
+      previous.expiresAt <= Date.now() &&
       !isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF) &&
       !isStatePostgres() &&
-      previous.processNamespace === undefined &&
-      typeof previous.expiresAt === "number" &&
-      previous.expiresAt <= Date.now())
+      (process.platform === "linux" ||
+        (process.platform === "win32" &&
+          previous.host === hostname() &&
+          readSameNamespaceProcessOwnerStatus(previous) === "dead")))
   ) {
     return previous;
   }

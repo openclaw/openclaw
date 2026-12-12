@@ -721,7 +721,7 @@ it.each(["worker", "released sync callback"] as const)(
             });
             await locked.replaceEvents(loadTranscriptEventsSync(scope));
           }),
-        ).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+        ).rejects.toThrow("Transcript changed while preparing rewrite");
         const row = external
           .prepare(
             "SELECT event_json FROM transcript_events WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",

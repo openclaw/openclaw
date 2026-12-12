@@ -5,14 +5,10 @@ description: Audit or refresh OpenClaw maturity scorecard docs from root taxonom
 
 # claw-score
 
-Use this skill when working on the OpenClaw maturity scorecard in this repo.
-This is the openclaw-local version of the maintainer `claw-score` workflow:
-it keeps the taxonomy and scorecard concepts, but excludes discrawl and the old
-committed `inventory/` report tree.
-
 ## Authority
 
-This skill owns the operational workflow for:
+Use the taxonomy and QA evidence. Never commit an `inventory/` report tree.
+This workflow covers:
 
 - `taxonomy.yaml`
 - `qa/maturity-scores.yaml`
@@ -138,10 +134,10 @@ and non-gating mismatch behavior.
 Bands:
 
 - `Clawesome`: 95-100
-- `Stable`: 80-95
-- `Beta`: 70-80
-- `Alpha`: 50-70
-- `Experimental`: 0-50
+- `Stable`: 80 to below 95
+- `Beta`: 70 to below 80
+- `Alpha`: 50 to below 70
+- `Experimental`: 0 to below 50
 
 ## Artifacts
 

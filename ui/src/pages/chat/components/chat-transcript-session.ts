@@ -6,7 +6,6 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
-import type { ChatSessionScrollPosition } from "../scroll.ts";
 import type { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
 import type { TranscriptAnnouncement } from "./chat-transcript-announcement.ts";
 import { measureTranscriptRow, readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
@@ -16,6 +15,7 @@ import type {
 } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 
 /** A reader-position restoration that is waiting for measurable transcript geometry. */
 export type ChatTranscriptPendingScrollOffset = {
@@ -32,6 +32,7 @@ export type TranscriptCallbacks = {
   getComposerFloat?: () => HTMLElement | null;
   getComposerActivityLayout?: () => ComposerActivityLayout | null;
   onViewportResize?: () => void;
+  deferInitialReveal?: () => boolean | void;
   /** Explicit keys report direction; undefined reconciles geometry or neutral contact. */
   onReaderScroll?: (towardEnd?: boolean) => void;
   /** Plain End uses the pane's manual Latest action and its follow policy. */
@@ -64,7 +65,6 @@ type TranscriptSearchProjection = { query: string; empty: boolean } | null;
 
 export type TranscriptProjectionSource = {
   messages: readonly unknown[];
-  showToolCalls: boolean;
   search: TranscriptSearchProjection;
 };
 
@@ -80,8 +80,6 @@ export type ChatTranscriptSession = {
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
   readonly liveAnnouncementText: string;
   readonly canFollowEnd: boolean;
-  /** Retain the visible message through a structural change inside its existing row. */
-  preserveReaderPosition(): void;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
     rows: readonly TranscriptRow<T>[],

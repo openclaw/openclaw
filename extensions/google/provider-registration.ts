@@ -10,7 +10,10 @@ import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
-import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
+import {
+  buildGoogleStaticCatalogProvider,
+  GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
+} from "./provider-catalog.js";
 import googleProviderDiscovery from "./provider-discovery.js";
 import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 import {
@@ -41,6 +44,11 @@ const loadInteractionsStream = createLazyRuntimeSurface(
   (runtime) => runtime.createGoogleInteractionsTransportStreamFn(),
 );
 
+const loadPlanUsage = createLazyRuntimeSurface(
+  () => import("./plan-usage.js"),
+  (runtime) => runtime.fetchGooglePlanUsage,
+);
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -64,7 +72,7 @@ export function buildGoogleProvider(): ProviderPlugin {
           choiceId: "gemini-api-key",
           choiceLabel: "Gemini API key",
           groupId: "google",
-          groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+          groupLabel: "Google",
           groupHint: "Sign in with Google to use Gemini models",
         },
       }),
@@ -133,6 +141,22 @@ export function buildGoogleProvider(): ProviderPlugin {
     },
     normalizeModelId: ({ modelId }) => normalizeGoogleModelId(modelId),
     normalizeResolvedModel: (ctx) => {
+      const api = resolveGoogleModelApi({
+        provider: ctx.provider,
+        modelId: ctx.modelId,
+        api: ctx.model.api,
+        baseUrl: ctx.model.baseUrl,
+        providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
+      });
+      // Cold auth-route materialization can precede normalized catalog publication.
+      // Code Mode is a model preference, not transport compat to copy between APIs.
+      const codeMode =
+        ctx.model.compat?.codeMode === undefined &&
+        ctx.provider === "google" &&
+        (api === "google-generative-ai" || api === "google-interactions") &&
+        isOfficialGoogleAiStudioBaseUrl(ctx.model.baseUrl)
+          ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(ctx.modelId)?.compat?.codeMode
+          : undefined;
       const input = (ctx.model.input as string[]).filter((type) => type !== "video");
       const supportsVideo =
         ctx.provider === "google" &&
@@ -141,13 +165,8 @@ export function buildGoogleProvider(): ProviderPlugin {
         isGoogleGeminiTextModelId(ctx.modelId);
       return {
         ...ctx.model,
-        api: resolveGoogleModelApi({
-          provider: ctx.provider,
-          modelId: ctx.modelId,
-          api: ctx.model.api,
-          baseUrl: ctx.model.baseUrl,
-          providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
-        }),
+        api,
+        ...(codeMode ? { compat: { ...ctx.model.compat, codeMode } } : {}),
         input: supportsVideo ? [...input, "video"] : input,
       } as typeof ctx.model;
     },
@@ -162,6 +181,7 @@ export function buildGoogleProvider(): ProviderPlugin {
         ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
         : undefined;
     },
+    supportsSystemPromptCacheBoundary: true,
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
@@ -182,8 +202,15 @@ export function buildGoogleProvider(): ProviderPlugin {
     // Google AI Ultra plan sign-in: an OAuth credential always runs on the plan route.
     formatApiKey: formatGoogleOauthApiKey,
     refreshOAuth: refreshGooglePlanCredential,
-    // Google publishes no usage endpoint for either the plan or API keys.
-    resolveUsageAuth: ({ provider }) => (provider === "google" ? { handled: true } : undefined),
+    resolveUsageAuth: async (ctx) => {
+      if (ctx.provider !== "google") {
+        return undefined;
+      }
+      const auth = await ctx.resolveOAuthToken();
+      return auth?.subscriptionType === "google-ai-ultra" ? auth : { handled: true };
+    },
+    fetchUsageSnapshot: async (ctx) =>
+      ctx.provider === "google" ? await (await loadPlanUsage())(ctx) : undefined,
     classifyFailoverReason: (ctx) =>
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
     formatUserFacingError: formatGooglePlanError,

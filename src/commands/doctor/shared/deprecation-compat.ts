@@ -77,7 +77,7 @@ function julyDeprecatedCompatRecord(
 // doctor fixes, and replacement notes should be revalidated against the current
 // architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Restored after the August renewal; held until a bridge for #174343 state exists.
+  // Keep this repair until a bridge release can import the 2026.5.26 state.
   {
     code: "doctor-pre-july-retired-state",
     status: "removal-pending",

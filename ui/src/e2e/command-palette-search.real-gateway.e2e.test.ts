@@ -501,7 +501,7 @@ suite.define(() => {
             const listRequests = traffic.filter((entry) => entry.method === "sessions.list");
             const queryLists = listRequests.filter((entry) => entry.params.search === query);
             const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
-            // Archived titles are a separate best-effort lookup (#200301).
+            // Archived titles are a separate best-effort lookup.
             const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
             queryCount++;

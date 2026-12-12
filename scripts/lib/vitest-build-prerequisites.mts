@@ -23,6 +23,7 @@ const doctorUiConsumers = [
   "extensions/qa-lab/src/gateway-child-initializer.e2e.test.ts",
   "src/commands/doctor.auth-profile-consumers.e2e.test.ts",
   "test/doctor-guest-session-upgrade.e2e.test.ts",
+  "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-doctor-migration-product-proof.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
@@ -99,6 +100,12 @@ const runtimeConsumers: readonly {
     dir: "extensions",
   })),
   {
+    file: "src/entry.release-launcher.test.ts",
+    configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
+    mode: "runtime",
+    dir: "",
+  },
+  {
     file: "src/node-host/linux-node-plugin.integration.test.ts",
     configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
     mode: "runtime",
@@ -143,16 +150,14 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "src",
   },
+  {
+    file: "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
+    configs: ["test/vitest/vitest.agents-core.config.ts", "test/vitest/vitest.agents.config.ts"],
+    mode: "runtime",
+    dir: "src/agents",
+  },
   ...[
     "src/agents/runtime-plugins.context-engine.integration.test.ts",
-    "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.agents-core.config.ts", "test/vitest/vitest.agents.config.ts"],
-    mode: "runtime" as const,
-    dir: "src/agents",
-  })),
-  ...[
     "src/agents/simple-completion-runtime.plugin-scope.test.ts",
     // Compiled catalog workers load the fixture's public SDK through built host artifacts.
     "src/agents/prepared-model-catalog-worker.custody.integration.test.ts",

@@ -9,7 +9,7 @@ import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 
 export type SessionMemberAccess = "owner" | "admin" | SessionMemberPermissionLevel | "none";
 export type SessionMemberAccessFacts = {
-  policy?: Pick<GatewayOperatorRoleDefinition, "sessions" | "scopes">;
+  policy?: Pick<GatewayOperatorRoleDefinition, "sessions"> & { scopes?: readonly string[] };
   scopes: readonly string[];
   creator: boolean;
   admin: boolean;

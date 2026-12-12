@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { tryBeginGatewaySuspendAdmission } from "../../process/gateway-work-admission.js";
 import { create, providerService as service } from "./provider-lifecycle.test-support.js";
@@ -542,11 +546,17 @@ describe("worker environment service", () => {
     expectState(environmentId, "destroyed");
   });
 
-  it("does not let an awaited old-owner stop retire a replacement attachment", async () => {
+  it("does not let an awaited old-owner stop retire a replacement attachment", async ({
+    signal,
+  }) => {
     const environmentId = "worker-replaced-during-stop";
     const attached = await seedAttached(environmentId, "session-old");
+    const stopEntered = createDeferred();
     const stopReturned = createDeferred();
-    const stop = vi.fn(async () => await stopReturned.promise);
+    const stop = vi.fn(async () => {
+      stopEntered.resolve();
+      await stopReturned.promise;
+    });
     const tunnelManager = {
       stop,
       stopAll: vi.fn(async () => {}),
@@ -556,16 +566,28 @@ describe("worker environment service", () => {
       { tunnelManager },
     );
     const reconciling = workerService.reconcileOnce();
-    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(environmentId, attached.ownerEpoch));
-    await transition(environmentId, "attached", "idle");
-    const replacement = await transition(
-      environmentId,
-      "idle",
-      "attached",
-      support.attachedPatch(environmentId, "session-new"),
-    );
-    stopReturned.resolve();
-    await reconciling;
+    let replacement: Environment;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          stopEntered.promise,
+          reconciling,
+          "Reconciliation settled before stopping the old owner",
+        ),
+        signal,
+      );
+      expect(stop).toHaveBeenCalledWith(environmentId, attached.ownerEpoch);
+      await transition(environmentId, "attached", "idle");
+      replacement = await transition(
+        environmentId,
+        "idle",
+        "attached",
+        support.attachedPatch(environmentId, "session-new"),
+      );
+    } finally {
+      stopReturned.resolve();
+      await withinTest(reconciling, signal);
+    }
 
     expectState(environmentId, "attached", {
       ownerEpoch: replacement.ownerEpoch,

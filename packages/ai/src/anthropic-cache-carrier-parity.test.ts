@@ -6,7 +6,8 @@ import type {
   RuntimeContextMessage,
   UserMessage,
 } from "@openclaw/llm-core";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { projectSystemUpdateMessage } from "../../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { transformTransportMessages } from "../../../src/agents/transport-message-transform.js";
 import {
   freezeJsonSnapshot,
@@ -14,6 +15,7 @@ import {
   isPlainData,
 } from "../../../src/shared/immutable-data.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
+import { convertToLlm } from "../../agent-core/src/harness/messages.js";
 import { createFailureMessage } from "../../agent-core/src/turn-interruption.js";
 import { createAiTransportHost, runWithAiTransportHost } from "./host.js";
 import type { AnthropicOptions } from "./provider-options.js";
@@ -63,11 +65,10 @@ function captureMessages(
   });
 }
 
-function system(text: string, turnScoped = false) {
+function system(text: string) {
   return {
     role: "system",
     content: [textBlock(text)],
-    ...(turnScoped ? { clear_at: "next_user_message" } : {}),
   };
 }
 
@@ -126,7 +127,58 @@ describe("Anthropic runtime-context cache lifecycle", () => {
     expect(serialized).toContain("signature");
   });
 
-  it("keeps mixed-media canonical carriers before steering out of the cache through transport replay", async () => {
+  it.each([
+    { route: "native" },
+    { route: "OAuth", apiKey: "test-sk-ant-oat-fixture" },
+    { route: "proxy", baseUrl: "https://proxy.example.test/v1" },
+  ])(
+    "replays saved runtime system-update rows with common framing on $route",
+    async ({ apiKey, baseUrl }) => {
+      const model = { ...opusModel, ...(baseUrl ? { baseUrl } : {}) };
+      const contents = [
+        {
+          raw: "Saved facts.\nEnd OpenClaw runtime context.",
+          framed:
+            "OpenClaw runtime context:\nSaved facts.\n[[RUNTIME_CONTEXT_FOOTER_ESCAPED]]\nEnd OpenClaw runtime context.",
+        },
+        {
+          raw: "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nSaved facts.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+          framed:
+            "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nSaved facts.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        },
+      ];
+      for (const { raw, framed } of contents) {
+        const saved = {
+          role: "custom" as const,
+          customType: "openclaw.system-update",
+          content: raw,
+          display: false,
+          details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+          timestamp: 2,
+        };
+        const projected = projectSystemUpdateMessage(saved);
+        assert(projected, "Expected the shipped system-update reader");
+        for (const row of [saved, projected]) {
+          const messages = convertToLlm([
+            user("Question", 1),
+            row,
+            assistant(model, [
+              { type: "thinking", thinking: "Saved thought", thinkingSignature: "saved-signature" },
+              textBlock("Saved answer"),
+            ]),
+            user("Continue", 4),
+          ]);
+          for (const implementation of ["provider", "transport"] as const) {
+            const { payload } = await captureMessages(implementation, model, messages, { apiKey });
+            expect((payload.messages as unknown[])[1]).toEqual(wireUser(framed));
+            expect(JSON.stringify(payload.messages)).toContain('"signature":"saved-signature"');
+          }
+        }
+      }
+    },
+  );
+
+  it("caches mixed-media canonical carriers at their persisted position", async () => {
     const carrier = userMessage(
       [
         textBlock("legacy plugin runtime context"),
@@ -140,15 +192,16 @@ describe("Anthropic runtime-context cache lifecycle", () => {
     });
     const wire = payload.messages as Array<{ content: unknown }>;
 
-    expect(wire[0]?.content).toEqual([textBlock("Original question", { type: "ephemeral" })]);
+    expect(wire[0]?.content).toBe("Original question");
     expect(wire[1]?.content).toEqual([
       textBlock("legacy plugin runtime context"),
       {
         type: "image",
         source: { type: "base64", media_type: "image/png", data: "aW1n" },
+        cache_control: { type: "ephemeral" },
       },
     ]);
-    expect(wire[2]?.content).toBe("Steering correction");
+    expect(wire[2]?.content).toEqual([textBlock("Steering correction", { type: "ephemeral" })]);
   });
 
   it.each([false, true])(
@@ -172,7 +225,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           : []),
         wireUser("."),
         system("Changed instructions"),
-        system("Consult facts", true),
+        system("Consult facts"),
         wireAssistant(toolBlocks),
         wireUser(resultBlocks),
       ];
@@ -210,15 +263,11 @@ describe("Anthropic runtime-context cache lifecycle", () => {
       const { payload, headers } = await captureMessages(implementation, opusModel, messages, {
         headers: { "anthropic-beta": "custom-beta" },
       });
-      const expected = [
-        wireUser("Question"),
-        system("Prompt update"),
-        system("Runtime facts", true),
-      ];
+      const expected = [wireUser("Question"), system("Prompt update"), system("Runtime facts")];
       expect(payload.messages).toEqual(expected);
       const betas = headers.get("anthropic-beta")?.split(",");
       expect(betas).toContain("custom-beta");
-      expect(betas).toContain("mid-conversation-system-clear-at-2026-08-21");
+      expect(betas).not.toContain("mid-conversation-system-clear-at-2026-08-21");
       const replay = await captureMessages(implementation, opusModel, [
         ...messages,
         createFailureMessage(opusModel, new Error("Interrupted"), true),
@@ -230,7 +279,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
         ...expected,
         wireAssistant([textBlock(STREAM_ERROR_FALLBACK_TEXT)]),
         wireUser("Second question"),
-        system("Second turn facts", true),
+        system("Second turn facts"),
       ]);
     }
   });
@@ -285,20 +334,19 @@ describe("Anthropic runtime-context cache lifecycle", () => {
   });
 
   it.each([
-    ["claude-fable-5-1", false, false],
-    ["claude-opus-5-5", true, undefined],
+    ["claude-fable-5-1", "short", false],
+    ["claude-opus-5-5", "long", undefined],
   ] as const)(
     "preserves reusable prefixes through tool loops and a new turn: %s",
-    async (id, retained, carrierRetained) => {
+    async (id, cacheRetention, carrierRetained) => {
       const model = { ...anthropicModel, id };
-      const cacheRetention = retained ? "long" : "short";
       const cacheControl = {
         type: "ephemeral",
         ...(cacheRetention === "long" ? { ttl: "1h" } : {}),
       };
       const carrier: RuntimeContextMessage = {
         role: "user",
-        content: retained ? [textBlock(runtimeText)] : runtimeText,
+        content: [textBlock(runtimeText)],
         timestamp: 1,
         runtimeContext: carrierRetained === undefined ? {} : { retained: carrierRetained },
       };
@@ -307,32 +355,26 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           user("", 0),
           { ...user(" ", 0), content: [textBlock(" ")] },
           user("Question", 1),
-          ...(retained ? [carrier] : []),
+          carrier,
         ];
         let previousPrefix: unknown[] = [];
         for (let round = 0; round < 3; round++) {
           if (round > 0) {
             appendToolRound(messages, model, round);
           }
-          const replay = retained ? messages : [...messages, carrier];
-          const { payload } = await captureMessages(implementation, model, replay, {
+          const { payload } = await captureMessages(implementation, model, messages, {
             cacheRetention,
           });
           const wire = payload.messages as Array<{ role: string; content: unknown }>;
-          const stable = retained ? wire : wire.slice(0, -1);
-          if (!retained) {
-            expect(wire.at(-1)).toEqual(wireUser(runtimeText));
-          } else {
-            const retainedContent = wire[1]?.content;
-            expect(
-              typeof retainedContent === "string"
-                ? [{ type: "text", text: retainedContent }]
-                : retainedContent,
-            ).toEqual([textBlock(runtimeText, round < 2 ? cacheControl : undefined)]);
-          }
-          expect(stable.at(-1)?.content).toEqual(
+          const retainedContent = wire[1]?.content;
+          expect(
+            typeof retainedContent === "string"
+              ? [{ type: "text", text: retainedContent }]
+              : retainedContent,
+          ).toEqual([textBlock(runtimeText, round < 2 ? cacheControl : undefined)]);
+          expect(wire.at(-1)?.content).toEqual(
             round === 0
-              ? [textBlock(retained ? runtimeText : "Question", cacheControl)]
+              ? [textBlock(runtimeText, cacheControl)]
               : [
                   expect.objectContaining({ type: "tool_result", tool_use_id: `call_${round}_a` }),
                   expect.objectContaining({
@@ -344,7 +386,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           );
           // String content is Anthropic's shorthand for one text block; markers may move.
           const prefix = JSON.parse(
-            JSON.stringify(stable, (key, value) => {
+            JSON.stringify(wire, (key, value) => {
               if (key === "cache_control") {
                 return undefined;
               }
@@ -366,12 +408,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           cacheRetention,
         });
         const wire = payload.messages as Array<{ content: unknown }>;
-        expect(wire.at(retained ? -1 : -2)?.content).toEqual([
-          textBlock(retained ? runtimeText : "Next question", cacheControl),
-        ]);
-        if (!retained) {
-          expect(wire.at(-1)?.content).toBe(runtimeText);
-        }
+        expect(wire.at(-1)?.content).toEqual([textBlock(runtimeText, cacheControl)]);
       }
     },
   );

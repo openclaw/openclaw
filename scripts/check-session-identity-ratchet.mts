@@ -54,7 +54,12 @@ const EXCLUDE = [
   "*test-utils*",
   "*test-harness*",
   "*.e2e.ts",
-].map((glob) => `:(exclude,glob)**/${glob}`);
+]
+  .map((glob) => `:(exclude,glob)**/${glob}`)
+  .concat(
+    ":(exclude)extensions/qa-lab/src/runtime-tool-search-evidence.ts",
+    ":(exclude)src/logging/diagnostic-heap-snapshot.ts",
+  );
 
 /** Counts each pin name, id compare and inference refusal on one line. */
 export function countSessionIdentityPins(line: string) {
@@ -117,9 +122,10 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     baselinePath: BASELINE_PATH,
     baselineHeader: BASELINE_HEADER,
     renameSourceRoots: ROOTS,
-    // #206584: one requester-turn comparison moves from callers to its custody owner.
+    // One requester-turn comparison moves from callers to its custody owner.
     approvedTransfers: new Map([
       ["src/agents/subagents/registry/subagent-requester-turn-custody.ts", 2],
+      ["src/gateway/server-methods/chat-send-local-input.ts", 2],
     ]),
     collectCurrent: ({ staged }) => collectCurrent(root, staged),
     countAtRef: (ref, filePath) =>

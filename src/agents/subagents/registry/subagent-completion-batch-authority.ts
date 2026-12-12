@@ -35,6 +35,8 @@ function sameCompletionAuthority(
   source: SubagentCompletionCustody["authority"] | undefined,
 ): boolean {
   return (
+    source?.runtimePolicySessionKey === first?.runtimePolicySessionKey &&
+    source?.requesterCwd === first?.requesterCwd &&
     source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
     source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
     isDeepStrictEqual(
@@ -91,7 +93,7 @@ export function runWithSubagentCompletionBatchAuthority<T>(
       run: (authority?: SubagentCompletionCustody["authority"]) => T,
     ) => T;
   },
-  run: (authority?: SubagentCompletionCustody["authority"]) => T,
+  run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
 ): T {
   const { batch, custodies } = params;
   batch.forEach((entry) => {
@@ -124,9 +126,9 @@ export function runWithSubagentCompletionBatchAuthority<T>(
   const requester = hasSharedRequester(sources);
   if (resultEntry) {
     return params.runWithAuthority(resultEntry, (authority) =>
-      run(requester ? authority : undefined),
+      run(requester ? authority : undefined, authority?.requesterCwd),
     );
   }
   sources.forEach((source) => source?.assertCurrent());
-  return first.run(() => run(requester ? first : undefined));
+  return first.run(() => run(requester ? first : undefined, first.requesterCwd));
 }

@@ -31,13 +31,8 @@ it("offers safe community links and dismisses permanently with the keyboard", as
   expect(view.container.querySelector(".invite__title")?.textContent).toBe("Pull up a chair.");
   const close = page.getByRole("button", { name: "Dismiss and don't show again" });
   const links = [...view.container.querySelectorAll<HTMLAnchorElement>(".invite__cta")];
-  expect(links.map((link) => [link.getAttribute("aria-label"), link.href])).toEqual([
-    ["Join the OpenClaw community on Reddit", "https://www.reddit.com/r/openclaw/"],
-    [
-      "Join the OpenClaw community on Discord",
-      "https://openclaw.ai/discord?from=openclaw-app-community",
-    ],
-    ["Follow OpenClaw on X", "https://x.com/openclaw"],
+  expect(links.map((link) => [link.textContent, link.href])).toEqual([
+    ["Join Discord", "https://openclaw.ai/discord?from=openclaw-app-community"],
   ]);
   for (const link of links) {
     expect(link.target).toBe("_blank");

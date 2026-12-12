@@ -39,7 +39,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type PaneHeaderWorkspace = ReturnType<typeof createChatPaneRails>["sessionWorkspace"];
@@ -144,7 +144,7 @@ export type TestChatPane = HTMLElement &
     historyAutoLoadBlocked: boolean;
     historyReaderIntent: boolean;
     transcriptScrollTop: number | null;
-    evaluateHistoryEdge: () => void;
+    evaluateHistoryEdge: (beforeInitialReveal?: boolean) => boolean | void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
