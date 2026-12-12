@@ -10,11 +10,44 @@ extension OpenClawChatViewModel {
         var session: SessionSnapshot
         var pendingRunIDs: Set<String>
         var outboxReceiptIDs: [String] = []
-        var visibleMessagesByID: [UUID: OpenClawChatMessage]
+        let visibleMessages: [OpenClawChatMessage]
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
         var runOwnershipGeneration: UInt64
         var latestUserTurn: LatestUserTurn?
+
+        struct SharingKey: Equatable {
+            let session: SessionSnapshot
+            let cursorGeneration: UInt64
+            let outboxReceiptIDs: [String]
+            let historyMutationGeneration: UInt64
+            let runOwnershipGeneration: UInt64
+            let progressCardGeneration: UInt64
+            let latestUserTurn: LatestUserTurn?
+        }
+
+        var sharingKey: SharingKey {
+            SharingKey(
+                session: self.session,
+                cursorGeneration: self.cursorGeneration,
+                outboxReceiptIDs: self.outboxReceiptIDs,
+                historyMutationGeneration: self.historyMutationGeneration,
+                runOwnershipGeneration: self.runOwnershipGeneration,
+                progressCardGeneration: self.progressCardGeneration,
+                latestUserTurn: self.latestUserTurn)
+        }
+
+        func changedMessageIDs(in messages: [OpenClawChatMessage]) -> [UUID] {
+            guard self.visibleMessages != messages else { return [] }
+            let positions = Dictionary(uniqueKeysWithValues: self.visibleMessages.indices.lazy.map {
+                (self.visibleMessages[$0].id, $0)
+            })
+            return messages.compactMap { message in
+                guard let index = positions[message.id],
+                      self.visibleMessages[index] == message else { return message.id }
+                return nil
+            }
+        }
     }
 
     struct RunHistoryRefreshResult {
@@ -107,13 +140,13 @@ extension OpenClawChatViewModel {
             // A fast successor may finish before all waiters resume. Its admission ID lets
             // those existing callers share it without caching a later, independent refresh.
             if let completed = self.completedHistoryRefresh, completed.result.applied,
-               completed.request.id >= original.id,
-               self.canShareHistoryRefresh(completed.request, with: original), completed.policy == policy
+               completed.id >= original.id,
+               completed.sharingKey == original.sharingKey, completed.policy == policy
             {
                 return self.historyRefreshResult(completed.result, for: original)
             }
             if let active = self.historyRefresh {
-                let sameRead = self.canShareHistoryRefresh(active.request, with: request) && active.policy == policy
+                let sameRead = active.request.sharingKey == request.sharingKey && active.policy == policy
                 let result = await active.task.value
                 guard !Task.isCancelled, !self.isTransportDetached, self.isCurrentSession(original.session),
                       original.cursorGeneration == self.historyCursorGeneration else { return .failed }
@@ -136,19 +169,19 @@ extension OpenClawChatViewModel {
             let latestApplied = max(self.latestAppliedHistoryRequestID, self.latestAppliedHistoryCursorRequestID)
             var admittedOpeningPage = request.id == original.id ? openingPage : nil
             if request.id < latestApplied ||
-                self.messages.count != request.visibleMessagesByID.count ||
-                self.messages.contains(where: { request.visibleMessagesByID[$0.id] != $0 })
+                self.messages.count != request.visibleMessages.count ||
+                !request.changedMessageIDs(in: self.messages).isEmpty
             {
                 request = self.beginHistoryRequest(
                     for: original.session,
                     captureLatestUserTurn: original.latestUserTurn != nil)
                 if admittedOpeningPage != nil,
-                   !(original.id > latestApplied && original.visibleMessagesByID.isEmpty &&
+                   !(original.id > latestApplied && original.visibleMessages.isEmpty &&
                        self.isShowingCachedTranscript && !self.hasAppliedLiveHistory &&
                        original.deltaCursor == request.deltaCursor &&
                        original.replacingCanonicalHistory == request.replacingCanonicalHistory &&
                        original.pendingRunIDs == request.pendingRunIDs &&
-                       self.canShareHistoryRefresh(original, with: request))
+                       original.sharingKey == request.sharingKey)
                 {
                     admittedOpeningPage = nil
                 }
@@ -169,7 +202,7 @@ extension OpenClawChatViewModel {
                     openingPage: admittedPage,
                     canonicalRead: canonicalRead)
                 if self.historyRefresh?.request.id == admitted.id {
-                    self.completedHistoryRefresh = (admitted, policy, result)
+                    self.completedHistoryRefresh = (admitted.id, admitted.sharingKey, policy, result)
                 }
                 return result
             }
@@ -180,14 +213,6 @@ extension OpenClawChatViewModel {
             return self.historyRefreshResult(result, for: original)
         }
         return .failed
-    }
-
-    private func canShareHistoryRefresh(_ lhs: HistoryRequest, with rhs: HistoryRequest) -> Bool {
-        lhs.session == rhs.session && lhs.cursorGeneration == rhs.cursorGeneration && lhs.outboxReceiptIDs == rhs
-            .outboxReceiptIDs &&
-            lhs.historyMutationGeneration == rhs.historyMutationGeneration &&
-            lhs.runOwnershipGeneration == rhs.runOwnershipGeneration &&
-            lhs.progressCardGeneration == rhs.progressCardGeneration && lhs.latestUserTurn == rhs.latestUserTurn
     }
 
     private func historyRefreshResult(

@@ -875,7 +875,7 @@ extension OpenClawChatViewModel {
                     nil
                 }
             }.sorted(),
-            visibleMessagesByID: Dictionary(uniqueKeysWithValues: self.messages.map { ($0.id, $0) }),
+            visibleMessages: self.messages,
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
             runOwnershipGeneration: self.runOwnershipGeneration,
@@ -931,11 +931,9 @@ extension OpenClawChatViewModel {
             retainedMessageIDs.formUnion(self.messages[start...].map(\.id))
         }
         if request.historyMutationGeneration != self.historyMutationGeneration {
-            for message in self.messages where request.visibleMessagesByID[message.id] != message {
-                let isMatchedProvisional = self.provisionalFinalMessagesByID[message.id] != nil &&
-                    !unmatchedProvisionalFinalIDs.contains(message.id)
-                if !isMatchedProvisional {
-                    retainedMessageIDs.insert(message.id)
+            for id in request.changedMessageIDs(in: self.messages) {
+                if self.provisionalFinalMessagesByID[id] == nil || unmatchedProvisionalFinalIDs.contains(id) {
+                    retainedMessageIDs.insert(id)
                 }
             }
         }
