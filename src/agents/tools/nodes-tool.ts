@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   normalizeLowercaseStringOrEmpty,
@@ -251,7 +252,7 @@ export function createNodesTool(options?: {
               throw new Error("title or body required");
             }
             const nodeId = await resolveAgentNodeId(gatewayOpts, node);
-            await callNodesToolNodeInvoke(gatewayOpts, {
+            const raw = await callNodesToolNodeInvoke<{ payload?: unknown }>(gatewayOpts, {
               nodeId,
               command: "system.notify",
               params: {
@@ -263,7 +264,8 @@ export function createNodesTool(options?: {
               },
               idempotencyKey: crypto.randomUUID(),
             });
-            return jsonResult({ ok: true });
+            const { delivery, priority } = asRecord(raw?.payload);
+            return jsonResult({ ok: true, delivery, priority });
           }
           case "camera_snap":
           case "photos_latest":

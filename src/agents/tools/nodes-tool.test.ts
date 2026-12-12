@@ -246,6 +246,18 @@ it.each([
   );
 });
 
+it("returns the delivery and priority the node used", async () => {
+  gatewayPayload({ delivery: "system", priority: "active" });
+
+  const result = await onNode("notify", {
+    node: "Office Mac",
+    title: "Build",
+    priority: "timeSensitive",
+  });
+
+  expect(result.details).toEqual({ ok: true, delivery: "system", priority: "active" });
+});
+
 it.each(["screen_record", "camera_clip"])(
   "clamps %s to the tool duration limit and budgets both timeout layers",
   async (action) => {
