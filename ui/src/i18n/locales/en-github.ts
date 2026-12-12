@@ -114,6 +114,7 @@ const enGitHub = {
     statusPublishing: "Publication in progress",
     checkStatus: "Check status",
     statusUnavailable: "Couldn’t load publication status",
+    unconfirmed: "The last publish wasn’t confirmed. Retry sends it again with the same account.",
     target: "Pull request: {repository} \u2192 {base}",
     pushTarget: "Push: {repository} \u00b7 {branch}",
     personalWorkspace:

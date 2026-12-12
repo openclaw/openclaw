@@ -2346,11 +2346,14 @@ openclaw-chat-ci-details {
   white-space: nowrap;
 }
 
-.chat-pr__publication-status[role="alert"] {
-  color: var(--danger);
-  /* Failure guidance names the cause and remedy; keep it readable, not clipped. */
+/* Failure guidance and the details being confirmed must stay readable, not clipped. */
+.chat-pr__publication-status:is([role="alert"], [data-full]) {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.chat-pr__publication-status[role="alert"] {
+  color: var(--danger);
 }
 
 .chat-pr__publication-recovery {

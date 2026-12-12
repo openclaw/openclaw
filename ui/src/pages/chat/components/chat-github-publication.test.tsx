@@ -194,6 +194,7 @@ it("names the original account and checkpoint before confirmation", () => {
     }),
   );
   expect(view.status()?.textContent).toContain("· @alice-tools · 1234567 · 3333333");
+  expect(view.status()?.hasAttribute("data-full")).toBe(true);
 });
 
 it("retries a failed options read and names the reason", () => {
@@ -216,4 +217,36 @@ it("keeps Retry usable when a status read fails during publishing", () => {
   expect(view.button()?.disabled).toBe(false);
   view.button()!.click();
   expect(retry).toHaveBeenCalledOnce();
+});
+
+it("locks an unconfirmed publish to Retry with its original account", () => {
+  const publish = vi.fn();
+  const select = vi.fn();
+  const view = render(
+    publication({
+      unconfirmed: true,
+      publish,
+      select,
+      options: {
+        shared,
+        personal: {
+          state: "connected",
+          generation: "bdca439a-e787-4f9f-b5f3-a878c662cc76",
+          account: { accountId: 2, login: "alice-tools" },
+          accessExpiresAtMs: null,
+          refreshState: "available",
+          pending: null,
+        },
+        pendingPersonal: null,
+        latestShared: null,
+      },
+    }),
+  );
+  expect(view.button()?.textContent).toBe("Retry");
+  expect(view.status()?.textContent).toBe(
+    "The last publish wasn’t confirmed. Retry sends it again with the same account.",
+  );
+  expect(view.container.querySelector(".chat-pr__actions-trigger")).toBeNull();
+  view.button()!.click();
+  expect(publish).toHaveBeenCalledOnce();
 });

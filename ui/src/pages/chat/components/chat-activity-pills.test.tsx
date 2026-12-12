@@ -173,6 +173,14 @@ it("names a failed publication options read in the pill’s accessible badge", (
   expect(button.textContent?.trim()).toBe("Publication unavailable");
 });
 
+it("names an unconfirmed publish in the pill instead of offering a new one", () => {
+  const view = mountPills({
+    publication: { view: publication({ unconfirmed: true }), onOpen: vi.fn() },
+  });
+  const button = view.button("Publication not confirmed, Retry");
+  expect(button.textContent?.trim()).toBe("Publication not confirmed");
+});
+
 it("names the last known PR details when an update fails", () => {
   const view = mountPills({
     pullRequests: {

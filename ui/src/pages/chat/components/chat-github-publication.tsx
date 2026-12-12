@@ -33,6 +33,10 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (error) {
     return { label: t("common.retry"), run: view.retry };
   }
+  // An earlier publish's outcome is unknown; it resends with its original key and account.
+  if (view.unconfirmed) {
+    return { label: t("common.retry"), run: view.publish };
+  }
   if (result?.status === "requested" || result?.status === "publishing") {
     // My GitHub writes send no publication events; a status read is how another view settles.
     return recordedSource(result) === "personal"
@@ -80,6 +84,9 @@ function statusLine(view: GitHubPublicationView) {
       text: options ? error : `${t("githubPublication.statusUnavailable")}: ${error}`,
     };
   }
+  if (view.unconfirmed && !view.busy) {
+    return { alert: true, text: t("githubPublication.unconfirmed") };
+  }
   switch (result?.status) {
     case "failed":
       // The Gateway's message is generic; nextAction names the cause and the remedy.
@@ -92,8 +99,10 @@ function statusLine(view: GitHubPublicationView) {
       // Open PR is the action; there is nothing left to report.
       return null;
     case "needs_confirmation":
-      // The original account and checkpoint tell apart two requests on the same branch.
+      // The original account and checkpoint tell apart two requests on the same branch, so the
+      // whole line stays readable.
       return {
+        full: true,
         text: confirmation
           ? `${t("githubPublication.statusConfirm")} · ${t("githubPublication.target", {
               repository: confirmation.repository,
@@ -136,7 +145,7 @@ export function GitHubPublication(props: {
     const { shared, personal } = publicationChoices(props.publication);
     const resultStatus = props.publication.result?.status;
     // A published receipt has no publish action, so it offers no account choice either.
-    const locked = resultStatus && resultStatus !== "failed";
+    const locked = props.publication.unconfirmed || (resultStatus && resultStatus !== "failed");
     return shared && personal && !locked
       ? [
           { source: "shared" as const, login: shared.login, label: sourceLabel(shared.source) },
@@ -223,6 +232,7 @@ export function GitHubPublication(props: {
           <p
             class="chat-pr__publication-status"
             role={line().alert ? "alert" : "status"}
+            data-full={"full" in line() ? "" : undefined}
             title={line().text}
           >
             {line().text}

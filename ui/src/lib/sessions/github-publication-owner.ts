@@ -14,12 +14,7 @@ import type { SessionConnectionScope } from "./session-types.ts";
 export type GitHubPublicationSource = "shared" | "personal";
 
 /** A publish whose acknowledgement never arrived; its retry resends the same key and selection. */
-export type GitHubPublicationInvocation = {
-  key: string;
-  selection: GitHubPublicationSelection;
-  /** A resend was rejected; only a read by key can tell whether the first send landed. */
-  rejected?: true;
-};
+export type GitHubPublicationInvocation = { key: string; selection: GitHubPublicationSelection };
 
 /** Pane facts that decide which publishers this viewer may use right now. */
 export type GitHubPublicationScope = {
@@ -36,6 +31,8 @@ export type GitHubPublicationView = GitHubPublicationScope & {
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
+  /** A publish whose outcome is unknown; only Retry, with its original account, settles it. */
+  unconfirmed: boolean;
   select: (source: GitHubPublicationSource) => void;
   publish: () => void;
   confirm: () => void;
@@ -109,11 +106,14 @@ export type GitHubPublicationContext = {
   hold: (invocation: GitHubPublicationInvocation) => void;
   /** Releases the held invocation only if it is still the one with this key. */
   release: (key: string) => void;
+  /** The latest My GitHub outcome, which only this browser saw; kept past the last pane. */
+  kept: () => SessionGitHubPublicationResult | null;
+  keep: (result: SessionGitHubPublicationResult | null) => void;
 };
 
 /** Chat-only operation state for one session; the registry keeps it out of the shared boot chunk. */
 export function createGitHubPublicationOwner(context: GitHubPublicationContext) {
-  const { connection, target, current, held, hold, release } = context;
+  const { connection, target, current, held, hold, release, kept, keep } = context;
   const listeners = new Set<() => void>();
   const scopes = new Map<object, GitHubPublicationScope | null>();
   // A hidden receipt stays hidden when the Gateway reports it again.
@@ -124,7 +124,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     busy: null,
     options: null,
     choice: null,
-    result: null,
+    result: kept(),
     confirmation: null,
     error: null,
     failed: null,
@@ -153,6 +153,10 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       next = await work();
     } catch (error) {
       next = { error: formatUiError(error), failed };
+    }
+    // Recorded even when the pane closed meanwhile, so reopening the session still shows it.
+    if (next.result?.publisher?.source === "personal") {
+      keep(next.result);
     }
     if (!current()) {
       return;
@@ -183,24 +187,22 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       );
       const latest =
         options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
-      const recovered = options.pendingPersonal ?? latest;
-      // Only this browser saw a finished My GitHub publication; shared receipts come back.
-      const kept = state.result?.publisher?.source === "personal" ? state.result : null;
-      // A found receipt settles custody: the keyed shared read returns only the lost invocation's
-      // receipt, and status reads track a pending My GitHub receipt from here. With no receipt, a
-      // rejected resend means the first send was rejected too or never arrived. Accepted edge:
-      // a first send still preparing during this read is released and then reported as the
-      // session's latest receipt.
-      if (
-        pending &&
-        (pending.rejected ||
-          (pending.selection.source === "shared" ? options.latestShared : options.pendingPersonal))
-      ) {
+      // The pending My GitHub receipt is not keyed, so it may be another request; a held My GitHub
+      // publish settles only by resending its own key.
+      const recovered =
+        (pending?.selection.source === "personal" ? null : options.pendingPersonal) ?? latest;
+      // Only this browser saw a finished My GitHub publication, possibly from a pane that has
+      // since closed; shared receipts and pending My GitHub receipts come back from the Gateway.
+      const finished = kept();
+      const personal =
+        finished?.status === "published" || finished?.status === "failed" ? finished : null;
+      // The keyed shared read returns only the lost invocation's receipt; finding it settles custody.
+      if (pending?.selection.source === "shared" && options.latestShared) {
         release(pending.key);
       }
       return {
         options,
-        result: recovered?.result ?? kept,
+        result: recovered?.result ?? personal,
         confirmation: recovered?.confirmation ?? null,
       };
     });
@@ -219,10 +221,6 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   }
 
   function publish() {
-    if (held()?.rejected) {
-      refresh();
-      return;
-    }
     const chosen = held()?.selection ?? selection();
     if (!chosen) {
       return;
@@ -240,17 +238,14 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
           { ...target, idempotencyKey: invocation.key, selection: invocation.selection },
         );
       } catch (error) {
-        if (readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey === invocation.key) {
-          if (!replay) {
-            // The first send was rejected: nothing was admitted for this key, so drop the account.
-            release(invocation.key);
-            return { error: formatUiError(error), failed: "read", choice: null };
-          }
-          // A rejected resend says nothing about the first send; read by key before choosing again.
-          if (held()?.key === invocation.key) {
-            hold({ ...invocation, rejected: true });
-          }
-          return { error: formatUiError(error), failed: "read" };
+        // A rejected first send admitted nothing for this key, so drop the account. A rejected
+        // resend says nothing about the first send, which may still land: keep it for Retry.
+        if (
+          !replay &&
+          readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey === invocation.key
+        ) {
+          release(invocation.key);
+          return { error: formatUiError(error), failed: "read", choice: null };
         }
         throw error;
       }
@@ -303,16 +298,21 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       result: state.result,
       confirmation: state.confirmation,
       error: state.error,
+      unconfirmed: held() !== null,
       // An unacknowledged publish keeps its account until its outcome is known.
       select: (choice) => !state.busy && !held() && update({ choice }),
       publish,
       confirm,
       refresh,
-      retry: state.failed === "publish" ? publish : refresh,
+      // A held publish settles only by resending it, even after a read cleared its error.
+      retry: state.failed === "publish" || (!state.failed && held()) ? publish : refresh,
       dismiss: () => {
         const { result } = state;
         if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
           dismissed = result.requestId;
+          if (result.publisher?.source === "personal") {
+            keep(null);
+          }
           update({ result: null, confirmation: null });
         }
       },

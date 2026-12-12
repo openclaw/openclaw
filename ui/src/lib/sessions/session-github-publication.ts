@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionGitHubPublicationResult } from "../../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import type {
@@ -45,13 +46,17 @@ export function createSessionGitHubPublication(host: Host) {
     current: () => boolean;
   };
   const entries = new Map<string, Entry>();
-  // An unacknowledged publish outlives its panes and connection, so returning to the session
-  // resends the same key. It is released by its acknowledgement, a found receipt or a
-  // definitive rejection; one per session, replaced by the session's next publish.
-  const held = new Map<
-    string,
-    { viewer: string; rowAuthority: string; invocation: GitHubPublicationInvocation }
-  >();
+  // What outlives a session's panes for the same viewer and row: an unacknowledged publish, so
+  // returning resends the same key, and the latest My GitHub outcome, which no read returns.
+  // The publish is released by its acknowledgement, its found receipt or a rejected first send;
+  // the outcome by dismissal. Another viewer or a changed branch or workspace inherits neither.
+  type Retained = {
+    viewer: string;
+    rowAuthority: string;
+    invocation: GitHubPublicationInvocation | null;
+    personal: SessionGitHubPublicationResult | null;
+  };
+  const records = new Map<string, Retained>();
   const keyFor = (sessionKey: string, agentId?: string | null) => {
     const route = resolveUiConversationIdentity(host.snapshot(), sessionKey, agentId);
     return `${route.agentId ?? ""}\0${route.sessionKey}`;
@@ -85,6 +90,21 @@ export function createSessionGitHubPublication(host: Host) {
           entries.get(key) === created &&
           host.connection.isCurrent(connection) &&
           identity(host.snapshot()) === viewer;
+        const own = () => {
+          const record = records.get(key);
+          return record?.viewer === viewer && record.rowAuthority === rowAuthority ? record : null;
+        };
+        const write = (next: Partial<Retained>) => {
+          const record = {
+            ...(own() ?? { viewer, rowAuthority, invocation: null, personal: null }),
+            ...next,
+          };
+          if (record.invocation || record.personal) {
+            records.set(key, record);
+          } else {
+            records.delete(key);
+          }
+        };
         const created: Entry = {
           rowAuthority,
           current,
@@ -98,18 +118,24 @@ export function createSessionGitHubPublication(host: Host) {
               keyFor(next.key, next.agentId) === key &&
               authority(next) === rowAuthority,
             retire: () => retire(key, created),
-            // Another viewer or a changed branch or workspace never inherits the invocation.
-            held: () => {
-              const value = held.get(key);
-              return value?.viewer === viewer && value.rowAuthority === rowAuthority
-                ? value.invocation
-                : null;
-            },
-            hold: (invocation) => held.set(key, { viewer, rowAuthority, invocation }),
+            held: () => own()?.invocation ?? null,
+            // A new publish replaces whatever another viewer or row left here.
+            hold: (invocation) => write({ invocation }),
             // A retired owner's late settle must not release the session's newer publish.
             release: (invocationKey) => {
-              if (held.get(key)?.invocation.key === invocationKey) {
-                held.delete(key);
+              if (own()?.invocation?.key === invocationKey) {
+                write({ invocation: null });
+              }
+            },
+            kept: () => own()?.personal ?? null,
+            keep: (personal) => {
+              if (own() || !records.has(key)) {
+                write({ personal });
+                // A closed pane's late outcome reaches the pane reopened meanwhile.
+                const live = entries.get(key);
+                if (live && live !== created && live.rowAuthority === rowAuthority) {
+                  live.refresh();
+                }
               }
             },
           }),
@@ -135,7 +161,7 @@ export function createSessionGitHubPublication(host: Host) {
     },
     clear() {
       entries.clear();
-      held.clear();
+      records.clear();
     },
   };
 }

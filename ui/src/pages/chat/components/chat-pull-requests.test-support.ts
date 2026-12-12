@@ -40,6 +40,7 @@ export const publication = fixture<GitHubPublicationView>(() => ({
   result: null,
   confirmation: null,
   error: null,
+  unconfirmed: false,
   select: () => {},
   publish: () => {},
   confirm: () => {},

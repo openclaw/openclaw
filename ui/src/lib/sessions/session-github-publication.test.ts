@@ -363,37 +363,37 @@ const selectionRejected = (params: unknown) =>
     },
   });
 
-it("reads a rejected resend's key before choosing again, since the first send may have landed", async () => {
+it("keeps the original key after a rejected resend finds no receipt, and Retry replays it", async () => {
   let attempt = 0;
-  let landed = false;
   const { binding, settled, calls } = setup({
-    "sessions.github.options": (params) =>
-      landed && (params as { idempotencyKey?: string }).idempotencyKey
-        ? { ...options, latestShared: { result: published, confirmation: null } }
-        : options,
+    "sessions.github.options": () => options,
     "sessions.github.publish": (params) => {
       attempt += 1;
       if (attempt === 1) {
         throw new Error("connection lost");
       }
-      throw selectionRejected(params);
+      if (attempt === 2) {
+        throw selectionRejected(params);
+      }
+      return published;
     },
   });
   (await settled()).publish();
   await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
   binding.view()!.retry();
   expect((await settled()).error).toContain("My GitHub changed");
-  const [lost] = sentPublishes(calls);
-
-  // The first send was still preparing and landed; the keyed read finds it.
-  landed = true;
-  binding.view()!.publish();
-  expect((await settled()).result).toEqual(published);
-  expect(calls("publish")).toHaveLength(2);
-  expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: lost?.idempotencyKey });
+  // The first send may still land, so an empty keyed read keeps it and its account.
   binding.view()!.refresh();
-  await settled();
-  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
+  const empty = await settled();
+  const [lost] = sentPublishes(calls);
+  expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: lost?.idempotencyKey });
+  expect(empty.unconfirmed).toBe(true);
+  empty.retry();
+  const done = await settled();
+  expect(done.result).toEqual(published);
+  expect(done.unconfirmed).toBe(false);
+  expect(new Set(sentPublishes(calls).map((sent) => sent.idempotencyKey)).size).toBe(1);
+  expect(sentPublishes(calls).at(-1)).toEqual(lost);
 });
 
 it("keeps a newer publish's key when a retired pane's publish settles late", async () => {
@@ -432,32 +432,73 @@ it("keeps a newer publish's key when a retired pane's publish settles late", asy
   expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: kept?.idempotencyKey });
 });
 
-it("settles a lost My GitHub publish once its pending receipt is found", async () => {
-  const requested = {
-    requestId: "request-4",
+it("never settles a held My GitHub publish with another request's pending receipt", async () => {
+  const other = {
+    requestId: "request-other",
     publisher: { source: "personal" as const, ...account },
     status: "requested" as const,
   };
-  let found = false;
+  const own = { ...other, requestId: "request-own" };
+  let attempt = 0;
+  let competing = false;
   const { binding, settled, calls } = setup({
-    "sessions.github.options": () =>
-      found ? { ...options, pendingPersonal: { result: requested, confirmation: null } } : options,
+    "sessions.github.options": () => ({
+      ...options,
+      pendingPersonal: competing ? { result: other, confirmation: null } : null,
+    }),
     "sessions.github.publish": () => {
-      throw new Error("connection lost");
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error("connection lost");
+      }
+      return own;
     },
-    "sessions.github.status": () => ({ result: { ...published, publisher: requested.publisher } }),
   });
   (await settled()).select("personal");
   binding.view()!.publish();
   await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
-  found = true;
+  // Another client's My GitHub request for this session is now pending.
+  competing = true;
   binding.view()!.refresh();
-  expect((await settled()).result).toEqual(requested);
-  binding.view()!.refresh();
-  expect((await settled()).result?.status).toBe("published");
-  found = false;
-  binding.view()!.refresh();
-  await settled();
-  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
-  expect(calls("publish")).toHaveLength(1);
+  const reread = await settled();
+  expect(reread.result).toBeNull();
+  expect(reread.unconfirmed).toBe(true);
+  reread.publish();
+  const settledOwn = await settled();
+  expect(settledOwn.result).toEqual(own);
+  expect(settledOwn.unconfirmed).toBe(false);
+  const [lost, resent] = sentPublishes(calls);
+  expect(resent).toEqual(lost);
+});
+
+it("keeps a My GitHub outcome that settles after the last pane closes until it is hidden", async () => {
+  const failedPersonal = { ...failed, publisher: { source: "personal" as const, ...account } };
+  let reply: ((value: unknown) => void) | undefined;
+  const { binding, sessions, settled } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": () =>
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  await vi.waitFor(() => expect(reply).toBeTypeOf("function"));
+  binding.detach();
+  reply!(failedPersonal);
+
+  const attach = () => {
+    const next = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+    onTestFinished(() => next.detach());
+    next.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+    return next;
+  };
+  const returned = attach();
+  await vi.waitFor(() => expect(returned.view()?.result).toEqual(failedPersonal));
+  expect(returned.view()?.unconfirmed).toBe(false);
+  returned.view()!.dismiss();
+  returned.detach();
+  const again = attach();
+  await vi.waitFor(() => expect(again.view()?.busy).toBeNull());
+  expect(again.view()?.result).toBeNull();
 });

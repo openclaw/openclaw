@@ -304,6 +304,14 @@ function publicationView(view: GitHubPublicationView): PillView {
       attention: true,
     };
   }
+  if (view.unconfirmed) {
+    return {
+      label: t("chat.activityPills.publication.unconfirmed"),
+      icon: "gitPullRequest",
+      badge: { icon: "alertTriangle", tone: "warn", label: t("common.retry") },
+      attention: true,
+    };
+  }
   if (view.result?.status === "published") {
     // Bridges the receipt until the PR snapshot lists it and the PR pill takes over.
     const target = publicationPullRequestTarget(view);
