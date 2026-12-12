@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
@@ -612,7 +613,7 @@ describe("channel refresh sequencing", () => {
       const initialRead = channels.state.channelsRead!;
 
       emitEvent("config.changed");
-      emitEvent("config.changed");
+      channels.invalidateStatus();
       emitEvent("config.changed");
       expect(request).toHaveBeenCalledOnce();
       const probe =
@@ -622,6 +623,8 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsRead).toBe(initialRead);
       try {
         pending.resolve(createChannelsSnapshot("before save"));
+        await pending.promise;
+        expect(channels.state.channelsSnapshot).toBeNull();
         await refresh;
 
         expect(channels.state.channelsSnapshot).toBe(configured);
@@ -671,6 +674,53 @@ describe("channel refresh sequencing", () => {
 
       expect(request).toHaveBeenCalledOnce();
       expect(channels.state.channelsSnapshot).toBeNull();
+    },
+  );
+
+  it.each(["offline", "missing scope: operator.read"])(
+    "only publishes permission errors from an invalidated status read: %s",
+    async (message) => {
+      const cached = createChannelsSnapshot("cached");
+      const pending = createDeferred<ChannelsStatusSnapshot>();
+      const latest = createDeferred<ChannelsStatusSnapshot>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(cached)
+        .mockReturnValueOnce(pending.promise)
+        .mockReturnValueOnce(latest.promise);
+      const { channels, emitEvent } = createHarness(request);
+      await channels.refresh();
+      const refresh = channels.refresh();
+      const receipt = channels.state.channelsRead!;
+      channels.invalidateStatus();
+      emitEvent("config.changed");
+      pending.reject(
+        message === "offline"
+          ? new Error(message)
+          : new GatewayProtocolRequestError({
+              code: "FORBIDDEN",
+              message,
+              details: {
+                code: "MISSING_SCOPE",
+                missingScope: "operator.read",
+                requiredScopes: ["operator.read"],
+              },
+            }),
+      );
+      const error = await receipt.completion;
+      expect(channels.state.channelsRead).not.toBe(receipt);
+      expect(channels.state.channelsError).toBe(error);
+      if (message === "offline") {
+        expect(error).toBeNull();
+        expect(channels.state.channelsSnapshot).toBe(cached);
+      } else {
+        expect(error).toContain("read access to channel status");
+        expect(channels.state.channelsSnapshot).toBeNull();
+      }
+      latest.reject(new Error("latest failure"));
+      await refresh;
+      expect(channels.state.channelsError).toBe("latest failure");
+      await expect(channels.state.channelsRead!.completion).resolves.toBe("latest failure");
     },
   );
 
