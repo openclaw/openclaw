@@ -176,7 +176,12 @@ const operation = async (index: number) => {
   if (snapshotFiles) {
     const snapshot = await captureSettledGitHubPublicationWorkspaceSnapshot({ cwd: repository });
     assert.equal(snapshot.sourceHeadCommit, head);
-    assert.equal(snapshot.workspaceTree, snapshot.sourceIndexTree);
+    assert.equal(
+      snapshot.workspaceTree,
+      (await runPublicationCommand(["git", "rev-parse", "HEAD^{tree}"], { cwd: repository })).stdout
+        .toString()
+        .trim(),
+    );
     return;
   }
   const command = commands[index % commands.length]!;

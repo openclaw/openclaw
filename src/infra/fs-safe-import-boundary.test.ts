@@ -50,6 +50,7 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   "extensions/knowledge/src/vault-scan.ts": allow("advanced", [
     "openRootFileSync",
     "readFileDescriptorBoundedSync",
+    "readFileWindowFullySync",
   ]),
   "extensions/llama-cpp/src/llama-server-install.ts": allow("durability", ["sha256File"]),
   "extensions/qa-lab/src/lab-server-ui.ts": allow("walk", ["walkDirectorySync"]),
