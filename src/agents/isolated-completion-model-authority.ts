@@ -1,3 +1,4 @@
+import { resolveGoogleDisabledThinkingBudgetLevel } from "@openclaw/ai/internal/google";
 import { supportsOpenAITemperature } from "@openclaw/ai/internal/openai";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
@@ -44,8 +45,16 @@ export function resolveIsolatedStreamParams(
     return supported;
   }
   const modelMaxTokens = model?.maxTokens ?? Number.POSITIVE_INFINITY;
-  if (answerTokenBudget !== undefined && model?.reasoning && thinkLevel !== "off") {
-    maxTokens = adjustMaxTokensForThinking(answerTokenBudget, modelMaxTokens, "medium").maxTokens;
+  if (answerTokenBudget !== undefined && model?.reasoning) {
+    const thinkingBudgetLevel =
+      thinkLevel !== "off" ? "medium" : resolveGoogleDisabledThinkingBudgetLevel(model);
+    if (thinkingBudgetLevel) {
+      maxTokens = adjustMaxTokensForThinking(
+        answerTokenBudget,
+        modelMaxTokens,
+        thinkingBudgetLevel,
+      ).maxTokens;
+    }
   }
   return {
     ...supported,

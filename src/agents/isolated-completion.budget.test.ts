@@ -89,4 +89,66 @@ describe("isolated completion token budgets", () => {
     await runIsolatedCompletion({ ...isolatedRequest(), answerTokenBudget: 300, streamParams });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ streamParams: row.expected }));
   });
+
+  it.each([
+    {
+      id: "gemini-4-hydrogen",
+      api: "google-interactions",
+      streamParams: { temperature: 0.2 },
+      expected: { maxTokens: 2_348, temperature: 0.2 },
+    },
+    {
+      id: "gemini-4-hydrogen",
+      api: "google-interactions",
+      streamParams: { maxTokens: 150, temperature: 0.2 },
+      expected: { maxTokens: 150, temperature: 0.2 },
+    },
+    {
+      id: "gemini-3.5-flash",
+      api: "google-interactions",
+      streamParams: { temperature: 0.2 },
+      expected: { maxTokens: 1_324, temperature: 0.2 },
+    },
+    {
+      id: "gemini-2.5-pro",
+      api: "google-generative-ai",
+      streamParams: { temperature: 0.2 },
+      expected: { maxTokens: 300, temperature: 0.2 },
+    },
+    {
+      id: "gemini-2.5-flash",
+      api: "google-generative-ai",
+      streamParams: { temperature: 0.2 },
+      expected: { maxTokens: 300, temperature: 0.2 },
+    },
+  ] as const)(
+    "reserves mandatory Google thinking floor on thinkLevel=off while keeping explicit caps: %j",
+    async (row) => {
+      mocks.prepareSimpleCompletionModel.mockResolvedValue({
+        model: {
+          provider: "google",
+          id: row.id,
+          api: row.api,
+          reasoning: true,
+          maxTokens: 65_536,
+        },
+        auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+      });
+      const dispatch = vi.fn(async () => ({
+        assistant: isolatedAssistant([{ type: "text", text: "done" }]),
+      }));
+      registerIsolatedHarness({ runIsolatedCompletionV2: dispatch });
+      await runIsolatedCompletion({
+        ...isolatedRequest(),
+        provider: "google",
+        model: row.id,
+        thinkLevel: "off",
+        answerTokenBudget: 300,
+        streamParams: row.streamParams,
+      });
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ thinkLevel: "off", streamParams: row.expected }),
+      );
+    },
+  );
 });

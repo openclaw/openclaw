@@ -9,6 +9,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
+  resolveGoogleDisabledThinkingBudgetLevel,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -689,4 +690,24 @@ it.each([
   } else {
     expect(contents[2]?.parts?.[0]?.functionResponse?.parts).toEqual([image]);
   }
+});
+
+it.each([
+  { api: "google-interactions", id: "gemini-4-hydrogen", reasoning: true, expected: "low" },
+  { api: "google-generative-ai", id: "gemini-3.1-pro-preview", reasoning: true, expected: "low" },
+  { api: "google-interactions", id: "gemini-3.7-flash", reasoning: true, expected: "low" },
+  { api: "google-interactions", id: "gemini-3.5-flash", reasoning: true, expected: "minimal" },
+  {
+    api: "google-interactions",
+    id: "gemini-3.5-flash",
+    reasoning: true,
+    thinkingLevelMap: { minimal: null },
+    expected: "low",
+  },
+  { api: "google-generative-ai", id: "gemini-2.5-pro", reasoning: true, expected: undefined },
+  { api: "google-generative-ai", id: "gemini-2.5-flash", reasoning: true, expected: undefined },
+  { api: "google-interactions", id: "gemini-4-hydrogen", reasoning: false, expected: undefined },
+  { api: "openai-responses", id: "gemini-4-hydrogen", reasoning: true, expected: undefined },
+] as const)("resolves mandatory disabled Google thinking floor: %j", ({ expected, ...spec }) => {
+  expect(resolveGoogleDisabledThinkingBudgetLevel(spec)).toBe(expected);
 });
