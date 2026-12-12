@@ -8,6 +8,14 @@ import {
 import * as agentIdentity from "../agents/identity.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
+import { worktreeRegistryPublication } from "../agents/worktrees/registry-publication.js";
+import {
+  claimWorktreeRemovalRow,
+  finalizeWorktreeRemovalRows,
+  insertRegistryWorktree,
+  updateRegistryWorktree,
+} from "../agents/worktrees/registry.js";
+import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
@@ -66,6 +74,61 @@ import {
 import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("settles worktree cleanup failures without invalidating registry consumers", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const cfg = { agents: { entries: { [agentId]: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (const id of ["first", "second"]) {
+      const sessionKey = `agent:main:${id}`;
+      const worktree = makeWorktreeRecord(state.workspaceDir, id, { ownerId: sessionKey });
+      await insertRegistryWorktree(state.env, worktree);
+      replaceSessionEntrySync(
+        { agentId, sessionKey },
+        { sessionId: id, updatedAt: 1, worktree: { id, branch: id, repoRoot: worktree.repoRoot } },
+      );
+    }
+    const claim = { worktreeId: "first", token: "removal" };
+    await claimWorktreeRemovalRow(state.env, {
+      ...claim,
+      pid: process.pid,
+      startTime: null,
+      now: 1,
+    });
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    expect((await listProjectedSessions({ projection, opts: {} })).sessions).toHaveLength(2);
+    const warmCount = projection.materializedCount;
+    const publications: string[] = [];
+    const unsubscribe = worktreeRegistryPublication.subscribeFacts((change) => {
+      if (change.kind === "unknown") {
+        publications.push(change.kind);
+      } else if (change.kind === "committed") {
+        for (const key of change.receipt.facts.keys()) {
+          if (key.startsWith('["worktrees",')) {
+            publications.push(key);
+          }
+        }
+      }
+    });
+    try {
+      await expect(
+        finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 2 }),
+      ).rejects.toThrow("Worktree removal lifecycle changed");
+      await finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 1 });
+      expect(publications).toEqual([]);
+      expect(projection.dirtyRowCount).toBe(0);
+      await projection.ensureMaterialized();
+      expect(projection.materializedCount).toBe(warmCount);
+
+      await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
+      expect(publications).toEqual([JSON.stringify(["worktrees", claim.worktreeId])]);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
 
 it("indexes and filters the causal creator without publishing its isolation actor", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
