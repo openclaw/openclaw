@@ -539,6 +539,11 @@ extension OpenClawChatView {
                 #if !os(macOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
+                #if os(iOS)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                    self.scroll.readingPosition.safeAreaChanged()
+                }
+                #endif
                 .modifier(ChatTranscriptNoticeInset(error: notice, banner: self.messageListNoticeBanner))
                 // Let native layout follow a growing live bubble without issuing a command per word.
                 #if !os(iOS)
@@ -665,11 +670,11 @@ extension OpenClawChatView {
         #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
             self.scroll.isKeyboardTransitioning = true
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.safeAreaChanged()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
             self.scroll.isKeyboardTransitioning = false
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.safeAreaChanged()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             self.isKeyboardVisible = true

@@ -967,8 +967,8 @@ final class ChatReadingPosition {
         return false
     }
 
-    /// Keyboard avoidance may move only the safe area; measure after it.
-    func keyboardFrameChanged() {
+    /// A notice or keyboard can shift the visible rows without changing the content size.
+    func safeAreaChanged() {
         self.sentinel?.setNeedsLayout()
     }
 
