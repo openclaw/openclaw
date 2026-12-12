@@ -33,7 +33,10 @@ export type {
 } from "../transports/openai-responses-contracts.js";
 
 export { PersistentResponsesTurn } from "../transports/openai-responses-continuation.js";
-export { readResponsesInputReplayState } from "../transports/openai-responses-input-replay.js";
+export {
+  readResponsesInputReplayState,
+  restoreCompactedResponsesDeadline,
+} from "../transports/openai-responses-input-replay.js";
 export { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 export { bindResponsesInputMessage } from "../transports/openai-responses-replay-messages-internal.js";
 export {
