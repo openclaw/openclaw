@@ -1124,6 +1124,43 @@ describe("candidate-owned full release dispatch entry point", () => {
     }
   });
 
+  it.each([
+    { shape: "a string", latest: "2026.8.1" },
+    { shape: "a singleton string array", latest: ["2026.8.1"] },
+  ])("accepts npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("candidate gates");
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it.each([
+    { shape: "an empty array", latest: [] },
+    { shape: "a multi-version array", latest: ["2026.8.1", "2026.8.2"] },
+    { shape: "a non-string singleton", latest: [123] },
+  ])("rejects npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expectDispatchFailure(
+      result,
+      "npm latest must return a version string or a single-element string array",
+    );
+    expect(dispatches(f)).toEqual([]);
+  });
+
   it("rejects a stable notes baseline older than npm latest before admission", () => {
     const f = createDispatchFixture({
       candidateOwned: true,

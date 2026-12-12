@@ -60,6 +60,7 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
+import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
@@ -909,7 +910,12 @@ function validatePublishCandidateChangelog(
       const latest: unknown = JSON.parse(
         run("npm", ["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"]),
       );
-      const parsed = typeof latest === "string" ? parseReleaseVersion(latest) : null;
+      const latestVersion = resolveNpmJsonString(latest);
+      requireDispatch(
+        latestVersion,
+        "npm latest must return a version string or a single-element string array",
+      );
+      const parsed = parseReleaseVersion(latestVersion);
       requireDispatch(
         parsed && classifyReleaseTrain(parsed) === "stable",
         "npm latest is not a regular stable release",

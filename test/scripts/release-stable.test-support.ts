@@ -264,11 +264,11 @@ export const gateApproval = (id: number, environment: number, repo = REPOSITORY)
     `environment_ids[]=${environment}`,
   ]);
 
-export const npmVisibility = (visible = true): FakeStep =>
+export const npmVisibility = (visible = true, shape: "string" | "array" = "string"): FakeStep =>
   step(
     "npm",
     ["view", `openclaw@${RELEASE}`, "version", "--json", "--prefer-online"],
-    visible ? JSON.stringify(RELEASE) : "",
+    visible ? JSON.stringify(shape === "array" ? [RELEASE] : RELEASE) : "",
     visible ? {} : { exit: 1, stderr: "E404 not published yet" },
   );
 
