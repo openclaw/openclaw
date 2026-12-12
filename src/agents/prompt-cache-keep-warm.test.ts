@@ -12,6 +12,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
   notePromptCacheKeepWarmChange,
@@ -19,7 +20,6 @@ import {
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
 import {
-  readObservedPromptCacheTtlMs,
   readStoredPromptCacheKeepWarm,
   resolvePromptCacheKeepWarmMaxPings,
   runPromptCacheKeepWarm,
@@ -865,6 +865,11 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if (row.slot === "ping" && !("pending" in row)) {
+          expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
+            replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
+          );
+        }
         if (foregroundPath) {
           const other = { ...target, storePath: fixtureState.statePath("alternate.sqlite") };
           await upsertSessionEntryCore(other, { sessionId: target.sessionId, updatedAt: replyTs });

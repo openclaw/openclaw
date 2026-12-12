@@ -118,6 +118,10 @@ it.each([
     await page.viewport(width, 800);
     document.documentElement.dataset.themeMode = theme;
     const { draw } = fixture(role, width);
+    const initialShortToggle = host.querySelectorAll<HTMLButtonElement>(
+      ".chat-message-disclosure__toggle",
+    )[2]!;
+    expect(initialShortToggle.getBoundingClientRect().height).toBe(0);
     await document.fonts.ready;
     const bubbles = host.querySelectorAll<HTMLElement>(".chat-bubble");
     const content = bubbles[0]!.querySelector<HTMLElement>(".chat-message-disclosure__content");

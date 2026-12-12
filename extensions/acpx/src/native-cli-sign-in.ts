@@ -78,7 +78,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * The agent environment policy, applied as for ACP agents: a configured allow list replaces
  * the sign-in names (plus the essential names), and a block list always removes names.
  */
-function signInEnvironment(policy: {
+export function nativeCliEnvironment(policy: {
   allow?: readonly string[];
   block?: readonly string[];
 }): NodeJS.ProcessEnv {
@@ -121,7 +121,7 @@ export async function runNativeCliSignIn(params: {
   const [command = "", ...args] = params.command;
   const child = spawnOomScoreAdjusted(command, args, {
     shell: false,
-    env: signInEnvironment({
+    env: nativeCliEnvironment({
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
     }),

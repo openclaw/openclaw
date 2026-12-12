@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../config/config.js";
 import { defaultRuntime } from "../runtime.js";
 import { runSecurityAuditCore } from "../security/audit.js";
 import { fixSecurityFootguns } from "../security/fix.js";
@@ -94,7 +94,9 @@ export function registerSecurityCli(program: Command) {
         : undefined;
       const fixResult = opts.fix ? await fixSecurityFootguns() : null;
 
-      const sourceConfig = await captureRuntimeConfigAsyncReader()();
+      const sourceConfig = fixResult?.configWritten
+        ? (await readConfigFileSnapshot()).config
+        : await captureRuntimeConfigAsyncReader()();
       const { resolvedConfig: cfg, diagnostics: secretDiagnostics } =
         await resolveCommandSecretRefsViaGateway({
           config: sourceConfig,

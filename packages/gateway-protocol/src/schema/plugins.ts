@@ -176,7 +176,7 @@ export const PluginsControlUiReloadParamsSchema = closedObject({
 });
 export const PluginsControlUiCatalogSchema = closedObject({
   revision: NonEmptyString,
-  plugins: Type.Array(PluginControlUiModuleSchema, { maxItems: 64 }),
+  plugins: Type.Array(PluginControlUiModuleSchema),
   inlineViews: Type.Optional(
     Type.Array(
       closedObject({
@@ -187,7 +187,7 @@ export const PluginsControlUiCatalogSchema = closedObject({
       }),
     ),
   ),
-  diagnostics: Type.Array(PluginControlUiDiagnosticSchema, { maxItems: 64 }),
+  diagnostics: Type.Array(PluginControlUiDiagnosticSchema),
 });
 export const PluginsControlUiChangedEventSchema = closedObject({ revision: NonEmptyString });
 const PluginControlUiActivationSchema = closedObject({
@@ -197,7 +197,7 @@ const PluginControlUiActivationSchema = closedObject({
   error: Type.Optional(Type.String({ maxLength: 512 })),
 });
 export const PluginsControlUiReportParamsSchema = closedObject({
-  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1, maxItems: 64 }),
+  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1 }),
 });
 export const PluginsControlUiStatusParamsSchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
@@ -206,7 +206,7 @@ export const PluginsControlUiStatusResultSchema = closedObject({
   clients: Type.Array(
     closedObject({
       connId: NonEmptyString,
-      activations: Type.Array(PluginControlUiActivationSchema, { maxItems: 64 }),
+      activations: Type.Array(PluginControlUiActivationSchema),
     }),
     { maxItems: 128 },
   ),
@@ -626,6 +626,10 @@ const PluginInstallOptions = {
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  /** Dictation effects disclosed alongside this Install button. */
+  acknowledgeDictation: Type.Optional(
+    closedObject({ provider: NonEmptyString, download: Type.Boolean() }),
+  ),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 

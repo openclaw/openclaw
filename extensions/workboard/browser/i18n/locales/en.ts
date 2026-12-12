@@ -43,6 +43,7 @@ export default {
     deleteBoardHelp:
       "This permanently deletes the board and its saved session placements. Sessions are kept. Boards with cards must be emptied first.",
     deleteBoardUnavailable: "Couldn’t delete this board. Connect to the Gateway with write access.",
+    deleteBoardRefused: "Couldn’t delete “{name}”: {reason}",
     discardCardTitle: "Discard this card?",
     discardChangesTitle: "Discard changes?",
     discardDraftHelp: "Your unsaved changes will be lost.",

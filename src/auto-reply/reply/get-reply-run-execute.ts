@@ -15,6 +15,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import {
   attachToolAllowlistIntersection,
@@ -327,6 +328,9 @@ export async function executePreparedReplyRun(
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
+    ...(!opts?.internalEventExecution && sessionCtx.MessageSids && sessionCtx.MessageSids.length > 1
+      ? { messageIds: sessionCtx.MessageSids }
+      : {}),
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
@@ -634,6 +638,11 @@ export async function executePreparedReplyRun(
           model,
           agentId,
           sessionEntry: preparedSessionState.sessionEntry,
+          sessionModel: resolveSessionSpeedModelRef(
+            cfg,
+            preparedSessionState.sessionEntry,
+            agentId,
+          ),
         });
         return {
           fastMode: params.resolvedFastModeOverride

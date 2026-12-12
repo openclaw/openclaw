@@ -287,6 +287,70 @@ describe("minimax video generation provider", () => {
     });
   });
 
+  it.each(["minimax", "minimax-portal"])(
+    "exposes per-model catalogByModel capabilities for V1 and H3 models (%s)",
+    (providerId) => {
+      const provider = buildMinimaxVideoGenerationProvider(providerId);
+      expect(Object.keys(provider.catalogByModel ?? {})).toEqual(provider.models);
+      expect(provider.catalogByModel?.["MiniMax-Hailuo-2.3"]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          maxDurationSeconds: 10,
+          supportedDurationSeconds: [6, 10],
+          resolutions: ["768P", "1080P"],
+          aspectRatios: undefined,
+          supportsResolution: true,
+          supportsAspectRatio: false,
+          supportsWatermark: false,
+          maxInputAudios: 0,
+        },
+        imageToVideo: {
+          enabled: true,
+          maxVideos: 1,
+          maxInputImages: 1,
+          maxDurationSeconds: 10,
+          supportedDurationSeconds: [6, 10],
+          resolutions: ["768P", "1080P"],
+          aspectRatios: undefined,
+          supportsResolution: true,
+          supportsAspectRatio: false,
+          supportsWatermark: false,
+          maxInputAudios: 0,
+        },
+        videoToVideo: { enabled: false },
+      });
+      expect(provider.catalogByModel?.["MiniMax-Hailuo-2.3-Fast"]?.capabilities).toMatchObject({
+        generate: {
+          maxDurationSeconds: 10,
+          resolutions: ["768P", "1080P"],
+          supportsAspectRatio: false,
+        },
+        videoToVideo: { enabled: false },
+      });
+      expect(
+        provider.catalogByModel?.["MiniMax-Hailuo-2.3-Fast"]?.capabilities?.generate
+          ?.supportedDurationSeconds,
+      ).toBeUndefined();
+      expect(provider.catalogByModel?.["MiniMax-H3"]?.capabilities).toMatchObject({
+        generate: {
+          maxVideos: 1,
+          maxDurationSeconds: 15,
+          supportedDurationSeconds: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+          resolutions: ["768P", "2K"],
+          supportsResolution: true,
+          supportsAspectRatio: true,
+          maxInputAudios: 3,
+        },
+        imageToVideo: { enabled: true, maxInputImages: 9, maxInputAudios: 3 },
+        videoToVideo: { enabled: true, maxInputImages: 9, maxInputVideos: 3, maxInputAudios: 3 },
+      });
+      expect(provider.catalogByModel?.["MiniMax-H3-Max"]?.capabilities?.generate).toMatchObject({
+        resolutions: ["480P", "768P"],
+        supportedDurationSeconds: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      });
+    },
+  );
+
   it("runs MiniMax-H3 text-to-video via V2 create, poll, and direct download", async () => {
     mockV2VideoTask("task-h3-t2v", {
       model: "MiniMax-H3",

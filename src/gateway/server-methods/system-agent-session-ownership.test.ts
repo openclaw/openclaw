@@ -156,6 +156,7 @@ async function callChat(
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
+    req: { type: "req", id: "system-agent-chat-test", method: "openclaw.chat" },
     params,
     client,
     context,

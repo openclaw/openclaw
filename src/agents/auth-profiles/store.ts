@@ -10,6 +10,7 @@ import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { readUserModelAuthProfile } from "../../state/user-model-accounts.js";
 import { isRecord, resolveUserPath } from "../../utils.js";
@@ -1154,9 +1155,19 @@ export function createAuthProfileStoreRuntime(
         }
         // Keep the absent local dependency: a later local insert shadows shared credentials.
         const readCurrent = () => requested() ?? inherited?.();
-        return readCurrent() || params.store.runtimePersistedProfileIds?.includes(params.profileId)
-          ? readCurrent
-          : null;
+        for (;;) {
+          try {
+            return readCurrent() ||
+              params.store.runtimePersistedProfileIds?.includes(params.profileId)
+              ? readCurrent
+              : null;
+          } catch (error) {
+            if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
+              throw error;
+            }
+            await error.waitUntilCurrent();
+          }
+        }
       },
     );
   }

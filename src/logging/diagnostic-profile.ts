@@ -42,7 +42,9 @@ type FailureReason =
   | "profile-too-large"
   | "insufficient-disk-space"
   | "capture-failed"
-  | "cleanup-failed";
+  | "cleanup-failed"
+  | "worker-not-found"
+  | "worker-retiring";
 
 export type DiagnosticProfileOutcome<Result> =
   | { status: "complete"; result: Result }

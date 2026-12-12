@@ -23,6 +23,10 @@ import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-au
 import { getPreparedModelRuntimeMocks } from "../../prepared-model-runtime.test-harness.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
+import {
+  createAgentsWaitTool,
+  readNativeSubagentCollection,
+} from "../../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { markSubagentRunTerminated } from "../registry/subagent-registry.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -58,14 +62,27 @@ export function registerAccessRequestSpawnCases(
       adapter: "native" as const,
       queued: false,
     })),
-    // Unconfigured models with no saved choice: the default follows the advertised programs.
-    ...(["default-red", "default-standard"] as const).map((selection) => ({
+    ...(["repair-standard", "repair-blue"] as const).map((selection) => ({
       runtimeName: "OpenClaw" as const,
       selection,
       outcome: "allowed" as const,
       adapter: "native" as const,
       queued: false,
     })),
+    {
+      runtimeName: "OpenClaw" as const,
+      selection: "default-red" as const,
+      outcome: "unavailable" as const,
+      adapter: "native" as const,
+      queued: false,
+    },
+    {
+      runtimeName: "OpenClaw" as const,
+      selection: "default-standard" as const,
+      outcome: "allowed" as const,
+      adapter: "native" as const,
+      queued: false,
+    },
     ...(["code-mode", "plugin"] as const).map((adapter) => ({
       runtimeName: "OpenClaw" as const,
       selection: "standard" as const,
@@ -102,11 +119,18 @@ export function registerAccessRequestSpawnCases(
     "$adapter queued=$queued $selection child Access at final $runtimeName submission: $outcome",
     async ({ runtimeName, selection, outcome, adapter, queued }) => {
       const program =
-        selection === "standard" || selection === "default-standard"
+        selection === "standard" || selection === "default-standard" || selection === "default-red"
           ? "standard"
-          : selection === "explicit"
+          : selection === "explicit" || selection === "repair-standard"
             ? "daybreak_blue"
             : "daybreak_red";
+      const repairing = selection === "repair-standard" || selection === "repair-blue";
+      const effectiveProgram =
+        selection === "repair-standard"
+          ? "standard"
+          : selection === "repair-blue"
+            ? "daybreak_blue"
+            : program;
       const defaulted = selection === "default-red" || selection === "default-standard";
       const actualScope = await vi.importActual<typeof agentScope>("../../agent-scope.js");
       const resolver = vi
@@ -155,11 +179,11 @@ export function registerAccessRequestSpawnCases(
         baseUrl: "https://chatgpt.com/backend-api/codex",
         id:
           selection === "default-red"
-            ? "gpt-6-cyber"
+            ? "synthetic-red-model"
             : selection === "default-standard"
-              ? "gpt-6.2-sol"
-              : "gpt-6.1-sol",
-        name: "Synthetic Sol",
+              ? "synthetic-standard-model"
+              : "synthetic-access-model",
+        name: "Synthetic Access model",
         provider: "openai",
         reasoning: true,
         input: ["text" as const],
@@ -201,24 +225,33 @@ export function registerAccessRequestSpawnCases(
             provider: "openai",
             profileId: "openai:default",
             status: "ready" as const,
-            modelAccessPrograms: [
-              {
-                modelId: model.id,
-                runtimeId: "openclaw",
-                api: model.api,
-                baseUrl: model.baseUrl,
-                authRequirement: "subscription" as const,
-                requestTransportOverrides: "none" as const,
-                cyber:
-                  outcome === "unavailable"
-                    ? ["standard" as const]
-                    : selection === "default-red"
-                      ? ["daybreak_red" as const]
-                      : selection === "default-standard"
-                        ? ["standard" as const, "daybreak_blue" as const]
-                        : ["standard" as const, "daybreak_blue" as const, "daybreak_red" as const],
-              },
-            ],
+            modelAccessPrograms:
+              outcome === "unavailable" && selection !== "default-red"
+                ? []
+                : [
+                    {
+                      modelId: model.id,
+                      runtimeId: "openclaw",
+                      api: model.api,
+                      baseUrl: model.baseUrl,
+                      authRequirement: "subscription" as const,
+                      requestTransportOverrides: "none" as const,
+                      cyber:
+                        selection === "repair-standard"
+                          ? ["standard" as const]
+                          : selection === "repair-blue"
+                            ? ["standard" as const, "daybreak_blue" as const]
+                            : selection === "default-red"
+                              ? ["daybreak_red" as const]
+                              : selection === "default-standard"
+                                ? ["standard" as const, "daybreak_blue" as const]
+                                : [
+                                    "standard" as const,
+                                    "daybreak_blue" as const,
+                                    "daybreak_red" as const,
+                                  ],
+                    },
+                  ],
           },
         ],
       };
@@ -229,7 +262,7 @@ export function registerAccessRequestSpawnCases(
       });
       runtimeMocks.buildPreparedModelCatalogSnapshot.mockResolvedValue(snapshot);
       runtimeMocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot);
-      if (outcome === "unavailable" && runtimeName === "OpenClaw") {
+      if ((outcome === "unavailable" || repairing) && runtimeName === "OpenClaw") {
         const catalog = await import("../../models-config.providers.catalog-context.js");
         const refresh = vi
           .spyOn(catalog, "loadSelectedProviderAccountCatalog")
@@ -370,7 +403,7 @@ export function registerAccessRequestSpawnCases(
       const originalGuard = guard.prepareEmbeddedAccessProgramGuard;
       const guardSpy = vi
         .spyOn(guard, "prepareEmbeddedAccessProgramGuard")
-        .mockImplementation(async (params) => {
+        .mockImplementation(async (params, extraParams) => {
           capturedAttempt = params;
           if (outcome === "revoked") {
             // Start from a discovered account so removal invalidates its actual
@@ -391,7 +424,7 @@ export function registerAccessRequestSpawnCases(
           }
           // Observe the real request owner so an async provider hook can revoke
           // its account between the initial Access check and physical submission.
-          return originalGuard(params);
+          return originalGuard(params, extraParams);
         });
       onTestFinished(() => guardSpy.mockRestore());
       const actual = await import("../../embedded-agent-runner/run.js");
@@ -441,7 +474,7 @@ export function registerAccessRequestSpawnCases(
           const requested = selection === "inherited" || defaulted ? undefined : program;
           const invoke = createBoundSpawnInvocation(
             bound,
-            { cyberAccessProgram: requested },
+            { cyberAccessProgram: requested, ...(repairing ? { collect: true as const } : {}) },
             { provider: "openai", model: model.id },
           );
           let result;
@@ -578,8 +611,35 @@ export function registerAccessRequestSpawnCases(
               ]),
             });
           }
+          if (repairing) {
+            const runId = expectDefined(childRunId, "repair child run");
+            const collected = readNativeSubagentCollection(
+              (
+                await createAgentsWaitTool({
+                  config: bound.cfg,
+                  agentSessionKey: options.parentSessionKey,
+                  agentId: "main",
+                }).execute("access-repair-completion", { ids: [runId], awaitResults: true })
+              ).details,
+            );
+            expect(collected.completed).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  runId,
+                  status: "done",
+                  result: "Access child completed",
+                }),
+              ]),
+            );
+            expect(
+              loadSessionEntry({
+                storePath: bound.storePath,
+                sessionKey: expectDefined(childSessionKey, "repair child session"),
+              })?.cyberAccessProgram,
+            ).toBe(effectiveProgram);
+          }
           expect(requests).toHaveLength(adapter === "cron" || adapter === "cron-session" ? 3 : 1);
-          if (program === "standard") {
+          if (effectiveProgram === "standard" && !native) {
             expect(requests[0]).toMatchObject({ access_programs: { cyber: "standard" } });
             console.log(
               JSON.stringify({
@@ -598,11 +658,16 @@ export function registerAccessRequestSpawnCases(
             native
               ? {
                   model: model.id,
-                  cyberAccessProgram: program === "daybreak_blue" ? "daybreakBlue" : "daybreakRed",
+                  cyberAccessProgram:
+                    effectiveProgram === "daybreak_blue"
+                      ? "daybreakBlue"
+                      : effectiveProgram === "daybreak_red"
+                        ? "daybreakRed"
+                        : "standard",
                 }
               : {
                   model: model.id,
-                  access_programs: { cyber: program },
+                  access_programs: { cyber: effectiveProgram },
                 },
           );
         }

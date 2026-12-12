@@ -34,6 +34,7 @@ import {
 } from "./mobile-nav-layout.ts";
 import type { NativeHistoryState } from "./native-web-chrome.ts";
 import { isNativeEmbedHost, nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import type { NavigationAutoCollapse } from "./navigation-auto-collapse.ts";
 import {
   floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
@@ -64,6 +65,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly custodianMinimizeRequestId: number;
   readonly firstUse: boolean;
   readonly desktopNavigationExpanded: boolean;
+  readonly navigationAutoCollapse: NavigationAutoCollapse;
   readonly nativeHistoryState: () => NativeHistoryState;
   readonly navDrawerOpen: boolean;
   readonly initialConnectionPending: boolean;
@@ -78,6 +80,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
   readonly handleNativeNewSession: () => void;
   nativeNavCollapsed(): boolean;
+  fitNavigationToContent(contentWidth: number): void;
   readonly openPalette: () => void;
   refreshControlUi: () => Promise<boolean>;
   invalidate(): void;
@@ -214,7 +217,7 @@ export function readShellView(host: ShellViewHost) {
       (pageSidebar === "automations" && !sectionListsItems("automations")));
   const navCollapsed = () =>
     !nativeEmbed &&
-    (navigationSnapshot.navCollapsed || navPageHidden) &&
+    (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed || navPageHidden) &&
     !host.desktopNavigationExpanded &&
     !navDrawerOpen() &&
     !settingsTakeover;
@@ -296,7 +299,10 @@ export function readShellView(host: ShellViewHost) {
       );
     },
     get navigationCollapsedByChoice() {
-      return navigationSnapshot.navCollapsed && !host.desktopNavigationExpanded;
+      return (
+        (navigationSnapshot.navCollapsed || host.navigationAutoCollapse.collapsed) &&
+        !host.desktopNavigationExpanded
+      );
     },
     sidebarAgentsMode: uiSettings.sidebarAgentsMode ?? "chip",
     sidebarLiveActivity: uiSettings.sidebarLiveActivity !== false,

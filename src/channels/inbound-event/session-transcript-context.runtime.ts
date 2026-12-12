@@ -1,6 +1,7 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   readRecentUserAssistantTextForSession,
@@ -62,17 +63,20 @@ const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
  * inputs, or the preceding request when run identity is unavailable. Changed
  * platform text and requests with incomplete output stay eligible.
  */
-async function omitAnsweredRecentHistory(params: {
+export async function filterAnsweredChannelHistory(params: {
   agentId: string;
-  ctx: FinalizedMsgContext;
+  history: HistoryEntry[];
   sessionKey: string;
   storePath: string;
-}): Promise<void> {
-  const history = params.ctx.InboundHistory ?? [];
+}): Promise<HistoryEntry[]> {
+  const history = params.history;
   const candidates = history.filter((entry) => entry.messageId);
   if (candidates.length === 0) {
-    return;
+    return history;
   }
+  const bodies = new Map(
+    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
+  );
   const timestamps = candidates.map((entry) => entry.timestamp);
   // Internal runtime activity is not a channel candidate; follow the selected identities.
   // A session row is never older than its platform message, give or take clock skew,
@@ -81,7 +85,7 @@ async function omitAnsweredRecentHistory(params: {
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    candidateMessageIds: [...bodies.keys()],
     ...(timestamps.every((timestamp) => timestamp !== undefined)
       ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
       : {}),
@@ -110,20 +114,30 @@ async function omitAnsweredRecentHistory(params: {
       turn.messageId &&
       !answered.has(turn.messageId)
     ) {
-      answered.set(turn.messageId, turn.text);
+      if (turn.messageIds) {
+        const parts = turn.messageIds.map((id) => bodies.get(id));
+        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+          for (const id of turn.messageIds) {
+            answered.set(id, bodies.get(id)!.trim());
+          }
+        }
+      } else {
+        answered.set(turn.messageId, turn.text);
+      }
     }
     replied = false;
     unidentifiedReply = false;
   }
   if (answered.size > 0) {
-    params.ctx.InboundHistory = history.filter(
+    return history.filter(
       // Text equality cannot prove that historical attachments are unchanged.
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== entry.body.trim(),
+        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
     );
   }
+  return history;
 }
 
 /** Merges active canonical transcript turns into the prepared channel history in place. */
@@ -147,8 +161,12 @@ export async function mergeSessionTranscriptContext(params: {
   // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
   if (options?.historyKind === "recent") {
-    if (agentId) {
-      await omitAnsweredRecentHistory({ ...params, agentId });
+    if (agentId && params.ctx.InboundHistory?.length) {
+      params.ctx.InboundHistory = await filterAnsweredChannelHistory({
+        ...params,
+        agentId,
+        history: params.ctx.InboundHistory,
+      });
     }
     return;
   }

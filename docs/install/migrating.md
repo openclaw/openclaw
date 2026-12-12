@@ -157,6 +157,10 @@ On the new machine, confirm:
 - [ ] `openclaw status` shows the gateway running.
 - [ ] Channels are still connected (no re-pairing needed).
 - [ ] The dashboard opens and shows existing sessions.
+- [ ] Before pairing a new device, review `plugins.entries.device-pair.config.publicUrl` if set.
+      Keep a custom proxy URL that still routes to the new Gateway. If you use
+      [managed Tailscale Serve](/gateway/tailscale) and the override still points to the
+      old machine, remove only that setting, then generate a fresh setup code on the new Gateway.
 - [ ] Workspace files (memory, configs) are present.
 
 ## Upgrade a plugin in place

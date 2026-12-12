@@ -93,7 +93,7 @@ export function readSessionStateDeleteSnapshot(
 
 export function planSessionStateDeleteIfUnreferenced(params: {
   archiveTranscript?: boolean;
-  archiveCold?: boolean;
+  reclaimCold?: boolean;
   archiveDirectory: string;
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">;
   reason?: "deleted" | "reset";
@@ -104,24 +104,23 @@ export function planSessionStateDeleteIfUnreferenced(params: {
     return null;
   }
   const cold = readSessionColdTranscript(params.database.db, params.sessionId);
-  const archiveTranscript =
-    params.archiveTranscript !== false &&
-    typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string";
-  const archiveCold = params.archiveCold && archiveTranscript;
-  if (cold && !archiveCold) {
+  const durable = typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string";
+  const archiveTranscript = params.archiveTranscript !== false && durable;
+  const reclaimCold = params.reclaimCold && durable;
+  if (cold && !reclaimCold) {
     return null;
   }
   return {
     agentId: params.database.agentId,
     archiveDirectory: params.archiveDirectory,
-    archiveTranscript,
+    archiveTranscript: archiveTranscript && cold?.storage !== "file",
     databasePath: params.database.path,
     reason: params.reason ?? "deleted",
     sessionId: params.sessionId,
     snapshot: readSessionStateDeleteSnapshot(
       params.database.db,
       params.sessionId,
-      archiveCold ? (cold ?? null) : undefined,
+      reclaimCold ? (cold ?? null) : undefined,
     ),
   };
 }

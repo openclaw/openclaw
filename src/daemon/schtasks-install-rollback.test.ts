@@ -17,6 +17,8 @@ import {
   readScheduledTaskCommand,
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
+import * as snapshot from "./schtasks-process-snapshot.js";
+import * as processes from "./schtasks-process.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -173,6 +175,30 @@ it.each([false, true])(
     expect(f.args.warn).not.toHaveBeenCalled();
   },
 );
+
+it("restores the task when the failed replacement launcher survives between children", async () => {
+  const f = await fixture();
+  const runtime =
+    await vi.importActual<typeof import("./schtasks-runtime.js")>("./schtasks-runtime.js");
+  const launcher = path.join(f.args.env.USERPROFILE, "git-install", "openclaw-launcher.mjs");
+  const programArguments = ["node", launcher, "gateway", "--port", "18789"];
+  const live = [{ ProcessId: 42, CommandLine: programArguments.join(" ") }];
+  native.run.mockImplementationOnce(async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.spyOn(snapshot, "readWindowsProcessSnapshot").mockReturnValue(live);
+    native.runtime.mockImplementationOnce(runtime.resolveFallbackRuntime);
+    throw new Error("Replacement failed");
+  });
+  vi.spyOn(processes, "terminateScheduledTaskGatewayListeners").mockImplementation(async () =>
+    live.splice(0).map((entry) => entry.ProcessId),
+  );
+  const env = { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" };
+  await expect(installScheduledTask({ ...f.args, env, programArguments })).rejects.toThrow(
+    "Replacement failed",
+  );
+  expect(live).toHaveLength(0);
+  await f.assertRestored();
+});
 
 it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
   const f = await fixture(true);

@@ -1,7 +1,6 @@
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { PluginHookBeforeModelResolveResult } from "../../plugins/hook-before-agent-start.types.js";
 import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
@@ -16,6 +15,11 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
+import type {
+  RunEntryCandidatePlan,
+  RunEntryCandidateRoute,
+  RunEntryThinkingInput,
+} from "./run-entry-runtime.js";
 import type {
   EmbeddedAgentRunEntryTerminal,
   RunEntryTerminalBehavior,
@@ -42,6 +46,8 @@ export type RunEntryCandidateOptions = {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
+  route: RunEntryCandidateRoute;
+  plan: RunEntryCandidatePlan;
   assistantErrorTranscript: AssistantErrorTranscript;
   authProfileFailurePolicy?: AuthProfileFailurePolicy;
   /** Turn-local Access escalation; preserves the refused attempt's account. */
@@ -79,6 +85,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
+    pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
   } & ModelManifestNormalizationContext;
@@ -101,12 +108,13 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
           run: (prepare: () => Promise<void>) => Promise<void>;
         };
     resolveRuntimeOverride: (provider: string, model: string) => string | undefined;
-    resolveContextEngineHost?: (
+    resolveAuthProfileId?: (
       provider: string,
       model: string,
-      agentHarnessRuntimeOverride: string | undefined,
-    ) => ContextEngineHostSupport | undefined;
+      configuredFallbackProfileId: string | undefined,
+    ) => string | undefined;
   };
+  thinking?: RunEntryThinkingInput;
   behavior: RunEntryTerminalBehavior;
   sessionOverride:
     | { kind: "preserve" }

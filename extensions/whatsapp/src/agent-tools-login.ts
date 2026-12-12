@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelAgentTool } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asBoolean, asRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
@@ -101,10 +101,7 @@ export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): Cha
         accountId,
         timeoutMs,
         beforeCredentialPersistence,
-        force:
-          typeof (args as { force?: unknown }).force === "boolean"
-            ? (args as { force?: boolean }).force
-            : false,
+        force: asBoolean(asRecord(args).force) ?? false,
       });
 
       return renderReply(result, { qr: false });

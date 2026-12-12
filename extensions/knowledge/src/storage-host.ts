@@ -69,6 +69,11 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createClaim"]>; actor: string },
   ) => s.createClaim(input.value, a, input.actor),
+  createClaims: (
+    s: Storage,
+    a: Access,
+    input: { values: In<Storage["createClaims"]>; actor: string },
+  ) => s.createClaims(input.values, a, input.actor),
   createRelationship: (
     s: Storage,
     a: Access,
@@ -84,8 +89,21 @@ export const operations = {
   remember: (
     s: Storage,
     a: Access,
-    input: { value: In<Storage["remember"]>; legacyFlushRequestId?: string },
-  ) => s.remember(input.value, a, "agent", input.legacyFlushRequestId),
+    input: {
+      value: In<Storage["remember"]>;
+      legacyFlushRequestId?: string;
+      authoredExcerpt?: string | null;
+      workspace?: string;
+    },
+  ) =>
+    s.remember(
+      input.value,
+      a,
+      "agent",
+      input.legacyFlushRequestId,
+      input.authoredExcerpt,
+      input.workspace,
+    ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

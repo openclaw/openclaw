@@ -2,6 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayAuthMode, GatewayTailscaleMode } from "../../config/config.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 import { formatInvalidPortOption } from "../error-format.js";
@@ -28,7 +29,7 @@ export type GatewayRunFlagOpts = Pick<
 >;
 
 export function refuseGatewayRunOption(runtime: RuntimeEnv, message: string): void {
-  runtime.error(message);
+  withoutFileLogging(() => runtime.error(message));
   reportLauncherUsageError(1);
   runtime.exit(1);
 }

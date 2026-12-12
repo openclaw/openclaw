@@ -1672,6 +1672,21 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
+  it("disables and removes the installed legacy profile unit", async () => {
+    const { env, unitPath } = await fixture("user");
+    env.OPENCLAW_PROFILE = "work";
+    const name = "openclaw-work.service";
+    const installed = path.join(path.dirname(unitPath), name);
+    await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    const disable = ["--user", "disable", "--now", name];
+    expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+    await expectFiles({ [installed]: null });
+  });
+
   it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
     const { env, stateDir, unitPath } = await fixture("user");
     const installed = path.join(stateDir, "custom config/systemd/user", GATEWAY_SERVICE);

@@ -219,20 +219,26 @@ describe("sessions.usage result cache and owner attribution", () => {
             );
             expect(ok, JSON.stringify(error)).toBe(true);
             const result = payload as SessionsUsageResult;
+            // The overview sums the store's usage rows in SQL, which this fixture does not
+            // write; its totals are the summed integration suite's. Both views show the rows
+            // the membership allows.
             return {
               keys: result.sessions.map((session) => session.key),
-              tokens: result.totals.totalTokens,
-              p95: result.aggregates.latency?.p95Ms,
+              ...(projectionKind === "detail"
+                ? { tokens: result.totals.totalTokens, p95: result.aggregates.latency?.p95Ms }
+                : {}),
             };
           };
+          const usage = (rows: string[], tokens: number, p95?: number) =>
+            projectionKind === "detail" ? { keys: rows, tokens, p95 } : { keys: rows };
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            // The range p95 covers only sessions the viewer may see.
-            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11, p95: 10 });
-            expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
+            // Detail reads the range p95 from the visible sessions' transcripts.
+            expect(await list(member.id)).toEqual(usage([keys[0]!], 11, 10));
+            expect(await list(outsider.id)).toEqual(usage([], 0));
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
-            expect(await list(member.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
+            expect(await list(member.id)).toEqual(usage([], 0));
           } finally {
             projection.dispose();
           }

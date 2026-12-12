@@ -8,7 +8,8 @@ extension LocalFixtureChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--openclaw-add-slow-catalog") { try? await Task.sleep(for: .seconds(12)) }

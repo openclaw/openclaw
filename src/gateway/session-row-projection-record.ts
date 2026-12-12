@@ -143,6 +143,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   };
 };
 
+export type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
+
 export type SelectionChange =
   | { kind: "reset" }
   | {
@@ -395,6 +397,14 @@ export type MaterializedRow = EntryRow & Required<Pick<Row, "materialized">>;
 export function hasEntry(row: Row | undefined): row is EntryRow {
   return Boolean(row?.entry);
 }
+export function hasPendingSessionRowMetadata(row: Row) {
+  return (
+    row.unresolvedDatabaseFacts ||
+    row.entryAcquisitionPending ||
+    row.sharingEntry !== row.storedEntry
+  );
+}
+
 export function ready(row: Row | undefined): row is MaterializedRow {
   // Acquisition can advance metadata before rendering, including after pending facts expire.
   return Boolean(

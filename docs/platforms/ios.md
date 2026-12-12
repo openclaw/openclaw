@@ -25,6 +25,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
 - Keeps a read-only offline cache of recent chat sessions and transcripts per paired Gateway. On cold launch, the last known transcript opens immediately, and the sidebar shows the last confirmed list for the same Gateway, agent, and account: up to 50 recent sessions plus any older pinned sessions. Pins keep the Gateway's saved order. The app refreshes when the Gateway responds, and recent chats stay browsable while disconnected. **Forget** and **Reset Onboarding** remove the corresponding cached sessions, transcripts, and pin order. Clearing downloaded media does not.
+- Once the Gateway supplies the starting point for older history, the app can show previously loaded pages from its local cache while it checks them against the Gateway. Edits and deletions from the Gateway update the visible history and the cache.
 - Queues text messages sent while disconnected in a durable per-gateway outbox (up to 50): queued bubbles show in the transcript, flush in order on reconnect without duplicating sends on retries, remain durable until the Gateway confirms delivery or cancellation, retry with backoff before surfacing a retry/delete action, and expire instead of sending after 48 hours offline; reset/forget clears the queue with the cache.
 - If the connection drops while a message in the outbox is sending, the app can try once more after reconnecting. It uses the same message ID and attachments so the Gateway can recognize a message it already received. This automatic retry requires a Gateway that saves chat input before acknowledging it, and a message less than five minutes old. If delivery is still uncertain, the message shows **May not have sent** and offers **Try again**.
 - Long-press a queued or **Not sent** message and choose **Edit** to move its text and attachments back into the composer, below anything you already typed. Edit is unavailable while the message is sending or confirming, or when delivery is unknown, because the Gateway may already have it. If the Gateway rejects a message on its final attempt, or it expires before it was ever sent, and chat history loaded afterward on the same connection does not contain it, the message returns to an empty, visible composer automatically with a **Not sent: … Your message is back in the composer.** note; otherwise it stays **Not sent** with Edit.
@@ -33,6 +34,8 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Assistant reasoning is visible only with `/reasoning on` and the local **Show reasoning & tool activity** setting enabled. `/reasoning off` hides it after history reload and relaunch. Tool activity follows the local setting independently.
 - Sessions has **Active**, **Snoozed**, **Automations**, and **Archived** scopes. **All Sessions** includes the current agent’s existing main conversation alongside other chats; **Home** remains its permanent sidebar shortcut. Snoozed sessions stay out of the active sidebar and Overview until they wake. To archive the open chat, choose **Chat actions** (•••) → **Archive**. The app returns to the main chat. Find the archived chat in **Sessions → Archived**.
 - Agent narration appears inline as each segment finishes, including after reconnect. Narration, tool activity, and the reply stay grouped in one response. Compact-width layouts hide the assistant avatar to leave more room for text; regular-width layouts keep a single top-aligned avatar. Completed standalone bubbles use sender-side tails where the avatar is hidden, and accessible reply containers retain the assistant’s name. Completed chat turns keep all assistant text and media visible in place on iPhone and iPad. Contiguous tool activity and reasoning fold into separate **Worked** disclosures between the visible parts. Collapsed headings list operation kinds and failed, blocked, skipped, or unknown outcomes; expanding a section also shows its total tool-call count. Tap one to inspect that stretch of work; loading older history keeps expanded sections open. Active or unanswered work stays expanded.
+- To dismiss the iPhone keyboard, drag down through the conversation. The keyboard starts following your finger at the top of the composer. Drag back up before lifting your finger to keep typing.
+- Chat shows site icons next to ordinary web links. Your iPhone requests icons from the Gateway, not from the linked sites. The Gateway shares the hostname, not the full link, when it requests an icon from the site. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the chain-link icon. It also stays in place when a site icon is unavailable.
 - Chat accepts images from the photo picker, camera, Files, paste, and the iOS share sheet. Chat images open inline or full screen. The app reserves space before images load and shares a bounded local cache of thumbnails, intermediate images, and originals across the transcript, albums, and viewer. Reopening a cached photo shows its last downloaded version, including after an app restart. While connected, the app checks for changes in the background: changed photos update in place and removed photos disappear. Short-lived media URLs are not saved. On iPhone, attachments you send sit above your message bubble, aligned to the right, as in the Control UI: one image at its own size, several as square tiles, other files as cards. Photos you sent show from the phone's copy while sending and from the Gateway's thumbnail afterward, including after a relaunch; opened full screen, each one sharpens to the original you sent. The full-screen bar shows a sent photo's file name only when it has one you chose, not a name the app made up when you picked it. A message with only attachments has no bubble. While a message is on its way it is dimmed and shows no time, and an attachment that is uploading shows a ring; when the Gateway confirms it, the time appears in the space kept for it. A message waiting behind a reply or for the connection says **Queued**; one that could not be sent says **Not sent** (tap to try again; touch and hold for Edit or Delete). The composer shows no sending line.
 - The full-screen image viewer shows an available preview while the original loads, or a loading indicator when there is no preview yet. Tap **Comment** beside the thumbnails to send a message with the image you are viewing. Sending returns you to chat and leaves any existing chat draft alone.
 - Choose **+ → File** to attach audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents from Files. Removable chips show filenames and sizes. Files use the Gateway’s advertised attachment size limits and preserve their original bytes through the durable outbox. On a compatible HTTPS connection, videos upload before the message is posted. The default video and combined message limit is 40 MB, or less if the operator set a smaller media limit. Other attachments must still fit in the message, counting images after resizing. On older Gateways the file limit caps the combined attachments; attachments already in an oversized draft stay in the composer when Send rejects their combined size. For older Gateways that do not advertise limits, native chat caps non-image files and the combined attachment budget at 19,464,192 bytes (the decoded budget for a 25 MiB frame), and processed images at 5 MB after resizing. Image source reads have a separate 64 MiB cap to bound resize-input memory; a larger source photo within that cap can be sent when its resized JPEG fits the image and batch budgets. Empty or unreadable files show **Could not attach**; oversized files show **Too large to send**. Sent uploads remain visible after history refresh; sent photos load as thumbnails, while downloading other inbound uploads from native history is not supported yet. Recorded voice notes keep their separate recording flow.
@@ -295,7 +298,7 @@ not deduplicated, so do not resend it without checking the destination session.
 
 ## Sessions
 
-Child sessions start collapsed in the sidebar. Tap the arrow beside a parent session to show or hide its children. The app remembers that choice when you reopen it.
+The **Sessions** section of the sidebar lists up to 15 recent top-level chats. Pinned chats appear in their own section. Child sessions start collapsed. Tap the arrow beside a parent to show or hide its children. Opening a family adds rows beneath the parent and keeps the other chats in the sidebar. The app remembers that choice when you reopen it.
 
 Choose **All Sessions…** in the sidebar to browse **Active**, **Snoozed**,
 **Automations**, or **Archived** sessions. Automation-created sessions stay out of
@@ -393,6 +396,34 @@ requested when you use the related feature, or from **Settings → Permissions**
 A permission request presents the native iOS authorization prompt. You can
 change granted access later in the iOS Settings app.
 
+### Connect with an existing account
+
+For a Gateway behind Cloudflare Access, you can connect with its secure
+WebSocket address instead of asking an administrator to create a setup code.
+In the app's setup field, paste the address, for example:
+
+```text
+wss://gateway.example.com
+```
+
+The app's QR scanner also accepts a QR containing only that address. Preserve
+any Gateway context path, but omit query strings and fragments. Complete the
+app's Cloudflare Access sign-in with your normal account when prompted.
+
+A server-address QR contains no credential and grants no access. It is different
+from an administrator-issued setup code, which carries a short-lived bootstrap
+credential. Do not include tokens, passwords, or authenticated links in an
+address QR.
+
+Normal Gateway authentication and device-approval rules still apply. Native
+operator connections can use configured [trusted-proxy automatic device
+approval](/gateway/trusted-proxy-auth#automatic-device-approval); signing in
+does not automatically approve the iPhone's separate node role or its camera,
+screen, and other device commands. A denied setup-code request does not by
+itself mean that account sign-in is unavailable.
+
+### Connect with an administrator-issued setup code
+
 1. Start an authenticated Gateway with a route your phone can reach. Tailscale
    Serve is the recommended remote path:
 
@@ -426,11 +457,15 @@ creation has a token or password auth path.
 4. The official app connects automatically. If **Pending approval** shows a
    request, review its role and scopes before approving it.
 
-   **Settings → Gateway** shows whether the saved operator connection has
-   **Full** or **Limited** access. Plaintext LAN `ws://` setup is automatically
-   limited for bearer-token safety. If it is limited, configure `wss://` or
-   Tailscale Serve, scan a new full-access code from Control UI or `openclaw qr`,
-   then reconnect to enable settings and upgrades.
+   If **Settings → Gateway** says your role limits access, ask an administrator
+   to change your [role](/gateway/operator-scopes), then reconnect. Pairing
+   again cannot change your role.
+
+   If the device has limited access, choose **Upgrade access** and pair again
+   with a full-access code from Control UI or `openclaw qr`. Plaintext LAN
+   `ws://` setup limits device access, so configure `wss://` or Tailscale Serve
+   first. If the app lists both options and you already used a full-access
+   code, ask an administrator to check your role.
 
    Full-access connections also prepare the **OpenClaw Share** extension
    automatically, so sharing a photo or link does not require a second device
@@ -556,16 +591,18 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Previously saved messages marked **Needs review** remain on iPhone until you
-discard them or forget their Gateway.
+When an older Watch message conflicts with a saved message, the iPhone keeps
+both. Find the disputed text in **Settings → Accessories → Apple Watch →
+Message Delivery → Older copies to review**. The older app may already have sent
+it. Check Chat before sending a copy. You can also recover a note from a
+forgotten connection here. Later Watch messages can send while you review it.
 
-The phone retains hash-only import markers after Discard or Forget so an older
-app's saved queue cannot restore identical deleted text on a later upgrade.
-If older messages conflict with saved delivery data or a forgotten Gateway,
-the app preserves their source and shows a recovery error. Contact support to
-recover those messages. **Reset Onboarding** deliberately erases all local
-client state, including the old queue and its import markers; it is not a
-targeted message deletion.
+**Recover Watch messages** appears beside a connection that needs attention
+before Forget. Pairing again keeps the disputed notes. Import clears old Watch
+reply links and keeps recent message IDs, so a direct downgrade to v2026.8.2
+can recognize duplicates. Opening Message Delivery in v2026.12.7 clears those
+IDs. If you then install v2026.8.2, a repeated message can send again.
+**Reset Onboarding** clears the local journal and the old Watch preferences.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

@@ -731,6 +731,7 @@ it.each([undefined, true])(
     if (mobile) {
       const confirm = () =>
         document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(confirm()).not.toBeNull());
       confirm()!.click();
     }
@@ -807,6 +808,7 @@ it("does not redirect a mobile confirmation to a replacement run", async () => {
   await f.waitForCount(".chat-subagents-mobile__stop", 1);
   f.find(".chat-subagents-mobile__stop")!.click();
   const confirm = () => document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(confirm()).not.toBeNull());
   row = { ...row, activeRunIds: ["replacement-run"], updatedAt: 2 };
   await f.sessions.refreshList({

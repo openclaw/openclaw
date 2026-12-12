@@ -74,6 +74,27 @@ export function resolveSessionModelRef(
   });
 }
 
+export function resolveSessionSpeedModelRef(
+  cfg: OpenClawConfig,
+  entry: SessionEntry | undefined,
+  agentId?: string,
+) {
+  if (entry?.fastMode === undefined) {
+    return undefined;
+  }
+  if (
+    entry.modelOverrideFallbackOriginProvider &&
+    entry.modelOverrideFallbackOriginModel &&
+    hasSessionActiveAutoModelFallback(entry)
+  ) {
+    return {
+      provider: entry.modelOverrideFallbackOriginProvider,
+      model: entry.modelOverrideFallbackOriginModel,
+    };
+  }
+  return resolveSessionModelRef(cfg, entry, agentId);
+}
+
 export function resolveSessionConfiguredDefault(
   cfg: OpenClawConfig,
   agentId?: string,

@@ -185,6 +185,9 @@ suite.define(() => {
       const refresh = page.getByRole("button", { name: "Refresh events and status", exact: true });
       await alert.waitFor();
       expect(await headline.isVisible()).toBe(true);
+      expect(await page.locator("#cron-error-eventName").textContent()).toBe(
+        "Couldn’t load events. Use “Refresh events and status” before saving.",
+      );
       expect(await detail.isVisible()).toBe(false);
       await disclosure.press("Enter");
       await detail.waitFor();

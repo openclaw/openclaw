@@ -116,11 +116,12 @@ describe("inspectAuthProfileHealth", () => {
         access: "access",
         refresh: "refresh",
         expires,
+        refreshExpiresAt: expires,
       },
     }) satisfies AuthProfileStore;
   }
 
-  it("keeps expiring warnings for static and custom Claude CLI profiles", async () => {
+  it("keeps static token warnings without warning about automatic OAuth renewal", async () => {
     useLocalStore({
       version: 1,
       profiles: {
@@ -144,32 +145,75 @@ describe("inspectAuthProfileHealth", () => {
       cfg: configForAgents("main"),
     });
 
-    expect(findings.map((finding) => finding.target)).toEqual([
-      "anthropic:custom-cli",
-      "anthropic:static-cli",
-    ]);
+    expect(findings.map((finding) => finding.target)).toEqual(["anthropic:static-cli"]);
   });
 
-  it("does not recommend signing in again for a refreshable access token", async () => {
+  it.each([
+    { name: "automatic renewal", remainingMs: undefined, status: undefined, severity: undefined },
+    { name: "healthy grant", remainingMs: 2 * 86_400_000, status: "ok", severity: "info" },
+    { name: "ending grant", remainingMs: 3_600_000, status: "expiring", severity: "warning" },
+    { name: "ended grant", remainingMs: -1, status: "expired", severity: "warning" },
+  ])("reports $name by its sign-in deadline", async ({ remainingMs, status, severity }) => {
+    const refreshExpiresAt = remainingMs === undefined ? undefined : now + remainingMs;
     useLocalStore(
       createAuthProfileStoreFixture({
-        "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3_600_000 }),
-        "minimax-portal:legacy": createOAuthRefreshCredential({
-          provider: "minimax-portal",
+        "google:plan": createOAuthRefreshCredential({
+          provider: "google",
           expires: now + 3_600_000,
+          refreshExpiresAt,
         }),
       }),
     );
-    const [legacy, finding] = await collectAuthProfileHealthFindings({
-      cfg: configForAgents("main"),
-    });
-    expect(legacy).toMatchObject({
-      message: "Auth profile minimax-portal:legacy is expiring (1h).",
-      fixHint: "Re-authenticate this profile.",
-    });
-    expect(finding?.message).toContain("Access token expires in 1h (auto-refresh configured).");
-    expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
+    const findings = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    if (status === undefined) {
+      expect(findings).toEqual([]);
+      return;
+    }
+    expect(findings).toEqual([
+      expect.objectContaining({
+        target: "google:plan",
+        severity,
+        message: expect.stringContaining(`is ${status}`),
+      }),
+    ]);
+    if (refreshExpiresAt !== undefined && refreshExpiresAt > now) {
+      expect(findings[0]?.message).toContain(
+        `Sign in again by ${new Date(refreshExpiresAt).toISOString()}.`,
+      );
+    } else {
+      expect(findings[0]?.requirement).toBe("expired");
+    }
   });
+
+  it.each([
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: -60_000, status: "expired" },
+  ])(
+    "warns for MiniMax access $status without a refresh endpoint",
+    async ({ remainingMs, status }) => {
+      const expires = now + remainingMs;
+      useLocalStore(
+        createAuthProfileStoreFixture({
+          "minimax-portal:legacy": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+          }),
+          "minimax-portal:configured": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+            tokenEndpoint: "https://account.minimax.io/oauth2/token",
+          }),
+        }),
+      );
+      expect(await collectAuthProfileHealthFindings({ cfg: configForAgents("main") })).toEqual([
+        expect.objectContaining({
+          target: "minimax-portal:legacy",
+          severity: "warning",
+          message: expect.stringContaining(`is ${status}`),
+        }),
+      ]);
+    },
+  );
 
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);
@@ -286,17 +330,17 @@ describe("inspectAuthProfileHealth", () => {
     expect(findings).toEqual([
       expect.objectContaining({
         target: "openai-codex:coder",
-        message: "Auth profile openai-codex:coder is expired (0m). (stores: Agent coder)",
+        message: "Auth profile openai-codex:coder is expired [expired]. (stores: Agent coder)",
         path: expectedAuthStorePath(coderDir),
       }),
       expect.objectContaining({
         target: "openai-codex:main",
-        message: "Auth profile openai-codex:main is expired (0m). (stores: Agent main)",
+        message: "Auth profile openai-codex:main is expired [expired]. (stores: Agent main)",
         path: expectedAuthStorePath(mainDir),
       }),
       expect.objectContaining({
         target: "openai-codex:shared",
-        message: "Auth profile openai-codex:shared is expired (0m).",
+        message: "Auth profile openai-codex:shared is expired [expired].",
         fixHint: "Re-authenticate this profile.",
       }),
     ]);

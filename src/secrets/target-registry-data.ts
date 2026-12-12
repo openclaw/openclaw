@@ -141,6 +141,12 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "agents.entries.*.tools.github.app.privateKey",
     "memory.search.remote.apiKey",
     "agents.entries.*.memory.search.remote.apiKey",
+    "agents.defaults.sandbox.ssh.identityData",
+    "agents.defaults.sandbox.ssh.certificateData",
+    "agents.defaults.sandbox.ssh.knownHostsData",
+    "agents.entries.*.sandbox.ssh.identityData",
+    "agents.entries.*.sandbox.ssh.certificateData",
+    "agents.entries.*.sandbox.ssh.knownHostsData",
     "cron.webhookToken",
     "database.postgres.connection",
     "gateway.auth.token",
@@ -156,6 +162,10 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "tools.media.image.request.auth.token",
     "tools.media.models[].request.headers.*",
     "tools.media.models[].request.auth.token",
+    "tools.media.audio.request.headers.*",
+    "tools.media.audio.request.auth.token",
+    "tools.media.video.request.headers.*",
+    "tools.media.video.request.auth.token",
   ].map((pathPattern): SecretTargetRegistryEntry =>
     Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
       includeInPlan: false,

@@ -97,4 +97,9 @@ it("releases instead of exceeding the bound when Undo follows a replacement", ()
   expect(state.chatAttachments).toHaveLength(4);
   expect(state.chatAttachments).not.toContain(target);
   expect(payloads.releaseChatAttachmentPayload).toHaveBeenCalledOnce();
+  expect(toasts[1]).toEqual({
+    severity: "error",
+    message:
+      "Couldn’t restore the annotation. It would put this message over the browser annotation limit.",
+  });
 });
