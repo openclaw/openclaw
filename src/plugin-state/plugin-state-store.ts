@@ -153,7 +153,7 @@ function createKeyedStoreForPluginId<T>(
       warningPluginId,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(prepared, assertActive, assertActive, undefined, moduleSource),
+    ...createAsyncKeyedStore<T>(prepared, assertActive, undefined, moduleSource),
     withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
       if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
@@ -165,7 +165,6 @@ function createKeyedStoreForPluginId<T>(
       assertBoundCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        assertBoundCurrent,
         assertBoundCurrent,
         sessionEntryCurrent,
         moduleSource,
@@ -189,7 +188,6 @@ function createKeyedStoreForPluginId<T>(
 function createAsyncKeyedStore<T>(
   prepared: PreparedKeyedStoreOptions,
   assertActive?: () => void,
-  assertRangeActive = assertActive,
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck,
   moduleSource?: PluginStateOperationModuleSource,
 ): Required<PluginStateKeyedStore<T, 2>> {
@@ -367,7 +365,6 @@ function createAsyncKeyedStore<T>(
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
         order: range.order,
-        assertActive: assertRangeActive,
       };
       validatePluginStateKeyRange(params);
       // SAFETY: The range remains bound to this store's namespace and JSON value type.
@@ -411,8 +408,8 @@ function createAsyncKeyedStore<T>(
   return bindPluginStateNativeBindingStore(
     store,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertRangeActive),
-    assertRangeActive,
+    createReadAvailabilityAssertion(prepared, assertActive),
+    assertActive,
     sessionEntryCurrent,
     moduleSource,
   );
@@ -447,7 +444,6 @@ export function createPluginStateKeyedStoreV2<T>(
   authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    authority.assertCurrent,
     authority.assertCurrent,
     authority.sessionEntryCurrent,
     moduleSource,
@@ -629,7 +625,6 @@ export function createCorePluginStateKeyedStoreV2<T>(
   authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(options.ownerId, options),
-    authority.assertCurrent,
     authority.assertCurrent,
     authority.sessionEntryCurrent,
   );
