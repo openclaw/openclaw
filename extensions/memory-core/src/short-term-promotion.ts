@@ -204,7 +204,7 @@ export async function rankShortTermPromotionCandidates(
     if (selected.length >= limit) {
       break;
     }
-    if (!(await options.isSourceExcluded(candidate.path))) {
+    if (!(await options.isSourceExcluded(candidate))) {
       selected.push(candidate);
     }
   }

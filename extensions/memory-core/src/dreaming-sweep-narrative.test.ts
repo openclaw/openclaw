@@ -514,6 +514,63 @@ describe("dreaming sweep diary publication", () => {
     ).toBe(DAY);
   });
 
+  it.each([false, true])(
+    "selects Deep promotions from the matching legacy source (primary matches: %s)",
+    async (primaryMatches) => {
+      const sweep = await createSweep({
+        promote: true,
+        empty: true,
+        promotionLimit: 1,
+        phaseLimit: 0,
+      });
+      const legacyPath = "2026-03-01.md";
+      const legacySnippet = "Keep the museum reservation under the project account.";
+      const fallback = path.join(sweep.workspaceDir, "memory", legacyPath);
+      const malformed = Buffer.from([0x93, 0x0a]);
+      await fs.writeFile(
+        path.join(sweep.workspaceDir, legacyPath),
+        primaryMatches ? `${legacySnippet}\n` : "Unrelated replacement note.\n",
+      );
+      await fs.writeFile(fallback, malformed);
+      await fs.writeFile(path.join(sweep.workspaceDir, "memory/2026-03-02.md"), `${FRAGMENT}\n`);
+      for (let recall = 0; recall < 3; recall += 1) {
+        await recordShortTermRecalls({
+          workspaceDir: sweep.workspaceDir,
+          query: `legacy source ${recall}`,
+          nowMs: NOW_MS,
+          results: [
+            {
+              path: legacyPath,
+              startLine: 1,
+              endLine: 1,
+              score: 0.9,
+              snippet: legacySnippet,
+              source: "memory",
+            },
+            ...(recall === 0
+              ? [
+                  {
+                    path: "memory/2026-03-02.md",
+                    startLine: 1,
+                    endLine: 1,
+                    score: 0.9,
+                    snippet: FRAGMENT,
+                    source: "memory" as const,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
+      expectHandled(await sweep.run(), primaryMatches ? "processed" : "degraded");
+      const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+      expect(memory).toContain(primaryMatches ? legacySnippet : FRAGMENT);
+      expect(memory).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
+      expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+      expect(await fs.readFile(fallback)).toEqual(malformed);
+    },
+  );
+
   it("keeps apply-time quarantine inside the nightly rank window and budget", async () => {
     const sweep = await createSweep({
       promote: true,

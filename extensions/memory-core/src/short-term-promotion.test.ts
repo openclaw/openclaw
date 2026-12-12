@@ -2692,6 +2692,33 @@ describe("short-term promotion", () => {
       expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(snippet);
     });
 
+    it("revalidates the matched legacy fallback before committing a promotion", async (workspaceDir) => {
+      const source = "2026-04-02.md";
+      const snippet = "Keep the Tuesday deployment window.";
+      await fs.writeFile(path.join(workspaceDir, source), "Unrelated replacement note.\n");
+      const fallback = await writeDailyMemoryNote(workspaceDir, "2026-04-02", [snippet]);
+      await recordMemoryRecalls(workspaceDir, "deployment window", [
+        memoryRecallResult(source, 1, 1, 0.9, snippet, {
+          provenance: { originClass: "agent", sessionKind: "interactive", observedAt: Date.now() },
+        }),
+      ]);
+      const complete = vi.fn(async () => {
+        await fs.writeFile(fallback, "The deployment window was cancelled.\n");
+        return { text: "" };
+      });
+      const result = await applyAllCandidates(workspaceDir, await rankAllCandidates(workspaceDir), {
+        agentId: "main",
+        consolidation: { subagent: { complete }, logger: { info: vi.fn(), warn: vi.fn() } },
+      });
+      expect(complete).toHaveBeenCalledOnce();
+      expect(result.applied).toBe(0);
+      await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    });
+
     it("keeps a stale source from pulling an oversized candidate into a fitting batch", async (workspaceDir) => {
       const small = "Keep the Tuesday deployment window.";
       const large = "Retain the detailed operational record. ".repeat(80).trim();

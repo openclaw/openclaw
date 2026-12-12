@@ -41,11 +41,12 @@ import {
   buildPromotionRecallAnnotations,
   groupPromotionCandidatesByProjectKey,
 } from "./short-term-promotion-metadata.js";
+import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
 import {
-  resolveShortTermSourcePathCandidates,
-  shortTermRecallSourceIsFile,
-} from "./short-term-promotion-record.js";
-import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
+  rehydratePromotionCandidate,
+  type PreparedPromotionCandidate,
+  type RehydratedPromotionCandidate,
+} from "./short-term-promotion-rehydrate.js";
 import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type {
   PromotionThresholdOptions,
@@ -68,6 +69,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   candidates: PromotionCandidate[];
+  rehydratedCandidates?: ReadonlyMap<string, PreparedPromotionCandidate>;
   onInvalidUtf8?: (sourcePath: string, error: string) => void;
   limit?: number;
   nowMs?: number;
@@ -196,19 +198,16 @@ function recallStoreEntryFingerprint(entry: ShortTermRecallEntry | undefined): s
 
 async function promotionSourceFingerprint(
   workspaceDir: string,
-  candidate: PromotionCandidate,
+  sourcePath: string,
 ): Promise<string> {
-  for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, candidate.path)) {
-    try {
-      if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
-        continue;
-      }
+  try {
+    if (await shortTermRecallSourceIsFile(workspaceDir, sourcePath)) {
       const content = await readWorkspaceFile(workspaceDir, sourcePath);
       return createHash("sha256").update(content).digest("hex");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
     }
   }
   return "missing";
@@ -331,15 +330,17 @@ export async function applyShortTermPromotions(
   }
 
   const rehydratedSelected: PromotionCandidate[] = [];
-  const plannedSourceFingerprints = new Map<string, string>();
+  const plannedSources = new Map<string, RehydratedPromotionCandidate>();
   for (const candidate of selected) {
-    const sourceFingerprintBefore = await promotionSourceFingerprint(workspaceDir, candidate);
-    const rehydrated = await rehydratePromotionCandidate(
-      workspaceDir,
-      candidate,
-      options.onInvalidUtf8,
-    );
-    const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, candidate);
+    const prepared = options.rehydratedCandidates?.get(candidate.key);
+    const rehydrated =
+      prepared &&
+      prepared.candidate.path === candidate.path &&
+      prepared.candidate.startLine === candidate.startLine &&
+      prepared.candidate.endLine === candidate.endLine &&
+      prepared.candidate.snippet === candidate.snippet
+        ? prepared.source
+        : await rehydratePromotionCandidate(workspaceDir, candidate, options.onInvalidUtf8);
     // Integrity is guarded by source-fingerprint stability during rehydration,
     // successful rehydration (the snippet still exists in the live file), the
     // contamination check, and the origin block above. Rehydration is meant to
@@ -347,13 +348,16 @@ export async function applyShortTermPromotions(
     // additionally require the rehydrated text to equal the stored recall.
     if (!rehydrated) {
       reject(candidate.key, "source rehydration", "source rehydration failed");
-    } else if (sourceFingerprintBefore !== sourceFingerprintAfter) {
+    } else if (
+      rehydrated.sourceFingerprint !==
+      (await promotionSourceFingerprint(workspaceDir, rehydrated.sourcePath))
+    ) {
       reject(candidate.key, "source changed", "source changed during apply");
-    } else if (isContaminatedDreamingSnippet(rehydrated.snippet)) {
+    } else if (isContaminatedDreamingSnippet(rehydrated.range.snippet)) {
       reject(candidate.key, "contamination", "contamination filter after rehydration");
     } else {
-      rehydratedSelected.push(rehydrated);
-      plannedSourceFingerprints.set(candidate.key, sourceFingerprintAfter);
+      rehydratedSelected.push({ ...candidate, ...rehydrated.range });
+      plannedSources.set(candidate.key, rehydrated);
     }
   }
 
@@ -439,9 +443,11 @@ export async function applyShortTermPromotions(
         }
         const storeChanged =
           plannedStoreEntryFingerprints.get(candidate.key) !== recallStoreEntryFingerprint(entry);
+        const plannedSource = plannedSources.get(candidate.key);
         const sourceChanged =
-          plannedSourceFingerprints.get(candidate.key) !==
-          (await promotionSourceFingerprint(workspaceDir, candidate));
+          !plannedSource ||
+          plannedSource.sourceFingerprint !==
+            (await promotionSourceFingerprint(workspaceDir, plannedSource.sourcePath));
         if (storeChanged || sourceChanged) {
           continue;
         }

@@ -1,5 +1,6 @@
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { resolveMemoryDreamingPluginConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -24,6 +25,7 @@ import {
   includesSystemEventToken,
 } from "./dreaming-shared.js";
 import { resolveMemoryPromotionFileMaxChars } from "./memory-budget-config.js";
+import type { PreparedPromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import type { PromotionRejectionCategory } from "./short-term-promotion-types.js";
 
 const RUNTIME_CRON_RECONCILE_INTERVAL_MS = 60_000;
@@ -131,11 +133,13 @@ async function runShortTermDreamingPromotion(params: {
       repairShortTermPromotionArtifacts,
       rankShortTermPromotionCandidates,
     },
+    { rehydratePromotionCandidate },
   ] = await Promise.all([
     import("./dreaming-markdown.js"),
     import("./dreaming-narrative.js"),
     import("./dreaming-sweep-phases.js"),
     import("./short-term-promotion.js"),
+    import("./short-term-promotion-rehydrate.js"),
   ]);
   for (const { agentId, agentIds, workspaceDir } of workspaces) {
     const workspaceFileMode =
@@ -177,10 +181,35 @@ async function runShortTermDreamingPromotion(params: {
           );
           reportLines.push(`- Repaired recall artifacts: ${formatRepairSummary(repair)}.`);
         }
+        const rehydratedCandidates = new Map<string, PreparedPromotionCandidate>();
         const candidates = await rankShortTermPromotionCandidates({
           workspaceDir,
           limit: params.config.limit,
-          isSourceExcluded: sourceFiles.hasInvalidUtf8,
+          isSourceExcluded: async (candidate) => {
+            let invalidUtf8 = false;
+            try {
+              const rehydrated = await rehydratePromotionCandidate(
+                workspaceDir,
+                candidate,
+                (sourcePath, error) => {
+                  invalidUtf8 = true;
+                  sourceFiles.recordInvalidUtf8(sourcePath, error);
+                },
+              );
+              rehydratedCandidates.set(candidate.key, { candidate, source: rehydrated });
+            } catch (error) {
+              const code = extractErrorCode(error);
+              if (
+                code !== "EACCES" &&
+                code !== "EPERM" &&
+                code !== "EISDIR" &&
+                code !== "ENOTDIR"
+              ) {
+                throw error;
+              }
+            }
+            return invalidUtf8;
+          },
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -210,6 +239,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceDir,
           workspaceFileMode,
           candidates,
+          rehydratedCandidates,
           limit: params.config.limit,
           onInvalidUtf8: sourceFiles.recordInvalidUtf8,
           minScore: params.config.minScore,

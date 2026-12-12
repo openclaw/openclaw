@@ -32,8 +32,12 @@ export async function readWorkspaceFile(workspaceDir: string, filePath: string):
 }
 
 export async function readWorkspaceText(workspaceDir: string, filePath: string): Promise<string> {
+  return decodeWorkspaceText(await readWorkspaceFile(workspaceDir, filePath), filePath);
+}
+
+export function decodeWorkspaceText(content: Buffer, filePath: string): string {
   return decodeUtf8Input(
-    await readWorkspaceFile(workspaceDir, filePath),
+    content,
     `Memory file ${filePath} (preserve the original and convert a copy to UTF-8 before retrying)`,
   );
 }

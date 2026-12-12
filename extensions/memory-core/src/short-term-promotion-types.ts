@@ -112,7 +112,7 @@ export type PromotionThresholdOptions = {
 
 export type RankShortTermPromotionOptions = PromotionThresholdOptions & {
   workspaceDir: string;
-  isSourceExcluded?: (sourcePath: string) => Promise<boolean>;
+  isSourceExcluded?: (candidate: PromotionCandidate) => Promise<boolean>;
   limit?: number;
   includePromoted?: boolean;
   recencyHalfLifeDays?: number;

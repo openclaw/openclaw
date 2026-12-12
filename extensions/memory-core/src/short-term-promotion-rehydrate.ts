@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { readWorkspaceText } from "./memory-workspace-files.js";
+import { decodeWorkspaceText, readWorkspaceFile } from "./memory-workspace-files.js";
 import {
   resolveShortTermSourcePathCandidates,
   shortTermRecallSourceIsFile,
@@ -245,19 +246,32 @@ function lineRangeOverlapsDreamingFence(
   return false;
 }
 
+export type RehydratedPromotionCandidate = {
+  range: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">;
+  sourcePath: string;
+  sourceFingerprint: string;
+};
+
+export type PreparedPromotionCandidate = {
+  candidate: PromotionCandidate;
+  source: RehydratedPromotionCandidate | null;
+};
+
 export async function rehydratePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionCandidate,
   onInvalidUtf8?: (sourcePath: string, error: string) => void,
-): Promise<PromotionCandidate | null> {
+): Promise<RehydratedPromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
     let rawSource: string;
+    let sourceBytes: Buffer;
     try {
       if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
         continue;
       }
-      rawSource = await readWorkspaceText(workspaceDir, sourcePath);
+      sourceBytes = await readWorkspaceFile(workspaceDir, sourcePath);
+      rawSource = decodeWorkspaceText(sourceBytes, sourcePath);
     } catch (err) {
       if (extractErrorCode(err) === "ENOENT") {
         continue;
@@ -282,10 +296,9 @@ export async function rehydratePromotionCandidate(
       continue;
     }
     return {
-      ...candidate,
-      startLine: relocated.startLine,
-      endLine: relocated.endLine,
-      snippet: relocated.snippet,
+      range: relocated,
+      sourcePath,
+      sourceFingerprint: createHash("sha256").update(sourceBytes).digest("hex"),
     };
   }
   return null;

@@ -44,7 +44,9 @@ Malformed UTF-8 daily notes are skipped without changing their bytes. Healthy
 notes still reach the remaining phases and durable promotion. Cached recalls from
 malformed sources are excluded from Light, REM, and Deep selection without being
 deleted, including recalled files outside the daily-ingestion window. These
-sources do not consume the nightly promotion limit. Other selection rejections
+sources do not consume the nightly promotion limit. For legacy daily-note paths,
+Deep checks the file that still contains the recalled text; an unused malformed
+copy does not block a healthy match. Other selection rejections
 keep the original rank window and all-or-nothing memory budget. The sweep keeps
 affected paths and UTF-8 repair guidance in each workspace's phase and Deep reports and
 failed events. Its error reply contains only a summary and directs readers to
