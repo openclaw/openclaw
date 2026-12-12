@@ -90,3 +90,116 @@ it("retires the previous Gateway before expanding replacement diagnostics in the
   expect(previousRequest).not.toHaveBeenCalled();
   expect(container.querySelector(".gateway-vital--cpu")?.textContent).toContain("0.25 cores");
 });
+
+it("marks session health busy until the first system.info resolves", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const context = createDiagnosticsContext(
+    async (method) =>
+      method === "system.info"
+        ? pending.promise
+        : method === "sessions.list"
+          ? { sessions: [] }
+          : { lanes: [], dynamic: null },
+    ["operator.read"],
+  );
+  const { container } = mountSolid(() => (
+    <DebugOverlayContent context={context} minimized={false} />
+  ));
+  const section = () =>
+    [...container.querySelectorAll("section")].find(
+      (el) => el.querySelector("h3")?.textContent === "Session / Chat Health",
+    );
+  expect(section()?.getAttribute("aria-busy")).toBe("true");
+  expect(section()?.textContent).not.toContain("Unavailable");
+  pending.resolve({});
+  await vi.waitFor(() => {
+    flush();
+    expect(section()?.getAttribute("aria-busy")).toBe("false");
+    expect(section()?.textContent).toContain("Unavailable");
+  });
+});
+
+it.each([
+  {
+    kind: "older Gateway",
+    health: undefined,
+    values: ["—", "—", "—", "—"],
+    tones: ["unavailable", "unavailable", "unavailable", "unavailable"],
+  },
+  {
+    kind: "empty window",
+    health: {
+      stuckCount: 0,
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+      pendingQueue: { depth: 0, maxWaitMs: 0 },
+    },
+    values: ["0", "0", "—", "0"],
+    tones: ["ok", "ok", "empty", "ok"],
+  },
+  {
+    kind: "aggregate only",
+    health: {
+      stuckCount: 1,
+      turnErrors: 2,
+      replyLatency: { p95Ms: 30000, sampleCount: 42 },
+      pendingQueue: { depth: 5, maxWaitMs: 30000 },
+    },
+    values: ["1", "2", null, "5"],
+    tones: ["warn", "warn", "warn", "warn"],
+  },
+  {
+    kind: "admin with samples",
+    health: {
+      stuckCount: 3,
+      stuckSamples: [{ sessionKey: "agent:demo:chat", idleMs: 155000 }],
+      turnErrors: 5,
+      replyLatency: { p95Ms: 130000, sampleCount: 8 },
+      pendingQueue: { depth: 4, maxWaitMs: 120000 },
+    },
+    values: ["3", "5", null, "4"],
+    tones: ["critical", "critical", "critical", "critical"],
+  },
+])(
+  "shows session health above status with one system read: $kind",
+  async ({ kind, health, values, tones }) => {
+    vi.useFakeTimers();
+    const request = vi.fn(async (method: string) =>
+      method === "system.info"
+        ? { sessionHealth: health }
+        : method === "sessions.list"
+          ? { sessions: [] }
+          : { lanes: [], dynamic: null },
+    );
+    const context = createDiagnosticsContext(request, [
+      kind === "admin with samples" ? "operator.admin" : "operator.read",
+    ]);
+    const { container } = mountSolid(() => (
+      <DebugOverlayContent context={context} minimized={false} />
+    ));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    const section = [...container.querySelectorAll("section")].find(
+      (el) => el.querySelector("h3")?.textContent === "Session / Chat Health",
+    );
+    expect(section?.nextElementSibling?.querySelector("h3")?.textContent).toBe(
+      "Event loop / status",
+    );
+    const cards = [...(section?.querySelectorAll<HTMLElement>(".session-health__card") ?? [])];
+    expect(cards.map((card) => card.dataset.tone)).toEqual(tones);
+    for (const [i, value] of values.entries()) {
+      if (value !== null) {
+        expect(cards[i]?.querySelector("dd")?.textContent).toBe(value);
+      }
+    }
+    expect(cards[2]?.textContent).toContain(
+      health ? `Samples: ${health.replyLatency.sampleCount}` : "Unavailable",
+    );
+    expect(
+      section
+        ?.querySelector(".session-health__samples")
+        ?.textContent?.includes("agent:demo:chat") ?? false,
+    ).toBe(kind === "admin with samples");
+    expect(request.mock.calls.filter(([m]) => m === "system.info")).toHaveLength(1);
+  },
+);

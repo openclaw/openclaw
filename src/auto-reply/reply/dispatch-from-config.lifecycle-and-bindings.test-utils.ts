@@ -22,6 +22,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
@@ -420,7 +421,10 @@ describe("dispatchReplyFromConfig", () => {
       cfg: emptyConfig,
       dispatcher: createDispatcher(),
       replyResolver: async (_ctx, options) => {
-        options?.onAgentRunStart?.("generated-run-audit-1");
+        notifyPreparedAgentRunStart(options, {
+          runId: "generated-run-audit-1",
+          transcriptStart: null,
+        });
         return { text: "hi" } satisfies ReplyPayload;
       },
     });

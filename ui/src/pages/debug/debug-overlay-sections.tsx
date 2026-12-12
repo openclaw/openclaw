@@ -31,6 +31,7 @@ import {
 import { CommandLaneRows } from "./lane-table.tsx";
 
 export type DebugOverlayStatusSnapshot = GatewayStatusSnapshot & {
+  sessionHealth?: SystemInfoResult["sessionHealth"];
   pingMs: number;
   sampledAt: number;
   disks?: SystemInfoResult["disks"];

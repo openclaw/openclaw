@@ -11,6 +11,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { recordResolvedSessionTurn } from "../../../logging/session-turn-health.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
@@ -39,6 +40,7 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
+import { isInteractiveReplyRun } from "../../run-trigger.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
@@ -559,6 +561,13 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
+  const pending = !error && (continuationPending || input.attempt.yieldDetected);
+  const interrupted = terminalAborted || livenessState === "blocked";
+  const failed =
+    !pending &&
+    (Boolean(error) ||
+      terminalTimedOut ||
+      (!interrupted && !stopReason && !input.intentionalTerminalCompletion));
   // Label only partial assistant prose: terminal tool output already completes
   // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =
@@ -667,6 +676,14 @@ async function completeEmbeddedRun(
       input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
     }
   }
+  const durationMs = Date.now() - input.startedAtMs;
+  const replied =
+    terminalReply.disposition === "visible" || sourceReplyDeliveryState === "delivered";
+  recordResolvedSessionTurn(
+    input.runParams.runId,
+    failed ? "error" : interrupted ? "interrupted" : "completed",
+    !pending && replied && isInteractiveReplyRun(input.runParams) ? durationMs : undefined,
+  );
   return {
     action: "complete",
     result: attachEmbeddedFinalPresentation(input, {
@@ -676,7 +693,7 @@ async function completeEmbeddedRun(
         : {}),
       meta: {
         agentTerminal,
-        durationMs: Date.now() - input.startedAtMs,
+        durationMs,
         agentMeta:
           input.runParams.modelRun && !error && input.authProfileId
             ? {

@@ -5,6 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateSystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../../infra/disk-space.js";
+import {
+  getDiagnosticSessionState,
+  resetDiagnosticSessionStateForTest,
+} from "../../logging/diagnostic-session-state.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -155,6 +159,13 @@ describe("system.info", () => {
     expect(payload.processInstanceId).toBe(getGatewayProcessInstanceId());
     expect(payload.uptimeMs).toBeGreaterThanOrEqual(0);
     expect(payload.defaultAgentUtilityModel).toEqual({ status: "unavailable" });
+    expect(payload.sessionHealth).toEqual({
+      stuckCount: 0,
+      stuckSamples: [],
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+      pendingQueue: { depth: 0, maxWaitMs: 0 },
+    });
     expect(payload.eventLoop?.cpuCoreRatio).toBe(0.3);
     expect(payload.eventLoop?.cpuBreakdown).toEqual(eventLoop.cpuBreakdown);
     expect(payload.processMemory?.rssBytes).toBeGreaterThan(0);
@@ -185,6 +196,47 @@ describe("system.info", () => {
       cpuModel: payload.cpuModel,
       eventLoop: { cpuCoreRatio: 0.6 },
     });
+  });
+
+  it("serves integer ages for public stuck samples only to admins, and counts both sessions for readers", async () => {
+    const publicKey = "agent:demo:dashboard:public";
+    const privateKey = "agent:demo:dashboard:incognito-private";
+    const now = sampleTime;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      for (const sessionKey of [publicKey, privateKey]) {
+        getDiagnosticSessionState({ sessionKey }).stuckSince = now - 150_000.75;
+      }
+      for (const scopes of [["operator.admin"], ["operator.read"]]) {
+        const respond = vi.fn();
+        await requestSystemInfo(respond, {}, { connect: { scopes } });
+        const [ok, payload] = respond.mock.lastCall ?? [];
+        expect(ok).toBe(true);
+        expect(validateSystemInfoResult(payload)).toBe(true);
+        expect(payload.sessionHealth.stuckCount).toBe(2);
+        expect(JSON.stringify(payload)).not.toContain(privateKey);
+        if (scopes.includes("operator.admin")) {
+          expect(payload.sessionHealth.stuckSamples).toEqual([
+            { sessionKey: publicKey, idleMs: 150000 },
+          ]);
+        } else {
+          expect(payload.sessionHealth).not.toHaveProperty("stuckSamples");
+          expect(JSON.stringify(payload)).not.toContain(publicKey);
+        }
+      }
+    } finally {
+      clock.mockRestore();
+      resetDiagnosticSessionStateForTest();
+    }
+  });
+
+  it("omits session metrics rather than reporting healthy zeros when diagnostics are disabled", async () => {
+    const respond = vi.fn();
+    await requestSystemInfo(respond, {
+      getRuntimeConfig: () => ({ diagnostics: { enabled: false } }),
+    });
+    expect(respond.mock.lastCall?.[0]).toBe(true);
+    expect(respond.mock.lastCall?.[1]).not.toHaveProperty("sessionHealth");
   });
 
   it("keeps each utility route on its prepared owner across requests with the same config", async () => {
@@ -367,6 +419,9 @@ describe("system.info", () => {
     const admin = expectDefined(payloads[1], "admin system.info payload");
     expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(readOnly)).not.toContain("/home/operator");
+    expect(readOnly.sessionHealth).toBeDefined();
+    expect(readOnly.sessionHealth).not.toHaveProperty("stuckSamples");
+    expect(admin.sessionHealth).toHaveProperty("stuckSamples", []);
     expect(readOnly.diskPath).toBeUndefined();
     expect(readOnly.disks).toBeUndefined();
     expect(readOnly).toMatchObject({ diskTotalBytes: 4096, diskAvailableBytes: 1024 });

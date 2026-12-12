@@ -25,6 +25,23 @@ const UtilityModelStatusSchema = Type.Union([
   closedObject({ status: Type.Literal("unavailable") }),
 ]);
 
+const nonnegativeInteger = Type.Integer({ minimum: 0 });
+const SessionHealthSchema = closedObject({
+  stuckCount: nonnegativeInteger,
+  stuckSamples: Type.Optional(
+    Type.Array(
+      closedObject({ sessionKey: Type.String({ minLength: 1 }), idleMs: nonnegativeInteger }),
+      { maxItems: 5 },
+    ),
+  ),
+  turnErrors: nonnegativeInteger,
+  replyLatency: closedObject({
+    p95Ms: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+    sampleCount: nonnegativeInteger,
+  }),
+  pendingQueue: closedObject({ depth: nonnegativeInteger, maxWaitMs: nonnegativeInteger }),
+});
+
 /** Gateway host identity and resource snapshot. */
 export const SystemInfoResultSchema = closedObject({
   machineName: Type.String(),
@@ -45,6 +62,7 @@ export const SystemInfoResultSchema = closedObject({
   loadAverage: Type.Optional(Type.Tuple([Type.Number(), Type.Number(), Type.Number()])),
   memoryTotalBytes: Type.Integer(),
   memoryFreeBytes: Type.Integer(),
+  sessionHealth: Type.Optional(SessionHealthSchema),
   eventLoop: Type.Optional(GatewayEventLoopHealthSchema),
   processMemory: Type.Optional(GatewayProcessMemorySchema),
   diskTotalBytes: Type.Optional(Type.Integer()),

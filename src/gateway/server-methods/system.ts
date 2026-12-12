@@ -31,6 +31,10 @@ import { captureSessionActorStorageOwner } from "../../config/sessions/session-a
 import { resolveAdvertisedLanHostCore } from "../../infra/advertised-lan-host.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  isDiagnosticsEnabled,
+} from "../../infra/diagnostic-events.js";
 import { tryReadDiskSpace } from "../../infra/disk-space.js";
 import { setLegacyHeartbeatsEnabled } from "../../infra/heartbeat-compat.js";
 import { getLastHeartbeatEvent } from "../../infra/heartbeat-events.js";
@@ -48,6 +52,9 @@ import {
   isSystemEventContextChanged,
 } from "../../infra/system-events.js";
 import { listSystemPresence, updateSystemPresence } from "../../infra/system-presence.js";
+import { readStuckSessionHealth } from "../../logging/diagnostic-session-state.js";
+import { readPendingQueueHealth } from "../../logging/session-pending-queue.js";
+import { readSessionTurnHealth } from "../../logging/session-turn-health.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
@@ -84,7 +91,7 @@ function resolveCachedAdvertisedLanHost(): Promise<string | null> {
 
 async function collectSystemInfo(
   context: GatewayRequestContext,
-  includePaths: boolean,
+  includeAdminDetails: boolean,
 ): Promise<SystemInfoResult> {
   const { cpuCount, cpuModel } = cpuInfoSnapshot;
   const [oneMinute = 0, fiveMinutes = 0, fifteenMinutes = 0] = os.loadavg();
@@ -107,7 +114,7 @@ async function collectSystemInfo(
   const port = resolveGatewayPort(config);
   const [lanAddress, disks] = await Promise.all([
     resolveCachedAdvertisedLanHost(),
-    includePaths ? readSystemDisks() : undefined,
+    includeAdminDetails ? readSystemDisks() : undefined,
   ]);
   const soleAgentId = tryResolveLegacyCompatibilityAgentId(config);
   const defaultAgentUtilityModel: SystemInfoResult["defaultAgentUtilityModel"] =
@@ -182,10 +189,19 @@ async function collectSystemInfo(
     memoryTotalBytes: os.totalmem(),
     memoryFreeBytes: readHostFreeMemoryBytes(),
     ...readGatewayProcessVitals(context.getEventLoopHealth),
+    ...(areDiagnosticsEnabledForProcess() && isDiagnosticsEnabled(config)
+      ? {
+          sessionHealth: {
+            ...readStuckSessionHealth(includeAdminDetails),
+            ...readSessionTurnHealth(),
+            pendingQueue: readPendingQueueHealth(),
+          },
+        }
+      : {}),
     // Host paths are admin-only, matching the connect snapshot's stateDir gate.
     // Keep the existing state-volume reading when native discovery is unavailable;
     // an empty successful discovery intentionally stays empty.
-    disks: !includePaths
+    disks: !includeAdminDetails
       ? undefined
       : (disks ??
         (disk?.totalBytes != null && disk.totalBytes > 0
@@ -195,7 +211,7 @@ async function collectSystemInfo(
       ? {
           diskTotalBytes: disk.totalBytes,
           diskAvailableBytes: disk.availableBytes,
-          ...(includePaths ? { diskPath: stateDir } : {}),
+          ...(includeAdminDetails ? { diskPath: stateDir } : {}),
         }
       : {}),
     defaultAgentUtilityModel,

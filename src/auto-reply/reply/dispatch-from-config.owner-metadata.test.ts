@@ -7,6 +7,13 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import * as entryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { stopGatewayDiagnosticHeartbeat } from "../../logging/diagnostic.js";
+import { startEnabledDiagnosticHeartbeatForTest } from "../../logging/diagnostic.test-support.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
@@ -16,6 +23,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
 import { prepareDispatchDelivery } from "./dispatch-from-config.prepare-delivery.js";
@@ -49,6 +57,7 @@ async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
+  replyOptions?: Parameters<typeof gatherDispatchRequest>[0]["replyOptions"],
 ) {
   const gathered = await gatherDispatchRequest(
     {
@@ -63,6 +72,7 @@ async function gather(
         CommandAuthorized: false,
       },
       dispatcher,
+      replyOptions,
     },
     undefined,
     false,
@@ -75,6 +85,55 @@ async function gather(
   }
   return gathered;
 }
+
+it("preserves failed resolutions and replaces run duration with successful end-to-end dispatch latency", async () => {
+  const cfg = await createOwnerState("dispatch-turn-health");
+  using resources = new DisposableStack();
+  startEnabledDiagnosticHeartbeatForTest();
+  resources.defer(stopGatewayDiagnosticHeartbeat);
+  const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+  const at = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  resources.defer(() => clock.mockRestore());
+  for (const runId of ["missing-stop", "observed", "prepared"]) {
+    clock.mockReturnValue(at);
+    const failed = runId === "missing-stop";
+    const onPreparedAgentRunStart = vi.fn(() => "reply-dispatch");
+    const { state: dispatch } = await gather(
+      cfg,
+      dispatcher,
+      resources,
+      runId === "prepared" ? { onPreparedAgentRunStart } : undefined,
+    );
+    const start = { runId, transcriptStart: null };
+    if (runId === "prepared") {
+      const opts = dispatch.params.replyOptions;
+      expect(opts?.runId).toBeUndefined();
+      expect(opts?.onPreparedAgentRunStart?.(start)).toBe("reply-dispatch");
+      expect(onPreparedAgentRunStart).toHaveBeenCalledExactlyOnceWith(start);
+    } else {
+      const opts = dispatch.getReplyOptions();
+      expect([opts?.runId, opts?.onAgentRunStart, opts?.onPreparedAgentRunStart]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(notifyPreparedAgentRunStart(opts, start)).toBeUndefined();
+    }
+    recordResolvedSessionTurn(runId, failed ? "error" : "completed", failed ? undefined : 25);
+    expect(readSessionTurnHealth().turnErrors).toBe(1);
+    startSessionTurnHealth();
+    const elapsed = runId === "prepared" ? 250 : 175;
+    clock.mockReturnValue(at + elapsed);
+    dispatch.recordProcessed("completed");
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 1,
+      replyLatency: failed
+        ? { p95Ms: null, sampleCount: 0 }
+        : { p95Ms: elapsed, sampleCount: runId === "prepared" ? 2 : 1 },
+    });
+  }
+});
 
 it.each([
   ["read-recovery", {}, true],

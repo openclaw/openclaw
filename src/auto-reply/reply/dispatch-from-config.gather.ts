@@ -42,6 +42,7 @@ import { waitForAgentInputAdmission } from "../../state/agent-database-preparati
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
+import { observeAgentRunStart } from "../agent-run-start.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
@@ -93,11 +94,18 @@ export async function gatherDispatchRequest(
   const turnAdoptionLifecycle = params.replyOptions?.turnAdoptionLifecycle;
   prepareChannelParticipantObservation(ctx);
   const turnAdoptionState = { adopted: false };
+  const diagnosticsEnabled = isDiagnosticsEnabled(params.cfg);
+  let diagnosticRunId = params.replyOptions?.runId;
   const normalizedParams: DispatchFromConfigParams = {
     ...params,
     ctx,
     replyOptions: {
       ...params.replyOptions,
+      ...(diagnosticsEnabled
+        ? observeAgentRunStart(params.replyOptions, ({ runId }) => {
+            diagnosticRunId = runId;
+          })
+        : {}),
       ...(turnAdoptionLifecycle
         ? {
             turnAdoptionLifecycle: {
@@ -196,7 +204,6 @@ export async function gatherDispatchRequest(
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
     };
   }
-  const diagnosticsEnabled = isDiagnosticsEnabled(cfg);
   const channel = normalizeLowercaseStringOrEmpty(ctx.Surface ?? ctx.Provider ?? "unknown");
   const chatId = ctx.To ?? ctx.From;
   const messageId =
@@ -251,6 +258,9 @@ export async function gatherDispatchRequest(
     // retargets execution to another session's agent.
     agentId: targetAgentId,
     source: "dispatch",
+    get runId() {
+      return diagnosticRunId;
+    },
     processingReason: "message_start",
     startedAtMs: startTime,
     trackSessionState: canTrackSession,
@@ -298,7 +308,7 @@ export async function gatherDispatchRequest(
         {
           channel,
           messageId,
-          runId: params.replyOptions?.runId,
+          runId: diagnosticRunId,
           sessionId: lifecycleSessionId,
           sessionKey,
           outcome,

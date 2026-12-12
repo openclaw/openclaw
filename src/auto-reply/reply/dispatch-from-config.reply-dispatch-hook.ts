@@ -1,4 +1,5 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import { pickAgentRunStart } from "../agent-run-start.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   admittedSessionSettingsRestrictRuntime,
@@ -64,8 +65,7 @@ export function runReplyDispatchHook(
                 dispatcher: state.dispatchHookDispatcher,
                 abortSignal: state.getPreDispatchAbortSignal() ?? params.replyOptions?.abortSignal,
                 onReplyStart: params.replyOptions?.onReplyStart,
-                onAgentRunStart: params.replyOptions?.onAgentRunStart,
-                onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
+                ...pickAgentRunStart(params.replyOptions),
                 turnAdoption: state.turnAdoption,
                 userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
                 prepareAssistantTranscriptMessage:

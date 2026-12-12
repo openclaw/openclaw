@@ -10,9 +10,18 @@ import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.te
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
+import {
+  emitTrustedDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../../../infra/diagnostic-events.js";
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import {
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+  readSessionTurnHealth,
+} from "../../../logging/session-turn-health.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
@@ -425,6 +434,66 @@ describe("terminal resolution", () => {
     },
   );
 
+  it("counts a resolved turn without a stop reason as an error but excludes an external abort", async () => {
+    startSessionTurnHealth();
+    try {
+      for (const aborted of [true, false]) {
+        const text = "Partial answer";
+        const input = makeTerminalInput({
+          assistant: textAssistant(text),
+          attemptOverrides: {
+            terminal: aborted ? { kind: "aborted", source: "external" } : { kind: "ok" },
+          },
+          finalAssistantVisibleText: text,
+          payloadsWithToolMedia: [{ text }],
+          runParams: { runId: aborted ? "aborted-health" : "missing-stop-health" },
+        });
+        input.attemptAssistant = undefined;
+        const resolved = await resolveEmbeddedRunTerminal(input);
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toBeUndefined();
+        expect(resolved.result.meta.aborted).toBe(aborted);
+        if (!aborted) {
+          expect(resolved.result.meta.stopReason).toBeUndefined();
+        }
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: aborted ? 0 : 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+      }
+    } finally {
+      stopSessionTurnHealth();
+    }
+  });
+
+  it("keeps a harness error when the same embedded run ends in an external abort", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    const runId = "failed-before-abort";
+    emitTrustedDiagnosticEvent({
+      type: "harness.run.error",
+      runId,
+      harnessId: "embedded",
+      phase: "send",
+      errorCategory: "other",
+      durationMs: 2,
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(readSessionTurnHealth().turnErrors).toBe(1);
+    const resolved = await resolveTerminal({
+      assistant: textAssistant("partial"),
+      attemptOverrides: { terminal: { kind: "aborted", source: "external" } },
+      runParams: { runId },
+    });
+    expectComplete(resolved);
+    expect(resolved.result.meta.aborted).toBe(true);
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 1,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+    });
+  });
+
   it("acknowledges an already-delivered input without empty-response recovery", async () => {
     const resolved = await resolveTerminal({
       assistant: undefined,
@@ -622,54 +691,109 @@ describe("terminal resolution", () => {
     },
   );
 
-  it("completes NO_REPLY from an internal notification without retrying", async () => {
-    const assistant = textAssistant(SILENT_REPLY_TOKEN);
-    const input = makeTerminalInput({
-      assistant,
-      attemptOverrides: {
-        assistantTexts: [SILENT_REPLY_TOKEN],
-        currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      },
-      runParams: {
-        allowEmptyAssistantReplyAsSilent: false,
-        trigger: "user",
-        inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
-      },
-    });
-
-    const resolved = await resolveEmbeddedRunTerminal(input);
-
-    expectComplete(resolved);
-    expect(resolved.result.payloads).toBeUndefined();
-    expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
-    expect(resolved.result.meta.livenessState).toBe("working");
-    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-  });
-
-  it("keeps an empty visible parent alive for accepted completion children", async () => {
-    const attempt = makeEmbeddedRunnerAttempt({
-      acceptedSessionSpawns: [
-        {
-          runId: "child-run",
-          childSessionKey: "agent:main:subagent:child",
-          expectsCompletionMessage: true,
+  it.each(["missing", "pending", "delivered"] as const)(
+    "counts an interactive intentional NO_REPLY only with confirmed source delivery: %s",
+    async (sourceReplyDeliveryState) => {
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      const assistant = textAssistant(SILENT_REPLY_TOKEN);
+      const input = makeTerminalInput({
+        sourceReplyDeliveryState,
+        assistant,
+        attemptOverrides: {
+          assistantTexts: [SILENT_REPLY_TOKEN],
+          currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
         },
-      ],
-    });
+        runParams: {
+          runId: "silent-run",
+          allowEmptyAssistantReplyAsSilent: false,
+          trigger: "user",
+          inputProvenance: { kind: "external_user" },
+        },
+      });
 
-    const resolved = await resolveTerminal({
-      attempt,
-      runParams: { replyOperation: { turnKind: "visible" } as never },
-    });
+      const resolved = await resolveEmbeddedRunTerminal(input);
 
-    expect(resolved).toMatchObject({
-      result: {
-        payloads: undefined,
-        meta: { continuationPending: true },
-        acceptedSessionSpawns: attempt.acceptedSessionSpawns,
-      },
-    });
+      expect(readSessionTurnHealth().turnErrors).toBe(0);
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(
+        sourceReplyDeliveryState === "delivered" ? 1 : 0,
+      );
+      expectComplete(resolved);
+      expect(resolved.result.payloads).toBeUndefined();
+      expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+      expect(resolved.result.meta.livenessState).toBe("working");
+      expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    },
+  );
+
+  it("samples an interactive WebChat reply but not internal or delegated summaries", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    for (const [runId, source] of [
+      ["internal", { inputProvenance: { kind: "internal_system" }, messageChannel: "webchat" }],
+      ["delegated", { lane: "subagent", messageChannel: "telegram" }],
+      ["interactive", { inputProvenance: { kind: "external_user" }, messageChannel: "webchat" }],
+    ] as const) {
+      const result = await resolveTerminal({
+        ...replaySafeTextInput("visible answer"),
+        runParams: { runId, trigger: "user", ...source },
+      });
+      expectComplete(result);
+      expect(result.result.meta.terminalReply?.disposition).toBe("visible");
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(
+        runId === "interactive" ? 1 : 0,
+      );
+    }
   });
+
+  it.each(["child handoff", "yield"] as const)(
+    "keeps an empty visible parent pending without sampling latency on %s",
+    async (kind) => {
+      const handoff = kind === "child handoff";
+      const attempt = makeEmbeddedRunnerAttempt(
+        handoff
+          ? {
+              acceptedSessionSpawns: [
+                {
+                  runId: "child-run",
+                  childSessionKey: "agent:main:subagent:child",
+                  expectsCompletionMessage: true,
+                },
+              ],
+            }
+          : { yieldDetected: true },
+      );
+      const runId = "pending-parent";
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      emitTrustedDiagnosticEvent({
+        type: "run.completed",
+        runId,
+        outcome: "completed",
+        durationMs: 125,
+      });
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 125, sampleCount: 1 });
+      const resolved = await resolveTerminal({
+        attempt,
+        runParams: { runId, replyOperation: { turnKind: "visible" } as never },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta).toMatchObject(
+        handoff ? { continuationPending: true } : { yielded: true },
+      );
+      if (handoff) {
+        expect(resolved.result.payloads).toBeUndefined();
+        expect(resolved.result.acceptedSessionSpawns).toEqual(attempt.acceptedSessionSpawns);
+      }
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 0,
+        replyLatency: { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
 
   it("waits for an accepted child instead of reporting a missing result-required answer", async () => {
     const assistant = textAssistant(SILENT_REPLY_TOKEN);

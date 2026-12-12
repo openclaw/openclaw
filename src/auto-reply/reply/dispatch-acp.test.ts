@@ -32,6 +32,12 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
@@ -383,6 +389,51 @@ function mockCaptionedTts(text: string) {
 }
 
 describe("tryDispatchAcpReplyCore", () => {
+  it.each(["answer", "silent", "transform", "timeout", "cancelled", "wake"] as const)(
+    "settles ACP health from terminal outcome and answer delivery: %s",
+    async (kind) => {
+      startSessionTurnHealth();
+      onTestFinished(stopSessionTurnHealth);
+      const runId = "acp-health-" + kind;
+      const actual = await vi.importActual<typeof import("../../agents/command/acp-lifecycle.js")>(
+        "../../agents/command/acp-lifecycle.js",
+      );
+      auditMocks.emitAcpLifecycleEnd.mockImplementationOnce(actual.emitAcpLifecycleEnd);
+      if (kind === "silent" || kind === "transform") {
+        recordResolvedSessionTurn(runId, "completed", 90_000);
+      }
+      if (kind === "timeout" || kind === "cancelled") {
+        managerMocks.runTurn.mockImplementationOnce(async ({ onEvent }) => {
+          await onEvent({
+            type: "done",
+            ...(kind === "timeout" ? { stopReason: "timeout" } : { status: "cancelled" }),
+          });
+        });
+      } else {
+        mockVisibleTextTurn(kind === "silent" ? "NO_REPLY" : "actual answer");
+      }
+      const dispatcher = createReplyDispatcher({
+        transformReplyPayload: (payload) => (kind === "transform" ? null : payload),
+        deliver: async () => {},
+      });
+      await runDispatch({
+        bodyForAgent: "respond",
+        runId,
+        dispatcher,
+        ctxOverrides: kind === "wake" ? { InternalTurnSource: "heartbeat" } : undefined,
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: kind === "timeout" ? 1 : 0,
+        replyLatency:
+          kind === "answer"
+            ? { p95Ms: expect.any(Number), sampleCount: 1 }
+            : { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
+
   it("records an accepted channel input in the canonical participant store", async () => {
     await expectAcpSessionParticipantInput(sessionKey, async () => {
       await runDispatch({ bodyForAgent: "hello", ctxOverrides: { SenderId: "participant" } });
@@ -632,6 +683,36 @@ describe("tryDispatchAcpReplyCore", () => {
       expect(auditMocks.emitAcpLifecycleEnd).toHaveBeenCalledWith(expected);
     },
   );
+
+  it("passes the existing ACP session's worker boundary to the legacy completion owner", async () => {
+    const { prepareAcpDispatchStart } = await vi.importActual<
+      typeof import("./dispatch-acp-manager.runtime.js")
+    >("./dispatch-acp-manager.runtime.js");
+    const watermarks = await import("../../config/sessions/session-transcript-watermark.js");
+    const scope = { agentId: "codex-acp", sessionKey, storePath: "/fixture/sessions.json" };
+    const sessionId = "acp-session";
+    const boundary = { ...scope, sessionId, generation: "existing", maxSeq: 7 };
+    using read = vi
+      .spyOn(watermarks, "readSessionTranscriptStartAsync")
+      .mockResolvedValue(boundary);
+    const onAgentRunStart = vi.fn(() => "reply-dispatch" as const);
+    const notify = await prepareAcpDispatchStart({
+      scope,
+      sessionId,
+      runId: "acp-run",
+      onAgentRunStart,
+      getResult: () => ({}),
+    });
+    expect(read).toHaveBeenCalledExactlyOnceWith({ ...scope, sessionId });
+    expect(onAgentRunStart).not.toHaveBeenCalled();
+    expect(notify()).toBe("reply-dispatch");
+    expect(onAgentRunStart).toHaveBeenCalledExactlyOnceWith(
+      "acp-run",
+      undefined,
+      expect.objectContaining({ completionSource: "reply-dispatch" }),
+      boundary,
+    );
+  });
 
   it("reports uncertain question input when ACP notice delivery fails", async () => {
     routeMocks.routeReply.mockRejectedValueOnce(new Error("synthetic notice delivery failure"));

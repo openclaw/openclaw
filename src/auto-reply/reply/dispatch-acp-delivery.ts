@@ -26,9 +26,11 @@ import {
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
+  isHostNoticePayload,
   isReplyPayloadTtsSupplement,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { isSilentReplyText } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
@@ -134,6 +136,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     toolMessageByCallId: new Map(),
   };
   let hasPendingDirectBlockReplyDelivery = false;
+  let deliveredAnswer = false;
   let pendingBlockSource: BlockReplySource | undefined;
   let drainBlockText: ((text: string) => Promise<boolean>) | undefined;
 
@@ -436,6 +439,11 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         }
       };
       const recordDeliveredReply = (tracksVisibleText: boolean) => {
+        deliveredAnswer ||=
+          (sendKind === "final" || (sendKind === "block" && tracksVisibleText)) &&
+          !isHostNoticePayload(ttsPayload) &&
+          isReplyPayloadTerminalContent(ttsPayload) &&
+          !isSilentReplyText(ttsPayload.text);
         if (deliveredBlock) {
           deliveredBlock.delivered = sendKind === "final" ? "final" : "block";
         }
@@ -716,6 +724,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       );
     },
     settleVisibleText: settleDirectVisibleText,
+    hasDeliveredAnswer: () => deliveredAnswer,
     hasDeliveredFinalReply: () => state.deliveredFinalReply,
     hasPendingAnswerDelivery: () => state.pendingAnswerDelivery,
     hasPendingFinalTtsMedia: () => state.pendingFinalTtsMedia,

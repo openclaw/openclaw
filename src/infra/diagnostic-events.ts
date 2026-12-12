@@ -225,6 +225,7 @@ type DiagnosticMessageDispatchCompletedEvent = DiagnosticSessionEvent & {
 
 type DiagnosticMessageProcessedEvent = DiagnosticSessionEvent & {
   type: "message.processed";
+  runId?: string;
   channel: string;
   messageId?: number | string;
   chatId?: number | string;

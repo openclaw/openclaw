@@ -118,6 +118,27 @@ it.each([
   }
 });
 
+it("passes the existing session's worker boundary to the legacy inline callback", async () => {
+  const watermarks = await import("../../config/sessions/session-transcript-watermark.js");
+  const sessionId = "inline-session";
+  const boundary = {
+    agentId: "main",
+    sessionId,
+    sessionKey: "main",
+    storePath: "/fixture/sessions.json",
+    generation: "existing",
+    maxSeq: 9,
+  };
+  using read = vi.spyOn(watermarks, "readSessionTranscriptStartAsync").mockResolvedValue(boundary);
+  const onAgentRunStart = vi.fn();
+  await runInlineFixture(dispatchFixture("skill"), {
+    sessionEntry: { sessionId, updatedAt: 1 },
+    opts: { runId: "inline-tool-run", onAgentRunStart },
+  });
+  expect(read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }));
+  expect(onAgentRunStart.mock.lastCall?.[3]).toEqual(boundary);
+});
+
 it.each(["before start", "at start", "during execution", "successful completion"] as const)(
   "preserves admitted inline tool ownership (%s)",
   async (revocation) => {

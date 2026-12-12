@@ -1,6 +1,13 @@
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
-import { type InputProvenance, readSessionForkSource } from "../sessions/input-provenance.js";
+import { CommandLane, SUBAGENT_LANE_PREFIX } from "../process/lanes.js";
+import {
+  type InputProvenance,
+  isHostGeneratedInputProvenance,
+  readSessionForkSource,
+} from "../sessions/input-provenance.js";
+import { isInternalNonDeliveryChannel } from "../utils/message-channel-constants.js";
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
+import type { AgentRunExecutionContext } from "./command/execution-context.types.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 
 export type EmbeddedRunTrigger = "cron" | "event" | "manual" | "memory" | "overflow" | "user";
@@ -38,4 +45,24 @@ export function resolveModelCallUrgency(provenance: {
     return "foreground";
   }
   return "normal";
+}
+
+export function isInteractiveReplyRun(
+  run: AgentRunExecutionContext & { trigger?: EmbeddedRunTrigger; isolatedCompletion?: true },
+): boolean {
+  return (
+    !run.jobId &&
+    !run.privateCompletion &&
+    !run.isolatedCompletion &&
+    run.lane !== CommandLane.Subagent &&
+    !run.lane?.startsWith(SUBAGENT_LANE_PREFIX) &&
+    run.currentInboundEventKind !== "room_event" &&
+    !isInternalNonDeliveryChannel(run.messageChannel ?? run.messageProvider ?? "") &&
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+    (!run.spawnedBy || run.inputProvenance?.kind === "external_user") &&
+    (run.trigger
+      ? run.trigger === "user" || run.trigger === "manual"
+      : run.currentInboundEventKind === "user_request" ||
+        run.inputProvenance?.kind === "external_user")
+  );
 }

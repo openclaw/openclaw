@@ -1,6 +1,7 @@
 /** Tests inbound dispatch hook composition, diagnostics, and dispatcher integration. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { notifyPreparedAgentRunStart } from "./agent-run-start.js";
 import { registerReplyDispatcherSettledTask, withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "./reply-payload.js";
 import type { ReplyDispatchBeforeDeliver } from "./reply/reply-dispatcher.js";
@@ -294,7 +295,7 @@ describe("withReplyDispatcher", () => {
     });
     hoisted.createReplyDispatcherMock.mockReturnValueOnce(createDispatcher([]));
     hoisted.dispatchReplyFromConfigMock.mockImplementationOnce(async ({ replyOptions }) => {
-      replyOptions?.onAgentRunStart?.("generated-run");
+      notifyPreparedAgentRunStart(replyOptions, { runId: "generated-run", transcriptStart: null });
       recordReplyUsageState("generated-run", usageState);
       return { text: "ok" };
     });

@@ -23,7 +23,11 @@ import {
   markDiagnosticModelStartedForTest,
   markDiagnosticToolStartedForTest,
 } from "./diagnostic-run-activity.test-support.js";
-import { diagnosticSessionStates, getDiagnosticSessionState } from "./diagnostic-session-state.js";
+import {
+  diagnosticSessionStates,
+  getDiagnosticSessionState,
+  readStuckSessionHealth,
+} from "./diagnostic-session-state.js";
 import { getDiagnosticStabilitySnapshot } from "./diagnostic-stability.js";
 import { recoverStuckDiagnosticSession } from "./diagnostic-stuck-session-recovery.runtime.js";
 import {
@@ -225,6 +229,33 @@ describe("stuck session diagnostics threshold", () => {
     recoverStuckSession = vi.fn();
     vi.spyOn(diagnosticLogger, "isEnabled").mockReturnValue(true);
     warnSpy = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => undefined);
+  });
+
+  it("projects the oldest five non-private stuck sessions and clears progress without another heartbeat", () => {
+    startHeartbeat({ testTimings: undefined });
+    logSessionStateChange({
+      sessionKey: "agent:main:dashboard:incognito-private",
+      state: "processing",
+    });
+    logSessionStateChange({ sessionId: "unresolved", state: "processing" });
+    for (let i = 0; i < 7; i++) {
+      vi.advanceTimersByTime(1_000);
+      logSessionStateChange({ sessionKey: `public-${i}`, state: "processing" });
+    }
+    vi.advanceTimersByTime(113_000);
+    expect(readStuckSessionHealth(true)).toEqual({ stuckCount: 0, stuckSamples: [] });
+    vi.advanceTimersByTime(30_000);
+    expect(readStuckSessionHealth(false)).toEqual({ stuckCount: 9 });
+    expect(readStuckSessionHealth(true)).toEqual({
+      stuckCount: 9,
+      stuckSamples: Array.from({ length: 5 }, (_, i) => ({
+        sessionKey: `public-${i}`,
+        idleMs: 149_000 - i * 1_000,
+      })),
+    });
+    markDiagnosticSessionProgress({ sessionKey: "public-0" });
+    logSessionStateChange({ sessionKey: "public-1", state: "idle" });
+    expect(readStuckSessionHealth(false)).toEqual({ stuckCount: 7 });
   });
 
   it("does not count a single in-flight turn as queued work without an active run", () => {

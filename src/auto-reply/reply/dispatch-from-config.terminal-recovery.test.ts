@@ -17,6 +17,7 @@ import {
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
+import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -205,7 +206,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
     const replyResolver: ReplyResolver = async (_ctx, options) => {
       replyOperation = options?.replyOperation;
-      options?.onAgentRunStart?.("failed-run");
+      notifyPreparedAgentRunStart(options, { runId: "failed-run", transcriptStart: null });
       let text = "";
       for (let index = 0; index < 256; index++) {
         await options?.onPartialReply?.({
@@ -286,7 +287,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
 
   it("records a stopped run as aborted, not completed", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {
-      options?.onAgentRunStart?.("stopped-run");
+      notifyPreparedAgentRunStart(options, { runId: "stopped-run", transcriptStart: null });
       options?.onAgentRunTerminalOutcome?.("aborted");
       return undefined;
     };
@@ -298,7 +299,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
 
   it("records a run the user stops mid-turn as aborted", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {
-      options?.onAgentRunStart?.("stopped-run");
+      notifyPreparedAgentRunStart(options, { runId: "stopped-run", transcriptStart: null });
       expect(options?.replyOperation?.abortByUser()).toBe(true);
       return undefined;
     };
@@ -310,7 +311,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
 
   it("records a run whose watchdog stall ends the turn as failed, not stopped", async () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {
-      options?.onAgentRunStart?.("stalled-run");
+      notifyPreparedAgentRunStart(options, { runId: "stalled-run", transcriptStart: null });
       expect(options?.replyOperation?.abortForStall()).toBe(true);
       return undefined;
     };
@@ -470,7 +471,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     let resolverOperation: ReturnType<typeof createReplyOperation> | undefined;
     const replyResolver = vi.fn<ReplyResolver>(async (_ctx, options) => {
       resolverOperation = options?.replyOperation;
-      options?.onAgentRunStart?.("successful-run");
+      notifyPreparedAgentRunStart(options, { runId: "successful-run", transcriptStart: null });
       return { text: "telegram reply" };
     });
     const dispatchParams = createVisibleDispatchParams(replyResolver);

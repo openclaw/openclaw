@@ -28,6 +28,7 @@ import {
   type DebugOverlayStatusSample,
   type DebugOverlayStatusSnapshot,
 } from "./debug-overlay-sections.tsx";
+import { SessionHealthSection } from "./session-health.tsx";
 
 type SectionRead = Promise<unknown> | null | undefined;
 
@@ -44,13 +45,19 @@ function sectionAllowed(id: string, snapshot: ApplicationGateway["snapshot"]): b
 function SectionFrame(props: {
   section: DebugOverlaySectionDescriptor;
   loading?: boolean;
+  health?: DebugOverlayStatusSnapshot["sessionHealth"];
   children: JSX.Element;
 }) {
   return (
-    <section class="debug-overlay__section" aria-busy={props.loading ? "true" : "false"}>
-      <h3>{t(props.section.titleKey)}</h3>
-      {props.children}
-    </section>
+    <>
+      <Show when={props.section.id === "status"}>
+        <SessionHealthSection health={props.health} loading={props.loading} />
+      </Show>
+      <section class="debug-overlay__section" aria-busy={props.loading ? "true" : "false"}>
+        <h3>{t(props.section.titleKey)}</h3>
+        {props.children}
+      </section>
+    </>
   );
 }
 
@@ -210,8 +217,9 @@ function Content(
   const eventLog = projectGatewayEventLog(source);
   const eventRevision = () =>
     !props.minimized && visible() ? eventLog.read().revision : undefined;
-  // Keep settled reads across compact/expanded presentation changes.
   const status = createMemo(() => sections.status);
+  // SAFETY: Only the status descriptor publishes this read, which the memo unwraps.
+  const statusSnapshot = () => status() as DebugOverlayStatusSnapshot;
   const entries = DEBUG_OVERLAY_SECTIONS.map((section) => {
     if (section.id === "status") {
       return Object.assign({ read: status }, section);
@@ -252,13 +260,7 @@ function Content(
         >
           <Errored fallback={<CompactFallback />}>
             <Loading on={epoch()} fallback={<CompactFallback loading />}>
-              <DebugOverlayWidget
-                status={
-                  // SAFETY: Only the status descriptor produces this read's snapshot.
-                  status() as DebugOverlayStatusSnapshot
-                }
-                history={history}
-              />
+              <DebugOverlayWidget status={statusSnapshot()} history={history} />
             </Loading>
           </Errored>
         </Show>
@@ -274,7 +276,10 @@ function Content(
           >
             <Errored fallback={<SectionFallback section={entry} />}>
               <Loading on={epoch()} fallback={<SectionFallback section={entry} loading />}>
-                <SectionFrame section={entry}>
+                <SectionFrame
+                  section={entry}
+                  health={entry.id === "status" ? statusSnapshot()?.sessionHealth : undefined}
+                >
                   <entry.render value={value(entry)} history={history} />
                 </SectionFrame>
               </Loading>

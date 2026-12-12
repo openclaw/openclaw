@@ -8,6 +8,7 @@ export type SessionState = {
   sessionFile?: string;
   lastActivity: number;
   generation?: number;
+  stuckSince?: number;
   lastStuckWarnAgeMs?: number;
   lastLongRunningWarnAgeMs?: number;
   state: SessionStateValue;
@@ -108,6 +109,7 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
   if (sourceIsNewer || sourceIsSameAgeAndMoreActive) {
     target.state = source.state;
   }
+  target.stuckSince = undefined;
   target.generation = Math.max(target.generation ?? 0, source.generation ?? 0);
   target.lastActivity = Math.max(target.lastActivity, source.lastActivity);
   // Queue depth is additive when session id/key aliases collapse into one diagnostic entry.
@@ -148,6 +150,7 @@ export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   const direct = diagnosticSessionStates.get(key);
   if (ref.sessionId && direct?.sessionId && direct.sessionId !== ref.sessionId) {
     direct.reasoningSuppressedModels = undefined;
+    direct.stuckSince = undefined;
   }
   // This owner merges id aliases before assigning them; an exact direct hit is already canonical.
   const sessionIdEntry =
@@ -257,10 +260,37 @@ export function isIncognitoDiagnosticSession(ref: SessionRef): boolean {
   );
 }
 
+export function readStuckSessionHealth(includeSamples: boolean, now = Date.now()) {
+  let stuckCount = 0;
+  const stuckSamples: { sessionKey: string; idleMs: number }[] = [];
+  for (const state of diagnosticSessionStates.values()) {
+    if (state.stuckSince === undefined) {
+      continue;
+    }
+    stuckCount++;
+    if (!includeSamples || !state.sessionKey || isIncognitoDiagnosticSession(state)) {
+      continue;
+    }
+    const sample = {
+      sessionKey: state.sessionKey,
+      idleMs: Math.floor(Math.max(0, now - state.stuckSince)),
+    };
+    const rank = stuckSamples.findIndex((other) => sample.idleMs > other.idleMs);
+    if (rank !== -1 || stuckSamples.length < 5) {
+      stuckSamples.splice(rank === -1 ? stuckSamples.length : rank, 0, sample);
+      if (stuckSamples.length > 5) {
+        stuckSamples.pop();
+      }
+    }
+  }
+  return includeSamples ? { stuckCount, stuckSamples } : { stuckCount };
+}
+
 /** Renews this observation and invalidates recovery captured before the progress. */
 export function touchDiagnosticSessionState(state: SessionState): void {
   state.lastActivity = Date.now();
   state.generation = (state.generation ?? 0) + 1;
+  state.stuckSince = undefined;
   state.lastStuckWarnAgeMs = undefined;
   state.lastLongRunningWarnAgeMs = undefined;
 }
@@ -273,6 +303,7 @@ export function retireDiagnosticSessionObservations(): void {
     state.queueDepth = 0;
     state.activeQueuedTurn = false;
     state.lastActivity = Date.now();
+    state.stuckSince = undefined;
     state.lastStuckWarnAgeMs = undefined;
     state.lastLongRunningWarnAgeMs = undefined;
   }

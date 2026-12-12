@@ -78,6 +78,19 @@ function diagnosticBase(params: ClaudeCliRunDiagnosticParams, trace: DiagnosticT
   };
 }
 
+export function classifyCliRunFailure(error: unknown, signal?: AbortSignal) {
+  const failureKind = diagnosticErrorFailureKind(error);
+  return failureKind === "timeout"
+    ? "timed_out"
+    : failureKind === "aborted" || signal?.aborted
+      ? signal?.aborted && isSignalTimeoutReason(signal.reason)
+        ? "timed_out"
+        : "aborted"
+      : isTimeoutError(error)
+        ? "timed_out"
+        : "error";
+}
+
 /**
  * Wraps one OpenClaw Claude CLI turn in synthetic harness/run boundaries.
  * The child run scope makes every real Claude CLI model call nest beneath it.
@@ -210,17 +223,7 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
     return result.diagnosticTrace ? result : { ...result, diagnosticTrace: harnessTrace };
   } catch (error) {
     const errorMessage = diagnosticErrorMessage(error);
-    const failureKind = diagnosticErrorFailureKind(error);
-    const harnessOutcome =
-      failureKind === "timeout"
-        ? "timed_out"
-        : failureKind === "aborted" || params.abortSignal?.aborted
-          ? params.abortSignal?.aborted && isSignalTimeoutReason(params.abortSignal.reason)
-            ? "timed_out"
-            : "aborted"
-          : isTimeoutError(error)
-            ? "timed_out"
-            : "error";
+    const harnessOutcome = classifyCliRunFailure(error, params.abortSignal);
     // Failed, timed-out, and aborted turns keep their already-captured prompt:
     // it is precisely what operators need for diagnosis, and startup events
     // cannot carry it because CLI prompt publication happens after preparation.

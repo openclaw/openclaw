@@ -1,8 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
+  emitInternalDiagnosticEvent,
+  emitTrustedDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -17,7 +19,13 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import {
+  readSessionTurnHealth,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import { runClaudeCliAgentTurnWithDiagnostics } from "./run-diagnostics.js";
+import { runWithCliTurn } from "./turn-admission.js";
 
 const parentTrace: DiagnosticTraceContext = {
   traceId: "11111111111111111111111111111111",
@@ -129,6 +137,180 @@ describe("Claude CLI run diagnostics", () => {
     for (const { event } of diagnostics.events) {
       expect(event).toMatchObject({ trigger: "session-activity-summary" });
     }
+  });
+
+  describe.each(["gemini-cli", "claude-cli"])("%s turn health", (provider) => {
+    beforeEach(startSessionTurnHealth);
+    afterEach(stopSessionTurnHealth);
+    const run = (
+      runId: string,
+      execute: Parameters<typeof runWithCliTurn>[1],
+      abortSignal?: AbortSignal,
+      source?: Partial<Parameters<typeof runWithCliTurn>[0]>,
+    ) =>
+      runWithCliTurn(
+        {
+          sessionId: "",
+          sessionFile: "/synthetic/cli-health.jsonl",
+          workspaceDir: "/synthetic",
+          prompt: "test",
+          timeoutMs: 1_000,
+          provider,
+          runId,
+          abortSignal,
+          trigger: "user",
+          messageChannel: "webchat",
+          ...source,
+        },
+        execute,
+      );
+    const processed = (runId: string, durationMs: number) =>
+      emitInternalDiagnosticEvent({
+        type: "message.processed",
+        channel: "webchat",
+        runId,
+        outcome: "completed",
+        durationMs,
+      });
+    it("keeps background summaries out of chat latency without hiding failures", async () => {
+      const background = { trigger: "cron", jobId: "weekly", messageChannel: "telegram" } as const;
+      await run("weekly", async () => success("weekly report", 180_000), undefined, background);
+      processed("weekly", 180_001);
+      await run(
+        "failure",
+        async () => ({ meta: { durationMs: 5, stopReason: "timeout" } }),
+        undefined,
+        background,
+      );
+      await run("chat", async () => success("reply", 35));
+      await waitForDiagnosticEventsDrained();
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 1,
+        replyLatency: { p95Ms: 35, sampleCount: 1 },
+      });
+    });
+    it("keeps a visible reply separate from a yield and a user cancellation", async () => {
+      await run("visible", async () => success("done", 42));
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
+      processed("visible", 75);
+      const lifecycle = captureLifecycle("yielded");
+      await run("yielded", async () => ({
+        meta: {
+          durationMs: 120_000,
+          yielded: true,
+          livenessState: "paused",
+          stopReason: "end_turn",
+        },
+      }));
+      await waitForDiagnosticEventsDrained();
+      if (provider === "claude-cli") {
+        expect(lifecycle.eventOf("run.completed").outcome).toBe("completed");
+      }
+      processed("yielded", 120_000);
+      await run("cancelled", async () => ({
+        meta: { durationMs: 10, aborted: true, stopReason: "aborted" },
+      }));
+      processed("cancelled", 1000);
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 0,
+        replyLatency: { p95Ms: 75, sampleCount: 1 },
+      });
+    });
+    it.each(["provider phase", "stop reason", "signal"] as const)(
+      "counts a returned timeout indicated by %s",
+      async (kind) => {
+        const controller = new AbortController();
+        const runId = "timeout-" + kind;
+        await run(
+          runId,
+          async () => {
+            if (kind === "signal") {
+              controller.abort(new DOMException("deadline", "TimeoutError"));
+            }
+            return {
+              meta: {
+                durationMs: 20,
+                aborted: true,
+                ...(kind === "provider phase" ? { timeoutPhase: "provider" as const } : {}),
+                stopReason: kind === "stop reason" ? "timeout" : "aborted",
+              },
+            };
+          },
+          controller.signal,
+        );
+        processed(runId, 90);
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+      },
+    );
+    it("counts a thrown failure but discards provisional latency on a thrown abort", async () => {
+      const failure = new Error("backend failed");
+      await expect(
+        run("thrown-error", async () => {
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      const controller = new AbortController();
+      const abort = new DOMException("stopped", "AbortError");
+      await expect(
+        run(
+          "thrown-abort",
+          async () => {
+            emitTrustedDiagnosticEvent({
+              type: "run.completed",
+              runId: "thrown-abort",
+              outcome: "completed",
+              durationMs: 42,
+            });
+            controller.abort(abort);
+            throw abort;
+          },
+          controller.signal,
+        ),
+      ).rejects.toBe(abort);
+      processed("thrown-abort", 90);
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 1,
+        replyLatency: { p95Ms: null, sampleCount: 0 },
+      });
+    });
+    it.each(["aborted", "blocked"] as const)(
+      "retains a same-run harness error through a %s retry until a successful reply",
+      async (kind) => {
+        const runId = "retry-" + kind;
+        emitTrustedDiagnosticEvent({
+          type: "harness.run.error",
+          runId,
+          harnessId: provider,
+          phase: "send",
+          errorCategory: "other",
+          durationMs: 2,
+        });
+        if (kind === "aborted") {
+          await waitForDiagnosticEventsDrained();
+          expect(readSessionTurnHealth().turnErrors).toBe(1);
+        }
+        await run(runId, async () => ({
+          meta: {
+            durationMs: 10,
+            ...(kind === "blocked" ? { livenessState: "blocked" as const } : { aborted: true }),
+          },
+        }));
+        await waitForDiagnosticEventsDrained();
+        processed(runId, 99);
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+        await run(runId, async () => success("recovered", 35));
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 0,
+          replyLatency: { p95Ms: 35, sampleCount: 1 },
+        });
+      },
+    );
   });
 
   it("nests model calls beneath synthetic run and harness spans", async () => {

@@ -14,6 +14,7 @@ export function createDiagnosticMessageLifecycle(
     enabled: boolean;
     channel: string;
     source: string;
+    runId?: string;
     chatId?: number | string;
     messageId?: number | string;
     processingReason?: string;
@@ -89,6 +90,7 @@ export function createDiagnosticMessageLifecycle(
       }
       const ref = resolveRef(options);
       logMessageProcessed({
+        runId: params.runId,
         channel: params.channel,
         chatId: params.chatId,
         messageId: params.messageId,

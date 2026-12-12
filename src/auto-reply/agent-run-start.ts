@@ -1,13 +1,28 @@
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { GetReplyOptions, PreparedAgentRunStart } from "./get-reply-options.types.js";
 
-type RunStartOptions = Pick<GetReplyOptions, "onAgentRunStart" | "onPreparedAgentRunStart">;
+const observedStart = Symbol("observedAgentRunStart");
+type StartObserver = (
+  start: Pick<PreparedAgentRunStart, "runId" | "executionIdentityToken">,
+) => void;
+type RunStartOptions = Pick<GetReplyOptions, "onAgentRunStart" | "onPreparedAgentRunStart"> & {
+  [observedStart]?: StartObserver;
+};
+
+export function pickAgentRunStart(options: RunStartOptions | undefined): RunStartOptions {
+  return {
+    onAgentRunStart: options?.onAgentRunStart,
+    onPreparedAgentRunStart: options?.onPreparedAgentRunStart,
+    [observedStart]: options?.[observedStart],
+  };
+}
 
 /** Keep completion acknowledgment synchronous after transcript preparation has finished. */
 export function notifyPreparedAgentRunStart(
   options: RunStartOptions | undefined,
   start: PreparedAgentRunStart,
 ): unknown {
+  options?.[observedStart]?.(start);
   if (options?.onPreparedAgentRunStart) {
     return options.onPreparedAgentRunStart(start);
   }
@@ -35,20 +50,31 @@ export function warnLegacyAgentRunStart(): void {
 /** Observe either public callback contract without discarding completion ownership. */
 export function observeAgentRunStart(
   options: RunStartOptions | undefined,
-  observe: (start: Pick<PreparedAgentRunStart, "runId" | "executionIdentityToken">) => void,
-): Required<RunStartOptions> {
+  observe: StartObserver,
+): RunStartOptions {
+  const { onAgentRunStart, onPreparedAgentRunStart } = options ?? {};
+  const observeAll: StartObserver = (start) => {
+    observe(start);
+    options?.[observedStart]?.(start);
+  };
   return {
-    onPreparedAgentRunStart: (start) => {
-      observe(start);
-      return notifyPreparedAgentRunStart(options, start);
-    },
-    onAgentRunStart: (...args) => {
-      observe({ runId: args[0], executionIdentityToken: args[1] });
-      if (options?.onAgentRunStart) {
-        warnLegacyAgentRunStart();
-        return options.onAgentRunStart(...args);
-      }
-      return undefined;
-    },
+    [observedStart]: onPreparedAgentRunStart || onAgentRunStart ? undefined : observeAll,
+    onPreparedAgentRunStart: onPreparedAgentRunStart
+      ? (start) => {
+          observeAll(start);
+          return onPreparedAgentRunStart(start);
+        }
+      : undefined,
+    onAgentRunStart:
+      onAgentRunStart || onPreparedAgentRunStart
+        ? (...args) => {
+            observeAll({ runId: args[0], executionIdentityToken: args[1] });
+            if (onAgentRunStart) {
+              warnLegacyAgentRunStart();
+              return onAgentRunStart(...args);
+            }
+            return undefined;
+          }
+        : undefined,
   };
 }
