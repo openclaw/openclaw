@@ -138,13 +138,12 @@ async function preparePayload(
             return expected;
           }
           const attachment = result.value[index++]!;
-          return {
-            ...expected,
+          return Object.assign({}, expected, {
             ...(attachment.selectionAnnotation
               ? { selectionAnnotation: attachment.selectionAnnotation }
               : {}),
             dataUrl: await readBlobAsDataUrl(attachment.blob),
-          };
+          });
         }),
       );
       if (!isCurrent()) {

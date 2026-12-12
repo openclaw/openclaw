@@ -89,16 +89,15 @@ export async function discardPreparedInboundMedia(
   refs: readonly Pick<OffloadedRef, "id" | "borrowed">[],
   log?: { warn: (message: string) => void },
 ): Promise<void> {
-  const deletion = Promise.allSettled(
-    refs.map((ref) => (ref.borrowed ? undefined : deleteMediaBuffer(ref.id, "inbound"))),
-  );
+  const owned = refs.filter((ref) => !ref.borrowed);
+  const deletion = Promise.allSettled(owned.map((ref) => deleteMediaBuffer(ref.id, "inbound")));
   // Request cleanup can detach after ACK or rejection; shutdown still owns its file removals.
   registerMediaCleanupDrain(deletion.then(() => undefined));
   const results = await deletion;
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected" && log) {
       log.warn(
-        `failed to discard prepared inbound media ${refs[index]?.id}: ${formatErrorMessage(result.reason)}`,
+        `failed to discard prepared inbound media ${owned[index]?.id}: ${formatErrorMessage(result.reason)}`,
       );
     }
   }
