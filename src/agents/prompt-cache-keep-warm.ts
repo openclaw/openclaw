@@ -344,8 +344,9 @@ async function readPlan(
   if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
     return "no known warmable lifetime";
   }
-  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
-  if (isOpenAIResponsesApi(api) && fastMode.mode === "ultrafast") {
+  // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value),
+  // and a rejected prewarm pauses every session on the provider.
+  if (fastMode.mode === "ultrafast") {
     return "prewarm unsupported on the ultrafast tier";
   }
   const extraParams = resolveExtraParams({

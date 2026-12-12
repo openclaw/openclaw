@@ -421,7 +421,7 @@ describe("keep-warm eligibility", () => {
           storePath: scope.storePath,
           sessionKey: "agent:main:dashboard:orchestrator",
           sessionId: "orchestrator-sid",
-          promptTokens: "promptTokens" in row ? row.promptTokens : 100_000,
+          promptTokens: ("promptTokens" in row ? row.promptTokens : undefined) ?? 100_000,
           replyTimestamp: replyTs,
           pings: 2,
           tail: row.tail,
