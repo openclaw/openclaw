@@ -34,7 +34,10 @@ import {
   resolveCommandReplyExpectation,
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
-import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import {
+  readRetainedRequesterToolCaller,
+  resolveGatewayToolOperatorSelection,
+} from "../../tools/gateway-caller-context.js";
 import { readFollowupSuccessor } from "../completion/session-followup-completion.js";
 import {
   deliverCompletionDirect,
@@ -398,12 +401,32 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
+    // A requester-owned settlement has the same retained caller as an announcement,
+    // but carries a batch receipt instead of a single-child completion event.
+    const requesterSettleBatch =
+      sourceToolId === "subagent_settle" &&
+      params.sourceReceiptAdmission !== undefined &&
+      params.settleWakeSourceSessionKeys?.length &&
+      params.isSourceSessionEffectsAllowed?.() === true;
+    const completionAuthority =
+      (isSubagentCompletion || requesterSettleBatch) &&
+      requesterToolCaller?.sessionKey === canonicalRequesterSessionKey &&
+      requesterToolCaller.agentId === requesterAgentId
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
     const requesterRun = boundRequesterSessionId
       ? {
           sessionKey: canonicalRequesterSessionKey,
           sessionId: boundRequesterSessionId,
           lifecycleRevision: requesterLifecycleRevision ?? null,
           runId: params.directIdempotencyKey,
+          ...(completionAuthority && {
+            continuation: {
+              kind: "requester" as const,
+              sessionKey: canonicalRequesterSessionKey,
+              authority: completionAuthority,
+            },
+          }),
         }
       : undefined;
     if (requesterRun) {

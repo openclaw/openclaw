@@ -76,6 +76,14 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),
     visibility: entry.visibility,
     incognito: entry.incognito,
+    // A retained group reply must be rechecked against the current channel route.
+    // Keep unrelated delivery metadata out of the sharing projection.
+    ...(entry.createdVia === "channel" &&
+    entry.delivery?.kind === "external" &&
+    entry.delivery.route.channel === "telegram" &&
+    entry.delivery.origin.chatType === "group"
+      ? { createdVia: entry.createdVia, delivery: entry.delivery }
+      : {}),
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,

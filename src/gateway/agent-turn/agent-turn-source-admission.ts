@@ -39,6 +39,7 @@ export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispat
 
 /** Authorize a principal to create or mutate the canonical session an agent turn targets. */
 export async function authorizeAgentTurnSession({
+  agentRequest,
   cfg,
   principal,
   agentId,
@@ -50,6 +51,7 @@ export async function authorizeAgentTurnSession({
   agentId: string;
   sessionKey: string;
   entry?: SessionEntry;
+  agentRequest?: unknown;
 }) {
   if (
     entry?.delegatedOperatorSource ||
@@ -75,7 +77,13 @@ export async function authorizeAgentTurnSession({
   }
   return (
     authorizeGatewaySessionCreation({ cfg, client: principal, agentId }) ??
-    (await authorizeResolvedSessionMutationAsync({ cfg, client: principal, sessionKey, agentId }))
+    (await authorizeResolvedSessionMutationAsync({
+      cfg,
+      client: principal,
+      sessionKey,
+      agentId,
+      agentRequest,
+    }))
   );
 }
 
@@ -282,6 +290,7 @@ export async function registerAgentTurnSourceAdmission({
   const authorizationError = await authorizeAgentTurnSession({
     cfg: loaded.cfg,
     principal,
+    agentRequest: source.preflight.request,
     sessionKey: loaded.canonicalKey,
     agentId: sourceAgentId,
     entry: loaded.entry,

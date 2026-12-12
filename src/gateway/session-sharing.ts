@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
+import { isInProcessDelegatedSessionRun } from "./in-process-session-run.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
@@ -148,6 +149,14 @@ export function resolveSessionMutationAuthorization(
       ? preparedPolicy(cfg)?.sessionCap
       : operatorSessionCap(params.client, cfg);
   const participation = createSessionParticipationAuthorization(params);
+  const isDelegatedSessionRun = (target: SessionSharingTarget | null) =>
+    target !== null &&
+    isInProcessDelegatedSessionRun(
+      params.method,
+      params.requestParams,
+      params.client?.internal?.operatorRunAuthority,
+      target,
+    );
   const authorizeTargetPolicy = (
     targetRef: SessionMutationTarget,
     target: SessionSharingTarget | null,
@@ -156,6 +165,11 @@ export function resolveSessionMutationAuthorization(
     projection?: SessionRowProjection,
     members?: readonly string[],
   ) => {
+    const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
+    const membershipKnown = Boolean(
+      identity && policy && (consuming.sharing || members !== undefined),
+    );
+    const storedAccess = target && policy?.accessForTarget(target).storedMemberAccess;
     const participantTarget = resolveParticipantRunTarget(params, target);
     const error =
       (target && authorizesAgentRun && !participantTarget
@@ -168,7 +182,10 @@ export function resolveSessionMutationAuthorization(
         sessionKey: targetRef.sessionKey,
         target,
       });
-    if (participantTarget && participantTarget !== "child") {
+    if (
+      (participantTarget && participantTarget !== "child") ||
+      (membershipKnown && !storedAccess && isDelegatedSessionRun(target))
+    ) {
       return error;
     }
     const participating = participation.authorize({ targetRef, target, policy, error });
@@ -183,7 +200,6 @@ export function resolveSessionMutationAuthorization(
     ) {
       return error;
     }
-    const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
     if (authorizesRead) {
       const entryFilter = policy
         ? policy.entryFilter
@@ -289,7 +305,8 @@ export function resolveSessionMutationAuthorization(
             "projection" in resolved ? resolved.projection : undefined,
           ),
         ) !== false
-      )
+      ) &&
+      !isDelegatedSessionRun(target)
     ) {
       return { error: hiddenSessionNotFound(targetRef.sessionKey) };
     }
@@ -364,7 +381,8 @@ export function resolveSessionMutationAuthorization(
       authorizeOwnSessionMutation({
         client: params.client,
         target,
-        expectedProfileId: participation.ceiling ? undefined : ownSessionProfileId,
+        expectedProfileId:
+          participation.ceiling || isDelegatedSessionRun(target) ? undefined : ownSessionProfileId,
         isCreator: policy?.isCreator,
       });
     if (error) {
@@ -543,7 +561,8 @@ export function resolveSessionMutationAuthorization(
     const ownershipError = authorizeOwnSessionMutation({
       client: params.client,
       target: current,
-      expectedProfileId: participation.ceiling ? undefined : ownSessionProfileId,
+      expectedProfileId:
+        participation.ceiling || isDelegatedSessionRun(current) ? undefined : ownSessionProfileId,
       isCreator: policy?.isCreator,
     });
     if (ownershipError) {

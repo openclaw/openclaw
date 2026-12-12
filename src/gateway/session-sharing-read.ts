@@ -166,15 +166,19 @@ export function prepareSessionSharing(
   const accessForTarget = (target: SessionSharingTarget) => {
     const member = memberForTarget(target, true);
     const role = resolveRole(target, prepared && member.present);
-    return resolveSessionMemberAccess({
-      policy: policy || (sessionCap ? { sessions: { others: sessionCap }, scopes: [] } : undefined),
-      scopes: params.client?.connect.scopes ?? [],
-      creator: role === "owner",
-      admin: role === "admin",
-      member,
-      visibility: resolveSessionVisibility(target.entry),
-      incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
-    });
+    return {
+      ...resolveSessionMemberAccess({
+        policy:
+          policy || (sessionCap ? { sessions: { others: sessionCap }, scopes: [] } : undefined),
+        scopes: params.client?.connect.scopes ?? [],
+        creator: role === "owner",
+        admin: role === "admin",
+        member,
+        visibility: resolveSessionVisibility(target.entry),
+        incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
+      }),
+      storedMemberAccess: member.present ? (member.access ?? "read") : undefined,
+    };
   };
   return {
     identity,
