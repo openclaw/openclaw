@@ -134,7 +134,7 @@ export async function readMemoryIndex(
     return pinned;
   }
   const result = await runtime.enqueue(access.assertCurrent, () =>
-    runtime.client.call("memoryIndex", access, { asOf }),
+    stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf }),
   );
   access.assertCurrent();
   pinIndex(key, result.text);
@@ -174,7 +174,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
       }
       const { runtime, access } = opened;
       const found = await runtime.enqueue(access.assertCurrent, () =>
-        runtime.client.call("search", access, {
+        stores.recallRead(runtime.vaultId, "search", access, {
           query,
           kind: "claim",
           mode: "any",

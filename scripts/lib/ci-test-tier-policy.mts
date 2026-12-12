@@ -501,8 +501,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/device-pair-setup-completion.test.ts",
   "src/gateway/event-web-push.test.ts",
   "src/gateway/gateway-cli-plugin-routing.test.ts",
-  "src/gateway/github-publication-git-index.test.ts",
-  "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-repository-publication-restart.test.ts",
   "src/gateway/github-repository-publication-snapshot.test.ts",
   "src/gateway/github-user-identity.oidc.test.ts",
