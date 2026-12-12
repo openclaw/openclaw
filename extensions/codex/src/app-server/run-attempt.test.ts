@@ -2345,7 +2345,7 @@ describe("runCodexAppServerAttempt", () => {
     );
     const result = await finishRun(
       runCodexAppServerAttempt(params, {
-        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace" } },
+        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace/." } },
       }),
       harness,
     );

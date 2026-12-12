@@ -1,3 +1,4 @@
+import path from "node:path";
 import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
@@ -32,6 +33,7 @@ import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-wo
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
+import { mapCodexAppServerRemoteWorkspacePath } from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import {
   readCodexMirroredSessionHistoryMessages,
@@ -163,6 +165,7 @@ export function buildCodexSystemPromptReport(params: {
   /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
   instructionSources?: readonly string[];
+  remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
   const sources = new Map((params.sourceTools ?? []).map((tool) => [tool.name, tool]));
@@ -294,12 +297,36 @@ function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
 }
 
-function hasInstructionSource(sources: readonly string[], filePath: string): boolean {
-  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(filePath)) {
-    return sources.includes(filePath);
+function instructionPathKey(value: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(value)) {
+    return path.posix.normalize(value);
   }
-  const target = normalizeWindowsPathForComparison(filePath);
-  return sources.some((source) => normalizeWindowsPathForComparison(source) === target);
+  return normalizeWindowsPathForComparison(
+    value.replace(/^([\\/]{2})\.(?=[\\/](?:[a-z]:|UNC)[\\/])/iu, "$1?"),
+  );
+}
+
+function matchInstructionSource(
+  params: Parameters<typeof buildCodexSystemPromptReport>[0],
+  filePath: string,
+) {
+  if (!params.instructionSources) {
+    return undefined;
+  }
+  let target = filePath;
+  if (params.remoteWorkspace) {
+    try {
+      target = mapCodexAppServerRemoteWorkspacePath({ ...params.remoteWorkspace, value: filePath });
+    } catch {
+      return "unlisted";
+    }
+  }
+  const sources = new Set(params.instructionSources.map(instructionPathKey));
+  if (sources.has(instructionPathKey(target))) {
+    return "selected";
+  }
+  const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
+  return sources.has(instructionPathKey(override)) ? "overridden" : "unlisted";
 }
 
 function buildCodexBootstrapInjectionStats(
@@ -336,16 +363,13 @@ function buildCodexBootstrapInjectionStats(
       injected === undefined &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
-      const sources = params.instructionSources;
-      const listed = !sources || hasInstructionSource(sources, pathValue);
-      const overridden =
-        !listed &&
-        hasInstructionSource(sources, pathValue.replace(/AGENTS\.md$/iu, "AGENTS.override.md"));
+      const source = matchInstructionSource(params, pathValue);
+      const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
       if (
         overridden ||
         nativeText === null ||
-        (listed && nativeText && content && nativeText.includes(content))
+        (source !== "unlisted" && nativeText && content && nativeText.includes(content))
       ) {
         const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
