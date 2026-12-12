@@ -45,11 +45,18 @@ enum ChatInlineFileReferenceAttribute: AttributedStringKey {
     static let name = "OpenClawChatInlineFileReference"
 }
 
+/// Inline code that sits on a fill, with the points the fill reaches past its glyphs.
+enum ChatInlineCodeInsetAttribute: AttributedStringKey {
+    typealias Value = CGFloat
+    static let name = "OpenClawChatInlineCodeInset"
+}
+
 extension EnvironmentValues {
     /// Message bodies turn file references into chips (web enables `fileLinks` only there).
     @Entry var openClawChatMarkdownFileLinks: Bool = false
     /// Shortest unique file labels for the whole message, published by its outermost renderer.
     @Entry var openClawChatMarkdownFileLabels: [String: String]?
+    @Entry var openClawChatMarkdownQuoteInk: Color?
 }
 
 extension View {
@@ -507,10 +514,22 @@ enum ChatMarkdownInlineChips {
     /// system monospace at the prose size and strong text to 700, both louder than the line they sit in.
     static func restyled(_ source: AttributedString, fonts: inout ChatMarkdownInlineFonts?) -> AttributedString {
         #if os(iOS)
-        guard fonts != nil else { return source }
+        guard let size = fonts?.size, let textStyle = fonts?.relativeTo else { return source }
+        let ink = fonts.flatMap(\.ink)
+        let reading = OpenClawChatTypography.Reading.self
+        let codeInset = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+            .scaledValue(for: size * reading.inlineCodeInset)
         var output = source
         for run in source.runs {
+            if let ink, run.link != nil, run[ChatInlineChipAttribute.self] == nil {
+                output[run.range].underlineStyle = Text.LineStyle(
+                    pattern: .solid,
+                    color: ink.opacity(reading.linkUnderlineOpacity))
+            }
             guard let intent = run.inlinePresentationIntent else { continue }
+            if let ink, intent.contains(.strikethrough) {
+                output[run.range].foregroundColor = ink.opacity(reading.quietInkOpacity)
+            }
             let isCode = intent.contains(.code)
             let isStrong = intent.contains(.stronglyEmphasized)
             guard isCode || isStrong, var font = fonts?.font(isCode: isCode, isStrong: isStrong) else { continue }
@@ -518,6 +537,14 @@ enum ChatMarkdownInlineChips {
             output[run.range].font = font
             // The face now carries these; left in place the system would apply its own on top.
             output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
+            guard ink != nil, isCode, run.link == nil, !run.range.isEmpty else { continue }
+            output[run.range][ChatInlineCodeInsetAttribute.self] = codeInset
+            let last = output.characters.index(before: run.range.upperBound)
+            output[last..<run.range.upperBound].kern = codeInset
+            if run.range.lowerBound > output.startIndex {
+                let before = output.characters.index(before: run.range.lowerBound)
+                output[before..<run.range.lowerBound].kern = codeInset
+            }
         }
         return output
         #else
@@ -629,7 +656,7 @@ enum ChatMarkdownInlineChips {
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {
-            let slice = SwiftUI.Text(AttributedString(attributed[range]))
+            let slice = self.codeMarkedText(AttributedString(attributed[range]))
             var prefix = SwiftUI.Text(verbatim: "")
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
@@ -679,7 +706,21 @@ enum ChatMarkdownInlineChips {
             }
             text = text + prefix + slice
         }
-        return hasChip ? text : SwiftUI.Text(attributed)
+        return hasChip ? text : self.codeMarkedText(attributed)
+    }
+
+    static func codeMarkedText(_ attributed: AttributedString) -> SwiftUI.Text {
+        #if os(iOS)
+        let runs = attributed.runs[ChatInlineCodeInsetAttribute.self]
+        guard runs.contains(where: { $0.0 != nil }) else { return SwiftUI.Text(attributed) }
+        return runs.reduce(SwiftUI.Text(verbatim: "")) { text, run in
+            let piece = SwiftUI.Text(AttributedString(attributed[run.1]))
+            guard let inset = run.0 else { return text + piece }
+            return text + piece.customAttribute(ChatInlineCodeMark(inset: inset))
+        }
+        #else
+        SwiftUI.Text(attributed)
+        #endif
     }
 
     // MARK: Regex helpers

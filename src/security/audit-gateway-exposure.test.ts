@@ -438,7 +438,7 @@ function getFinding(findings: ReturnType<typeof collectHooksHardeningFindings>, 
 
 type AuditOptions = Parameters<typeof runSecurityAuditCore>[0];
 const hookToken = "shared-gateway-token-1234567890";
-const baseHooks = { enabled: true, token: hookToken, defaultSessionKey: "hook:ingress" };
+const baseHooks = { enabled: true, token: hookToken };
 const passwordRef = { source: "env", provider: "default", id: "GW_PASSWORD" } as const;
 const gatewayPassword = "config-gateway-password-1234567890";
 const reuseId = "hooks.token_reuse_gateway_token";
@@ -463,6 +463,18 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
+  it.each([undefined, "hook:ingress"])(
+    "accepts isolated hooks with defaultSessionKey=%s",
+    (defaultSessionKey) => {
+      const findings = collectHooksHardeningFindings(
+        { hooks: { ...baseHooks, allowedAgentIds: ["main"], defaultSessionKey } },
+        {},
+      );
+
+      expect(findings).toEqual([]);
+    },
+  );
+
   it("evaluates hooks ingress auth and routing findings", () => {
     const requestSessionKeyHooks = { ...baseHooks, allowRequestSessionKey: true };
     function checkHooks(
@@ -484,7 +496,6 @@ describe("security audit hooks ingress findings", () => {
         OPENCLAW_GATEWAY_TOKEN: hookToken,
       },
     );
-    checkHooks({ hooks: { enabled: true, token: hookToken } }, "default_session_key_unset");
     checkHooks(
       { hooks: { ...baseHooks, allowedAgentIds: ["*"] } },
       "allowed_agent_ids_unrestricted",
@@ -691,6 +702,70 @@ describe("security audit small-model risk findings", () => {
         detail: ["openrouter/google/gemma-3-4b-it:free", "web=[off]"],
       },
     );
+  });
+  it.each([
+    [undefined, "critical", "web=[web_search, web_fetch, browser]"],
+    ["openai/llama3.1:8b", "critical", "web=[web_search, web_fetch, browser]"],
+    ["ollama/llama3.1:8b", "info", "web=[off]"],
+  ] as const)("resolves bare model exposure with deny key %s", (key, severity, exposureLabel) => {
+    risk(
+      {
+        ...modelConfig("llama3.1:8b"),
+        models: {
+          providers: {
+            ollama: {
+              baseUrl: "http://127.0.0.1:11434",
+              api: "ollama",
+              models: [
+                {
+                  id: "llama3.1:8b",
+                  name: "Llama 3.1 8B",
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 8192,
+                  maxTokens: 4096,
+                },
+              ],
+            },
+          },
+        },
+        tools: {
+          web,
+          ...(key ? { byProvider: { [key]: { deny: ["group:web", "browser"] } } } : {}),
+        },
+      },
+      {
+        severity,
+        detail: ["ollama/llama3.1:8b", "@ agents.defaults.model.primary", exposureLabel],
+        notDetail: ["openai/llama3.1:8b"],
+      },
+    );
+  });
+
+  it("infers configured providers for fallback and agent model references", () => {
+    expect(
+      collectAuditModelRefs({
+        agents: {
+          defaults: {
+            model: { fallbacks: ["llama3.1:8b"] },
+            models: { "ollama/llama3.1:8b": {} },
+          },
+          entries: {
+            local: { model: "llama3.1:8b" },
+            worker: {
+              model: { primary: "llama3.1:8b", fallbacks: ["llama3.1:8b"] },
+              models: { "lmstudio/llama3.1:8b": {} },
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      { id: "ollama/llama3.1:8b", source: "agents.defaults.model.fallbacks" },
+      { id: "ollama/llama3.1:8b", source: "agents.entries.local.model" },
+      { id: "lmstudio/llama3.1:8b", source: "agents.entries.worker.model.primary" },
+      { id: "lmstudio/llama3.1:8b", source: "agents.entries.worker.model.fallbacks" },
+    ]);
   });
 });
 

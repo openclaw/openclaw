@@ -190,6 +190,7 @@ export async function resolveNextResponsesEncryptedContentAttempt<
 
 export async function createResponsesStreamWithRecovery(params: {
   client: ResponsesClientLike;
+  preserveReasoningChain?: boolean;
   request: OpenAIResponsesRequestParams;
   requestOptions: { signal?: AbortSignal; headers?: Record<string, string> } | undefined;
   model: Model;
@@ -365,7 +366,7 @@ export async function createResponsesStreamWithRecovery(params: {
       return undefined;
     }
     const tier = attempt.request.service_tier;
-    const next = nextResponsesServiceTier(tier, error);
+    const next = nextResponsesServiceTier(tier, error, params.model);
     if (!next || (tier !== "ultrafast" && tier !== "priority")) {
       return undefined;
     }
@@ -408,11 +409,13 @@ export async function createResponsesStreamWithRecovery(params: {
             : data;
         return { stream, response, attempt };
       } catch (error) {
-        let nextAttempt =
-          (!responseAccepted ? recoverServiceTier(attempt, error) : undefined) ??
-          (await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
-            buildItemConflictRequest: params.buildItemConflictRequest,
-          }));
+        let nextAttempt = responseAccepted ? undefined : recoverServiceTier(attempt, error);
+        if (!nextAttempt && params.preserveReasoningChain) {
+          throw error;
+        }
+        nextAttempt ??= await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
+          buildItemConflictRequest: params.buildItemConflictRequest,
+        });
         if (
           !nextAttempt &&
           attempt.request.previous_response_id &&

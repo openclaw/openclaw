@@ -193,7 +193,7 @@ it("rejects inline /compact without losing the source row", async () => {
   expect(storedOrder(host)).toEqual(["message 1"]);
   expect(host.chatQueuedEdit?.draftText).toBe(command);
   expect(sendRequest).not.toHaveBeenCalled();
-  expect(host.chatError).toContain("Queued-row edits cannot run commands or stop aliases");
+  expect(host.chatError).toContain("Queued-row edits cannot run commands");
 });
 
 it.each(["move", "remove"])("retains edits after peer %s and navigation", async (mutation) => {

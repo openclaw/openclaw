@@ -28,6 +28,7 @@ import {
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
 
 export function resolveDeferredReceiverRunAt(
   job: CronJob,
@@ -217,9 +218,8 @@ export async function wake(
     if (
       !target?.agentId ||
       !target.sessionKey ||
-      (candidate.payload.kind !== "agentTurn" &&
-        !(candidate.sessionTarget === "main" && candidate.payload.kind === "systemEvent")) ||
-      !(candidate.sessionTarget === "main" || candidate.sessionTarget.startsWith("session:")) ||
+      !preparesCronSessionEvents(candidate) ||
+      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
       runAtMs === undefined
     ) {
       continue;

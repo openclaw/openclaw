@@ -381,35 +381,11 @@ export async function listUnreportedPersonalGitHubPublicationsAsync() {
   return result?.type === "githubPublications.unreported" ? result.rows : [];
 }
 
-export async function listGitHubPublicationsForClaimAsync(
-  claim: PublicationReadOperations["githubPublications.claimRequests"]["input"]["claim"],
-  options: { pendingOnly?: boolean } = {},
-) {
-  const result = await read({
-    type: "githubPublications.claimRequests",
-    input: { claim, ...options },
-  });
-  return result?.type === "githubPublications.claimRequests" ? result.rows : [];
-}
-
 export async function listSharedGitHubPublicationsAsync(
   input: PublicationReadOperations["githubPublications.sharedList"]["input"] = {},
 ) {
   const result = await read({ type: "githubPublications.sharedList", input });
   return result?.type === "githubPublications.sharedList" ? result.rows : [];
-}
-
-export async function bindAcceptedGitHubPublicationClaimSnapshotAsync(
-  input: Extract<SharedPublicationMutation, { operation: "bindAcceptedSnapshot" }>["input"],
-  assertCustody: () => void,
-) {
-  return requireRow(
-    await sharedMutation(
-      mutationScope(),
-      { operation: "bindAcceptedSnapshot", input },
-      assertCustody,
-    ),
-  );
 }
 
 export async function readGitHubPublicationRequestAsync(

@@ -219,8 +219,11 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
   server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
-  first owner. Control UI pairing has an explicit owner checkbox. Authorized
-  non-owners receive a refusal with the exact configuration command for their
+  first owner only with `--owner` and only when no owner is configured. Without
+  that flag, approval grants DM access only. Control UI pairing has an explicit
+  owner checkbox. For an already-approved sender, run [`openclaw doctor`](/cli/doctor)
+  for the exact configuration command instead of reusing the consumed pairing code.
+  Authorized non-owners receive a refusal with the exact configuration command for their
   sender ID when using an owner-only command such as `/restart` or `/update`.
   Use the channel's direct-user target, for example `discord:user:123456789012345678`
   or `telegram:123456789`. Doctor preserves `user:` when the channel requires it
@@ -499,7 +502,11 @@ User-invocable skills are exposed as slash commands:
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
-- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions get numeric suffixes.
+- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
+- A shared menu keeps a shortcut when every agent that recognizes it selects the same named skill.
+  Each agent uses its own copy of that skill. An agent that lacks the shortcut does not block it.
+  If a shortcut selects different skills or different bundle commands, the shared menu omits it.
+  Slack and Discord also reserve that name when registering plugin commands.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">

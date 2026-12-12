@@ -10,12 +10,12 @@ sidebarTitle: "Skill Workshop"
 ---
 
 Skill Workshop holds the skills an agent writes for itself, called **learned
-skills**. The agent saves a procedure after hard multi-step work and fixes a
+skills**. The agent saves a lesson after hard multi-step work and fixes a
 learned skill that misled it; skills nobody uses for 30 days are archived. Every
 change applies immediately, saves the previous version first, and can be undone.
 
-Learned skills are procedures, not memory: the method for a task the user
-repeats, so the agent does not work it out again each time. Facts about the
+Learned skills help the agent decide how to handle a recurring task. A decision
+rule can be enough, even without a sequence of steps. Facts about the
 user or the world belong in [memory](/concepts/memory). Knowledge about one
 codebase, such as its conventions, build commands, or architecture, belongs in
 that repository's docs or `AGENTS.md`, where every agent working there reads it,
@@ -42,15 +42,15 @@ Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library
 
 - **During a turn:** when a learned skill the agent used turns out wrong or
   incomplete, it views the skill and patches the misleading step. After hard
-  multi-step work you are likely to repeat, it saves the working procedure,
+  multi-step work you are likely to repeat, it saves useful lessons,
   patching the skill that covers that kind of task or creating one when none does.
 - **Background review:** after 10 accumulated model iterations in a conversation,
   a background run reviews it and saves anything worth keeping. In `propose`
   mode it saves a [draft](#drafts) for you to review instead.
   See [Self-learning](/tools/self-learning).
 - **`/learn [request]`:** asks the agent to learn now, from the current
-  conversation or from sources you name. Procedures become skills; facts and
-  preferences go to memory when the memory plugin supports it. See [`/learn`](#learn).
+  conversation or from sources you name. Task guidance goes to skills; facts and
+  general preferences go to memory when the memory plugin supports it. See [`/learn`](#learn).
 - **Learn from history:** the Control UI button opens a normal chat
   in which the agent reviews earlier conversations and saves what it finds.
 - **Unused-skill cleanup:** learned skills nobody used for 30 days are archived.
@@ -206,20 +206,19 @@ agent's primary model and sends the skill's text to that provider.
 ```
 
 `/learn` is a normal foreground turn. With no request, the agent saves the
-reusable workflow from the current conversation. With a request, it gathers the
+reusable lessons from the current conversation. With a request, it gathers the
 named paths, URLs, notes, or conversation references with its normal tools and
 honors any focus, scope, or naming you give. It views related skills first,
 patches the one that covers the task, and creates a new skill only when none
-does. Related skills that cover the same class of task get merged into one
-umbrella skill: it patches the survivor and archives the rest with
-`absorbed_into`. Then it tells you which skill changed. If there is nothing
-durable to learn, it changes nothing. `/learn drafts [skill] [focus]` reviews
+does. It leaves overlapping skills separate unless it can preserve their guidance
+and dependencies. It tells you which skill changed. If there is nothing durable
+to learn, it changes nothing. `/learn drafts [skill] [focus]` reviews
 the waiting [drafts](#drafts) and asks before saving.
 
 When the selected memory plugin supports learning (see
 [provider-neutral memory runtime](/plugins/sdk-overview/memory-and-context#provider-neutral-memory-runtime)),
-`/learn` covers both media: procedures for a
-repeatable class of task go to learned skills, and facts, preferences,
+`/learn` routes each lesson to one place. Guidance for recurring tasks goes
+to learned skills. Facts, general preferences,
 decisions, and knowledge about one codebase or person go to memory, following
 the memory plugin's guidance. With `skill_workshop` hidden, `/learn` learns into
 memory alone.

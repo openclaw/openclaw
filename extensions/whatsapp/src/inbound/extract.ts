@@ -6,7 +6,13 @@ import {
   type NormalizedLocation,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  isRecord,
+  readNonBlankString,
+  uniqueStrings,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveComparableIdentity, type WhatsAppReplyContext } from "../identity.js";
 import { jidToE164 } from "../targets-runtime.js";
 import { parseVcard } from "../vcard.js";
@@ -162,17 +168,8 @@ function extractNativeFlowResponseText(
   if (!paramsJson) {
     return undefined;
   }
-  try {
-    const params: unknown = JSON.parse(paramsJson);
-    if (!isRecord(params)) {
-      return undefined;
-    }
-    return [params.title, params.id].find(
-      (value): value is string => typeof value === "string" && Boolean(value.trim()),
-    );
-  } catch {
-    return undefined;
-  }
+  const params = asOptionalRecord(safeParseJson(paramsJson));
+  return readNonBlankString(params?.title) ?? readNonBlankString(params?.id);
 }
 
 export function extractText(source: WhatsAppInboundMessageSource): string | undefined {

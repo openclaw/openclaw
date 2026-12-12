@@ -203,7 +203,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         backgroundUsedAt: options.backgroundUsedAt,
         backend: backend.id,
         reuseOnly: options.deferGitCheckout,
-        requireSpace: options.requireSpace,
+        requireSpace: () => options.requireSpace(),
         validate: async (existing, templateOptions) => {
           // --list includes this worktree's config.worktree when the extension is enabled.
           // A clean sparse template can otherwise look identical to a full checkout.

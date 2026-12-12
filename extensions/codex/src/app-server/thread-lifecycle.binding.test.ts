@@ -26,6 +26,7 @@ import {
   createFakeCodexAppServerClient,
   disabledMcpServerStatus,
 } from "./codex-app-server.test-fixtures.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import type {
   CodexDynamicToolFunctionSpec,
@@ -2313,46 +2314,61 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
-  it.each([["gpt-5.6-luna", "gpt-5.6-sol"]])(
-    "starts a fresh thread when switching from %s to %s",
-    async (bindingModel, requestedModel) => {
-      const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
-      const workspaceDir = path.join(tempDir, "workspace");
-      await writeCodexAppServerBinding(sessionFile, {
-        threadId: "thread-existing",
-        cwd: workspaceDir,
-        model: bindingModel,
-      });
-      const params = createParams(sessionFile, workspaceDir);
-      params.modelId = requestedModel;
-      const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
-        if (method === "thread/start") {
-          const response = threadStartResult("thread-rebound");
-          response.model = (requestParams as { model: string }).model;
-          return response;
-        }
-        throw new Error(`unexpected method: ${method}`);
-      });
+  it.each([
+    ["gpt-5.6-luna", "gpt-5.6-sol"],
+    ["gpt-5.6-luna", "gpt-6-sol"],
+  ])("starts a fresh thread when switching from %s to %s", async (bindingModel, requestedModel) => {
+    const sessionFile = path.join(tempDir, `${bindingModel}-${requestedModel}.jsonl`);
+    const workspaceDir = path.join(tempDir, "workspace");
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "thread-existing",
+      cwd: workspaceDir,
+      model: bindingModel,
+    });
+    const params = createParams(sessionFile, workspaceDir);
+    params.modelId = requestedModel;
+    const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
+      if (method === "model/list") {
+        return {
+          data: (
+            [
+              ["gpt-5.6-luna", "v1"],
+              ["gpt-5.6-sol", "v2"],
+              ["gpt-6-sol", "v2"],
+            ] as const
+          ).map(([model, multiAgentVersion]) =>
+            Object.assign(createModelFixture(model), { multiAgentVersion }),
+          ),
+          nextCursor: null,
+        };
+      }
+      if (method === "thread/start") {
+        const response = threadStartResult("thread-rebound");
+        response.model = (requestParams as { model: string }).model;
+        return response;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
 
-      const binding = await startOrResumeThread({
-        client: { request } as never,
-        params,
-      });
+    const binding = await startOrResumeThread({
+      client: { request } as never,
+      params,
+    });
 
-      expect(request.mock.calls.map(([method]) => method)).toEqual([
-        ...PREFLIGHT_METHODS,
-        "thread/start",
-      ]);
-      expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
-        model: requestedModel,
-      });
-      expect(binding).toMatchObject({
-        threadId: "thread-rebound",
-        model: requestedModel,
-        lifecycle: { action: "started" },
-      });
-    },
-  );
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...PREFLIGHT_METHODS,
+      "model/list",
+      "thread/start",
+    ]);
+    expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({
+      model: requestedModel,
+    });
+    expect(binding).toMatchObject({
+      threadId: "thread-rebound",
+      model: requestedModel,
+      lifecycle: { action: "started" },
+    });
+  });
 
   it.each(["native-model", "aborted", "closed-host", "parent-owned"] as const)(
     "preserves the binding when cold preparation is %s",
@@ -2594,6 +2610,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       | undefined;
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(startParams?.model).toBe("local-model-2");
@@ -2773,6 +2790,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.threadId).toBe("thread-fresh");
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
+      "model/list",
       "thread/start",
     ]);
     expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({

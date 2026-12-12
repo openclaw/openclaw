@@ -2357,6 +2357,7 @@ describe("EmbeddedTuiBackend", () => {
       await sendMainChat(backend, message, "run-local-idle-stop");
 
       expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1);
+      expect(agentCommandFromIngressMock.mock.calls[0]?.[0].message).toBe(message);
 
       pending.resolve({ payloads: [{ text: "idle stop prompt" }], meta: {} });
       await flushMicrotasks();

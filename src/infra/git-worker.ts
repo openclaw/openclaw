@@ -95,7 +95,6 @@ const SPAWN_OPERATIONS = {
   "workspace.manifest.local": "workspace.manifest",
   "workspace.manifest.capture": "workspace.manifest",
   "workspace.manifest.base-refresh": "workspace.manifest",
-  "workspace.manifest.equal": "workspace.manifest",
   "workspace.manifest.snapshot": "workspace.manifest",
   "workspace.manifest.document": "workspace.manifest",
   "workspace.manifest.initial": "workspace.manifest",

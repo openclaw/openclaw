@@ -451,13 +451,13 @@ describe("gateway auth", () => {
         delete req.headers["tailscale-user-login"];
       },
       whois: lookupTailscaleIdentity,
-      expectedReason: "token_missing",
+      expectedReason: "tailscale_identity_invalid",
     },
     {
       name: "mismatched identity",
       mutate: () => {},
       whois: async () => ({ login: "mallory", name: "Mallory" }),
-      expectedReason: "token_missing",
+      expectedReason: "tailscale_identity_invalid",
     },
     {
       name: "non-loopback source",

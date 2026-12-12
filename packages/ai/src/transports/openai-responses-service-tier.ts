@@ -1,3 +1,4 @@
+import type { Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 /** Only an explicit parameter rejection permits resending at a slower tier. */
@@ -31,13 +32,17 @@ export function isResponsesServiceTierRejection(error: unknown): boolean {
 export function nextResponsesServiceTier(
   requestedTier: unknown,
   error: unknown,
+  model?: Model,
 ): "priority" | "default" | undefined {
   if (!isResponsesServiceTierRejection(error)) {
     return undefined;
   }
-  return requestedTier === "ultrafast"
-    ? "priority"
-    : requestedTier === "priority"
-      ? "default"
-      : undefined;
+  if (requestedTier === "ultrafast") {
+    const tiers =
+      model?.compat && "supportedServiceTiers" in model.compat
+        ? model.compat.supportedServiceTiers
+        : undefined;
+    return tiers && !tiers.includes("priority") ? "default" : "priority";
+  }
+  return requestedTier === "priority" ? "default" : undefined;
 }

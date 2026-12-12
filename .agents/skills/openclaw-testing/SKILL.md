@@ -125,5 +125,7 @@ Verify the updated baseline with a guard run without `--prune`.
   evidence, uncertainty in PR; continue under normal CI/review gates.
 - Unresolved failure alone neither blocks landing nor requires extra approval.
   Passing replay ≠ proven fix.
-- Never hide failures with retries, longer timeouts, weaker assertions, broader
-  mocks, altered baselines.
+- Never hide failures with retries, weaker assertions, broader mocks, altered
+  baselines.
+- Flake fixes must hold on very slow and very fast machines: wait on the real
+  completion condition, not elapsed time. A longer timeout is only a quick unblock.

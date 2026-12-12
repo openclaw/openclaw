@@ -197,6 +197,13 @@ supply an OpenClaw API credential. OpenClaw stores no Antigravity credential:
 the CLI keeps its own sign-in. Antigravity loads and resumes its own sessions,
 so a conversation continues after a Gateway restart.
 
+To list models and check sign-in, OpenClaw opens a short `agy acp` session in a
+temporary data directory that holds only a link to the CLI's sign-in token, then
+deletes it. Model list refreshes leave no empty conversations in
+`~/.gemini/antigravity-cli`. This applies to Antigravity CLI 1.5.25 and later
+launched as `agy acp`; a configured command or an older CLI runs the check in its
+usual data directory.
+
 Set `plugins.entries.acpx.config.nativeAgents.antigravity` to `false` to
 disable new native Antigravity turns and catalog discovery. Classic
 `/acp spawn antigravity` sessions and `acp.allowedAgents` keep their existing
@@ -211,6 +218,11 @@ Antigravity's browser, scheduling, subagent and image tools.
 
 To use an installed agent for new chats, choose one of its `acp-…` models under
 **Models → Defaults**. You do not need to select the runtime again in each chat.
+
+An installed agent's models accept image attachments when the agent advertises
+image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
+OpenClaw uses the context window the agent reports during a turn for that chat's
+usage and compaction; a configured model context limit still takes precedence.
 
 Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
@@ -249,10 +261,14 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. A request still becomes an OpenClaw approval when
+without an approval prompt. Remembered consent also covers the owner's
+scheduled automations on that agent, unless the automation limits its tools.
+A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
 `/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
-`tools.exec.security`.
+`tools.exec.security`. If a request is denied, or nobody answers it, and the
+agent returns no answer, the turn fails with an error, and an automation run
+reports the failure.
 
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents
@@ -276,6 +292,28 @@ selected runtime changes.
 Required sandboxes, required workspace boundaries, and incompatible remote
 execution placement cannot be waived by this confirmation. A restricted user
 must ask an administrator or choose a compatible runtime.
+
+## OpenClaw tools in native chat
+
+When a native agent advertises HTTP MCP servers in its ACP `initialize`
+response (`agentCapabilities.mcpCapabilities.http`), each chat turn also gives it
+that turn's OpenClaw tools, such as `message`, `sessions_spawn` and `cron`, as an
+MCP server named `openclaw`. OpenClaw serves the tools from the Gateway's local
+tool server with a fresh credential for each turn. Before each prompt, OpenClaw
+restarts the agent process and reattaches the conversation (`session/resume`, or
+`session/load`), so the agent never keeps an earlier turn's credential.
+
+OpenClaw's own tool policy and approvals apply inside these tools. When the agent
+asks for permission to call an `openclaw` tool, OpenClaw allows it without a
+prompt. `sessions_yield` is not offered. A message sent to the current
+conversation with `message` counts as the turn's reply.
+
+Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
+configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
+a configured server named `openclaw` makes the turn fail until you rename it.
+When a tool policy makes OpenClaw run Antigravity with its native tools
+blocked, that turn gets none of your configured servers, only the `openclaw`
+server when OpenClaw offers one.
 
 ## Required config
 
@@ -525,6 +563,17 @@ turn budget expires, the harness finishes, or you cancel it.
 is `agents.defaults.subagents.runTimeoutSeconds`. With the default hybrid reload
 mode, changing `timeoutSeconds` automatically reloads the plugin. See
 [Config hot reload](/gateway/configuration/hot-reload).
+
+### Idle agent processes
+
+A persistent ACP chat keeps its agent process running between messages. On
+macOS and Linux, after 15 minutes without activity, OpenClaw stops that agent
+process and the helper processes it started, such as
+MCP servers. When more than four chats are idle, OpenClaw stops the oldest idle
+one at once. The chat stays open: the next message starts the agent again and
+reattaches the conversation (`session/resume` or `session/load`). OpenClaw
+stops only agents that advertise one of these, and never during a turn. On
+Windows, agent processes keep running until the Gateway stops.
 
 <a id="health-probe-agent-configuration" />
 

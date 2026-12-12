@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startChatSendDiagnostics } from "../../gateway/server-methods/chat-send-diagnostics.js";
@@ -343,24 +345,49 @@ it.each([false, true])(
   async (idle) => {
     const offlineCfg = { ...cfg, docker: { ...cfg.docker, network: "none" } };
     await prepare(offlineCfg, undefined, undefined, idle);
-    expect(mocks.exec.mock.calls.find(([, args]) => args[0] === "exec")?.[1].at(-1)).toContain(
-      `exec ${idle ? "ionice -c 3 " : ""}pnpm install --offline --frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"`,
+    const command = mocks.exec.mock.calls.find(([, args]) => args[0] === "exec")?.[1].at(-1);
+    expect(command).toContain(
+      'pnpm install --offline --frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"',
     );
+    expect(command?.includes("ionice -c 3")).toBe(idle);
   },
 );
 
-it("leaves foreground installation available when the image lacks idle IO support", async () => {
-  mocks.exec.mockImplementation(async (_engine, args: string[]) => ({
-    code: args[0] === "exec" ? 127 : 0,
-    stdout: args[0] === "image" ? image : containerId,
-    stderr:
-      args[0] === "exec"
-        ? "Background dependency preparation requires ionice in the sandbox image\n"
-        : "",
-  }));
-  await expect(prepare(cfg, undefined, undefined, true)).rejects.toThrow("requires ionice");
-  expect(mocks.retire).toHaveBeenCalledOnce();
-});
+it.skipIf(process.platform === "win32")(
+  "runs the background install when the image lacks ionice",
+  async () => {
+    const bin = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-install-priority-"));
+    try {
+      await fs.writeFile(path.join(bin, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', {
+        mode: 0o700,
+      });
+      let installOutput = "";
+      mocks.exec.mockImplementation(async (_engine, args: string[]) => {
+        if (args[0] !== "exec") {
+          return { code: 0, stdout: args[0] === "image" ? image : containerId, stderr: "" };
+        }
+        const shell = spawnSync("/bin/sh", ["-c", args.at(-1)!], {
+          encoding: "utf8",
+          env: { PATH: bin, PNPM_CONFIG_STORE_DIR: "/store" },
+        });
+        installOutput = shell.stdout;
+        return { code: shell.status, stdout: shell.stdout, stderr: shell.stderr };
+      });
+      await expect(prepare(cfg, undefined, undefined, true)).resolves.toEqual({ installed: true });
+      expect(installOutput.split("\n")).toEqual([
+        "install",
+        "--frozen-lockfile",
+        "--config.optimistic-repeat-install=false",
+        "--store-dir",
+        "/store",
+        "",
+      ]);
+      expect(mocks.retire).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(bin, { recursive: true, force: true });
+    }
+  },
+);
 
 it("settles cancellation through independent cleanup authority", async () => {
   const controller = new AbortController();

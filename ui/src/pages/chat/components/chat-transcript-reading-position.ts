@@ -7,6 +7,7 @@ import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
+import { writeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 type TranscriptVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
 type ReadingPositionHost = {
@@ -574,7 +575,7 @@ export class TranscriptReadingPosition {
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    element.scrollTo({ top: target, behavior: "instant" });
+    writeTranscriptScroll(element, target, "instant");
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
     this.host.offsetState.syncNativeOffset?.();

@@ -99,10 +99,12 @@ available credential in this order:
    Gateway process environment or `env.vars`.
 6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
 
-Some provider paths check the environment variable first. OpenAI image generation
-with an explicit `models.providers.openai.apiKey` uses `OPENAI_API_KEY` before
-profile bindings and the configured key when that variable is set, so update or
-unset it when rotating that key.
+Some provider paths check the environment variable first. For non-Azure endpoints,
+OpenAI image generation with an explicit `models.providers.openai.apiKey` uses
+`OPENAI_API_KEY` before profile bindings and the configured key when that variable
+is set, so update or unset it when rotating that key. For
+[Azure image endpoints](/providers/openai/azure), the configured
+`models.providers.openai.apiKey` takes precedence over `OPENAI_API_KEY`.
 
 A saved profile therefore wins over an environment variable for the same
 provider. Putting a new key in an environment variable or `env.vars` does not

@@ -343,11 +343,10 @@ it.each([
       }
       revokedAtWrite = true;
     }
+    // Authority is checked once before the first write; writes carry no per-call hook.
+    options?.beforeRun?.();
     if (remoteWrite) {
-      expectDefined(options?.beforeRun, "native write authority")();
       writes.push(argv);
-    } else {
-      options?.beforeRun?.();
     }
     if (argv[0] === "git") {
       if (argv.includes("push")) {

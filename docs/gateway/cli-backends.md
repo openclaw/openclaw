@@ -662,6 +662,12 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 
 ## Images
 
+OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Update Claude
+on the execution host with `claude update` when OpenClaw reports an older or
+unverifiable runtime. OpenClaw disables Claude's automatic `@file` expansion;
+the text remains intact, and available file tools apply the current turn's
+permissions. Approved images are sent as native image blocks.
+
 Plugin authors declare image-path support with `imageArg`:
 
 ```json5
@@ -729,8 +735,6 @@ The bundled Anthropic plugin registers for `claude-cli`:
 | `sessionArgs`         | `["--session-id", "{sessionId}"]`                                                                                                                                                                                      |
 | `sessionMode`         | `always`                                                                                                                                                                                                               |
 | agent runtime         | Direct stdio transport to a warm, session-scoped Claude Code subprocess                                                                                                                                                |
-| `imageArg`            | `@`                                                                                                                                                                                                                    |
-| `imagePathScope`      | `workspace`                                                                                                                                                                                                            |
 | `systemPromptFileArg` | `--append-system-prompt-file`                                                                                                                                                                                          |
 | `systemPromptMode`    | `append`                                                                                                                                                                                                               |
 

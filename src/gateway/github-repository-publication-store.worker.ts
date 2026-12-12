@@ -61,8 +61,13 @@ export function readRepositoryGitHubPublicationBranchInDatabase(
     workspaceId: input.workspaceId,
   }).filter((row) => row.branch === input.branch && row.push_repository === input.pushRepository);
   const pushed = rows.filter((row) => row.pushed_head_commit !== null);
-  // Retried ancestors may have newer timestamps; follow recorded parent links instead.
-  const ancestors = new Set(pushed.map((row) => row.previous_head_commit));
+  // Retried ancestors may have newer timestamps; follow recorded parent links instead. A repeat
+  // that pushed nothing new records its parent as its head and does not advance the branch.
+  const ancestors = new Set(
+    pushed
+      .filter((row) => row.previous_head_commit !== row.pushed_head_commit)
+      .map((row) => row.previous_head_commit),
+  );
   return {
     head: pushed.findLast((row) => !ancestors.has(row.pushed_head_commit)),
     unsettled: rows.some(

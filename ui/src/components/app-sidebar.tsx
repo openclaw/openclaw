@@ -178,8 +178,50 @@ function AppSidebarContent(
         }
         notify();
       };
+      const dismissOutside = (event: MouseEvent) => {
+        if (!current.selectedSessionKeys.size) {
+          return;
+        }
+        const path = event.composedPath();
+        if (
+          path.some(
+            (node) => node instanceof Element && node.matches(':popover-open, [role="menu"]'),
+          )
+        ) {
+          return;
+        }
+        const modifiedClick = event.type === "click" && (event.altKey || event.shiftKey);
+        if (
+          path.includes(host) &&
+          path.some(
+            (node) =>
+              node instanceof HTMLElement &&
+              ((node.classList.contains("sidebar-recent-session") &&
+                current.selectedSessionKeys.has(node.dataset.sessionKey ?? "")) ||
+                (modifiedClick &&
+                  node.matches(
+                    ".sidebar-recent-session:not(.sidebar-recent-session--child) > a.sidebar-recent-session__link",
+                  ))),
+          )
+        ) {
+          return;
+        }
+        current.clearSessionSelection();
+      };
       const stops = [
         current.subscribe(refresh),
+        listen(host.ownerDocument, "click", dismissOutside, true),
+        listen(host.ownerDocument, "contextmenu", dismissOutside, true),
+        listen(host.ownerDocument, "keydown", (event) => {
+          if (
+            event.key === "Escape" &&
+            !event.defaultPrevented &&
+            !event.isComposing &&
+            current.selectedSessionKeys.size
+          ) {
+            current.clearSessionSelection();
+          }
+        }),
         context.chatSubmissions.subscribeCreate(refresh),
         context.gateway.subscribe(refresh),
         context.theme.subscribe(notify),

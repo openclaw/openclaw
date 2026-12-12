@@ -69,10 +69,10 @@ export function SidebarPanelHeader(props: { host: AppSidebarRenderHost; toolbar:
                 );
               }}
             </Show>
+            <SidebarCollapseToggle onToggle={() => props.host.onToggleSidebar?.()} />
           </>
         )}
       </Show>
-      <SidebarCollapseToggle onToggle={() => props.host.onToggleSidebar?.()} />
     </div>
   );
 }

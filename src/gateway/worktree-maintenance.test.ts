@@ -508,7 +508,7 @@ it("coalesces archives in the maintenance context and sweeps again after in-flig
   expect(gc).toHaveBeenCalledTimes(2);
 });
 
-it.each(["checkout", "template"])(
+it.each(["checkout", "template", "orphan"])(
   "carries scratch pressure into %s backoff without holding GC entry",
   async (kind) => {
     // A fresh slow commit is reported once; unchanged counters are healthy on the next sample.
@@ -519,6 +519,8 @@ it.each(["checkout", "template"])(
     const gc = vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
       if (kind === "template") {
         await params.beforeTemplateRemoval!();
+      } else if (kind === "orphan") {
+        await params.beforeOrphanRemoval!();
       } else {
         await params.beforeRemoval!(cleanupRecord);
       }

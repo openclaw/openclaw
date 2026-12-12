@@ -92,6 +92,7 @@ import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
@@ -211,6 +212,11 @@ async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
   let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
+  const cliSessionResumeAt =
+    params.cliSessionResumeAt ?? params.cliSessionBinding?.resumeCheckpointId;
+  if (cliSessionResumeAt !== params.cliSessionResumeAt) {
+    params = { ...params, cliSessionResumeAt };
+  }
   if (params.sessionManager) {
     // Caller-owned memory is authoritative even when empty. Correlation and native
     // bindings survive; borrowed durable paths, writers, and turn leases do not.
@@ -1024,12 +1030,17 @@ async function prepareCliRunContextWithinReadFence(
       revokeProcessToken: () => {
         revokeMcpLoopbackClientGrant(activeToken);
       },
-      activate: (captureKey: string, assertCurrent: () => void) => {
+      activate: (
+        captureKey: string,
+        assertCurrent: () => void,
+        getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"],
+      ) => {
         const activated = activateMcpLoopbackClientGrantCapture({
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
           captureKey,
           userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          getCurrentUserMessages,
           assertCurrent,
         });
         if (!activated) {
@@ -1394,6 +1405,7 @@ async function prepareCliRunContextWithinReadFence(
       (await claudeCliSessionTranscriptHasOrphanedToolUse({
         sessionId: candidateClaudeCliSessionId,
         workspaceDir: cwd,
+        throughCheckpointId: params.forkCliSessionOnResume ? params.cliSessionResumeAt : undefined,
       }));
     const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
       claudeCliTranscriptMissing && !hasManagedClaudeLiveSession

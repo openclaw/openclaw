@@ -100,6 +100,17 @@ it.each(
     }
     await recover();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+    const pending = await loadPendingDeliveries(tmpDir);
+    if (mode === "recovery" && disposition.startsWith("unidentified")) {
+      expect(pending).toEqual([
+        expect.objectContaining({
+          id: completion.deliveryId,
+          recoveryState: "unknown_after_send",
+          retryCount: 1,
+        }),
+      ]);
+    } else {
+      expect(pending).toEqual([]);
+    }
   },
 );

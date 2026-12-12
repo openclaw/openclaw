@@ -1,7 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import http from "node:http";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   listenLoopback,
   closeHttpServer,
@@ -176,7 +176,7 @@ let state: OpenClawTestState;
 let config: OpenClawConfig;
 let probe: Awaited<ReturnType<typeof startProbeServer>>;
 let scheduler: ReturnType<typeof createTestGatewayScheduler>;
-let resetWorkshopPlugin: (() => void) | undefined;
+let workshopPlugin: Awaited<ReturnType<typeof activateWorkshopPluginForTest>>;
 const contexts: PreparedCliRunContext[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
 
@@ -242,11 +242,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  resetWorkshopPlugin = (await activateWorkshopPluginForTest(config)).reset;
+  workshopPlugin = await activateWorkshopPluginForTest(config, state.workspaceDir);
 });
 
 afterEach(async () => {
-  resetWorkshopPlugin?.();
+  workshopPlugin?.reset();
   await closeSkillsWatchers(true);
 });
 
@@ -271,8 +271,15 @@ async function prepareTurn(
   name: string,
   completion: boolean,
   signal: AbortSignal,
-  skillLibraryAuthoring?: SkillLibraryAuthoringCapability,
-  agentId = "main",
+  {
+    skillLibraryAuthoring,
+    agentId = "main",
+    toolsAllow,
+  }: {
+    skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+    agentId?: string;
+    toolsAllow?: string[];
+  } = {},
 ) {
   const sessionId = "configured-" + name;
   const sessionKey = "agent:" + agentId + ":" + sessionId;
@@ -318,6 +325,7 @@ async function prepareTurn(
     model: "sonnet",
     modelHasVision: false,
     prompt: "Use the probe server.",
+    toolsAllow,
     skillsSnapshot: { prompt: "", skills: [] },
     senderIsOwner: true,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -357,6 +365,7 @@ async function prepareTurn(
   return {
     rpc,
     call,
+    preparedToolNames: context.params.cliToolAvailability?.openClaw,
     // The real grant store revokes the minted token.
     revoke: async () => {
       expect(revokeMcpLoopbackClientGrant(token)).toBe(true);
@@ -395,6 +404,57 @@ async function workshopDefinition(
   expect(listed.status).toBe(200);
   return expectDefined(listed.body.result?.tools, "MCP catalog").find((tool) => tool.name === name);
 }
+
+it("skips unrelated plugin factories when the CLI mints an empty MCP grant", async ({ signal }) => {
+  const workshop = expectDefined(
+    workshopPlugin.registry.tools.find((entry) => entry.names.includes("skill_workshop")),
+    "registered Workshop tool",
+  );
+  using factory = vi.spyOn(workshop, "factory");
+  const { port, runtime } = await mcp.startLoopbackServerForTest();
+  const uncapped = await mcp.sendRaw({
+    port,
+    token: runtime.ownerToken,
+    signal,
+    headers: mcp.jsonHeaders({ "x-session-key": "agent:main:uncapped-probe" }),
+    body: mcp.mcpToolsListBody(),
+  });
+  mcp.expectMcpToolNames(await mcp.readOkMcpPayload(uncapped), ["skill_workshop"]);
+  expect(factory).toHaveBeenCalled();
+
+  const allowed = await prepareTurn("probe-only", false, signal, { toolsAllow: ["probe__echo"] });
+  factory.mockClear();
+  const listed = await allowed.rpc("tools/list");
+  expect(listed.body.result?.tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: "probe__echo",
+        inputSchema: expect.objectContaining({ properties: { word: { type: "string" } } }),
+      }),
+      expect.objectContaining({ name: "skill_workshop" }),
+    ]),
+  );
+  expect(await allowed.call("probe__echo", { word: "granted" })).toEqual({
+    isError: false,
+    text: expect.stringContaining("probe:granted"),
+  });
+  expect((await allowed.call("skill_workshop", { action: "list" })).isError).toBe(true);
+  expect(factory).toHaveBeenCalled();
+
+  const emptyGrant = await prepareTurn("empty-grant", false, signal, { toolsAllow: [] });
+  expect(emptyGrant.preparedToolNames).toEqual([]);
+  factory.mockClear();
+  const upstreamCalls = probe.counts["tools/call"];
+  const empty = await emptyGrant.rpc("tools/list");
+  expect(empty.status).toBe(200);
+  expect(empty.body.result?.tools).toEqual([]);
+  expect(await emptyGrant.call("probe__echo", { word: "denied" })).toEqual({
+    isError: true,
+    text: "Tool not available: probe__echo",
+  });
+  expect(probe.counts["tools/call"]).toBe(upstreamCalls);
+  expect(factory).not.toHaveBeenCalled();
+});
 
 it("serves complete configured-server instructions", async ({ signal }) => {
   const turn = await prepareTurn("allowed", false, signal);
@@ -466,7 +526,7 @@ it.for(["personal", "workspace"] as const)(
       },
     };
     const name = "workshop-" + defaultTarget;
-    const humanTurn = await prepareTurn(name, false, signal, human);
+    const humanTurn = await prepareTurn(name, false, signal, { skillLibraryAuthoring: human });
     const humanDefinitions = {
       library: await workshopDefinition(humanTurn, "skill_library"),
       workshop: await workshopDefinition(humanTurn),
@@ -526,9 +586,9 @@ it.for([
     const before = await snapshot();
     const name = "workshop-" + agentId;
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, human, agentId),
+      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId }),
     );
-    const completionTurn = await prepareTurn(name, true, signal, undefined, agentId);
+    const completionTurn = await prepareTurn(name, true, signal, { agentId });
     // The plugin withholds Workshop in sandboxed runs even when tool policy allows it.
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();

@@ -3,6 +3,7 @@ import type { AgentMessage } from "./types.js";
 export const TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE = "openclaw_transcript_not_continuable";
 export const REPETITIVE_OUTPUT_ERROR_MESSAGE =
   "Repetitive output stopped. Shorten or rephrase your request before retrying.";
+export const REPETITIVE_OUTPUT_STOPPED_TEXT = "[Repetitive output stopped]";
 
 /** A tool rejected model-authored arguments during prepareArguments, before execution. */
 export class ToolArgumentValidationError extends Error {

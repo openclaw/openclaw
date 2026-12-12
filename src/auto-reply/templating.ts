@@ -239,6 +239,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ThreadStarterBody?: string;
   /** Full thread history when starting a new thread session. */
   ThreadHistoryBody?: string;
+  ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
   /** @deprecated Use `media?.[0]?.path`. */

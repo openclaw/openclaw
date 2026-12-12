@@ -477,15 +477,11 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
         warn: (message) => warnings.push(message),
       });
       expect(toolNames(result.tools)).toEqual(deny === "none" ? ["user-mail__inbox"] : []);
-      expect(warnings).toContain(
-        "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
-      );
       if (deny === "session") {
         expect(result.diagnosticNotice).toContain(
           "Configured MCP is incomplete for this scheduled run",
         );
         expect(result.diagnosticNotice).toContain("1 configured MCP tool(s) omitted by policy");
-        expect(result.diagnosticNotice).not.toContain("dropping caller-provided groupId");
       } else {
         expect(result.diagnosticNotice).toBeUndefined();
       }

@@ -47,10 +47,16 @@ Startup logs a non-fatal security warning, and audit flags `hooks.token` reuse o
 
 - `hooks.token` is short
 - `hooks.path="/"`
-- `hooks.defaultSessionKey` is unset
 - `hooks.allowedAgentIds` is unrestricted
 - request `sessionKey` overrides are enabled
 - overrides are enabled without `hooks.allowedSessionKeyPrefixes`
+
+Isolated hook runs get fresh run sessions without `hooks.defaultSessionKey`, so
+leaving it unset is not an audit finding. A fixed default key serializes requests
+sharing that key, even in isolated mode, and can cause admission timeouts while an
+earlier run is active. Set it only when that ordering is intended. Persistent
+mappings still require a stable key and reject requests without one. See
+[Hook session and agent policy](/gateway/config-hooks#hook-session-and-agent-policy).
 
 Run `openclaw doctor --fix` to rotate a persisted reused `hooks.token`, then update external hook senders to use the new token.
 

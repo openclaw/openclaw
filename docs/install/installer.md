@@ -432,6 +432,10 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
 
 ### Flow (install-cli.sh)
 
+For Git installs, the script checks the checkout for local changes before writing
+Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
+Existing non-ignored untracked files there still block an exact-commit install.
+
 <Steps>
   <Step title="Install local Node runtime">
     Downloads a pinned supported Node LTS tarball (the version is embedded in the script and updated independently, default `24.22.1`) to `<prefix>/tools/node-v<version>` and verifies SHA-256.

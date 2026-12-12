@@ -132,8 +132,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public let mimeType: String?
     public let fileName: String?
     public let artifactId: String?
-    public let url: String?
-    public let openUrl: String?
+    public internal(set) var url: String?
+    public internal(set) var openUrl: String?
     public let alt: String?
     public let width: Int?
     public let height: Int?

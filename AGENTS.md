@@ -4,10 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-Decide authority once at the start of each turn or request. `decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes turn permissions in a `TurnGrant`. Use the admitted authority throughout that work, including in-place retries. Verify saved credentials and identifiers through their admission owners.
+`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes a `TurnGrant` that tools, methods, continuations and in-place retries use. Verify saved credentials and IDs through their admission owners. Details: [Gateway operator admission](src/gateway/AGENTS.md#operator-admission).
 
-- After admission, apply the operation's data and lifetime fences and honor its abort signal. For already-admitted work, get explicit maintainer buy-in before adding live role, owner, scope, source, or policy rechecks, tool-local authority checks, or revocation generations.
-- Follow [Gateway operator admission](src/gateway/AGENTS.md#operator-admission) for fresh starts, handoffs, new permissions, and lint. Follow [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss) for committed access changes and Stop outcomes.
+- Time-of-use checks go through the admitted authority's owner, never a fresh role, owner, scope, source, device or policy derivation. Check before the effect, never after a post, commit or one-use consume. A refusal is visible and names a next step; never drop results silently.
+- Running work ends on access loss through [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss). Queued, retried, recovered or scheduled work is admitted when it starts.
 
 ## Choose good compromises
 

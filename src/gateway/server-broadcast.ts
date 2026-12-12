@@ -130,6 +130,7 @@ type PreparedFrames = {
   shutdownWithoutUpdate?: FrameBase;
   inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
+  compactTool?: FrameBase;
   delta?: FrameBase;
   reservedBytes?: number;
 };
@@ -564,6 +565,21 @@ export function createGatewayBroadcaster(params: {
           if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
             return (frames.inlineQuestion ??= frameBaseFor(questionForClient(question)));
           }
+        }
+        if (
+          toolNarrationPayload &&
+          isPlainEventPayload(payload) &&
+          isPlainEventPayload(payload.data) &&
+          payload.data.phase === "update" &&
+          sessionMessageSubscribers &&
+          !narration.isNarration(c.connId, sessionKeys) &&
+          hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS) &&
+          sessionKeys.length > 0 &&
+          !sessionKeys.some((key) => sessionMessageSubscribers.getLiveToolOutput(key).has(c.connId))
+        ) {
+          // Keep event identity and row bookkeeping intact; only omit live stdout.
+          const { partialResult: _partialResult, ...data } = payload.data;
+          return (frames.compactTool ??= frameBaseFor({ ...payload, data }));
         }
         return toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
           ? (frames.toolNarration ??= frameBaseFor(toolNarrationPayload()))

@@ -64,7 +64,7 @@ Behavior:
 - In the Control UI, a chat that yields to wait for a background command is marked as waiting while the command runs. Detached commands the chat did not yield for do not show this status. The waiting indicator is not restored after a Gateway restart, even when a durable command continues running.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
 - Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. If a hidden subagent's command already exited and nothing else runs, `sessions_yield` returns that command's result instead, and the turn continues. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
-- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling.
+- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling, and from the second consecutive empty poll it also says that further polls return nothing new until the command prints or exits.
 - Don't emulate saved reminders, recurring work or cross-session follow-ups with `sleep` loops or repeated polling; use cron for those. A one-time wait in the current conversation is one background command.
 
 ### Env overrides
@@ -222,9 +222,9 @@ existing restart and suspension behavior.
 so while the proxy is enabled every service runs as an ordinary background process and
 keeps its proxy access; no grant or binding is persisted. A
 [managed GitHub identity](/gateway/config-tools/github-identity) remains available to
-durable commands: its direct credential and Git author environment are bound at launch.
-Running commands retain that token without refresh, so a very long process can outlive a
-short-lived credential.
+durable commands. OpenClaw sets the credential and Git author environment at launch.
+On Linux and macOS, `gh` and `git` invoked through `PATH` automatically pick up credential
+refreshes while the command runs. The command's own `$GH_TOKEN` keeps its launch value.
 
 Stdout and stderr append to a per-process log under
 `$OPENCLAW_STATE_DIR/processes/`. A small ownership row in the

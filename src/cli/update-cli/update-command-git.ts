@@ -15,7 +15,6 @@ import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
 } from "../../infra/update-git-metadata.js";
-import type { CommandRunner as GlobalCommandRunner } from "../../infra/update-global-command-runner.js";
 import {
   createGlobalInstallEnv,
   resolveGlobalInstallTarget,
@@ -26,9 +25,15 @@ import {
   UPDATE_RUNNER_TIMEOUT_MS,
 } from "../../infra/update-run-timeouts.js";
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
+import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
-import { readBranchName, selectChannelTag } from "../../infra/update-runner-git-target.js";
+import {
+  readBranchName,
+  readGitReleaseSource,
+  readRemoteTagRevisions,
+  selectChannelTag,
+} from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
   UpdateRunnerOptions,
@@ -54,7 +59,7 @@ import { readPackageUpdateIdentity } from "./update-command-package-identity.js"
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
 type GitInspectionParams = {
-  runCommand: GlobalCommandRunner;
+  runCommand: UpdateRunnerCommandRunner;
   root: string;
   timeoutMs: number;
 };
@@ -119,29 +124,27 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
-  const direct = new Map<string, string>();
-  const peeled = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
-    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      if (line.trim()) {
-        return null;
-      }
-      continue;
-    }
-    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
-    if (!match) {
-      return null;
-    }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
-  }
-  return new Map([...direct, ...peeled]);
-}
-
 async function resolveCurrentRemoteTagRevision(
-  params: GitInspectionParams & { channel: Exclude<UpdateChannel, "dev" | "extended-stable"> },
+  params: GitInspectionParams & {
+    channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
+    releaseTag?: string;
+  },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
+  if (params.releaseTag) {
+    const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
+      name,
+      argv,
+      cwd,
+      runCommand: params.runCommand,
+      timeoutMs: params.timeoutMs,
+      stepIndex: 0,
+      totalSteps: 0,
+    }));
+    const source = await readGitReleaseSource(step, params.releaseTag);
+    return source?.revision
+      ? { revision: source.revision }
+      : { metadataUnreadable: "could not resolve the selected Git release tag" };
+  }
   const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
   if (remoteList?.code !== 0) {
     return { metadataUnreadable: "could not inspect configured Git remotes" };
@@ -157,7 +160,7 @@ async function resolveCurrentRemoteTagRevision(
   for (const remote of remotes) {
     const result = await runReadOnlyGitCommand({
       ...params,
-      args: ["ls-remote", "--tags", remote, "refs/tags/v*"],
+      args: ["ls-remote", "--tags", "--", remote, "refs/tags/v*"],
     });
     const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
     if (!remoteTags) {
@@ -172,8 +175,9 @@ async function resolveCurrentRemoteTagRevision(
     }
   }
   const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
-  return tag
-    ? { revision: tagRevisions.get(tag) }
+  const revision = tag && tagRevisions.get(tag);
+  return revision
+    ? { revision }
     : { metadataUnreadable: "could not resolve the selected Git release tag" };
 }
 
@@ -182,7 +186,9 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   timeoutMs: number;
   channel: UpdateChannel;
   devTarget?: DevUpdateTarget;
+  releaseTag?: string;
 }): Promise<{
+  version?: string;
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
   metadataUnreadable?: string;
@@ -198,12 +204,17 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   if (params.channel === "extended-stable") {
     return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
   }
-  if (params.channel !== "dev") {
+  const root = params.releaseTag
+    ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
+    : params.root;
+  const tagChannel = params.releaseTag ? "stable" : params.channel;
+  if (tagChannel !== "dev") {
     const resolved = await resolveCurrentRemoteTagRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
-      channel: params.channel,
+      channel: tagChannel,
+      releaseTag: params.releaseTag,
     });
     if (resolved.metadataUnreadable) {
       return { metadataUnreadable: resolved.metadataUnreadable };
@@ -216,10 +227,10 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     }
     revision = selected;
   } else {
-    const branch = await readBranchName(runCommand, params.root, params.timeoutMs);
+    const branch = await readBranchName(runCommand, root, params.timeoutMs);
     const resolved = await resolveCurrentRemoteBranchRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
       useDevDefault: branch !== DEV_BRANCH,
     });
@@ -234,12 +245,16 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   }
   const target = await readGitTargetSchemaVersions({
     runCommand,
-    root: params.root,
+    root,
     revision,
     timeoutMs: params.timeoutMs,
   });
   return target.status === "ok"
-    ? { schemaVersions: target.schemaVersions, nodeEngine: target.nodeEngine }
+    ? {
+        version: target.version,
+        schemaVersions: target.schemaVersions,
+        nodeEngine: target.nodeEngine,
+      }
     : {
         metadataUnreadable: target.reason,
         ...(target.reason.startsWith("git show ")

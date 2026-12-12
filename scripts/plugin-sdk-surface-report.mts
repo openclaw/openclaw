@@ -244,7 +244,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
       // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
-      166,
+      // +1: approved vendor-model-row-runtime lookup for hosted vendor models.
+      167,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -356,7 +357,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
       // +7: approved channel command-source types and projection helpers (#214012).
-      3971,
+      // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
+      3973,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -430,7 +432,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
       // +5: the same channel command-source projection helpers (#214012).
-      2284,
+      // +1: resolveVendorModelRow for hosted vendor models.
+      2285,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

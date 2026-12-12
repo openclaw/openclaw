@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import type { CronJob } from "../types.js";
+import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import { createCronServiceState, type CronServiceDeps } from "./state.js";
 import { wake } from "./wake.js";
 
-function createState(jobs: CronJob[] = []) {
+function createState(jobs: CronStoredJob[] = []) {
   const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
   const state = createCronServiceState({
@@ -29,7 +31,7 @@ function createState(jobs: CronJob[] = []) {
 }
 const oneShot: CronJob["schedule"] = { kind: "at", at: new Date(60_000).toISOString() };
 const restrictedHours = { start: "09:00", end: "17:00", timezone: "UTC" };
-const receiverJob = (overrides: Partial<CronJob>) =>
+const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
   makeCronJob({
     sessionTarget: "main",
     state: { nextRunAtMs: 60_000 },
@@ -98,6 +100,27 @@ describe("wake (cron timer)", () => {
       undefined,
     );
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it("skips a scheduled plugin command when choosing the next reminder for a webhook", async () => {
+    const pluginCommand = pluginCommandSchedule(10_000, {
+      parent: { agentId: "main", sessionKey: "agent:main:main", sessionId: "main-session" },
+      maxRuns: 1,
+    });
+    const command = receiverJob({
+      id: "plugin",
+      sessionTarget: `session:${pluginCommand.parent.sessionKey}`,
+      pluginCommand,
+      payload: {
+        kind: "agentTurn",
+        message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+        toolsAllow: pluginCommand.toolsAllow,
+      },
+    });
+    const reminder = receiverJob({ id: "reminder", state: { nextRunAtMs: 120_000 } });
+    const { state, deferSessionEvent } = createState([command, reminder]);
+    await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("reminder");
   });
 
   it.each<[CronJob["schedule"], string, string]>([

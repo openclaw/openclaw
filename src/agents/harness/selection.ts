@@ -47,9 +47,11 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
+  type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
@@ -219,7 +221,12 @@ export async function runAgentHarnessAttempt(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   nativeSessionRuntime?: import("../embedded-agent-runner/run/model-setup.js").PreparedNativeSessionRuntime,
 ): Promise<EmbeddedRunAttemptResult> {
-  assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  const nativeOwnsAccessProgram =
+    nativeSessionRuntime?.auth === "native" &&
+    nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
+  if (!nativeOwnsAccessProgram) {
+    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  }
   let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
   } = params;
@@ -336,10 +343,12 @@ export async function runAgentHarnessAttempt(
             }
           }
           attempt.hostCapabilities?.assertActive();
-          assertOperatorAccessProgramAllowed(
-            readRunOperatorAuthority(params),
-            params.cyberAccessProgram,
-          );
+          if (!nativeOwnsAccessProgram) {
+            assertOperatorAccessProgramAllowed(
+              readRunOperatorAuthority(params),
+              params.cyberAccessProgram,
+            );
+          }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
           }
@@ -446,6 +455,7 @@ export async function runAgentHarnessAttempt(
             harness,
             params,
           );
+          let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
@@ -459,15 +469,21 @@ export async function runAgentHarnessAttempt(
                   ? (nativeSessionRuntime.modelRef ?? null)
                   : undefined,
                 pluginAttempt.setToolPolicyScope,
+                (policies) => {
+                  toolPolicies = policies;
+                },
               );
           const effectiveAttemptParams =
             hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
               ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
               : preparedParams;
+          const preparedToolPolicies = toolPolicies;
           assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
               !nativePermissionsConsented,
+            preparedToolPolicies &&
+              (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
           );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(

@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
@@ -17,17 +18,17 @@ import {
 import { OpenClawStateLeaseError } from "../state/openclaw-state-lease.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { executeGitHubPublication } from "./github-publication-executor.js";
+import { publishGitHubWorktree } from "./github-publication-publish.js";
 import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   ensureGitHubPublicationStoreFixture as ensureGitHubPublicationStore,
   claimGitHubPublicationExecutionFixture as claimGitHubPublicationExecution,
-  createGitHubPublicationExecutionStoreFixture as createGitHubPublicationExecutionStore,
   insertRepositoryGitHubPublicationFixture as insertRepositoryGitHubPublication,
   claimRepositoryGitHubPublicationFixture as claimRepositoryGitHubPublication,
   readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication,
 } from "./github-publication-store.test-support.js";
 import { insertGitHubPublicationRequest } from "./github-publication-store.worker.js";
+import { prepareGitHubPublicationTarget } from "./github-publication-target.js";
 import { assertGitHubPublicationWorkflowChangesAllowed } from "./github-publication-workflows.js";
 import { REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS } from "./github-repository-publication-snapshot.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication-store.js";
@@ -116,6 +117,9 @@ it.each([
       git(state.root, "clone", "--bare", "--quiet", source, bare);
       git(state.root, "clone", "--quiet", bare, cloud);
       const url = "https://github.com/example/handoff-fixture.git";
+      // The fork's upstream and the origin share one local bare remote.
+      const toBare = (arg: string) =>
+        arg === url || arg === "https://github.com/upstream/handoff-fixture.git" ? bare : arg;
       git(source, "remote", "add", "origin", url);
       await registerClonedProjectRegistry({ path: source, name: "Handoff", originUrl: url });
       const scope = { agentId: "main", sessionKey: "agent:main:dashboard:handoff" };
@@ -274,7 +278,7 @@ it.each([
               createdBase = JSON.parse(String(options?.input)).base;
               return result({ html_url: "https://github.com/example/handoff-fixture/pull/2" });
             }
-            if (argv.includes("state=all")) {
+            if (argv.some((x) => x.includes("state=open"))) {
               return result([]);
             }
             if (argv.some((x) => x.includes(`/git/ref/heads/${baseBranch}`))) {
@@ -293,16 +297,12 @@ it.each([
             }
             throw new Error("Unexpected synthetic GitHub API request: " + argv.join(" "));
           }
-          const mapped = argv.map((x) => (x === url ? bare : x));
-          return actual.runCommandBuffered(mapped, options);
+          return actual.runCommandBuffered(argv.map(toBare), options);
         },
       );
       mocked.timed.mockImplementation(
         (argv: string[], options: Parameters<typeof actual.runCommandWithTimeout>[1]) =>
-          actual.runCommandWithTimeout(
-            argv.map((x) => (x === url ? bare : x)),
-            options,
-          ),
+          actual.runCommandWithTimeout(argv.map(toBare), options),
       );
       const prepareMove = createRepositoryGatewayMovePreparation({
         placements: createWorkerSessionPlacementStore(),
@@ -406,7 +406,6 @@ it.each([
         }),
       );
       const initial = claimGitHubPublicationExecution(requestId, "local-instance");
-      const execution = createGitHubPublicationExecutionStore("local-instance");
       const requester = await restoreGitHubPublicationRequester(
         readGitHubPublicationSessionLifecycle(
           { publicationKind: "shared", requestId },
@@ -415,20 +414,21 @@ it.each([
         scope,
         () => cfg,
       );
-      const published = await executeGitHubPublication({
-        initial,
-        ...execution,
-        identity: { prepare: async () => identity, isCurrent: () => true },
-        validateCustody: () => currentOwner,
-        validateAuthority: () => {
-          requester.assertCurrent();
-          return true;
-        },
+      const loaded = loadSessionEntry(scope)!;
+      const target = await prepareGitHubPublicationTarget({ worktree, identity });
+      const published = await publishGitHubWorktree({
+        row: initial,
+        cwd: worktree.path,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: scope.agentId }),
+        readCurrentEntry: () => loaded,
+        identity,
+        target,
         assertWorkflowChangesAllowed: () =>
           assertGitHubPublicationWorkflowChangesAllowed(requester),
       }).finally(requester.release);
       const localHead = git(worktree.path, "rev-parse", "HEAD");
-      expect(published).toMatchObject({ status: "published", repository: prRepository });
+      expect(published.url).toBe("https://github.com/example/handoff-fixture/pull/2");
+      expect(target.repository).toBe(prRepository);
       expect(createdBase).toBe(baseBranch);
       expect(worktree.baseRef).toBe(baseBranch);
       expect(git(source, "rev-parse", "HEAD")).toBe(baseCommit);

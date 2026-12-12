@@ -3,6 +3,7 @@ import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
@@ -41,6 +42,7 @@ type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
   | "agentHarnessId"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
   | "authProfileOverride"
   | "model"
   | "modelOverride"
@@ -262,6 +264,30 @@ async function prepareTitleSkillCommands(params: {
   );
 }
 
+function runsChatsOnly(
+  cfg: OpenClawConfig,
+  agentId: string,
+  primary: { primaryProvider: string; primaryModelId: string },
+  agentHarnessRuntimeOverride?: string,
+): boolean {
+  try {
+    const selection = resolveAgentHarnessSelectionDecision({
+      provider: primary.primaryProvider,
+      modelId: primary.primaryModelId,
+      config: cfg,
+      agentId,
+      agentHarnessRuntimeOverride,
+    });
+    return (
+      !selection.builtIn &&
+      !selection.harness.runIsolatedCompletionV2 &&
+      !selection.harness.runIsolatedCompletion
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function generateDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -275,17 +301,27 @@ async function generateDashboardSessionTitle(params: {
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
-  const primary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
-  if (!primary) {
+  const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
+  if (!sessionPrimary) {
     // No configured model can write a title; report it like a failed model.
     params.onFallback?.();
     return null;
   }
-  const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
-    provider: primary.primaryProvider,
-    entry: params.entry,
+  const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
+    provider: sessionPrimary.primaryProvider,
+    entry:
+      params.entry?.agentRuntimeOverrideSource === "user"
+        ? params.entry
+        : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,
   });
+  const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
+    ? resolveSessionUtilityPrimary(params.cfg, params.agentId)
+    : undefined;
+  const useAgentRoute =
+    agentPrimary !== undefined && !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
+  const primary = useAgentRoute ? agentPrimary : sessionPrimary;
+  const agentHarnessRuntimeOverride = useAgentRoute ? undefined : sessionRuntime;
   const { preferredProfile, primaryModelRef: regularModelRef } = primary;
   // A role that refuses every utility model skips the utility pass without an attempt;
   // the regular pass below is the session's own permitted model.

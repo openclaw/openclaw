@@ -5,12 +5,13 @@ import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.type
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
   listConfigReloadRefinementPrefixes,
   resolveConfigReloadMetadata,
+  resolvePluginInstallReloadMetadata,
 } from "./config-reload-plan.js";
 
 describe("Gateway core reload policy", () => {
@@ -403,6 +404,92 @@ describe("Gateway core reload policy", () => {
       expect(plan.hotReasons).toEqual([path]);
       expect([...plan.restartChannels]).toEqual([channelId]);
     }
+  });
+
+  describe("plugin install record timestamps", () => {
+    const install = {
+      source: "git",
+      spec: "git:github.com/acme/telemetry@abc1234",
+      installPath: "/tmp/openclaw/git/telemetry/repo",
+      gitCommit: "a".repeat(40),
+      version: "1.0.0",
+      acceptedSurfaceHash: "b".repeat(64),
+      installedAt: "2026-04-22T00:00:00.000Z",
+      resolvedAt: "2026-04-22T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-04-22T00:00:00.000Z",
+    };
+    const planInstallChange = (
+      next: Record<string, unknown>,
+      previous: Record<string, unknown> = { telemetry: install },
+    ) => {
+      const prevConfig = { plugins: { installs: previous } };
+      const nextConfig = { plugins: { installs: next } };
+      return buildGatewayReloadPlan(
+        diffConfigPaths(prevConfig, nextConfig),
+        resolvePluginInstallReloadMetadata(prevConfig, nextConfig),
+      );
+    };
+
+    it.each(["installedAt", "resolvedAt", "acceptedSurfaceAt"])(
+      "does not reload plugins when only %s is re-stamped",
+      (key) => {
+        const path = `plugins.installs.telemetry.${key}`;
+        const plan = planInstallChange({
+          telemetry: { ...install, [key]: "2026-04-23T00:00:00.000Z" },
+        });
+        expect(plan.noopPaths).toEqual([path]);
+        expect(plan.reloadPlugins).toBe(false);
+        expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+        expect(buildGatewayReloadPlan([path]).reloadPlugins).toBe(false);
+        expect(resolveConfigReloadMetadata(path).kind).toBe("none");
+      },
+    );
+
+    it("does not reload plugins for a boot maintenance re-stamp across records", () => {
+      const restamp = {
+        installedAt: "2026-04-23T00:00:00.000Z",
+        resolvedAt: "2026-04-23T00:00:00.000Z",
+        acceptedSurfaceAt: "2026-04-23T00:00:00.000Z",
+      };
+      const plan = planInstallChange(
+        {
+          telemetry: { ...install, ...restamp },
+          notes: { ...install, installedAt: restamp.installedAt },
+        },
+        { telemetry: install, notes: install },
+      );
+      expect(plan.noopPaths.toSorted()).toEqual([
+        "plugins.installs.notes.installedAt",
+        "plugins.installs.telemetry.acceptedSurfaceAt",
+        "plugins.installs.telemetry.installedAt",
+        "plugins.installs.telemetry.resolvedAt",
+      ]);
+      expect(plan.reloadPlugins).toBe(false);
+    });
+
+    it.each([
+      ["gitCommit", "c".repeat(40)],
+      ["acceptedSurfaceHash", "d".repeat(64)],
+      ["sourceSnapshotDigests", { telemetry: { contentDigest: "e".repeat(64) } }],
+    ])("still reloads plugins when %s changes with a re-stamp", (key, value) => {
+      const plan = planInstallChange({
+        telemetry: { ...install, acceptedSurfaceAt: "2026-04-23T00:00:00.000Z", [key]: value },
+      });
+      expect(plan.reloadPlugins).toBe(true);
+      expect(plan.hotReasons).toEqual([
+        expect.stringMatching(new RegExp(`^plugins\\.installs\\.telemetry\\.${key}`)),
+      ]);
+      expect(plan.noopPaths).toEqual(["plugins.installs.telemetry.acceptedSurfaceAt"]);
+    });
+
+    it("still reloads a whole install record whose id ends in a timestamp key", () => {
+      const plan = planInstallChange({
+        telemetry: install,
+        "telemetry.acceptedSurfaceAt": { source: "npm", spec: "telemetry" },
+      });
+      expect(plan.reloadPlugins).toBe(true);
+      expect(plan.noopPaths).toEqual([]);
+    });
   });
 });
 

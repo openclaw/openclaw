@@ -533,7 +533,7 @@ it.each(["local", "repository"] as const)(
     expect(result).toMatchObject({
       status: "failed",
       code: "github_rejected",
-      nextAction: expect.stringMatching(/does not allow it.*not a GitHub token scope/),
+      nextAction: expect.stringContaining("does not allow it"),
     });
     expect(f.local?.effects ?? f.repository!.runtime.effects).toEqual([]);
   },

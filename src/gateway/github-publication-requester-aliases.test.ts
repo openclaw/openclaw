@@ -159,7 +159,13 @@ it.each(forBackends(["captured alias", "later alias"] as const))(
   },
 );
 
-it.each(forBackends(["later alias removed", "request cancelled"] as const))(
+it.each(
+  forBackends([
+    "later alias removed",
+    "request cancelled",
+    "request cancelled during pull request lookup",
+  ] as const),
+)(
   "checks the accepted $backend policy during an immediate retry with $change",
   async ({ backend, change }) => {
     const f = await fixture(backend);
@@ -186,6 +192,14 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
     await releaseClaim(f, claim);
     const prepare = mocks.prepareIdentity.getMockImplementation()!;
     let preparations = 0;
+    if (change === "request cancelled during pull request lookup") {
+      // A first publication: no PR is found, so the publisher would push and create one next.
+      f.hooks.onCommand = (argv) => {
+        if (argv.some((arg) => arg.includes("pulls?head="))) {
+          controller.abort(new Error("publication retry cancelled"));
+        }
+      };
+    }
     mocks.prepareIdentity.mockImplementation(async (...args) => {
       const identity = await prepare(...args);
       preparations += 1;
@@ -193,7 +207,7 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
       if (preparations === 2) {
         if (change === "later alias removed") {
           await linkCanonicalUserProfileEmail(later, other.id);
-        } else {
+        } else if (change === "request cancelled") {
           controller.abort(new Error("publication retry cancelled"));
         }
         expect(original.requester.assertCurrent).not.toThrow();
@@ -208,13 +222,13 @@ it.each(forBackends(["later alias removed", "request cancelled"] as const))(
     expect(result).toMatchObject({
       requestId: queued.requestId,
       status: change === "later alias removed" ? "published" : "failed",
-      ...(change === "request cancelled" ? { code: "identity_changed" } : {}),
+      ...(change === "later alias removed" ? {} : { code: "identity_changed" }),
     });
     expect(f.readRequester(queued.requestId)).toEqual(original.requester.snapshot);
     expect(f.readReceipt(queued.requestId)?.request_digest).toBe(accepted.request_digest);
     expect(await visitors.store.lookup(email)).toEqual(grant);
     expect(f.publishedTitles).toEqual(change === "later alias removed" ? [input.title] : []);
-    if (change === "request cancelled") {
+    if (change !== "later alias removed") {
       expect(f.externalWrites).toEqual([]);
     }
   },

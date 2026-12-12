@@ -236,16 +236,20 @@ export function resolveStartupRestartMarker(
   ) {
     return { orphanedRun, stale, marker: undefined };
   }
+  const inCrashWindow = windows?.some(
+    (window) =>
+      selected.startedAt !== undefined &&
+      selected.startedAt >= window.startedAt &&
+      selected.startedAt < window.endedAt,
+  );
+  const operatorSource =
+    inCrashWindow || parked
+      ? retained?.requesterOperatorSource
+      : ({ kind: "unavailable", reason: "no-source" } as const);
   const marker =
     savedMarker ??
     (parked ||
-    (orphanedRun &&
-      windows?.some(
-        (window) =>
-          selected.startedAt !== undefined &&
-          selected.startedAt >= window.startedAt &&
-          selected.startedAt < window.endedAt,
-      )) ||
+    (orphanedRun && (inCrashWindow || !skip)) ||
     (selected.mainRestartRecovery &&
       selected.abortedLastRun === true &&
       selected.status === "interrupted" &&
@@ -253,12 +257,7 @@ export function resolveStartupRestartMarker(
       selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
       ? createRestartResumeMarker(
           orphanedRun
-            ? {
-                sourceRunId: orphanedRun,
-                ...(retained?.requesterOperatorSource
-                  ? { operatorSource: retained.requesterOperatorSource }
-                  : {}),
-              }
+            ? { sourceRunId: orphanedRun, ...(operatorSource && { operatorSource }) }
             : {},
         )
       : undefined);

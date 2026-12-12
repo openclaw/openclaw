@@ -2,28 +2,18 @@ import type { SessionGitHubPublicationResult } from "../../packages/gateway-prot
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
-import { decodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { readGitHubPublicationInWorker } from "../state/github-publication-worker.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
-import { createGitHubPublicationExecutionIdentity } from "./github-publication-execution-identity.js";
 import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
-import { reconcileGitHubPublicationPullRequest } from "./github-publication-pull-requests.js";
-import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
-import type { GitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   listRepositoryGitHubPublicationsAsync,
-  readRepositoryGitHubPublicationInputAsync,
   deferRepositoryGitHubPublicationClaimsAsync,
   bindRepositoryGitHubPublicationCheckpointAsync,
   failStaleRepositoryGitHubPublicationAsync,
   type GitHubPublicationTransitionAuthority,
-  type RepositoryGitHubPublicationExecutionAsync,
 } from "./github-publication-store-async.js";
 import {
-  assertReceiptOwner,
   captureCheckpoint,
   type RepositoryDiskPublicationSource,
   prepareReceiptOwner,
@@ -36,136 +26,9 @@ import type {
 } from "./worker-environments/placement-store.js";
 import { SessionWorkspaceReservationBusyError } from "./worker-environments/placement-workspace-reservation.kernel.js";
 
-export async function observeRepositoryGitHubPublication(params: {
-  execution: RepositoryGitHubPublicationExecutionAsync;
-  assertCustody: () => void;
-  beforeRetry?: boolean;
-}): Promise<SessionGitHubPublicationResult | undefined> {
-  const { execution, assertCustody } = params;
-  assertCustody();
-  if (!execution.ownsExecution()) {
-    throw new GitHubPublicationRecoveryPendingError(
-      "GitHub publication execution custody changed during reconciliation.",
-    );
-  }
-  const row = await readRepositoryGitHubPublicationInWorker(execution.row.request_id).catch(
-    (cause: unknown) => {
-      throw new GitHubPublicationRecoveryPendingError(
-        "GitHub publication receipt is unavailable; retry recovery.",
-        { cause },
-      );
-    },
-  );
-  assertCustody();
-  if (!row || !execution.ownsExecution()) {
-    throw new GitHubPublicationRecoveryPendingError(
-      "GitHub publication execution custody changed during reconciliation.",
-    );
-  }
-  const requester = decodeGitHubPublicationRequester(row.requester_authority_json);
-  // Git objects may exist before last_effect; branch and PR dispatch always record it first.
-  if (row.last_effect !== null || (!requester && row.head_commit !== null)) {
-    if (
-      !row.repository ||
-      !row.push_repository ||
-      !row.base_branch ||
-      !row.head_commit ||
-      !row.source_head_commit ||
-      !row.workspace_tree
-    ) {
-      throw new GitHubPublicationRecoveryPendingError(
-        "GitHub publication's recorded effects lack the facts needed for recovery; inspect the original target before requesting another publication.",
-      );
-    }
-    const preparedOwner = await prepareReceiptOwner(row);
-    using _ = { [Symbol.dispose]: () => preparedOwner.release() };
-
-    assertCustody();
-    const { assertCurrent, refreshIdentity } = createGitHubPublicationExecutionIdentity({
-      row,
-      validateAuthority: () => {
-        assertCustody();
-        return execution.ownsExecution();
-      },
-      assertWorkspace: () => {
-        assertReceiptOwner(row, preparedOwner);
-      },
-    });
-    let url: string | undefined;
-    try {
-      assertCurrent();
-      const knownPullRequestUrls = await readKnownRepositoryGitHubPublicationPullRequestUrls(row);
-      assertCurrent();
-      url = await reconcileGitHubPublicationPullRequest({
-        requestId: row.request_id,
-        pushRepository: row.push_repository,
-        repository: row.repository,
-        pushOwner: row.push_repository.split("/")[0]!,
-        branch: row.branch,
-        baseBranch: row.base_branch,
-        headCommit: row.head_commit,
-        workspaceTree: row.workspace_tree,
-        repositoryIntegration: true,
-        readAcceptedRequestId: async (head) =>
-          (await readRepositoryGitHubPublicationInputAsync(row, head))?.request_id,
-        parentCommit: row.previous_head_commit ?? row.source_head_commit,
-        marker: `<!-- openclaw-publication:${row.request_id} -->`,
-        knownPullRequestUrls,
-        beforeRetry: params.beforeRetry,
-        refreshIdentity,
-        assertCurrent,
-        // Older writers could overwrite a prior PR phase with a ref observation.
-        pushOnly:
-          requester && row.last_effect === "push"
-            ? row.effect_state === "observed" && row.pushed_head_commit === row.head_commit
-              ? "observed"
-              : "dispatched"
-            : undefined,
-        recordPushObserved: (headCommit) => execution.recordEffect("push", { headCommit }),
-        recordObserved: (observedUrl) =>
-          execution.recordEffect("pull_request", { url: observedUrl }),
-      });
-    } catch (observationError) {
-      throw new GitHubPublicationRecoveryPendingError(
-        "GitHub publication is unconfirmed; restore read access to the original target and retry recovery. Recorded effects are retained.",
-        { cause: observationError },
-      );
-    }
-    if (url) {
-      return {
-        requestId: row.request_id,
-        status: "published",
-        url,
-        repository: row.repository,
-        branch: row.branch,
-        headCommit: row.head_commit,
-      };
-    }
-  }
-  return undefined;
-}
-
-export async function settleDeniedRepositoryGitHubPublication(params: {
-  execution: RepositoryGitHubPublicationExecutionAsync;
-  assertCustody: () => void;
-  error: GitHubPublicationRequesterUnavailableError;
-}): Promise<SessionGitHubPublicationResult> {
-  const observed = await observeRepositoryGitHubPublication(params);
-  return projectGitHubPublicationResult(
-    await params.execution.complete(
-      observed ?? {
-        requestId: params.execution.row.request_id,
-        status: "failed",
-        ...params.error.failure,
-        message: params.error.message,
-      },
-    ),
-  );
-}
-
+/** On restart, pending rows run again from the start; every publication step is repeatable. */
 export function createRepositoryGitHubPublicationRecovery(params: {
   placements: WorkerSessionPlacementStore;
-  recovery?: GitHubPublicationRecoveryBackoff;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   disk?: RepositoryDiskPublicationSource;
   beginSharedRequest: (requestId: string) => Disposable | undefined;
@@ -173,7 +36,6 @@ export function createRepositoryGitHubPublicationRecovery(params: {
   execute: (
     row: RepositoryGitHubPublicationRow,
     assertCustody: () => void,
-    recoveryResult?: SessionGitHubPublicationResult,
     captureOnly?: boolean,
   ) => Promise<SessionGitHubPublicationResult>;
 }) {
@@ -267,7 +129,6 @@ export function createRepositoryGitHubPublicationRecovery(params: {
         ownerProfileId: null,
         pending: true,
       });
-      params.recovery?.retain(rows.map((row) => row.request_id));
       if (isStopping?.()) {
         return;
       }
@@ -284,12 +145,23 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           if (!operation) {
             continue;
           }
+          // A receipt whose session was archived, reset or moved settles as session_changed.
+          const executeOwned = async (assertCurrent: () => void, captureOnly?: boolean) => {
+            const preparedOwner = await prepareReceiptOwner(row);
+            using _ = { [Symbol.dispose]: () => preparedOwner.release() };
+            assertCurrent();
+            if (!resolveReceiptOwner(row, preparedOwner)) {
+              await failStaleRepositoryGitHubPublicationAsync(row, params.assertCurrent);
+              return undefined;
+            }
+            return await params.execute(row, assertCurrent, captureOnly);
+          };
           const execute = async () => {
             try {
               if (!row.checkpoint_ref) {
                 await placements.withRepositoryWorkspaceReservation(
                   { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
-                  (assertCurrent) => params.execute(row, assertCurrent, undefined, true),
+                  (assertCurrent) => executeOwned(assertCurrent, true),
                 );
                 const captured = await readRepositoryGitHubPublicationInWorker(row.request_id);
                 params.assertCurrent();
@@ -309,20 +181,9 @@ export function createRepositoryGitHubPublicationRecovery(params: {
                 { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
                 async (assertCurrent) => assertCurrent(),
               );
-              return await placements.withWorkspaceExclusion(
-                row.session_id,
-                async (assertCurrent) => {
-                  const preparedOwner = await prepareReceiptOwner(row);
-                  using _ = { [Symbol.dispose]: () => preparedOwner.release() };
-                  assertCurrent();
-                  const owner = resolveReceiptOwner(row, preparedOwner);
-                  if (!owner) {
-                    // Keep the exclusion through settlement; retirement needs only owner custody.
-                    await failStaleRepositoryGitHubPublicationAsync(row, params.assertCurrent);
-                    return undefined;
-                  }
-                  return await params.execute(row, assertCurrent);
-                },
+              // Keep the exclusion through settlement; retirement needs only owner custody.
+              return await placements.withWorkspaceExclusion(row.session_id, (assertCurrent) =>
+                executeOwned(assertCurrent),
               );
             } catch (error) {
               // Busy workspaces have not made a failed recovery attempt.
@@ -332,21 +193,7 @@ export function createRepositoryGitHubPublicationRecovery(params: {
               throw error;
             }
           };
-          if (params.recovery) {
-            await params.recovery.run(row, execute, (result) =>
-              placements.withWorkspaceExclusion(row.session_id, async (assertCurrent) => {
-                // Capture/attempt custody has ended; settle the current receipt without recapture.
-                const current = await readRepositoryGitHubPublicationInWorker(row.request_id);
-                assertCurrent();
-                if (!current) {
-                  throw new Error("GitHub repository publication receipt is unavailable.");
-                }
-                return params.execute(current, assertCurrent, result);
-              }),
-            );
-          } else {
-            await execute();
-          }
+          await execute();
         } catch (error) {
           if (isWorkspaceReservationBusy(error)) {
             continue;
@@ -395,38 +242,4 @@ async function readRepositoryGitHubPublicationInWorker(
     throw new Error("GitHub repository publication receipt is unavailable.");
   }
   return result.row;
-}
-
-async function readKnownRepositoryGitHubPublicationPullRequestUrls(
-  row: RepositoryGitHubPublicationRow,
-): Promise<string[]> {
-  const {
-    workspace_id,
-    push_repository,
-    repository,
-    branch,
-    base_branch,
-    identity_account_id,
-    pull_request_url,
-  } = row;
-  const result = await executeExistingOpenClawStateRead(
-    {},
-    {
-      type: "githubRepository.knownPullRequestUrls",
-      input: {
-        workspace_id,
-        push_repository,
-        repository,
-        branch,
-        base_branch,
-        identity_account_id,
-        pull_request_url,
-      },
-    },
-    { current: true },
-  );
-  if (!result) {
-    throw new Error("GitHub repository publication receipt history is unavailable.");
-  }
-  return result.urls;
 }

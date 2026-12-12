@@ -1,18 +1,21 @@
 import { isIP } from "node:net";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+  normalizeStringEntries,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
+import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
 import { resolveControlUiAllowedOrigins } from "../config/gateway-control-ui-origins.js";
 import { hasUnresolvedConfigPath, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAuthRateLimitPolicy } from "../gateway/auth-rate-limit.js";
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import { createGatewayCredentialPlan } from "../gateway/credential-planner.js";
 import { isInvalidGatewaySecret } from "../gateway/known-weak-gateway-secrets.js";
+import { resolveDefaultGatewayHttpDeny } from "../gateway/tool-resolution-authority.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { collectCoreInsecureOrDangerousFlags } from "./core-dangerous-config-flags.js";
 import { DEFAULT_GATEWAY_HTTP_TOOL_DENY } from "./dangerous-tools.js";
@@ -89,16 +92,22 @@ export function collectGatewayConfigFindings(
   const allowRealIpFallback = cfg.gateway?.allowRealIpFallback === true;
   const mdnsMode = cfg.discovery?.mdns?.mode ?? "minimal";
 
-  // HTTP /tools/invoke is intended for narrow automation, not session orchestration/admin operations.
-  // If operators opt-in to re-enabling these tools over HTTP, warn loudly so the choice is explicit.
   const gatewayToolsAllowRaw = Array.isArray(cfg.gateway?.tools?.allow)
     ? cfg.gateway?.tools?.allow
     : [];
-  const gatewayToolsAllow = new Set(
-    gatewayToolsAllowRaw.map((v) => normalizeOptionalLowercaseString(v) ?? "").filter(Boolean),
-  );
-  const reenabledOverHttp = DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter((name) =>
-    gatewayToolsAllow.has(name),
+  const gatewayHttpDeny = new Set(resolveDefaultGatewayHttpDeny("http", gatewayToolsAllowRaw));
+  const reenabledOverHttp = DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter(
+    (name) => !gatewayHttpDeny.has(name),
+  ).flatMap((name) =>
+    uniqueStrings(
+      gatewayToolsAllowRaw
+        .filter((allowed) => normalizeToolPolicyName(allowed) === normalizeToolPolicyName(name))
+        .map((allowed) =>
+          normalizeLowercaseStringOrEmpty(allowed) === name
+            ? name
+            : `${allowed.trim()} (→ ${name})`,
+        ),
+    ),
   );
   if (reenabledOverHttp.length > 0) {
     const extraRisk = bind !== "loopback" || tailscaleMode === "funnel";
@@ -435,17 +444,27 @@ export function collectGatewayConfigFindings(
     }
   }
 
-  if (bind !== "loopback" && auth.mode !== "trusted-proxy" && !cfg.gateway?.auth?.rateLimit) {
-    findings.push({
-      checkId: "gateway.auth_no_rate_limit",
-      severity: "warn",
-      title: "No auth rate limiting configured",
-      detail:
-        "gateway.bind is not loopback but no gateway.auth.rateLimit is configured. " +
-        "Without rate limiting, brute-force auth attacks are not mitigated.",
-      remediation:
-        "Set gateway.auth.rateLimit (e.g. { maxAttempts: 10, windowMs: 60000, lockoutMs: 300000 }).",
-    });
+  if (bind !== "loopback" && auth.mode !== "trusted-proxy") {
+    const policy = resolveAuthRateLimitPolicy(cfg.gateway?.auth?.rateLimit);
+    const defaults = resolveAuthRateLimitPolicy();
+    const weakenedFields = (["maxAttempts", "windowMs", "lockoutMs"] as const).filter((field) =>
+      field === "maxAttempts" ? policy[field] > defaults[field] : policy[field] < defaults[field],
+    );
+    if (weakenedFields.length > 0) {
+      findings.push({
+        checkId: "gateway.auth_no_rate_limit",
+        severity: "warn",
+        title: "Auth rate limits are weaker than the defaults",
+        detail:
+          "gateway.bind is not loopback and gateway.auth.rateLimit weakens the default brute-force protection: " +
+          weakenedFields
+            .map((field) => `${field}=${policy[field]} (default: ${defaults[field]})`)
+            .join(", ") +
+          ".",
+        remediation:
+          "Remove the weakened gateway.auth.rateLimit overrides, or configure limits at least as strict as the defaults.",
+      });
+    }
   }
 
   return findings;

@@ -1,6 +1,12 @@
-import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { resolveGitHubHost } from "../agents/github-host-runtime.js";
+import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { gitNullConfigPath } from "../infra/git-exec.js";
 import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import {
@@ -8,9 +14,25 @@ import {
   preparePersonalGitHubPublicationSelection,
   type PersonalGitHubSessionActionV2,
 } from "./github-personal-publication.js";
+import { prepareCurrentGitHubPublicationIdentity } from "./github-publication-availability.js";
 import { publicationParticipantDisplayName } from "./github-publication-content.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
+import {
+  GitHubPublicationKnownFailure,
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+  GitHubPublicationWorkspaceChangedError,
+  resolveGitHubPublicationFailure,
+} from "./github-publication-failure.js";
+import {
+  GITHUB_CREDENTIAL_ARGS,
+  runPublicationCommand,
+} from "./github-publication-git-transport.js";
+import { assertParticipantPullRequestReuse } from "./github-publication-inspect.js";
+import { publishGitHubWorktree } from "./github-publication-publish.js";
+import {
+  matchesGitHubPublicationIdentityRow,
+  projectGitHubPublicationResult,
+} from "./github-publication-receipt.js";
 import {
   isGitHubPublicationRequesterV2,
   restoreGitHubPublicationRequester,
@@ -23,11 +45,10 @@ import {
   type RepositoryGitHubPublicationExecutionAsync,
 } from "./github-publication-store-async.js";
 import { assertGitHubPublicationWorkflowChangesAllowed } from "./github-publication-workflows.js";
-import { executeRepositoryGitHubPublication } from "./github-repository-publication-executor.js";
 import {
-  observeRepositoryGitHubPublication,
-  settleDeniedRepositoryGitHubPublication,
-} from "./github-repository-publication-recovery.js";
+  readGitHubRepositoryPublicationBlob,
+  type GitHubRepositoryPublicationSnapshot,
+} from "./github-repository-publication-snapshot.js";
 import { terminalRepositoryGitHubPublication } from "./github-repository-publication-store.js";
 import {
   assertReceiptOwner,
@@ -35,11 +56,149 @@ import {
   prepareReceiptOwner,
   type RepositoryDiskPublicationSource,
 } from "./github-repository-publication-workspace.js";
+import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
+
+/**
+ * Rebuild an accepted repository checkpoint in a temporary blob-less clone: the base history and
+ * trees come from GitHub, the changed blobs from the checkpoint. HEAD is the commit to build on.
+ */
+async function materializeRepositoryCheckpoint(params: {
+  dir: string;
+  row: RepositoryGitHubPublicationRow;
+  snapshot: GitHubRepositoryPublicationSnapshot;
+  snapshotRoot: string;
+  identity: PreparedGitHubPublicationIdentity;
+  host: string;
+}) {
+  const { dir, row, snapshot } = params;
+  const env = {
+    ...params.identity.env,
+    GIT_CONFIG_GLOBAL: gitNullConfigPath(),
+    GIT_CONFIG_SYSTEM: gitNullConfigPath(),
+    GIT_TERMINAL_PROMPT: "0",
+    // Only the throwaway checkpoint commit used as a merge input needs an identity.
+    GIT_AUTHOR_NAME: "OpenClaw",
+    GIT_AUTHOR_EMAIL: "openclaw@users.noreply.github.com",
+    GIT_COMMITTER_NAME: "OpenClaw",
+    GIT_COMMITTER_EMAIL: "openclaw@users.noreply.github.com",
+  };
+  const git = async (args: string[], options: { input?: Buffer | string; index?: string } = {}) => {
+    const result = await runPublicationCommand([...GITHUB_CREDENTIAL_ARGS, ...args], {
+      cwd: dir,
+      env: options.index ? { ...env, GIT_INDEX_FILE: options.index } : env,
+      input: options.input,
+      timeoutMs: 180_000,
+    });
+    if (result.code !== 0) {
+      throw new Error(`git ${args[0]} failed while preparing the repository checkpoint.`);
+    }
+    return result.stdout.toString("utf8").trim();
+  };
+  await git(["init", "-q"]);
+  // A promisor remote lets push and the workflow check read any omitted object on demand.
+  await git(["config", "remote.origin.url", githubRepositoryUrl(row.repository!, params.host)]);
+  await git(["config", "remote.origin.promisor", "true"]);
+  await git(["config", "remote.origin.partialclonefilter", "blob:none"]);
+  await git([
+    "fetch",
+    "-q",
+    "--no-tags",
+    "--filter=blob:none",
+    "origin",
+    snapshot.baseCommit,
+    `refs/heads/${row.base_branch}`,
+  ]);
+  // The session branch carries the previous publication (or this one, after a crash).
+  const pushRemote = githubRepositoryUrl(row.push_repository!, params.host);
+  const published = (
+    await git(["ls-remote", "--refs", "--", pushRemote, `refs/heads/${row.branch}`])
+  ).split(/\s/u, 1)[0];
+  if (published) {
+    await git(["fetch", "-q", "--no-tags", "--filter=blob:none", pushRemote, published]);
+  }
+  for (const entry of snapshot.entries) {
+    if (entry.sha !== null && entry.mode !== "160000") {
+      const written = await git(["hash-object", "-w", "--stdin"], {
+        input: await readGitHubRepositoryPublicationBlob(params.snapshotRoot, entry.sha),
+      });
+      if (written !== entry.sha) {
+        throw new GitHubPublicationWorkspaceChangedError(
+          "GitHub publication checkpoint content changed.",
+        );
+      }
+    }
+  }
+  const index = path.join(dir, ".git", "openclaw-publication-index");
+  await git(["read-tree", snapshot.baseTree], { index });
+  await git(["update-index", "-z", "--index-info"], {
+    index,
+    input: snapshot.entries
+      .map((entry) =>
+        entry.sha === null
+          ? `0 ${"0".repeat(40)}\t${entry.path}\0`
+          : `${entry.mode} ${entry.sha}\t${entry.path}\0`,
+      )
+      .join(""),
+  });
+  const workspaceTree = await git(["write-tree"], { index });
+  if (workspaceTree !== snapshot.workspaceTree) {
+    throw new GitHubPublicationWorkspaceChangedError("GitHub publication checkpoint tree changed.");
+  }
+  // Continue this branch's own head (this request's, after a crash, or the previous publication's).
+  // A deleted or foreign branch head starts from the base; the push lease refuses foreign heads.
+  const parent =
+    published && (published === row.head_commit || published === row.previous_head_commit)
+      ? published
+      : snapshot.baseCommit;
+  await git(["update-ref", "HEAD", parent]);
+  // Earlier publishers merged a moved base into the branch: merge(accepted checkpoint, base).
+  // Worker checkpoints never contain that upstream content, so every later publication on this
+  // branch reapplies what the newest such merge added on top of its accepted checkpoint.
+  const integrated =
+    parent === snapshot.baseCommit
+      ? ""
+      : await git([
+          "rev-list",
+          "--first-parent",
+          "--merges",
+          "-n",
+          "1",
+          parent,
+          `^${snapshot.baseCommit}`,
+        ]);
+  if (!integrated) {
+    return { sourceHeadCommit: parent, workspaceTree };
+  }
+  const accepted = await git(["rev-parse", `${integrated}^1`]);
+  const checkpoint = await git(["commit-tree", workspaceTree, "-p", accepted], {
+    input: "OpenClaw checkpoint\n",
+  });
+  const merged = await runPublicationCommand(
+    [
+      ...GITHUB_CREDENTIAL_ARGS,
+      "merge-tree",
+      "--write-tree",
+      `--merge-base=${accepted}`,
+      integrated,
+      checkpoint,
+    ],
+    { cwd: dir, env, timeoutMs: 180_000 },
+  );
+  if (merged.code !== 0) {
+    throw new GitHubPublicationKnownFailure(
+      "The session branch has base changes that conflict with this checkpoint. Refresh the base, then retry the publication.",
+      { code: "workspace_changed" },
+    );
+  }
+  return {
+    sourceHeadCommit: parent,
+    workspaceTree: merged.stdout.toString("utf8").split("\n", 1)[0]!,
+  };
+}
 
 export function createRepositoryGitHubPublicationExecution(params: {
   instanceId: string;
   disk?: RepositoryDiskPublicationSource;
-  prepareIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   active: Map<string, string>;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent: () => void;
@@ -56,7 +215,6 @@ export function createRepositoryGitHubPublicationExecution(params: {
       assertCurrent?: () => void;
       action?: PersonalGitHubSessionActionV2;
       requester?: GitHubPublicationRequesterPolicyV2;
-      recoveryResult?: SessionGitHubPublicationResult;
       captureOnly?: boolean;
       captureRequestIds?: readonly string[];
     },
@@ -94,7 +252,6 @@ export function createRepositoryGitHubPublicationExecution(params: {
       return requester;
     };
     const assertExecution = () => {
-      // Classify source loss before personal preparation can turn it into a retryable error.
       assertReceiptOwner(row, preparedOwner);
       assertCustody();
       if (row.owner_profile_id === null) {
@@ -126,12 +283,6 @@ export function createRepositoryGitHubPublicationExecution(params: {
       return execution;
     };
     try {
-      if (context.recoveryResult) {
-        assertCustody();
-        return projectGitHubPublicationResult(
-          await (await claimExecution()).complete(context.recoveryResult),
-        );
-      }
       if (row.owner_profile_id === null) {
         if (
           context.requester &&
@@ -150,21 +301,8 @@ export function createRepositoryGitHubPublicationExecution(params: {
           releaseRequester = restored.release;
         }
       }
+      // Authority is checked once, here; a started publication may finish.
       assertExecution();
-      if (row.owner_profile_id === null && row.head_commit) {
-        const ownedExecution = await claimExecution();
-        const observed = await observeRepositoryGitHubPublication({
-          execution: ownedExecution,
-          assertCustody,
-          beforeRetry: true,
-        });
-        if (observed) {
-          assertReceiptOwner(row, preparedOwner);
-          assertCustody();
-          return projectGitHubPublicationResult(await ownedExecution.complete(observed));
-        }
-        assertExecution();
-      }
       if (
         !row.checkpoint_ref &&
         row.owner_profile_id === null &&
@@ -184,77 +322,108 @@ export function createRepositoryGitHubPublicationExecution(params: {
               prepared.authority,
             );
           }
-          assertExecution();
           if (context.captureOnly) {
             return projectGitHubPublicationResult(row);
           }
-          const actor = action ? undefined : getRequester().snapshot.actor;
-          return await executeRepositoryGitHubPublication({
-            execution: await claimExecution(),
-            requesterProfileId:
-              action?.owner ?? (actor?.kind === "operator" ? actor.profileId : undefined),
-            requester: action ? undefined : getRequester(),
-            participantDisplayName: action
-              ? undefined
-              : publicationParticipantDisplayName(getRequester()),
-            snapshot: prepared.snapshot,
-            snapshotRoot: prepared.snapshotRoot,
-            history: prepared.history,
-            prepareIntegration: params.prepareIntegration,
-            signal: (action ?? getRequester()).signal,
-            readDispatchCredential: (action ?? getRequester()).prepareDispatchCredential?.({
-              sessionId: row.session_id,
-              requestDigest: row.request_digest,
+          const owned = await claimExecution();
+          const identity = bound
+            ? await preparePersonalGitHubPublicationSelection(bound, assertExecution)
+            : await prepareCurrentGitHubPublicationIdentity(row.agent_id);
+          // Identity preparation can wait; a request cancelled meanwhile writes nothing.
+          assertExecution();
+          if (!matchesGitHubPublicationIdentityRow(row, identity)) {
+            throw new GitHubPublicationKnownFailure(
+              "The GitHub publisher changed. Retry the publication.",
+              { code: "identity_changed" },
+            );
+          }
+          const host = identity.host ?? resolveGitHubHost();
+          const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publication-"));
+          try {
+            const materialized = await materializeRepositoryCheckpoint({
+              dir,
+              row,
+              snapshot: prepared.snapshot,
+              snapshotRoot: prepared.snapshotRoot,
+              identity,
+              host,
+            });
+            const actor = action ? undefined : getRequester().snapshot.actor;
+            const published = await publishGitHubWorktree({
+              row,
+              cwd: dir,
+              materialized,
+              storePath: loaded.storePath,
+              readCurrentEntry: () => assertReceiptOwner(row, preparedOwner).loaded.entry,
+              identity,
+              target: {
+                pushRepository: row.push_repository!,
+                repository: row.repository!,
+                branch: row.branch,
+                baseBranch: row.base_branch!,
+                pushOwner: row.push_repository!.split("/")[0]!,
+                githubHost: host,
+              },
+              lastPublishedHead: row.head_commit ?? row.previous_head_commit,
+              requesterProfileId:
+                action?.owner ?? (actor?.kind === "operator" ? actor.profileId : undefined),
+              participantDisplayName: action
+                ? undefined
+                : publicationParticipantDisplayName(getRequester()),
+              assertWorkflowChangesAllowed: bound
+                ? assertExecution
+                : () => assertGitHubPublicationWorkflowChangesAllowed(getRequester()),
               assertCurrent: assertExecution,
-            }),
-            storePath: loaded.storePath,
-            readCurrentEntry: () => assertReceiptOwner(row, preparedOwner).loaded.entry,
-            assertWorkflowChangesAllowed: bound
-              ? assertExecution
-              : () => assertGitHubPublicationWorkflowChangesAllowed(getRequester()),
-            assertWorkspace: () => {
-              assertReceiptOwner(row, preparedOwner);
-            },
-            validateAuthority: () => {
-              assertExecution();
-              return true;
-            },
-            ...(bound
-              ? {
-                  identity: {
-                    prepare: () =>
-                      preparePersonalGitHubPublicationSelection(bound, assertExecution),
-                    isCurrent: (identity: PreparedGitHubPublicationIdentity) => {
-                      assertExecution();
-                      return (
-                        identity.source === "personal" &&
-                        identity.profileId === bound.profileId &&
-                        identity.account.accountId === row.identity_account_id
-                      );
-                    },
-                  },
-                }
-              : {}),
-          });
+              assertPullRequestReuse: action
+                ? undefined
+                : (url) => assertParticipantPullRequestReuse(getRequester(), url, assertExecution),
+              recordHead: ({ headCommit }) => owned.updateHead(headCommit),
+              // The pushed head chains the next publication, even when the PR step then fails.
+              recordPush: (headCommit) => owned.recordEffect("push", { headCommit }),
+            });
+            return projectGitHubPublicationResult(
+              await owned.complete({
+                requestId: row.request_id,
+                status: "published",
+                url: published.url,
+                repository: row.repository!,
+                branch: row.branch,
+                headCommit: published.headCommit,
+              }),
+            );
+          } finally {
+            await fs.rm(dir, { recursive: true, force: true });
+          }
         },
         authority,
         params.disk && { ...params.disk, captureRequestIds: context.captureRequestIds },
       );
     } catch (error) {
+      // A stop or a temporarily unreadable access policy leaves the request for the next sweep.
       if (
-        row.owner_profile_id === null &&
-        error instanceof GitHubPublicationRequesterUnavailableError
+        isAbortError(error) ||
+        error instanceof GitHubPublicationRecoveryPendingError ||
+        error instanceof GatewayOperatorAccessUnavailableError
       ) {
-        return await settleDeniedRepositoryGitHubPublication({
-          execution: await claimExecution(),
-          assertCustody,
-          error,
-        });
+        if (execution?.ownsExecution()) {
+          await execution.interrupt();
+        }
+        throw error;
       }
-      if (execution?.ownsExecution()) {
-        await execution.interrupt();
-      }
-      throw error;
+      const failure = resolveGitHubPublicationFailure(error);
+      return projectGitHubPublicationResult(
+        await (
+          await claimExecution()
+        ).complete({
+          requestId: row.request_id,
+          status: "failed",
+          ...failure,
+          message:
+            error instanceof GitHubPublicationRequesterUnavailableError
+              ? error.message
+              : "GitHub publication failed.",
+        }),
+      );
     } finally {
       releaseRequester?.();
       if (execution) {

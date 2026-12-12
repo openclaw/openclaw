@@ -13,6 +13,7 @@ import {
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
+import type { StorageOperations } from "./storage-host.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -49,6 +50,13 @@ export type Opened =
     });
 type Host = Pick<OpenClawPluginApi, "runtime">;
 const NO_GRANTS: ConversationGrants = Object.freeze({});
+type RecallOperation =
+  | "memoryCandidates"
+  | "memoryIndex"
+  | "gateIndex"
+  | "gateCandidates"
+  | "search";
+type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
 /** Main-thread owner of store resolution (spec §5, §6). Membership comes from
  * the registry's reconciled copy of configuration; physical stores come from
@@ -429,6 +437,20 @@ export class Stores {
       },
     };
     return { runtime, access };
+  }
+  async recallRead<Op extends RecallOperation>(
+    vaultId: string,
+    op: Op,
+    caller: VaultAccess,
+    ...input: RecallInput<Op> extends undefined ? [] : [RecallInput<Op>]
+  ) {
+    caller.assertCurrent();
+    const owner = this.openMaintenance(vaultId, caller.scope);
+    try {
+      return await owner.runtime.client.call(op, owner.access, ...input);
+    } finally {
+      caller.assertCurrent();
+    }
   }
   // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {

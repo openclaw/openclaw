@@ -95,6 +95,7 @@ import {
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { resolveFollowupAuthorizationKey } from "./queue/delivery-context.js";
 import { getExistingFollowupQueue, clearFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
@@ -1052,6 +1053,52 @@ describe("runPreparedReply media-only handling", () => {
     expect(followupRun.prompt).toBe("[User sent media without caption]");
     expect(followupRun.transcriptPrompt).not.toContain("starter message");
   });
+
+  it.each([
+    ["reused session", false, false, "unseen reply", "unseen reply"],
+    ["answered window", false, false, "", ""],
+    ["idle rollover", true, false, "", "prior reply and unseen reply"],
+    ["explicit reset with prompt", true, true, "", "prior reply and unseen reply"],
+  ] as const)(
+    "selects thread context for %s at prompt admission",
+    async (_turn, isNewSession, resetTriggered, reduced, expected) => {
+      const params = baseParams({
+        isNewSession,
+        resetTriggered,
+        ...turn("continue", {
+          OriginatingChannel: "slack",
+          OriginatingTo: "D123",
+          ChatType: "direct",
+        }),
+      });
+      for (const context of [params.ctx, params.sessionCtx]) {
+        context.ThreadHistoryBody = "prior reply and unseen reply";
+        context.ThreadStarterBody = "out-of-window root";
+        context.ThreadHistoryBodyForReusedSession = {
+          sessionKey: expectDefined(params.sessionKey, "thread history session key"),
+          body: reduced,
+        };
+        context.ChannelContext = {
+          chat: { commandInvocationText: "continue" },
+        };
+      }
+      await expect(runPreparedReply(params)).resolves.toEqual({ text: "ok" });
+      const { followupRun } = requireRunReplyAgentCall();
+      const threadFragments = followupRun.currentInboundContext?.fragments
+        ?.filter((fragment) => fragment.text.startsWith("[Thread"))
+        .map((fragment) => fragment.text);
+      expect(threadFragments ?? []).toEqual(
+        expected ? [`[Thread history - for context]\n${expected}`] : [],
+      );
+      expect(followupRun.currentInboundContext?.text ?? "").not.toContain("out-of-window root");
+      expect(followupRun.transcriptPrompt).not.toContain("prior reply");
+      expect(followupRun.run.channelContext).toEqual(params.ctx.ChannelContext);
+      const authorizationKey = resolveFollowupAuthorizationKey(followupRun);
+      expect(authorizationKey).toContain("continue");
+      expect(authorizationKey).not.toContain("unseen reply");
+      expect(authorizationKey).not.toContain("prior reply");
+    },
+  );
 
   it.each([
     ["disabled text command", "discord", "text-slash", false, true],

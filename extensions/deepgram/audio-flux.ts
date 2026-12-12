@@ -1,4 +1,3 @@
-// Deepgram Flux voice-note transcription uses the provider's one-shot WebSocket protocol.
 import { open } from "node:fs/promises";
 import { resolveFfmpegBin } from "openclaw/plugin-sdk/media-ffmpeg";
 import type {
@@ -17,7 +16,6 @@ import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-s
 import { setDeepgramQueryParam } from "./audio-query.js";
 
 const DEEPGRAM_FLUX_SAMPLE_RATE = 16_000;
-// Deepgram recommends 80 ms chunks. 16 kHz mono linear16 contains 32 bytes per millisecond.
 const DEEPGRAM_FLUX_AUDIO_CHUNK_BYTES = 2_560;
 const DEEPGRAM_FLUX_MAX_MESSAGE_BYTES = 1024 * 1024;
 const DEEPGRAM_FLUX_MAX_TRANSCRIPT_BYTES = 256 * 1024;
@@ -94,7 +92,6 @@ export async function transcribeDeepgramFluxAudio(params: {
     deadline,
     defaultTimeoutMs: params.request.timeoutMs,
   });
-  // Keep complete decoded audio off the heap; the workspace owns cleanup on every exit.
   await using workspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "audio-transcription-",
@@ -109,7 +106,6 @@ export async function transcribeDeepgramFluxAudio(params: {
       "-hide_banner",
       "-loglevel",
       "error",
-      // A trailing M4A index needs to seek backward over the supplied bytes.
       "-protocol_whitelist",
       "cache,pipe",
       "-read_ahead_limit",
@@ -172,7 +168,6 @@ export async function transcribeDeepgramFluxAudio(params: {
   url.searchParams.set("model", model);
   url.searchParams.set("encoding", "linear16");
   url.searchParams.set("sample_rate", String(DEEPGRAM_FLUX_SAMPLE_RATE));
-  // Deepgram's v2 contract permits language hints only on its multilingual model.
   const query = {
     ...queryOptions,
     language_hint:
@@ -265,7 +260,6 @@ export async function transcribeDeepgramFluxAudio(params: {
         if (event.type !== "TurnInfo") {
           return;
         }
-        // Silence is a stream without turns; a turn without transcript text is malformed.
         if (typeof event.transcript !== "string") {
           throw new Error("Audio transcription response missing transcript");
         }
@@ -312,14 +306,11 @@ export async function transcribeDeepgramFluxAudio(params: {
           .join(" "),
       });
     });
-    // Connection preparation consumed part of the original operation budget.
-    // Register handlers first so an exhausted budget still closes the socket safely.
     timer = setTimeout(
       () => settle({ error: new Error("Deepgram Flux transcription timed out") }),
       resolveTimeoutMs(),
     );
   }).finally(() => socket.terminate());
 
-  // A clean close after flush without turns is silence; the media runner skips it.
   return { text: transcript, model: params.model };
 }

@@ -252,7 +252,9 @@ async function createRequesterPolicySources(
   const publishedTitles: string[] = [];
   const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
+  const hooks: { onCommand?: (argv: readonly string[]) => void } = {};
   overrideCommands((argv, input) => {
+    hooks.onCommand?.(argv);
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
@@ -275,6 +277,7 @@ async function createRequesterPolicySources(
     publishedTitles,
     publishedBodies,
     externalWrites,
+    hooks,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
       invalidateOperatorRolePolicy(guestProfile);

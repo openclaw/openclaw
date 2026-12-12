@@ -147,7 +147,7 @@ export type SessionCompactResult = {
   ok?: boolean;
   compacted?: boolean;
   reason?: string;
-  result?: { tokensBefore?: number; tokensAfter?: number };
+  result?: { tokensBefore?: number; tokensAfter?: number; details?: { pending?: boolean } };
 };
 
 export type SessionResetOptions = {

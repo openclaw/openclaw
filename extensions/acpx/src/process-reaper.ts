@@ -262,6 +262,14 @@ function uniquePids(processes: AcpxProcessInfo[]): number[] {
   );
 }
 
+export async function terminateChildAcpxProcessTree(rootPid: number): Promise<void> {
+  const processes = await listPlatformProcesses();
+  if (!processes?.some((entry) => entry.pid === rootPid && entry.ppid === process.pid)) {
+    return;
+  }
+  await terminatePids(uniquePids(collectProcessTree(processes, rootPid).toReversed()), undefined);
+}
+
 async function terminatePids(
   pids: number[],
   assertCurrent: (() => void) | undefined,

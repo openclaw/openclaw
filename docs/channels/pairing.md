@@ -74,11 +74,13 @@ openclaw pairing approve telegram <CODE>
 Add `--notify` to tell the requester on the same channel. Multi-account channels
 take `--account <id>`.
 
-Unlike the Control UI's explicit checkbox, the CLI automatically bootstraps
-`commands.ownerAllowFrom` when no command owner is configured, using an entry
-such as `telegram:123456789`. This gives first-time setups an explicit owner for
-privileged commands and exec approval prompts. After an owner exists, later
-pairing approvals only grant DM access; they do not add more owners.
+CLI approval grants DM access only, matching the Control UI default. Add
+`--owner` to also make the approved sender the first command owner when
+`commands.ownerAllowFrom` has no owner configured. This grants owner-only
+commands and exec approval prompts, using an entry such as
+`telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
+that the sender is not a command owner. After an owner exists, pairing approvals
+never replace or add owners, even with `--owner`.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact

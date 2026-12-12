@@ -74,6 +74,7 @@ export type WorktreeCleanupOwnerPolicy = {
 export type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
   WorktreeMutationGuard & {
     beforeTemplateRemoval?: () => Promise<void>;
+    beforeOrphanRemoval?: () => Promise<void>;
     checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
   };
 

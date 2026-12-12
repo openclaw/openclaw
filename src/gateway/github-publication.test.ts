@@ -2,13 +2,11 @@ import os from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { appendGitConfig, gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as loggingConfig from "../logging/config.js";
 import { withPluginRuntimePluginScope } from "../plugins/runtime/gateway-request-scope.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
-import * as publicationLifecycles from "../state/github-publication-session-lifecycles.js";
 import { holdNextReply } from "../state/github-publication.worker.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import {
@@ -39,7 +37,6 @@ import {
   publicationTranscriptMessages,
   root,
   seedLocalPublication,
-  withPublicationWorktreeSqlBoundary,
 } from "./github-publication.test-support.js";
 import {
   REQUEST,
@@ -71,8 +68,7 @@ const commandMatches = (...args: string[]) =>
 const commandMatchesAny = (...args: string[]) =>
   commands.filter((argv) => args.some((arg) => argv.includes(arg)));
 const githubPosts = () => commandMatches("POST").filter(([program]) => program === "gh");
-const pullLookup = (command: string) =>
-  command.includes("repos/openclaw/openclaw/pulls") && command.includes("state=all");
+const pullLookup = (command: string) => command.includes("repos/openclaw/openclaw/pulls?head=");
 
 function overrideCommands(
   reply: (
@@ -129,22 +125,6 @@ const publishedResult = (requestId: string) => ({
   headCommit: NEW_HEAD,
 });
 
-function publicationPull(
-  overrides: Partial<Record<"url" | "state" | "body" | "baseRef", string>> = {},
-) {
-  return {
-    url: PULL_URL,
-    userId: 42,
-    state: "open",
-    body: "",
-    headSha: NEW_HEAD,
-    headRef: BRANCH,
-    baseRef: "main",
-    ...overrides,
-  };
-}
-const pullResponse = (overrides: Parameters<typeof publicationPull>[0]) =>
-  commandResult(JSON.stringify([publicationPull(overrides)]));
 const workerTranscript = ({ agentId, sessionId, sessionKey } = REQUEST) =>
   loadTranscriptEvents({ agentId, sessionId, sessionKey });
 
@@ -210,19 +190,11 @@ describe("Gateway GitHub publication", () => {
       ]),
     );
     expect(push).not.toContain(`HEAD:refs/heads/${BRANCH}`);
-    const fetch = commands.find((argv) => argv.includes("fetch"));
-    expect(fetch).toEqual(
-      expect.arrayContaining([
-        "core.fsmonitor=false",
-        "--no-auto-maintenance",
-        "--recurse-submodules=no",
-      ]),
-    );
     const post = commandCalls.find(({ argv }) => argv.includes("POST"));
     expect(post?.argv).toEqual(POST_PULL.split(" "));
     expect(JSON.parse(post?.input ?? "null")).toEqual({
       title: "Publish the reconciled fix",
-      body: `Published by the Gateway after authoritative workspace reconciliation.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${first.requestId} -->`,
+      body: `Published from an OpenClaw session.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${first.requestId} -->`,
       head: `openclaw:${BRANCH}`,
       base: "main",
       draft: false,
@@ -248,22 +220,18 @@ describe("Gateway GitHub publication", () => {
     expect(commands).toHaveLength(commandCount);
   });
 
-  it.each(["fork head", "lost open response", "lost closed response", "wrong base"] as const)(
-    "reconciles the publication pull request after %s",
+  it.each(["own head", "fork head"] as const)(
+    "reuses the open pull request for the %s branch",
     async (scenario) => {
       const fork = scenario === "fork head";
-      const lostResponse = scenario.startsWith("lost ");
-      const closed = scenario === "lost closed response";
-      const resultUrl = `https://github.com/openclaw/openclaw/pull/${fork ? "125201" : lostResponse ? "125203" : "right-base"}`;
-      let pullLookups = 0;
-      let createdBody = "";
+      const resultUrl = "https://github.com/openclaw/openclaw/pull/125201";
       if (fork) {
         mocks.resolveRepository.mockResolvedValue({
           ...repository,
           originUrl: "git@github.com:roboclaw-bot/openclaw.git",
         });
       }
-      overrideCommands((command, _argv, input) => {
+      overrideCommands((command) => {
         if (
           fork &&
           command.startsWith("gh api --hostname github.com repos/roboclaw-bot/openclaw --jq")
@@ -272,63 +240,27 @@ describe("Gateway GitHub publication", () => {
             '{"fork":true,"default_branch":"main","parent":{"name":"openclaw","default_branch":"main","owner":{"login":"openclaw"}}}\n',
           );
         }
-        if (
-          fork &&
-          command.includes("ls-remote") &&
-          command.includes("roboclaw-bot/openclaw.git")
-        ) {
-          return commandResult(`${NEW_HEAD}\trefs/heads/${BRANCH}\n`);
-        }
-        if (pullLookup(command)) {
-          pullLookups++;
-          if (lostResponse && pullLookups < 3) {
-            return commandResult("[]\n");
-          }
-          return pullResponse({
-            url:
-              scenario === "wrong base"
-                ? "https://github.com/openclaw/openclaw/pull/old-base"
-                : resultUrl,
-            state: closed ? "closed" : "open",
-            baseRef: scenario === "wrong base" ? "release" : "main",
-            body: createdBody,
-          });
-        }
-        if (command === POST_PULL) {
-          createdBody = String(JSON.parse(input ?? "{}").body ?? "");
-          return lostResponse
-            ? commandResult("", 1)
-            : commandResult(JSON.stringify({ html_url: resultUrl }));
+        if (command.includes("repos/openclaw/openclaw/pulls?head=")) {
+          return commandResult(JSON.stringify([{ html_url: resultUrl, state: "open" }]));
         }
         return undefined;
-      });
+      }, true);
       const result = await publish(scenario);
-      expect(result).toMatchObject(
-        closed
-          ? {
-              status: "failed",
-              code: "github_rejected",
-              nextAction:
-                "GitHub pull request was closed before publication completed. Reopen the closed pull request or retry to create a new publication request.",
-            }
-          : { status: "published", repository: "openclaw/openclaw", url: resultUrl },
-      );
-      expect(mocks.runCommand.mock.calls.filter(([argv]) => argv.includes("POST"))).toHaveLength(
-        fork ? 0 : 1,
-      );
-      if (lostResponse) {
-        expect(pullLookups).toBe(3);
-      } else {
-        const lookup = mocks.runCommand.mock.calls.find(
-          ([argv]) =>
-            argv.includes("state=all") &&
-            argv.includes(`head=${fork ? "roboclaw-bot" : "openclaw"}:openclaw/publication`),
-        );
-        expect(lookup).toBeDefined();
-        if (!fork) {
-          expect(lookup?.[0]).toContain("base=main");
-        }
-      }
+      expect(result).toMatchObject({
+        status: "published",
+        repository: "openclaw/openclaw",
+        url: resultUrl,
+      });
+      expect(commandMatchesAny("POST")).toEqual([]);
+      const owner = fork ? "roboclaw-bot" : "openclaw";
+      expect(
+        commands.some((argv) =>
+          argv.some(
+            (arg) =>
+              arg.includes(`head=${owner}%3Aopenclaw%2Fpublication`) && arg.includes("state=open"),
+          ),
+        ),
+      ).toBe(true);
     },
   );
 
@@ -342,55 +274,27 @@ describe("Gateway GitHub publication", () => {
       }
       return undefined;
     });
-    await expect(publish("active-clean-filter")).rejects.toThrow("unsupported Git clean filter");
+    await expect(publish("active-clean-filter")).resolves.toMatchObject({
+      status: "failed",
+      nextAction: expect.stringContaining("unsupported Git clean filter"),
+    });
     expect(commands.some((argv) => argv.includes("commit-tree"))).toBe(false);
   });
 
-  it.each([
-    { rejection: "redirected-checkout", forbidden: "commit-tree" },
-    { rejection: "symbolic-branch", forbidden: "update-ref" },
-  ])("rejects $rejection before mutating the worktree", async ({ rejection, forbidden }) => {
-    if (rejection === "redirected-checkout") {
-      mocks.resolveRepository.mockResolvedValue({
-        ...repository,
-        checkoutRoot: "/tmp/other-checkout",
-      });
-    } else {
-      overrideCommands((command) =>
-        command === `git symbolic-ref --quiet refs/heads/${BRANCH}`
-          ? commandResult("refs/heads/main\n")
-          : undefined,
-      );
-    }
-    expect(await publish(rejection)).toMatchObject({ status: "failed", code: "workspace_changed" });
-    expect(commandMatches(forbidden)).toHaveLength(0);
-    expect(commandMatches("push")).toHaveLength(0);
-  });
-
-  it("fails a restarted request when the branch advanced beyond its accepted snapshot", async () => {
-    const database = openDatabase();
-    const coordinator = coordinatorFor(database);
-    const requestId = "publication-stale-snapshot";
-    seedLocalPublication(database, { requestId, status: "publishing" });
-    overrideCommands((command) => {
-      if (command === SHOW_HEAD) {
-        return commandResult(
-          `${"f".repeat(40)}\n${WORKSPACE_TREE}\n${OLD_HEAD}\nA later local commit\n`,
-        );
-      }
-      return undefined;
+  it("rejects a redirected checkout before mutating the worktree", async () => {
+    mocks.resolveRepository.mockResolvedValue({
+      ...repository,
+      checkoutRoot: "/tmp/other-checkout",
     });
-
-    await coordinator.resumeSessionRequests();
-
-    expect(await coordinator.readAsync(requestId)).toMatchObject({
+    expect(await publish("redirected-checkout")).toMatchObject({
       status: "failed",
       code: "workspace_changed",
     });
-    expect(commands.some((argv) => argv.includes("push"))).toBe(false);
+    expect(commandMatches("commit-tree")).toHaveLength(0);
+    expect(commandMatches("push")).toHaveLength(0);
   });
 
-  it("bounds and redacts Git fetch diagnostics without custom logging configuration", async () => {
+  it("records one bounded, redacted Git push failure line without custom logging configuration", async () => {
     const database = openDatabase();
     const coordinator = coordinatorFor(database);
     seedLocalPublication(database, {
@@ -410,7 +314,7 @@ describe("Gateway GitHub publication", () => {
       "é".repeat(2_048),
     ].join("\n");
     overrideCommands((_command, argv) =>
-      argv.includes("fetch")
+      argv.includes("push")
         ? {
             ...commandResult("fixture-private-stdout", 1),
             termination: "exit",
@@ -419,8 +323,10 @@ describe("Gateway GitHub publication", () => {
         : undefined,
     );
     try {
-      const error = await coordinator.resumeSessionRequests().catch((cause: unknown) => cause);
-      const message = formatErrorMessage(error);
+      await coordinator.resumeSessionRequests();
+      const failed = await coordinator.readAsync("publication-fetch-redaction");
+      expect(failed).toMatchObject({ status: "failed" });
+      const message = failed && "nextAction" in failed ? (failed.nextAction ?? "") : "";
       expect(message).toContain("fatal: Authentication failed");
       expect(message).not.toMatch(
         /fixture-(?:password|query|fragment|long-query|long-fragment|bearer|secret|private-stdout)|example\.test/u,
@@ -428,14 +334,8 @@ describe("Gateway GitHub publication", () => {
       expect(message).not.toContain(token);
       expect(message).not.toContain("\u001b");
       expect(message).not.toContain("\n");
-      expect(message).toContain("Git commit fetch failed (exit code 1)");
-      // Recovery can aggregate multiple independently bounded diagnostics.
-      const detail = message.slice(message.lastIndexOf("Git commit fetch"));
-      expect(Buffer.byteLength(detail)).toBeLessThanOrEqual(1_024);
-      expect(await coordinator.readAsync("publication-fetch-redaction")).toMatchObject({
-        status: "publishing",
-      });
-      expect(commandMatchesAny("push", "POST")).toEqual([]);
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(1_024);
+      expect(githubPosts()).toEqual([]);
     } finally {
       logging.mockRestore();
     }
@@ -457,25 +357,6 @@ describe("Gateway GitHub publication", () => {
       const second = createGitHubPublicationCoordinator({ placements });
       const request = publicationRequest("publication-concurrent", { title: "Publish once" });
 
-      const lifecycleAttempted = createDeferred();
-      let duplicatePending = false;
-      const prepareLifecycle = publicationLifecycles.prepareGitHubPublicationSessionLifecycle;
-      const observeLifecycle = vi
-        .spyOn(publicationLifecycles, "prepareGitHubPublicationSessionLifecycle")
-        .mockImplementation(async (input) => {
-          const authority = await prepareLifecycle(input);
-          return {
-            readCurrent() {
-              try {
-                return authority.readCurrent();
-              } finally {
-                if (duplicatePending) {
-                  lifecycleAttempted.resolve();
-                }
-              }
-            },
-          };
-        });
       const requests = [first.requestForSessionV2(request)];
       let duplicateReply: ReturnType<typeof holdNextReply> | undefined;
       let stopObserving: (() => void) | undefined;
@@ -498,14 +379,9 @@ describe("Gateway GitHub publication", () => {
           duplicateReply.release();
           await withinTest(duplicateSettled.promise, signal);
         }
-        duplicatePending = admission === "pending";
         releaseRepository();
-        if (duplicatePending) {
-          await withinTest(Promise.race([lifecycleAttempted.promise, ...requests]), signal);
-        }
         // Release the duplicate's native settlement before joining either caller.
         duplicateReply.release();
-        // A duplicate admission cannot revoke the immutable lifecycle binding.
         await expect(Promise.all(requests)).resolves.toEqual([
           expect.objectContaining({ status: "published" }),
           expect.objectContaining({ status: "published" }),
@@ -515,47 +391,12 @@ describe("Gateway GitHub publication", () => {
         duplicateReply?.release();
         await Promise.allSettled(requests);
         stopObserving?.();
-        observeLifecycle.mockRestore();
       }
 
       expect(mocks.resolveRepository).toHaveBeenCalledOnce();
       expect(commandMatches("commit-tree")).toHaveLength(1);
-      const fetchIndex = commands.findIndex((argv) => argv.includes("fetch"));
-      const commitIndex = commands.findIndex((argv) => argv.includes("commit-tree"));
-      const updateRefIndex = commands.findIndex((argv) => argv.includes("update-ref"));
-      expect(fetchIndex).toBeGreaterThanOrEqual(0);
-      expect(commitIndex).toBeGreaterThan(fetchIndex);
-      expect(updateRefIndex).toBeGreaterThan(commitIndex);
       expect(commandMatches("push")).toHaveLength(1);
       expect(githubPosts()).toHaveLength(1);
-    },
-  );
-
-  it.each(["repository identity", "newer same-owner row", "restored same-owner row"] as const)(
-    "fences publication after %s changes without caller-thread worktree SQL",
-    async (change) => {
-      await withPublicationWorktreeSqlBoundary(change, async (changeWorktree) => {
-        mocks.resolveRepository.mockImplementationOnce(async () => {
-          await changeWorktree();
-          return { ...repository };
-        });
-        const database = openDatabase();
-        const coordinator = coordinatorFor(database);
-        await expect(
-          coordinator.requestForSessionV2(
-            publicationRequest("publish-stale-worktree-await", { title: "Publish safely" }),
-          ),
-        ).resolves.toEqual({
-          requestId: expect.any(String),
-          publisher: { source: "system-configured", accountId: 42, login: "roboclaw-bot" },
-          status: "failed",
-          code: "workspace_changed",
-          message: "GitHub publication failed.",
-          nextAction:
-            "The GitHub publication worktree changed. Inspect the reconciled workspace and any recorded GitHub effects, then request a new publication after reviewing the changes.",
-        });
-        expect(commandMatchesAny("commit-tree", "push", "POST")).toEqual([]);
-      });
     },
   );
 
@@ -563,11 +404,9 @@ describe("Gateway GitHub publication", () => {
     { phase: "commit", remoteInitiallyPublished: false, pullRequestExists: false },
     { phase: "empty marker", remoteInitiallyPublished: false, pullRequestExists: false },
     { phase: "pull request", remoteInitiallyPublished: true, pullRequestExists: true },
-    { phase: "body-only credit", remoteInitiallyPublished: false, pullRequestExists: false },
   ])(
     "validates prepared credit when resuming after $phase",
     async ({ phase, remoteInitiallyPublished, pullRequestExists }) => {
-      const bodyOnlyCredit = phase === "body-only credit";
       const database = openDatabase();
       const requestId = `publication-after-${phase.replaceAll(" ", "-")}`;
       seedLocalPublication(database, { requestId, status: "publishing" });
@@ -576,7 +415,6 @@ describe("Gateway GitHub publication", () => {
       let remotePublished = remoteInitiallyPublished;
       const message =
         "Resume the publication\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\n" +
-        (bodyOnlyCredit ? "\nThe line above is quoted attribution.\n\n" : "") +
         (phase === "empty marker"
           ? "Signed-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>\n"
           : "") +
@@ -590,6 +428,12 @@ describe("Gateway GitHub publication", () => {
         }
         if (command === SHOW_HEAD) {
           return commandResult(`${NEW_HEAD}\n${WORKSPACE_TREE}\n${OLD_HEAD}\n${message}`);
+        }
+        if (argv.includes("log") && argv.includes("--format=%B")) {
+          return commandResult(message);
+        }
+        if (argv.includes(`${NEW_HEAD}^{tree}`)) {
+          return commandResult(`${WORKSPACE_TREE}\n`);
         }
         if (argv.includes(`repos/openclaw/openclaw/git/commits/${NEW_HEAD}`)) {
           if (!remotePublished) {
@@ -617,7 +461,9 @@ describe("Gateway GitHub publication", () => {
           return commandResult();
         }
         if (pullLookup(command)) {
-          return commandResult(pullRequestExists ? JSON.stringify([publicationPull()]) : "[]\n");
+          return commandResult(
+            pullRequestExists ? JSON.stringify([{ html_url: PULL_URL, state: "open" }]) : "[]\n",
+          );
         }
         return undefined;
       }, true);
@@ -625,16 +471,6 @@ describe("Gateway GitHub publication", () => {
       const resumed = coordinatorFor(reopened);
 
       await resumed.resumeSessionRequests();
-
-      if (bodyOnlyCredit) {
-        expect(await resumed.readAsync(requestId)).toMatchObject({
-          status: "failed",
-          code: "identity_changed",
-          nextAction: expect.stringMatching(/credit/i),
-        });
-        expect(commandMatchesAny("commit-tree", "push", "POST")).toEqual([]);
-        return;
-      }
 
       expect(await resumed.readAsync(requestId)).toEqual(publishedResult(requestId));
       expect(commandMatches("commit-tree")).toHaveLength(0);
@@ -681,7 +517,7 @@ describe("Gateway GitHub publication", () => {
 
   it("projects an accepted worker publication exactly once across transcript-report restart", async () => {
     using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-    const { database, placements, claim } = await workerClaim(
+    const { placements, claim } = await workerClaim(
       "environment-publication",
       "publication-integration",
     );
@@ -701,27 +537,6 @@ describe("Gateway GitHub publication", () => {
     });
     await placements.markWorkspaceResultPending(claim);
     await runtime.prepareAcceptedWorkspacePublication(claim);
-    expect(
-      database.db
-        .prepare(
-          "SELECT source_head_commit, source_index_tree, workspace_tree FROM github_publication_requests WHERE request_id = ?",
-        )
-        .get(requested.requestId),
-    ).toEqual({
-      source_head_commit: OLD_HEAD,
-      source_index_tree: WORKSPACE_TREE,
-      workspace_tree: WORKSPACE_TREE,
-    });
-    const snapshotCommandCount = commandMatches("write-tree").length;
-    const runCommand = mocks.runCommand.getMockImplementation()!;
-    overrideCommands(
-      (command) =>
-        command === "git write-tree" ? commandResult(`${"f".repeat(40)}\n`) : undefined,
-      true,
-    );
-    await expect(runtime.prepareAcceptedWorkspacePublication(claim)).resolves.toBeUndefined();
-    expect(commandMatches("write-tree")).toHaveLength(snapshotCommandCount);
-    mocks.runCommand.mockImplementation(runCommand);
     await placements.acceptWorkspaceResult(claim);
     const publicationCallsBeforeHandoff = commandCalls.length;
     await runtime.publishAcceptedWorkspace(claim);

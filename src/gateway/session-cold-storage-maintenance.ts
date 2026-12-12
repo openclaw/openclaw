@@ -74,6 +74,7 @@ export function startSessionColdStorageMaintenance(params: {
       status.lastError = null;
       status.archivedTranscripts = 0;
       status.externalizedTranscripts = 0;
+      delete status.detachedSessions;
       inFlight = runWithGatewayDetachedWorkAdmission(
         async () => {
           await previousDrain;
@@ -87,10 +88,16 @@ export function startSessionColdStorageMaintenance(params: {
             onProgress: (progress) => {
               status.archivedTranscripts = progress.archivedTranscripts;
               status.externalizedTranscripts = progress.externalizedTranscripts;
+              if (progress.detachedSessions !== undefined) {
+                status.detachedSessions = progress.detachedSessions;
+              }
             },
           });
           status.archivedTranscripts = result.archivedTranscripts;
           status.externalizedTranscripts = result.externalizedTranscripts;
+          if (result.detachedSessions !== undefined) {
+            status.detachedSessions = result.detachedSessions;
+          }
         },
         "runtime:session-cold-storage",
         scheduler.signal,

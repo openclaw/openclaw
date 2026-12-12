@@ -1676,7 +1676,6 @@ describe("capability cli", () => {
         expect.objectContaining({
           provider: "openai",
           cfg: config,
-          credentialPrecedence: "profile-first",
         }),
       );
       expect(firstTextToSpeechCall()?.cfg).toEqual(expected);

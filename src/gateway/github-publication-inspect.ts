@@ -144,7 +144,6 @@ export async function inspectOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   session: PublicationSessionIdentity;
   requester: GitHubPublicationRequesterPolicyV2;
-  forRebase?: boolean;
   assertCurrent: () => void;
 }): Promise<{
   result: Inspection;
@@ -192,7 +191,6 @@ export async function inspectOwnGitHubPullRequest(params: {
       authority.operatorWrite ? authority.assertOperatorWrite : undefined,
     ),
     assertCurrent: assertRequester,
-    forRebase: params.forRebase,
     requireAuthorship: Boolean(params.requester.snapshot.participation),
     verifyPublication: params.requester.snapshot.participation
       ? async (body, url) => {
@@ -261,7 +259,6 @@ export async function readOwnGitHubPullRequest(params: {
   agentId: string;
   reader: ReturnType<typeof captureOwnGitHubPullRequestReader>;
   assertCurrent: () => void;
-  forRebase?: boolean;
   requireAuthorship?: boolean;
   verifyPublication?: (body: string, url: string) => Promise<boolean>;
 }) {
@@ -338,14 +335,15 @@ export async function readOwnGitHubPullRequest(params: {
   };
   const baseRepository = repositoryFacts(await read(`repos/${target.repository}`));
   // Shared reader access alone must never disclose a private PR's existence or author.
-  const privateReaders = new Set<number>();
+  let linkedIds = admittedIds;
   if (baseRepository.private && !operatorWrite) {
+    linkedIds = [];
     for (const accountId of admittedIds) {
       if (await hasAccountAccess(baseRepository.name, accountId)) {
-        privateReaders.add(accountId);
+        linkedIds.push(accountId);
       }
     }
-    if (!privateReaders.size) {
+    if (!linkedIds.length) {
       throw unavailable();
     }
   }
@@ -373,41 +371,7 @@ export async function readOwnGitHubPullRequest(params: {
   ) {
     throw unavailable();
   }
-  const needsContribution = !operatorWrite && !admittedIds.includes(pr.user.id) && !ownPublication;
-  if (needsContribution && params.requireAuthorship) {
-    throw new Error(
-      "This PR is not authored by a GitHub account linked to you or your original shared publication.",
-    );
-  }
-  const contributorAccountId =
-    needsContribution &&
-    !params.forRebase &&
-    pr.user.id === identity.account.accountId &&
-    typeof pr.head.sha === "string" &&
-    commitPattern.test(pr.head.sha)
-      ? await findGitHubPullRequestContributor({
-          read,
-          repository: baseRepository.name,
-          number: target.number,
-          headCommit: pr.head.sha,
-          accountIds: baseRepository.private ? [...privateReaders] : admittedIds,
-        })
-      : undefined;
-  if (
-    baseRepository.private &&
-    !operatorWrite &&
-    !params.forRebase &&
-    !privateReaders.has(pr.user.id) &&
-    !ownPublication &&
-    contributorAccountId === undefined
-  ) {
-    throw unavailable();
-  }
-  if (!params.forRebase && needsContribution && contributorAccountId === undefined) {
-    throw new Error(
-      "This PR is not authored by a GitHub account linked to you, and no linked account was verified as a contributor to this publisher's PR. Continue in the original publication conversation or ask a full-write maintainer to assist.",
-    );
-  }
+  const author = { id: pr.user.id, login: pr.user.login };
   const base = refFacts(pr.base, baseRepository);
   let headRepository: ReturnType<typeof repositoryFacts> | undefined;
   if (pr.head.repo !== null) {
@@ -419,41 +383,71 @@ export async function readOwnGitHubPullRequest(params: {
     if (
       headRepository.id !== candidate.id ||
       headRepository.name !== candidate.name ||
-      (publicContinuation && headRepository.private) ||
-      (!params.forRebase &&
-        headRepository.private &&
-        !operatorWrite &&
-        headRepository.id !== baseRepository.id &&
-        !(contributorAccountId !== undefined
-          ? await hasAccountAccess(headRepository.name, contributorAccountId)
-          : await hasAccess(headRepository.name, pr.user.id, pr.user.login)))
+      (publicContinuation && headRepository.private)
     ) {
       throw unavailable();
     }
   }
   const head = headRepository ? refFacts(pr.head, headRepository) : null;
-  if (params.forRebase && !operatorWrite) {
-    const owner =
-      isRecord(pr.head.repo) && isRecord(pr.head.repo.owner) ? pr.head.repo.owner : undefined;
-    let writable = false;
-    for (const accountId of baseRepository.private ? privateReaders : admittedIds) {
+  const owner =
+    isRecord(pr.head.repo) && isRecord(pr.head.repo.owner) ? pr.head.repo.owner : undefined;
+  const maintainerCanModify = pr.maintainer_can_modify === true;
+  const canWriteBranch = async () => {
+    for (const accountId of linkedIds) {
       if (
         head &&
         ((owner?.type === "User" && owner.id === accountId) ||
           (await hasAccountAccess(head.repository, accountId, true)) ||
-          (pr.maintainer_can_modify === true &&
+          (maintainerCanModify &&
             owner?.type === "User" &&
             head.repositoryId !== base.repositoryId &&
             (!headRepository?.private || (await hasAccountAccess(head.repository, accountId))) &&
             (await hasAccountAccess(base.repository, accountId, true))))
       ) {
-        writable = true;
-        break;
+        return true;
       }
     }
-    if (!writable) {
-      throw new Error("Your linked GitHub account needs write access to the PR branch.");
+    return false;
+  };
+  // Every action asks the same question: is this the person's PR, or can a linked account write its branch?
+  let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
+    ? undefined
+    : (repository) => hasAccess(repository, author.id, author.login);
+  if (!operatorWrite && !ownPublication && !linkedIds.includes(author.id)) {
+    if (params.requireAuthorship) {
+      throw new Error(
+        "This PR is not authored by a GitHub account linked to you or your original shared publication.",
+      );
     }
+    const contributorAccountId =
+      author.id === identity.account.accountId &&
+      typeof pr.head.sha === "string" &&
+      commitPattern.test(pr.head.sha)
+        ? await findGitHubPullRequestContributor({
+            read,
+            repository: baseRepository.name,
+            number: target.number,
+            headCommit: pr.head.sha,
+            accountIds: linkedIds,
+          })
+        : undefined;
+    if (contributorAccountId !== undefined) {
+      readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
+    } else if (await canWriteBranch()) {
+      readsPrivateHead = undefined;
+    } else {
+      throw new Error(
+        "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
+      );
+    }
+  }
+  if (
+    headRepository?.private &&
+    headRepository.id !== baseRepository.id &&
+    readsPrivateHead &&
+    !(await readsPrivateHead(headRepository.name))
+  ) {
+    throw unavailable();
   }
   const result: Inspection = {
     url: pr.html_url,
@@ -510,7 +504,6 @@ export async function performSelectedGitHubPullRequestAction(
     pullRequestUrl: params.pullRequestUrl,
     session: { ...session, sessionId: loaded.entry.sessionId },
     requester: admitted.requester,
-    forRebase: params.action === "rebase",
     assertCurrent: () => {
       selected.readCurrent();
     },

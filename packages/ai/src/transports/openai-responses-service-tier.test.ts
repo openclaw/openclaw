@@ -26,6 +26,8 @@ async function fixture(
   opts: {
     signal?: AbortSignal;
     native?: boolean;
+    persistent?: boolean;
+    supportedServiceTiers?: string[];
     onRejected?: () => void;
     wrapStream?: Parameters<typeof createResponsesStreamWithRecovery>[0]["wrapStream"];
   } = {},
@@ -45,16 +47,26 @@ async function fixture(
   const request = {
     model: model.id,
     stream: true,
-    service_tier: "ultrafast",
+    service_tier: opts.persistent ? "priority" : "ultrafast",
     input: [{ role: "user", content: "Hello" }],
   } satisfies Parameters<typeof createResponsesStreamWithRecovery>[0]["request"];
+  if (opts.persistent) {
+    Object.assign(request, { reasoning: { experimental: { persistent: { deadline: "24h" } } } });
+  }
   const stream = await createResponsesStreamWithRecovery({
     client,
-    model: opts.native === false ? { ...model, baseUrl: "https://proxy.example/v1" } : model,
+    model: {
+      ...model,
+      ...(opts.native === false ? { baseUrl: "https://proxy.example/v1" } : {}),
+      ...(opts.supportedServiceTiers && {
+        compat: { supportedServiceTiers: opts.supportedServiceTiers },
+      }),
+    },
     request,
     buildFullHistoryRequest: () => request,
     requestOptions: { signal: opts.signal },
-    canRetryStream: () => true,
+    preserveReasoningChain: opts.persistent,
+    canRetryStream: () => !opts.persistent,
     wrapStream: opts.wrapStream,
     onServiceTierRejected: (tier) => {
       rejected.push(tier);
@@ -81,6 +93,17 @@ function expectTiers(result: Awaited<ReturnType<typeof fixture>>, tiers: string[
   expect(result.rejected).toEqual(tiers.slice(0, -1));
 }
 
+it("changes only the tier when the initial Persistent request gets an HTTP tier rejection", async () => {
+  const result = await fixture(
+    (attempt) =>
+      attempt === 1 ? Response.json({ error: rejection }, { status: 400 }) : sse([complete]),
+    { persistent: true },
+  );
+  expectTiers(result, ["priority", "default"]);
+  expect(result.bodies[1]).toEqual({ ...result.bodies[0], service_tier: "default" });
+  expect(result.events).toEqual([complete]);
+});
+
 it("recovers HTTP and streamed tier rejections without changing input", async () => {
   const result = await fixture((attempt) => {
     if (attempt === 1) {
@@ -94,6 +117,22 @@ it("recovers HTTP and streamed tier rejections without changing input", async ()
     expect(body.input).toEqual([{ role: "user", content: "Hello" }]);
   }
   expect(result.events).toEqual([created, complete]);
+});
+
+it.each(["http", "stream"])("skips disallowed Fast after a %s tier rejection", async (kind) => {
+  const result = await fixture(
+    (attempt) => {
+      if (attempt > 1) {
+        return sse([complete]);
+      }
+      return kind === "http"
+        ? Response.json({ error: rejection }, { status: 400 })
+        : sse([failed()]);
+    },
+    { supportedServiceTiers: ["default", "ultrafast"] },
+  );
+  expect(result.error).toBeUndefined();
+  expectTiers(result, ["ultrafast", "default"]);
 });
 
 it.each([

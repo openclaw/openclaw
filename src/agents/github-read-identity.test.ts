@@ -101,6 +101,10 @@ const assertActive =
   };
 
 it("publishes only authoritative process-native configuration and retires an invalidated sample", async () => {
+  const configDir = tempDirs.make("github-native-config-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  const rewriteHosts = (content: string) =>
+    fs.writeFile(path.join(configDir, "hosts.yml"), content);
   run
     .mockResolvedValueOnce(commandResult("", 1))
     .mockResolvedValueOnce(commandResult('{"hosts":{}}'));
@@ -108,6 +112,7 @@ it("publishes only authoritative process-native configuration and retires an inv
   expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
   expect(readNativeGitHubConfiguration("other.example.com")).toBe("unknown");
   run.mockResolvedValue(commandResult("", 1));
+  await rewriteHosts("github.com: {}\n");
   await refreshNativeGitHubConfiguration();
   expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
   run.mockResolvedValue(commandResult("synthetic-native-token"));
@@ -120,6 +125,23 @@ it("publishes only authoritative process-native configuration and retires an inv
   gate.resolve(commandResult("synthetic-native-token"));
   await sampling;
   expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
+});
+
+it("resamples a known native configuration only after gh rewrites hosts.yml", async () => {
+  const configDir = tempDirs.make("github-native-sample-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  run.mockResolvedValue(commandResult("synthetic-native-token"));
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledOnce();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("configured");
+  await fs.writeFile(path.join(configDir, "hosts.yml"), "github.com:\n  user: synthetic\n");
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(2);
+  clearNativeGitHubTokenCache();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(3);
 });
 
 describe("native GitHub identity absence", () => {

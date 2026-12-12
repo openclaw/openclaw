@@ -300,7 +300,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           candidates: (request) =>
             run(
               false,
-              async ({ client: storage, vaultId }, guarded) => {
+              async (runtime, guarded) => {
                 if (guarded.scope.visibility === "conversation") {
                   return {
                     hits: [],
@@ -320,18 +320,26 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
                 const limit = integer(request.limit, 48, 200);
-                const candidates = await storage.call("memoryCandidates", guarded, {
-                  kind: request.kind,
-                  limit,
-                });
+                const candidates = await stores.recallRead(
+                  runtime.vaultId,
+                  "memoryCandidates",
+                  guarded,
+                  {
+                    kind: request.kind,
+                    limit,
+                  },
+                );
                 const result = {
                   hits: candidates.records.map((record) => ({
-                    reference: reference(record, vaultId),
+                    reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
                     // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
-                      { label: `knowledge:${record.id}`, reference: reference(record, vaultId) },
+                      {
+                        label: `knowledge:${record.id}`,
+                        reference: reference(record, runtime.vaultId),
+                      },
                     ],
                     automaticRecall: {
                       eligible: true,

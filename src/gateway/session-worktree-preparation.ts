@@ -78,6 +78,8 @@ import {
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
 
+const SESSION_BRANCH_SLUG_MAX_LENGTH = 40;
+
 /**
  * Resolve registered sources identically for dashboard and native child sessions.
  * This hands out source, so restricted requesters get a fresh visibility answer.
@@ -317,7 +319,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(params.label ?? ""),
+      suggestedName: slugifyWorktreeTitle(params.label ?? "", SESSION_BRANCH_SLUG_MAX_LENGTH),
       signal: params.signal,
       commitGuard,
       withSource,

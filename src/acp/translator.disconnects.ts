@@ -197,6 +197,9 @@ export class AcpTranslatorDisconnects {
       if (!currentPending) {
         continue;
       }
+      if (result?.status === "pending") {
+        void currentPending.confirmAcceptance?.();
+      }
       // Chat can finish before the same run publishes its reply. Give that reply
       // the existing grace window, then recover from committed history.
       const disposition = result?.terminalReply?.disposition;

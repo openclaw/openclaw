@@ -178,7 +178,14 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ackQueued: ack.owned,
     ...(publishAppUpdate
       ? { noticeInApp: true }
-      : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
+      : ack.skipped
+        ? {
+            acknowledgement:
+              "⬆️ Updating OpenClaw… Automatic completion notices aren’t available for this conversation. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+            message:
+              "Reply with the update acknowledgement. Do not wait for a completion notice, run shell commands, or restart anything.",
+          }
+        : { acknowledgement: renderUpdateRunNotice(run, "ack") ?? undefined }),
     result: { status: "ok", mode: "unknown", steps: [], durationMs: 0 },
   });
   wakeUpdateRunWatcher(run.runId);

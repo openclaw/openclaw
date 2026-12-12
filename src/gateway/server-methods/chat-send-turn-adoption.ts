@@ -307,6 +307,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         lateFollowup.deliver.ownsCompletion(params.originatingChannel)
       ) {
         params.context.addChatRun(runId, {
+          chatSend: true,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           clientRunId: params.runId,

@@ -41,8 +41,8 @@ In groups and forum topics, an explicit mention of the configured bot handle add
 
     For one-owner bots, prefer `dmPolicy: "allowlist"` with explicit numeric `allowFrom` IDs over depending on previous pairing approvals.
 
-    Common confusion: DM pairing approval does not mean "this sender is authorized everywhere." Pairing grants DM access only. If no command owner exists yet, the first approved pairing also sets `commands.ownerAllowFrom`. That gives owner-only commands and exec approvals an explicit operator account. Group sender authorization still comes from explicit config allowlists.
-    To be authorized for both DMs and group commands with one identity, put your numeric Telegram user ID in `channels.telegram.allowFrom`. For owner-only commands, make sure `commands.ownerAllowFrom` contains `telegram:<your user id>`.
+    Common confusion: DM pairing approval does not mean "this sender is authorized everywhere." Pairing grants DM access only. To also set `commands.ownerAllowFrom` when no command owner exists yet, approve with `openclaw pairing approve telegram <code> --owner` or select the Control UI's explicit owner checkbox. That gives owner-only commands and exec approvals an explicit operator account. Group sender authorization still comes from explicit config allowlists.
+    To be authorized for both DMs and group commands with one identity, put your numeric Telegram user ID in `channels.telegram.allowFrom`. For owner-only commands, make sure `commands.ownerAllowFrom` contains `telegram:<your user id>`. If the sender is already approved, run [`openclaw doctor`](/cli/doctor) for the exact config command; the consumed pairing code cannot be reused.
 
     Use `channels.telegram.direct.<chatId>.tools` to set the built-in tool policy for one DM. `toolsBySender` selects a sender-specific policy by typed sender key such as `channel:telegram:<userId>` or `id:<userId>`:
 

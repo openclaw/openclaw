@@ -40,9 +40,9 @@ import {
 import {
   clampWithDefault,
   deriveSessionName,
+  formatProcessListLabel,
   readEnvInt,
   sliceLogLines,
-  truncateMiddle,
 } from "./bash-tools.shared.js";
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
@@ -149,7 +149,10 @@ function resolvePollWaitMs(value: unknown) {
   return 0;
 }
 
-function recordPollRetrySuggestion(sessionId: string, hasNewOutput: boolean): number | undefined {
+function recordPollRetrySuggestion(
+  sessionId: string,
+  hasNewOutput: boolean,
+): ReturnType<typeof recordCommandPoll> | undefined {
   try {
     const sessionState = getDiagnosticSessionState({ sessionId });
     return recordCommandPoll(sessionState, sessionId, hasNewOutput);
@@ -363,7 +366,7 @@ export function createProcessTool(
             ),
           );
         const lines = sessions.map((s) => {
-          const label = s.name ? truncateMiddle(s.name, 80) : truncateMiddle(s.command, 120);
+          const label = formatProcessListLabel(s.command);
           const timeoutReason =
             "exitReason" in s &&
             (s.exitReason === "overall-timeout" || s.exitReason === "no-output-timeout")
@@ -486,10 +489,17 @@ export function createProcessTool(
             ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
             : "";
           const hasNewOutput = output.length > 0;
-          const retryInMs = recordPollRetrySuggestion(sessionId, hasNewOutput);
+          const poll = recordPollRetrySuggestion(sessionId, hasNewOutput);
           const runtime = describeRunningSession(scopedSession);
-          const exitWake = hasNewOutput ? undefined : describeExitWake(scopedSession);
-          const exitWakeHint = exitWake ? ` ${exitWake} instead of polling.` : "";
+          const wakesThisSession =
+            !defaults?.scopeKey || scopedSession.scopeKey === defaults.scopeKey;
+          const exitWake =
+            hasNewOutput || !wakesThisSession ? undefined : describeExitWake(scopedSession);
+          const exitWakeHint = !exitWake
+            ? ""
+            : poll && poll.emptyPolls >= 2
+              ? ` Nothing new in ${poll.emptyPolls} polls in a row. ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
+              : ` ${exitWake} instead of polling.`;
           const text =
             aggregateOutputNote +
             retainedOutputNote +
@@ -506,7 +516,7 @@ export function createProcessTool(
               name: deriveSessionName(scopedSession.command),
               stdinWritable: runtime.stdinWritable,
               waitingForInput: runtime.waitingForInput,
-              ...(typeof retryInMs === "number" ? { retryInMs } : {}),
+              ...(poll ? { retryInMs: poll.retryInMs } : {}),
             }),
             () => delivery.acknowledge(),
           );
@@ -617,6 +627,7 @@ export function createProcessTool(
               return failText("No key data provided.");
             }
             await writeProcessStdin(stdin, data);
+            resetPollRetrySuggestion(sessionId);
             const text =
               `Sent ${data.length} bytes to session ${sessionId}.` +
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
@@ -636,6 +647,7 @@ export function createProcessTool(
             }
           }
           await writeProcessStdin(stdin, payload);
+          resetPollRetrySuggestion(sessionId);
           if (inputAction === "write" && params.eof) {
             signal?.throwIfAborted();
             stdin.end();

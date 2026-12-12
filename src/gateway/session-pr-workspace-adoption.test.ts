@@ -50,10 +50,10 @@ import {
 } from "../state/user-profile-writes.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as integration from "./github-pr-workspace-integration.js";
 import { performSessionGitHubPreparation } from "./github-pr-workspace-preparation.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import * as availability from "./github-publication-availability.js";
-import * as baseRefresh from "./github-publication-base-refresh.js";
 import * as inspect from "./github-publication-inspect.js";
 import * as preflight from "./github-publication-pr-preflight.js";
 import * as requester from "./github-publication-requester.js";
@@ -589,15 +589,20 @@ function stubPullRequestPreparation(sessionKey: string) {
         [Symbol.dispose]() {},
       }) as never,
   );
+  // Host-side Git integration has its own boundary tests; this file proves admission and adoption.
   const integrate = vi
-    .spyOn(baseRefresh, "integrateManagedWorkspaceSource")
-    .mockImplementation(async (params) => {
-      await params.source!.accept();
+    .spyOn(integration, "prepareWorkspacePullRequest")
+    .mockImplementation(async (workspace, _params, input) => {
+      await integration.writeBinding(workspace, {
+        ...structuredClone(pullRequest),
+        ...(input.origin ? { origin: input.origin } : {}),
+        preparedHeadCommit: pullRequest.head.commit,
+      });
       return {
-        status: "refreshed",
-        repository: "guest/repo",
-        baseBranch: "main",
-        baseCommit: "b".repeat(40),
+        status: "prepared",
+        url: pullRequest.url,
+        headCommit: pullRequest.head.commit,
+        headChanged: false,
         changedPaths: ["pr.txt"],
         conflictPaths: [],
         review: { mode: "local", base: "b".repeat(40) },

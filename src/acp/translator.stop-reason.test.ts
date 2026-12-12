@@ -169,6 +169,19 @@ it("keeps accepted prompts pending when the deadline recheck times out", async (
   expect(prompt.settlement).not.toHaveBeenCalled();
 });
 
+it("delivers a queued follow-up after reconnecting without the send acknowledgement", async () => {
+  const wait = vi
+    .fn()
+    .mockReturnValueOnce(timeout)
+    .mockReturnValue({ status: "pending", timeoutPhase: "queue" });
+  const h = timedHarness({ send: throwClose, wait });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await h.finish(prompt, { message: { content: [{ type: "text", text: "Queued answer" }] } });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["Queued answer"]);
+});
+
 it.each([true, false])(
   "recovers the ended run's late history at the deadline (reply metadata arrives: %s)",
   async (withMetadata) => {

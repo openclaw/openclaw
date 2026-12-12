@@ -1252,6 +1252,9 @@ const enSettings = {
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
     modelsAvailableOne: "{available} of 1 model available",
+    modelAvailabilityUnknown: "1 model · availability unknown",
+    modelsAvailabilityUnknown: "{count} models · availability unknown",
+    modelsAvailabilityPartial: "{count} models · {available} available · {unknown} unknown",
     noStats: "No live usage data reported by this provider.",
     viewUsage: "View usage",
     row: {
@@ -1331,6 +1334,8 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       saved: "API key saved.",
+      outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
+      outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
       checkFailed: "The provider didn’t accept this key. Enter a different one.",
@@ -2397,6 +2402,7 @@ const enSettings = {
     sessionStorage: {
       title: "Session storage",
       description: "Chat counts and disk usage across agent databases.",
+      limits: "Session maintenance limits",
       transcripts: "Chats",
       transcriptCounts: "{hot} uncompressed · {cold} archived",
       database: "Databases",
