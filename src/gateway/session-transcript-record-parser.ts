@@ -1,4 +1,4 @@
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
@@ -78,6 +78,95 @@ function extractJsonStringFieldSuffix(source: string, field: string): string | u
     return readNonBlankString(safeParseJson(`"${match[1]}"`));
   }
   return undefined;
+}
+
+const JSON_WS = new Set([9, 10, 13, 32]);
+const JSON_VALUE_DELIMITERS = new Set([9, 10, 13, 32, 34, 44, 58, 91, 93, 123, 125]);
+
+function extractOversizedMessageTransport(line: string): Record<string, unknown> | undefined {
+  const ws = (start: number) => {
+    let pos = start;
+    while (pos >= 0 && pos < line.length && JSON_WS.has(line.charCodeAt(pos))) {
+      pos++;
+    }
+    return pos;
+  };
+  const scanString = (start: number, limit = line.length) => {
+    for (let i = start + 1; i < limit; i++) {
+      const code = line.charCodeAt(i);
+      if (code === 34) {
+        return i + 1;
+      }
+      i += code === 92 ? 1 : 0;
+    }
+    return -1;
+  };
+  const skipValue = (start: number, limit = line.length) => {
+    let pos = start;
+    const first = pos < limit ? line.charCodeAt(pos) : -1;
+    if (first === 34) {
+      return scanString(pos, limit);
+    }
+    if (first !== 123 && first !== 91) {
+      while (pos < limit && !JSON_VALUE_DELIMITERS.has(line.charCodeAt(pos))) {
+        pos++;
+      }
+      return pos > start ? pos : -1;
+    }
+    const stack = [first === 123 ? 125 : 93];
+    for (pos++; pos < limit && stack.length > 0; pos++) {
+      const code = line.charCodeAt(pos);
+      if (code === 34) {
+        pos = scanString(pos, limit) - 1;
+        if (pos < 0) {
+          return -1;
+        }
+      } else if (code === 123 || code === 91) {
+        stack.push(code === 123 ? 125 : 93);
+      } else if ((code === 125 || code === 93) && stack.pop() !== code) {
+        return -1;
+      }
+    }
+    return stack.length === 0 ? pos : -1;
+  };
+
+  let pos = ws(0);
+  outer: for (const targetKey of ["message", "__openclaw", "transport"]) {
+    if (line.charCodeAt(pos) !== 123) {
+      return undefined;
+    }
+    pos = ws(pos + 1);
+    while (pos < line.length && line.charCodeAt(pos) === 34) {
+      const keyEnd = scanString(pos);
+      const colon = ws(keyEnd);
+      if (line.charCodeAt(colon) !== 58) {
+        return undefined;
+      }
+      const valueStart = ws(colon + 1);
+      if (
+        (keyEnd - pos - 2 === targetKey.length && line.startsWith(targetKey, pos + 1)) ||
+        (keyEnd - pos <= targetKey.length * 6 + 2 &&
+          line.slice(pos, keyEnd).includes("\\") &&
+          safeParseJson(line.slice(pos, keyEnd)) === targetKey)
+      ) {
+        pos = valueStart;
+        continue outer;
+      }
+      pos = ws(skipValue(valueStart));
+      if (line.charCodeAt(pos) !== 44) {
+        return undefined;
+      }
+      pos = ws(pos + 1);
+    }
+    return undefined;
+  }
+  const maxBytes = MAX_TRANSCRIPT_PARSE_LINE_BYTES / 8;
+  const end =
+    line.charCodeAt(pos) === 123 ? skipValue(pos, Math.min(line.length, pos + maxBytes)) : -1;
+  const raw = end > pos ? line.slice(pos, end) : "";
+  const transport =
+    raw && Buffer.byteLength(raw, "utf8") <= maxBytes ? safeParseJsonRecord(raw) : undefined;
+  return transport && jsonUtf8Bytes(transport) <= maxBytes ? transport : undefined;
 }
 
 function recoverOversizedMultimodalTranscriptRecord(
@@ -281,6 +370,7 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const idempotencyKey =
     extractJsonStringFieldPrefix(prefix, "idempotencyKey") ??
     extractJsonStringFieldSuffix(line, "idempotencyKey");
+  const transport = extractOversizedMessageTransport(line);
   const record: Record<string, unknown> = {
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),
@@ -290,7 +380,7 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
       role,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
-      __openclaw: { truncated: true, reason: "oversized" },
+      __openclaw: { ...(transport ? { transport } : {}), truncated: true, reason: "oversized" },
     },
   };
   return {
