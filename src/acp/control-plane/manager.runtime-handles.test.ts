@@ -505,6 +505,7 @@ describe("AcpSessionManager backend failover", () => {
       }
       await expect(f.turn(`persist-${failureMode}`)).rejects.toMatchObject({
         code: "ACP_SESSION_INIT_FAILED",
+        message: "OpenClaw couldn't save the conversation change and did not send the message.",
         ...(failureMode === "rejected" ? { cause } : {}),
       });
       expect(f.primary.close).toHaveBeenCalledOnce();

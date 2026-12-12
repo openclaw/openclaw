@@ -316,7 +316,7 @@ export async function ensureManagerRuntimeHandle(
   const persistError = (cause?: unknown) =>
     new AcpRuntimeError(
       "ACP_SESSION_INIT_FAILED",
-      `Could not persist ACP metadata for ${params.sessionKey}.`,
+      "OpenClaw couldn't save the conversation change and did not send the message.",
       { ...(cause !== undefined ? { cause } : {}), detailCode: ACP_METADATA_PERSIST_FAILED },
     );
   let persistingIdentity = false;
