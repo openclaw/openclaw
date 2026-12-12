@@ -134,6 +134,14 @@ internal class WearRealtimeTalkController(
         }
       },
       onError = { _, message -> Log.w(TAG, message) },
+      onSettled = { activeSession ->
+        synchronized(lifecycleStateLock) {
+          // A consult may end without any speech; do not leave "Agent working" behind.
+          if (sessionId == activeSession.relaySessionId && _snapshot.value.status == WearRealtimeTalkStatus.THINKING) {
+            updateActiveState(ActiveTalkState.Listening)
+          }
+        }
+      },
     )
 
   suspend fun start(
@@ -543,7 +551,7 @@ internal class WearRealtimeTalkController(
           } else {
             playbackEndsAtMillis = 0L
             playbackIdleJob?.cancel()
-            updateActiveStateIfCurrent(owner, activeSessionId, ActiveTalkState.Listening)
+            updateIdleStateIfCurrent(owner, activeSessionId)
           }
         }
       }
@@ -640,8 +648,28 @@ internal class WearRealtimeTalkController(
         while (SystemClock.elapsedRealtime() < playbackEndsAtMillis) {
           delay(20L)
         }
-        updateActiveStateIfCurrent(owner, activeSessionId, ActiveTalkState.Listening)
+        updateIdleStateIfCurrent(owner, activeSessionId)
       }
+  }
+
+  /**
+   * State once the watch has nothing left to play. While a consult is still running the spoken
+   * part was only the interim filler, so the watch keeps showing "Agent working".
+   */
+  private fun updateIdleStateIfCurrent(
+    owner: WearRealtimeAttemptOwner,
+    activeSessionId: String,
+  ) {
+    synchronized(lifecycleStateLock) {
+      if (!isCurrent(owner, activeSessionId)) return
+      updateActiveState(
+        if (realtimeAgentCoordinator.hasPendingConsult(activeSessionId)) {
+          ActiveTalkState.Thinking
+        } else {
+          ActiveTalkState.Listening
+        },
+      )
+    }
   }
 
   fun readReply(

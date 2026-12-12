@@ -78,6 +78,8 @@ internal class RealtimeAgentCoordinator(
     Log.w(TAG, message)
   },
   private val onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
+  /** Runs after a consult ended (result, error or failure) once the session has no consult left. */
+  private val onSettled: (RealtimeAgentSession) -> Unit = {},
   private val maxCachedCompletions: Int = MAX_CACHED_COMPLETIONS,
 ) {
   private val lock = Any()
@@ -167,6 +169,7 @@ internal class RealtimeAgentCoordinator(
             supervisor.cancel()
             synchronized(lock) { correlationJobs.remove(job) }
             finishPending(pendingCall)
+            notifySettled(session)
           }
           val shouldStart =
             synchronized(lock) {
@@ -379,19 +382,23 @@ internal class RealtimeAgentCoordinator(
   ) {
     val scope = synchronized(lock) { sessionScope.takeIf { activeSession == run.session } } ?: return
     scope.launch {
-      when (completion.state) {
-        "final" -> {
-          val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
-          submitResult(
-            run.session,
-            run.callId,
-            buildJsonObject { put("text", JsonPrimitive(text)) },
-          )
-        }
+      try {
+        when (completion.state) {
+          "final" -> {
+            val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
+            submitResult(
+              run.session,
+              run.callId,
+              buildJsonObject { put("text", JsonPrimitive(text)) },
+            )
+          }
 
-        "aborted", "error" -> {
-          submitError(run.session, run.callId, completion.state)
+          "aborted", "error" -> {
+            submitError(run.session, run.callId, completion.state)
+          }
         }
+      } finally {
+        notifySettled(run.session)
       }
     }
   }
@@ -461,6 +468,23 @@ internal class RealtimeAgentCoordinator(
     } catch (err: Throwable) {
       onError(session, "realtime submitToolResult failed: ${err.message ?: err::class.simpleName}")
     }
+  }
+
+  /** True while a consult of the active session still waits for its run or for the run's result. */
+  fun hasPendingConsult(relaySessionId: String): Boolean =
+    synchronized(lock) {
+      val session = activeSession?.takeIf { it.relaySessionId == relaySessionId } ?: return@synchronized false
+      hasPendingConsultLocked(session)
+    }
+
+  private fun hasPendingConsultLocked(session: RealtimeAgentSession): Boolean {
+    if (runs.values.any { it.session == session }) return true
+    return pendingCalls.any { it.session == session && !it.failed }
+  }
+
+  private fun notifySettled(session: RealtimeAgentSession) {
+    val settled = synchronized(lock) { activeSession == session && !hasPendingConsultLocked(session) }
+    if (settled) onSettled(session)
   }
 
   private fun isActive(session: RealtimeAgentSession): Boolean = synchronized(lock) { activeSession == session }

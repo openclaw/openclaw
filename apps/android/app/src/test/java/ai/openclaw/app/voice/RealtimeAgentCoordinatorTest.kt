@@ -260,6 +260,68 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
+  fun `consult stays pending until its result is submitted and then settles once`() =
+    runTest {
+      val ack = CompletableDeferred<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") ack.await() else "{}" },
+          onSettled = settled::add,
+        )
+      val session = RealtimeAgentSession("relay-1", "session-1")
+      coordinator.beginSession(session)
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+
+      assertTrue(coordinator.consult("call-1"))
+      runCurrent()
+      assertTrue(coordinator.hasPendingConsult("relay-1"))
+      assertFalse(coordinator.hasPendingConsult("relay-other"))
+
+      ack.complete("""{"runId":"run-1"}""")
+      runCurrent()
+      assertTrue("The acknowledged run still owes its result", coordinator.hasPendingConsult("relay-1"))
+      assertTrue(settled.isEmpty())
+
+      assertTrue(coordinator.complete("session-1", "run-1", "done"))
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertEquals(listOf(session), settled)
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+    }
+
+  @Test
+  fun `failed consult settles and overlapping consults settle after the last one`() =
+    runTest {
+      val acks = List(2) { CompletableDeferred<String>() }
+      var requestIndex = 0
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") acks[requestIndex++].await() else "{}" },
+          onSettled = settled::add,
+        )
+      val session = RealtimeAgentSession("relay-1", "session-1")
+      coordinator.beginSession(session)
+
+      coordinator.consult("call-1")
+      coordinator.consult("call-2")
+      runCurrent()
+      acks[0].completeExceptionally(IllegalStateException("gateway offline"))
+      runCurrent()
+      assertTrue(coordinator.hasPendingConsult("relay-1"))
+      assertTrue(settled.isEmpty())
+
+      acks[1].completeExceptionally(IllegalStateException("gateway offline"))
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertEquals(listOf(session), settled)
+
+      coordinator.endSession()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+    }
+
+  @Test
   fun `forced consult reports working then returns gateway errors`() =
     runTest {
       val errors = mutableListOf<String>()
@@ -579,6 +641,7 @@ class RealtimeAgentCoordinatorTest {
     onWorking: (RealtimeAgentSession) -> Unit = {},
     onError: (String) -> Unit = {},
     onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
+    onSettled: (RealtimeAgentSession) -> Unit = {},
     maxCachedCompletions: Int = 128,
   ): RealtimeAgentCoordinator {
     calls = mutableListOf()
@@ -591,6 +654,7 @@ class RealtimeAgentCoordinatorTest {
       onWorking = onWorking,
       onError = { _, message -> onError(message) },
       onUnhandledCompletion = onUnhandledCompletion,
+      onSettled = onSettled,
       maxCachedCompletions = maxCachedCompletions,
     )
   }
