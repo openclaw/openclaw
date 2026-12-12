@@ -1,6 +1,13 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { RequestListener } from "node:http";
+import {
+  createServer as createHttp2Server,
+  type Http2ServerRequest,
+  type Http2ServerResponse,
+  type ServerHttp2Session,
+} from "node:http2";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import { BedrockClient } from "@aws-sdk/client-bedrock";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
@@ -254,7 +261,127 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     expirationMs: number;
     tokenRequests: number;
     credentialRequests: number;
+    imdsV1RejectedRequests: number;
   };
+
+  type CapturedBedrockHttpRequest = {
+    method: string;
+    path: string;
+    authorization: string | undefined;
+    securityToken: string | undefined;
+  };
+
+  function encodeEventStreamFrame(eventType: string, payload: Record<string, unknown>): Buffer {
+    const headerChunks: Buffer[] = [];
+    for (const [name, value] of [
+      [":message-type", "event"],
+      [":event-type", eventType],
+      [":content-type", "application/json"],
+    ] as const) {
+      const nameBytes = Buffer.from(name, "utf8");
+      const valueBytes = Buffer.from(value, "utf8");
+      const chunk = Buffer.alloc(1 + nameBytes.length + 1 + 2 + valueBytes.length);
+      chunk.writeUInt8(nameBytes.length, 0);
+      nameBytes.copy(chunk, 1);
+      chunk.writeUInt8(7, 1 + nameBytes.length);
+      chunk.writeUInt16BE(valueBytes.length, 2 + nameBytes.length);
+      valueBytes.copy(chunk, 4 + nameBytes.length);
+      headerChunks.push(chunk);
+    }
+    const headersBuf = Buffer.concat(headerChunks);
+    const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
+    const totalLen = 12 + headersBuf.length + bodyBuf.length + 4;
+    const frame = Buffer.alloc(totalLen);
+    frame.writeUInt32BE(totalLen, 0);
+    frame.writeUInt32BE(headersBuf.length, 4);
+    frame.writeUInt32BE(crc32(frame.subarray(0, 8)) >>> 0, 8);
+    headersBuf.copy(frame, 12);
+    bodyBuf.copy(frame, 12 + headersBuf.length);
+    frame.writeUInt32BE(crc32(frame.subarray(0, totalLen - 4)) >>> 0, totalLen - 4);
+    return frame;
+  }
+
+  async function withBedrockRuntimeHttp2Server(
+    run: (url: string, requests: CapturedBedrockHttpRequest[]) => Promise<void>,
+  ) {
+    const requests: CapturedBedrockHttpRequest[] = [];
+    const sessions = new Set<ServerHttp2Session>();
+    const server = createHttp2Server((req: Http2ServerRequest, res: Http2ServerResponse) => {
+      const requestPath = typeof req.headers[":path"] === "string" ? req.headers[":path"] : "";
+      const method = typeof req.headers[":method"] === "string" ? req.headers[":method"] : "";
+      const authorization =
+        typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+      const securityToken =
+        typeof req.headers["x-amz-security-token"] === "string"
+          ? req.headers["x-amz-security-token"]
+          : undefined;
+      requests.push({ method, path: requestPath, authorization, securityToken });
+      req.resume();
+      if (requestPath.includes("/invoke")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ embedding: [3, 4] }));
+        return;
+      }
+      if (requestPath.includes("/converse-stream")) {
+        res.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
+        res.end(
+          Buffer.concat([
+            encodeEventStreamFrame("messageStart", { role: "assistant" }),
+            encodeEventStreamFrame("contentBlockDelta", {
+              contentBlockIndex: 0,
+              delta: { text: "ok" },
+            }),
+            encodeEventStreamFrame("contentBlockStop", { contentBlockIndex: 0 }),
+            encodeEventStreamFrame("messageStop", { stopReason: "end_turn" }),
+          ]),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not Found");
+    });
+    server.on("session", (session) => {
+      sessions.add(session);
+      session.on("close", () => sessions.delete(session));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected TCP address for Bedrock HTTP/2 test server");
+    }
+    try {
+      await run(`http://127.0.0.1:${address.port}`, requests);
+    } finally {
+      for (const session of sessions) {
+        session.destroy();
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  }
+
+  function createBedrockControlPlaneHandler(
+    requests: CapturedBedrockHttpRequest[],
+  ): RequestListener {
+    return (req, res) => {
+      requests.push({
+        method: req.method ?? "",
+        path: req.url ?? "",
+        authorization:
+          typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+        securityToken:
+          typeof req.headers["x-amz-security-token"] === "string"
+            ? req.headers["x-amz-security-token"]
+            : undefined,
+      });
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ modelSummaries: [] }));
+    };
+  }
 
   function createImdsV2Server(initial: Partial<ImdsV2State> = {}) {
     const state: ImdsV2State = {
@@ -265,6 +392,7 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       expirationMs: Date.now() + 3_600_000,
       tokenRequests: 0,
       credentialRequests: 0,
+      imdsV1RejectedRequests: 0,
       ...initial,
     };
     const handler: RequestListener = (req, res) => {
@@ -286,6 +414,7 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
         return;
       }
       if (req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
+        state.imdsV1RejectedRequests += 1;
         res.writeHead(401);
         res.end("Unauthorized");
         return;
@@ -320,156 +449,157 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
   }
 
   it.each(["stream", "discovery", "embedding", "probe"] as const)(
-    "recovers from transient IMDSv2 token PUT failure on %s",
+    "recovers from transient IMDSv2 token PUT failure on unmocked %s",
     async (surface) => {
       await setupEmptyAwsEnv(`bedrock-imds-retry-${surface}-`);
       const { state, handler } = createImdsV2Server({ failTokenAttempts: 1 });
       await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
         if (surface === "probe") {
           await expect(hasAwsCredentials()).resolves.toBe(true);
-        } else if (surface === "embedding") {
-          const { resolved, settled } = captureEmbeddingCredentials();
-          const { provider } = await createBedrockEmbeddingProvider({ config: {}, model: "" });
-          await expect(provider.embed("memory")).resolves.toEqual([1, 0]);
-          await settled();
-          expect(resolved).toEqual(["TEST_A"]);
         } else if (surface === "discovery") {
-          const resolved: string[] = [];
-          const pending: Promise<void>[] = [];
-          vi.spyOn(BedrockClient.prototype, "send").mockImplementation(function (
-            this: BedrockClient,
-          ) {
-            pending.push(
-              this.config.credentials().then((credentials) => {
-                resolved.push(credentials.accessKeyId);
-              }),
-            );
-            return { $metadata: {}, modelSummaries: [] };
+          const requests: CapturedBedrockHttpRequest[] = [];
+          await withAwsServer(
+            createBedrockControlPlaneHandler(requests),
+            "AWS_ENDPOINT_URL_BEDROCK",
+            async () => {
+              const sdk = await loadBedrockControlPlaneSdk();
+              const client = sdk.createClient("us-east-1");
+              try {
+                const response = await client.send(sdk.createListFoundationModelsCommand());
+                expect(response.modelSummaries).toEqual([]);
+              } finally {
+                client.destroy();
+              }
+            },
+          );
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+          expect(requests[0]?.securityToken).toBe("synthetic-session-A");
+        } else if (surface === "embedding") {
+          await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+            const { provider } = await bedrockMemoryEmbeddingProviderAdapter.create({
+              config: {},
+              agentDir: tempDirs.make("bedrock-agent-"),
+              model: "",
+              remote: { baseUrl },
+            });
+            await expect(provider?.embed("memory")).resolves.toEqual([0.6, 0.8]);
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+            expect(requests[0]?.securityToken).toBe("synthetic-session-A");
           });
-          const sdk = await loadBedrockControlPlaneSdk();
-          const client = sdk.createClient("us-east-1");
-          try {
-            await client.send(sdk.createListFoundationModelsCommand());
-          } finally {
-            client.destroy();
-          }
-          await Promise.all(pending);
-          expect(resolved).toEqual(["TEST_A"]);
         } else {
-          const resolved: string[] = [];
-          const pending: Promise<void>[] = [];
-          vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(function (
-            this: BedrockRuntimeClient,
-          ) {
-            pending.push(
-              this.config.credentials().then((credentials) => {
-                resolved.push(credentials.accessKeyId);
-              }),
-            );
-            return { $metadata: {}, stream: streamEvents([stopEvent]) };
+          await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+            const result = await streamSimpleBedrock(
+              bedrockModel({ baseUrl, reasoning: false }),
+              userContext(),
+            ).result();
+            expect(result.stopReason).toBe("stop");
+            expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+            expect(requests[0]?.securityToken).toBe("synthetic-session-A");
           });
-          const result = await streamSimpleBedrock(model, userContext()).result();
-          expect(result.stopReason).toBe("stop");
-          await Promise.all(pending);
-          expect(resolved).toEqual(["TEST_A"]);
         }
-        expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
+        expect(state.imdsV1RejectedRequests).toBe(1);
+        expect(state.tokenRequests).toBe(2);
         expect(state.credentialRequests).toBe(1);
       });
     },
   );
 
-  it("shares IMDS credentials across turns and serves still-valid cached credentials when pre-expiry refresh fails", async () => {
+  it("reuses IMDS credentials across unmocked Bedrock surfaces and falls back to still-valid cached credentials when pre-expiry refresh fails", async () => {
     await setupEmptyAwsEnv("bedrock-imds-shared-");
     const now = Date.now();
     const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
     const { state, handler } = createImdsV2Server({
+      failTokenAttempts: 1,
       generation: "A",
       expirationMs: now + 3_600_000,
     });
+    const controlRequests: CapturedBedrockHttpRequest[] = [];
     await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
-      const resolved: string[] = [];
-      const pending: Promise<void>[] = [];
-      const runtimeSendSpy = vi
-        .spyOn(BedrockRuntimeClient.prototype, "send")
-        .mockImplementation(function (this: BedrockRuntimeClient) {
-          pending.push(
-            this.config.credentials().then((credentials) => {
-              resolved.push(credentials.accessKeyId);
-            }),
-          );
-          return {
-            $metadata: {},
-            body: new TextEncoder().encode('{"embedding":[1,0]}'),
-            stream: streamEvents([stopEvent]),
-          };
-        });
-      vi.spyOn(BedrockClient.prototype, "send").mockImplementation(function (this: BedrockClient) {
-        pending.push(
-          this.config.credentials().then((credentials) => {
-            resolved.push(credentials.accessKeyId);
-          }),
-        );
-        return { $metadata: {}, modelSummaries: [] };
-      });
+      await withAwsServer(
+        createBedrockControlPlaneHandler(controlRequests),
+        "AWS_ENDPOINT_URL_BEDROCK",
+        async () => {
+          await withBedrockRuntimeHttp2Server(async (baseUrl, runtimeRequests) => {
+            const streamModel = bedrockModel({ baseUrl, reasoning: false });
+            const adapterResult = await bedrockMemoryEmbeddingProviderAdapter.create({
+              config: {},
+              agentDir: tempDirs.make("bedrock-agent-"),
+              model: "",
+              remote: { baseUrl },
+            });
+            expect(adapterResult.provider?.id).toBe("bedrock");
 
-      const [firstTurn, secondTurn, probeResult] = await Promise.all([
-        streamSimpleBedrock(model, userContext()).result(),
-        streamSimpleBedrock(model, userContext()).result(),
-        hasAwsCredentials(),
-      ]);
-      expect(firstTurn.stopReason).toBe("stop");
-      expect(secondTurn.stopReason).toBe("stop");
-      expect(probeResult).toBe(true);
+            const sdk = await loadBedrockControlPlaneSdk();
+            const controlClient = sdk.createClient("us-east-1");
+            const [firstTurn, secondTurn, firstEmbedding] = await Promise.all([
+              streamSimpleBedrock(streamModel, userContext()).result(),
+              streamSimpleBedrock(streamModel, userContext()).result(),
+              adapterResult.provider?.embed("first"),
+              controlClient.send(sdk.createListFoundationModelsCommand()).finally(() => {
+                controlClient.destroy();
+              }),
+            ]);
+            expect(firstTurn.stopReason).toBe("stop");
+            expect(secondTurn.stopReason).toBe("stop");
+            expect(firstEmbedding).toEqual([0.6, 0.8]);
+            await expect(adapterResult.provider?.embed("second")).resolves.toEqual([0.6, 0.8]);
+            await expect(hasAwsCredentials()).resolves.toBe(true);
 
-      const sdk = await loadBedrockControlPlaneSdk();
-      const controlClient = sdk.createClient("us-east-1");
-      try {
-        await controlClient.send(sdk.createListFoundationModelsCommand());
-      } finally {
-        controlClient.destroy();
-      }
-      const { provider } = await createBedrockEmbeddingProvider({ config: {}, model: "" });
-      await expect(provider.embed("first")).resolves.toEqual([1, 0]);
-      await expect(provider.embed("second")).resolves.toEqual([1, 0]);
-      await Promise.all(pending);
+            expect(state.imdsV1RejectedRequests).toBe(1);
+            expect(state.tokenRequests).toBe(2);
+            expect(state.credentialRequests).toBe(1);
+            expect(controlRequests).toHaveLength(1);
+            expect(runtimeRequests).toHaveLength(4);
+            for (const req of [...runtimeRequests, ...controlRequests]) {
+              expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+              expect(req.securityToken).toBe("synthetic-session-A");
+            }
 
-      expect(state.credentialRequests).toBe(1);
-      expect(resolved).toEqual(["TEST_A", "TEST_A", "TEST_A", "TEST_A", "TEST_A"]);
+            // Enter the pre-expiry refresh window while IMDS is unavailable: serve still-valid TEST_A.
+            runtimeRequests.length = 0;
+            state.failAllTokenRequests = true;
+            dateNowSpy.mockReturnValue(now + 3_600_000 - 120_000);
+            const staleTurn = await streamSimpleBedrock(streamModel, userContext()).result();
+            expect(staleTurn.stopReason).toBe("stop");
+            await expect(adapterResult.provider?.embed("stale")).resolves.toEqual([0.6, 0.8]);
+            expect(runtimeRequests).toHaveLength(2);
+            for (const req of runtimeRequests) {
+              expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+              expect(req.securityToken).toBe("synthetic-session-A");
+            }
 
-      // Enter the pre-expiry refresh window while IMDS is unavailable: serve still-valid TEST_A.
-      resolved.length = 0;
-      pending.length = 0;
-      state.failAllTokenRequests = true;
-      dateNowSpy.mockReturnValue(now + 3_600_000 - 120_000);
-      const staleTurn = await streamSimpleBedrock(model, userContext()).result();
-      expect(staleTurn.stopReason).toBe("stop");
-      await Promise.all(pending);
-      expect(resolved).toEqual(["TEST_A"]);
+            // Once IMDS recovers and credentials expire, refresh to TEST_B.
+            runtimeRequests.length = 0;
+            state.failAllTokenRequests = false;
+            state.generation = "B";
+            state.expirationMs = now + 14_400_000;
+            dateNowSpy.mockReturnValue(now + 7_200_000);
+            const refreshedTurn = await streamSimpleBedrock(streamModel, userContext()).result();
+            expect(refreshedTurn.stopReason).toBe("stop");
+            expect(runtimeRequests).toHaveLength(1);
+            expect(runtimeRequests[0]?.authorization).toMatch(
+              /^AWS4-HMAC-SHA256 Credential=TEST_B\//,
+            );
+            expect(runtimeRequests[0]?.securityToken).toBe("synthetic-session-B");
+            expect(state.credentialRequests).toBe(2);
 
-      // Once IMDS recovers and credentials expire, refresh to TEST_B.
-      resolved.length = 0;
-      pending.length = 0;
-      state.failAllTokenRequests = false;
-      state.generation = "B";
-      state.expirationMs = now + 14_400_000;
-      dateNowSpy.mockReturnValue(now + 7_200_000);
-      const refreshedTurn = await streamSimpleBedrock(model, userContext()).result();
-      expect(refreshedTurn.stopReason).toBe("stop");
-      await Promise.all(pending);
-      expect(resolved).toEqual(["TEST_B"]);
-      expect(state.credentialRequests).toBe(2);
-
-      // Once expired and IMDS stays down, fail via real SDK signing instead of reusing expired creds.
-      runtimeSendSpy.mockRestore();
-      state.failAllTokenRequests = true;
-      dateNowSpy.mockReturnValue(now + 20_000_000);
-      const expiredTurn = await streamSimpleBedrock(
-        bedrockModel({ baseUrl: "http://127.0.0.1:1" }),
-        userContext(),
-      ).result();
-      expect(expiredTurn.stopReason).toBe("error");
-      expect(expiredTurn.errorMessage).toContain("Could not load credentials from any providers");
+            // Once expired and IMDS stays down, fail via real SDK signing instead of reusing expired creds.
+            runtimeRequests.length = 0;
+            state.failAllTokenRequests = true;
+            dateNowSpy.mockReturnValue(now + 20_000_000);
+            const expiredTurn = await streamSimpleBedrock(streamModel, userContext()).result();
+            expect(expiredTurn.stopReason).toBe("error");
+            expect(expiredTurn.errorMessage).toContain(
+              "Could not load credentials from any providers",
+            );
+            expect(runtimeRequests).toHaveLength(0);
+          });
+        },
+      );
     });
   });
 
@@ -477,13 +607,19 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     await setupEmptyAwsEnv("bedrock-imds-slow-probe-");
     const { state, handler } = createImdsV2Server({ tokenDelayMs: 1_150 });
     await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
-      const result = await bedrockMemoryEmbeddingProviderAdapter.create({
-        config: {},
-        agentDir: tempDirs.make("bedrock-agent-"),
-        model: "",
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const result = await bedrockMemoryEmbeddingProviderAdapter.create({
+          config: {},
+          agentDir: tempDirs.make("bedrock-agent-"),
+          model: "",
+          remote: { baseUrl },
+        });
+        expect(result.provider?.id).toBe("bedrock");
+        await expect(result.provider?.embed("slow imds")).resolves.toEqual([0.6, 0.8]);
+        expect(state.credentialRequests).toBe(1);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
       });
-      expect(result.provider?.id).toBe("bedrock");
-      expect(state.credentialRequests).toBe(1);
     });
   });
 
@@ -492,32 +628,32 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     const first = createImdsV2Server({ generation: "FIRST" });
     const second = createImdsV2Server({ generation: "SECOND" });
     const resolveViaControlPlane = async () => {
-      let resolved = "";
-      let pending: Promise<void> | undefined;
-      vi.spyOn(BedrockClient.prototype, "send").mockImplementationOnce(function (
-        this: BedrockClient,
-      ) {
-        pending = this.config.credentials().then((credentials) => {
-          resolved = credentials.accessKeyId;
-        });
-        return { $metadata: {}, modelSummaries: [] };
-      });
-      const sdk = await loadBedrockControlPlaneSdk();
-      const client = sdk.createClient("us-east-1");
-      try {
-        await client.send(sdk.createListFoundationModelsCommand());
-      } finally {
-        client.destroy();
-      }
-      await pending;
-      return resolved;
+      const requests: CapturedBedrockHttpRequest[] = [];
+      await withAwsServer(
+        createBedrockControlPlaneHandler(requests),
+        "AWS_ENDPOINT_URL_BEDROCK",
+        async () => {
+          const sdk = await loadBedrockControlPlaneSdk();
+          const client = sdk.createClient("us-east-1");
+          try {
+            await client.send(sdk.createListFoundationModelsCommand());
+          } finally {
+            client.destroy();
+          }
+        },
+      );
+      return requests[0]?.authorization ?? "";
     };
 
     await withAwsServer(first.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
-      await expect(resolveViaControlPlane()).resolves.toBe("TEST_FIRST");
+      await expect(resolveViaControlPlane()).resolves.toMatch(
+        /^AWS4-HMAC-SHA256 Credential=TEST_FIRST\//,
+      );
     });
     await withAwsServer(second.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
-      await expect(resolveViaControlPlane()).resolves.toBe("TEST_SECOND");
+      await expect(resolveViaControlPlane()).resolves.toMatch(
+        /^AWS4-HMAC-SHA256 Credential=TEST_SECOND\//,
+      );
     });
   });
 
@@ -529,6 +665,138 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       await expect(hasAwsCredentials()).resolves.toBe(false);
       expect(state.tokenRequests).toBe(0);
       expect(state.credentialRequests).toBe(0);
+    });
+  });
+
+  it("preserves per-operation refresh for credential_process profiles without Expiration", async () => {
+    const dir = tempDirs.make("bedrock-credential-process-");
+    const credentialsFile = path.join(dir, "credentials");
+    const configFile = path.join(dir, "config");
+    const stateFile = path.join(dir, "process-creds.json");
+    const helperScript = path.join(dir, "emit-creds.cjs");
+    await Promise.all([
+      writeFile(credentialsFile, ""),
+      writeFile(
+        helperScript,
+        `const fs = require("node:fs"); process.stdout.write(fs.readFileSync(${JSON.stringify(stateFile)}, "utf8"));`,
+      ),
+      writeFile(
+        configFile,
+        `[profile dynamic]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+      ),
+      writeFile(
+        stateFile,
+        JSON.stringify({
+          Version: 1,
+          AccessKeyId: "TEST_PROC_A",
+          SecretAccessKey: "synthetic-secret-a",
+        }),
+      ),
+    ]);
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "dynamic");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+
+    await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+      const { provider } = await createBedrockEmbeddingProvider({
+        config: {},
+        model: "",
+        remote: { baseUrl },
+      });
+      await expect(provider.embed("first")).resolves.toEqual([0.6, 0.8]);
+      // Rotate the external source without modifying the AWS config or credentials files.
+      await writeFile(
+        stateFile,
+        JSON.stringify({
+          Version: 1,
+          AccessKeyId: "TEST_PROC_B",
+          SecretAccessKey: "synthetic-secret-b",
+        }),
+      );
+      await expect(provider.embed("second")).resolves.toEqual([0.6, 0.8]);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_PROC_A\//);
+      expect(requests[1]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_PROC_B\//);
+    });
+  });
+
+  it("separates in-flight retry budgets when probe and runtime callers run concurrently", async () => {
+    await setupEmptyAwsEnv("bedrock-imds-budget-split-");
+    // Fail 6 token PUTs (3 for probe + 3 for runtime), then allow runtime's 4th attempt to recover.
+    const { state, handler } = createImdsV2Server({ failTokenAttempts: 6 });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const probePromise = hasAwsCredentials();
+        const runtimePromise = streamSimpleBedrock(
+          bedrockModel({ baseUrl, reasoning: false }),
+          userContext(),
+        ).result();
+        const [probeOk, runtimeResult] = await Promise.all([probePromise, runtimePromise]);
+        expect(probeOk).toBe(false);
+        expect(runtimeResult.stopReason).toBe("stop");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+        expect(state.tokenRequests).toBe(7);
+        expect(state.credentialRequests).toBe(1);
+      });
+    });
+  });
+
+  it("fails immediately without retrying terminal MFA and malformed credential_process profile errors", async () => {
+    const dir = tempDirs.make("bedrock-terminal-profile-");
+    const credentialsFile = path.join(dir, "credentials");
+    const configFile = path.join(dir, "config");
+    const countFile = path.join(dir, "broken-proc-count.txt");
+    const brokenScript = path.join(dir, "broken-proc.cjs");
+    await Promise.all([
+      writeFile(
+        credentialsFile,
+        "[source]\naws_access_key_id = TEST_SOURCE\naws_secret_access_key = synthetic-secret\n",
+      ),
+      writeFile(
+        brokenScript,
+        `const fs = require("node:fs"); const p = ${JSON.stringify(countFile)}; const n = fs.existsSync(p) ? Number(fs.readFileSync(p, "utf8")) : 0; fs.writeFileSync(p, String(n + 1)); process.stdout.write("not-json");`,
+      ),
+      writeFile(
+        configFile,
+        [
+          "[profile mfa]",
+          "role_arn = arn:aws:iam::123456789012:role/mfa-role",
+          "source_profile = source",
+          "mfa_serial = arn:aws:iam::123456789012:mfa/user",
+          "",
+          "[profile broken-proc]",
+          `credential_process = "${process.execPath.replaceAll("\\", "/")}" "${brokenScript.replaceAll("\\", "/")}"`,
+          "",
+        ].join("\n"),
+      ),
+    ]);
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    const { state, handler } = createImdsV2Server({ failAllTokenRequests: true });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      vi.stubEnv("AWS_PROFILE", "mfa");
+      const mfaResult = await streamSimpleBedrock(
+        bedrockModel({ baseUrl: "http://127.0.0.1:1", reasoning: false }),
+        userContext(),
+      ).result();
+      expect(mfaResult.stopReason).toBe("error");
+      expect(mfaResult.errorMessage).toContain("multi-factor authentication");
+      expect(state.tokenRequests).toBe(0);
+
+      vi.stubEnv("AWS_PROFILE", "broken-proc");
+      const brokenProcResult = await streamSimpleBedrock(
+        bedrockModel({ baseUrl: "http://127.0.0.1:1", reasoning: false }),
+        userContext(),
+      ).result();
+      expect(brokenProcResult.stopReason).toBe("error");
+      expect(brokenProcResult.errorMessage).toContain(
+        "Could not load credentials from any providers",
+      );
+      // Single chain evaluation (no wrapper retries across attempts).
+      expect(state.tokenRequests).toBe(1);
+      expect(Number(await readFile(countFile, "utf8"))).toBeLessThanOrEqual(2);
     });
   });
 });

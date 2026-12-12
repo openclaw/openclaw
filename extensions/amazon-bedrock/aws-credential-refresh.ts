@@ -5,13 +5,22 @@ import { join, sep } from "node:path";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
 import type { AwsCredentialIdentity } from "@smithy/types";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type BedrockCredentialProviderOptions = Parameters<ReturnType<typeof defaultProvider>>[0];
-type BedrockRetryPolicy = { maxAttempts: number; maxWindowMs: number };
+type BedrockRetryPolicy = {
+  name: "runtime" | "probe";
+  maxAttempts: number;
+  maxWindowMs: number;
+};
 type CachedCredentialEntry = {
   credentials?: AwsCredentialIdentity;
-  inFlight?: Promise<AwsCredentialIdentity>;
+  inFlight: Map<string, Promise<AwsCredentialIdentity>>;
   nextRefreshAttemptAt?: number;
+};
+type CredentialResolutionContext = {
+  key: string;
+  profileHasNonMetadataConfig: boolean;
 };
 
 const REFRESH_WINDOW_MS = 5 * 60_000;
@@ -19,8 +28,33 @@ const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
 const MAX_CACHE_ENTRIES = 16;
 const IMDS_TIMEOUT_MS = 2_000;
 const IMDS_RETRY_BASE_DELAY_MS = 150;
-const RUNTIME_RETRY_POLICY: BedrockRetryPolicy = { maxAttempts: 4, maxWindowMs: 10_000 };
-const PROBE_RETRY_POLICY: BedrockRetryPolicy = { maxAttempts: 3, maxWindowMs: 4_500 };
+const RUNTIME_RETRY_POLICY: BedrockRetryPolicy = {
+  name: "runtime",
+  maxAttempts: 4,
+  maxWindowMs: 10_000,
+};
+const PROBE_RETRY_POLICY: BedrockRetryPolicy = {
+  name: "probe",
+  maxAttempts: 3,
+  maxWindowMs: 4_500,
+};
+const REMOTE_METADATA_CREDENTIAL_SOURCES = new Set([
+  "CREDENTIALS_IMDS",
+  "CREDENTIALS_HTTP",
+  "CREDENTIALS_ECS",
+]);
+const NON_METADATA_PROFILE_KEYS = new Set([
+  "aws_access_key_id",
+  "credential_process",
+  "source_profile",
+  "sso_start_url",
+  "sso_session",
+  "sso_account_id",
+  "sso_region",
+  "sso_role_name",
+  "web_identity_token_file",
+  "login_session",
+]);
 
 const CREDENTIAL_ENV_KEYS = [
   "AWS_ACCESS_KEY_ID",
@@ -95,10 +129,67 @@ async function resolveRegionKey(
   );
 }
 
-async function buildCredentialCacheKey(
+function extractProfileDirectives(
+  bytes: Buffer | null,
+  profileName: string,
+  isConfigFile: boolean,
+): Record<string, string> {
+  if (!bytes || bytes.length === 0) {
+    return {};
+  }
+  const directives: Record<string, string> = {};
+  let active = false;
+  for (const rawLine of bytes.toString("utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) {
+      continue;
+    }
+    const header = /^\[([^\]]+)\]$/.exec(line)?.[1]?.trim();
+    if (header !== undefined) {
+      if (isConfigFile && profileName !== "default") {
+        active = /^profile\s+(.+)$/.exec(header)?.[1]?.trim() === profileName;
+      } else {
+        active = header === profileName || (isConfigFile && header === `profile ${profileName}`);
+      }
+      continue;
+    }
+    if (!active) {
+      continue;
+    }
+    const sepIndex = line.indexOf("=");
+    if (sepIndex > 0) {
+      directives[line.slice(0, sepIndex).trim().toLowerCase()] = line.slice(sepIndex + 1).trim();
+    }
+  }
+  return directives;
+}
+
+function hasNonMetadataProfileDirective(
+  profileName: string,
+  credentialsBytes: Buffer | null,
+  configBytes: Buffer | null,
+): boolean {
+  const directives = {
+    ...extractProfileDirectives(configBytes, profileName, true),
+    ...extractProfileDirectives(credentialsBytes, profileName, false),
+  };
+  for (const key of Object.keys(directives)) {
+    if (NON_METADATA_PROFILE_KEYS.has(key)) {
+      return true;
+    }
+  }
+  const credentialSource = directives.credential_source;
+  return (
+    credentialSource !== undefined &&
+    credentialSource !== "Ec2InstanceMetadata" &&
+    credentialSource !== "EcsContainer"
+  );
+}
+
+async function resolveCredentialContext(
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
-): Promise<string> {
+): Promise<CredentialResolutionContext> {
   const credentialsPath = resolveAwsFilePath(
     init.filepath ?? process.env.AWS_SHARED_CREDENTIALS_FILE,
     "credentials",
@@ -114,6 +205,9 @@ async function buildCredentialCacheKey(
     readOptional(configPath),
     tokenFilePath ? readOptional(tokenFilePath) : Promise.resolve(null),
   ]);
+  const explicitProfile =
+    init.profile ?? options?.callerClientConfig?.profile ?? process.env.AWS_PROFILE;
+  const effectiveProfile = explicitProfile || "default";
   const region =
     (configBytes !== null && configBytes.length > 0) || Boolean(process.env.AWS_ROLE_ARN)
       ? await resolveRegionKey(init, options)
@@ -121,7 +215,7 @@ async function buildCredentialCacheKey(
   const hash = createHash("sha256");
   hash.update(
     JSON.stringify({
-      profile: init.profile ?? options?.callerClientConfig?.profile ?? process.env.AWS_PROFILE,
+      profile: explicitProfile,
       region,
       credentialsPath,
       configPath,
@@ -142,14 +236,35 @@ async function buildCredentialCacheKey(
       hash.update(bytes);
     }
   }
-  return hash.digest("hex");
+  return {
+    key: hash.digest("hex"),
+    profileHasNonMetadataConfig: hasNonMetadataProfileDirective(
+      effectiveProfile,
+      credentialsBytes,
+      configBytes,
+    ),
+  };
 }
 
 function isUnexpired(credentials: AwsCredentialIdentity, now: number): boolean {
   return !(credentials.expiration instanceof Date) || credentials.expiration.getTime() > now;
 }
 
-function canRetryCredentialError(error: unknown): boolean {
+function isCacheableMetadataCredential(credentials: AwsCredentialIdentity): boolean {
+  if (!(credentials.expiration instanceof Date)) {
+    return false;
+  }
+  const source = asOptionalRecord(asOptionalRecord(credentials)?.$source);
+  if (!source) {
+    return true;
+  }
+  return Object.keys(source).every((key) => REMOTE_METADATA_CREDENTIAL_SOURCES.has(key));
+}
+
+function canRetryCredentialError(error: unknown, profileHasNonMetadataConfig: boolean): boolean {
+  if (profileHasNonMetadataConfig) {
+    return false;
+  }
   const imdsDisabled = process.env.AWS_EC2_METADATA_DISABLED;
   if (
     imdsDisabled &&
@@ -161,9 +276,8 @@ function canRetryCredentialError(error: unknown): boolean {
   }
   return (
     error instanceof Error &&
-    (error.name === "CredentialsProviderError" ||
-      error.name === "ProviderError" ||
-      error.name === "InstanceMetadataV1FallbackError")
+    error.name === "CredentialsProviderError" &&
+    error.message === "Could not load credentials from any providers"
   );
 }
 
@@ -172,6 +286,7 @@ async function resolveDefaultProviderWithRetry(
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
+  profileHasNonMetadataConfig: boolean,
 ): Promise<AwsCredentialIdentity> {
   const startedAt = performance.now();
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
@@ -188,7 +303,10 @@ async function resolveDefaultProviderWithRetry(
       return await defaultProviderFn(providerInit)(options);
     } catch (error) {
       lastError = error;
-      if (attempt + 1 >= policy.maxAttempts || !canRetryCredentialError(error)) {
+      if (
+        attempt + 1 >= policy.maxAttempts ||
+        !canRetryCredentialError(error, profileHasNonMetadataConfig)
+      ) {
         throw error;
       }
       const delayMs = IMDS_RETRY_BASE_DELAY_MS * 2 ** attempt;
@@ -219,9 +337,9 @@ async function resolveSharedBedrockCredentials(
     init.clientConfig ||
     init.clientPlugins
   ) {
-    return await resolveDefaultProviderWithRetry(defaultProviderFn, init, options, policy);
+    return await resolveDefaultProviderWithRetry(defaultProviderFn, init, options, policy, true);
   }
-  const key = await buildCredentialCacheKey(init, options);
+  const { key, profileHasNonMetadataConfig } = await resolveCredentialContext(init, options);
   const existing = sharedCredentialCache.get(key);
   const cached = existing?.credentials;
   const now = Date.now();
@@ -245,32 +363,48 @@ async function resolveSharedBedrockCredentials(
         sharedCredentialCache.delete(oldestKey);
       }
     }
-    entry = {};
+    entry = { inFlight: new Map() };
     sharedCredentialCache.set(key, entry);
   }
-  if (entry.inFlight === undefined) {
-    const refreshPromise = resolveDefaultProviderWithRetry(defaultProviderFn, init, options, policy)
+  const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
+  const maxRetries = init.maxRetries ?? 0;
+  const inFlightKey = `${policy.name}:${policy.maxAttempts}:${policy.maxWindowMs}:${timeout}:${maxRetries}`;
+  let refreshPromise = entry.inFlight.get(inFlightKey);
+  if (refreshPromise === undefined) {
+    const activeRefresh = resolveDefaultProviderWithRetry(
+      defaultProviderFn,
+      init,
+      options,
+      policy,
+      profileHasNonMetadataConfig,
+    )
       .then((fresh) => {
-        entry.credentials = fresh;
-        entry.nextRefreshAttemptAt = undefined;
+        if (isCacheableMetadataCredential(fresh)) {
+          entry.credentials = fresh;
+          entry.nextRefreshAttemptAt = undefined;
+        } else {
+          entry.credentials = undefined;
+          entry.nextRefreshAttemptAt = undefined;
+        }
         return fresh;
       })
       .finally(() => {
-        if (entry.inFlight === refreshPromise) {
-          entry.inFlight = undefined;
+        if (entry.inFlight.get(inFlightKey) === activeRefresh) {
+          entry.inFlight.delete(inFlightKey);
         }
         if (
           !entry.credentials &&
-          entry.inFlight === undefined &&
+          entry.inFlight.size === 0 &&
           sharedCredentialCache.get(key) === entry
         ) {
           sharedCredentialCache.delete(key);
         }
       });
-    entry.inFlight = refreshPromise;
+    entry.inFlight.set(inFlightKey, activeRefresh);
+    refreshPromise = activeRefresh;
   }
   try {
-    return await entry.inFlight;
+    return await refreshPromise;
   } catch (error) {
     const current = entry.credentials;
     const currentNow = Date.now();
@@ -284,7 +418,7 @@ async function resolveSharedBedrockCredentials(
     }
     if (
       !entry.credentials &&
-      entry.inFlight === undefined &&
+      entry.inFlight.size === 0 &&
       sharedCredentialCache.get(key) === entry
     ) {
       sharedCredentialCache.delete(key);
