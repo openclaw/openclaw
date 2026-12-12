@@ -107,6 +107,21 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(createExec).not.toHaveBeenCalled();
   }
 
+  it.each([
+    { surface: "loopback", agentThreadId: undefined, expected: "1700000000.000001" },
+    { surface: "loopback", agentThreadId: "explicit-thread", expected: "explicit-thread" },
+    { surface: "http", agentThreadId: undefined, expected: undefined },
+  ] as const)("binds plugin reply threads on $surface (explicit: $agentThreadId)", async (row) => {
+    const currentThreadTs = "1700000000.000001";
+    await resolveTools({
+      messageProvider: "slack",
+      surface: row.surface,
+      currentThreadTs,
+      agentThreadId: row.agentThreadId,
+    });
+    expect(readCreateToolsArgs()).toMatchObject({ currentThreadTs, agentThreadId: row.expected });
+  });
+
   it("passes immutable source-reply authority into message-tool construction", async () => {
     await resolveTools({
       sessionKey: "agent:main:telegram:group:chat123",

@@ -156,7 +156,7 @@ export async function resolveGatewayScopedTools(
         agentId: params.runtimePolicyAgentId,
       }).sessionAgentId
     : sessionAgentId;
-  const surface = params.surface ?? "http";
+  const { surface = "http", currentThreadTs } = params;
   const { senderIsOwner, scheduledTools } = resolveGatewaySenderAuthority(params, surface);
   const stableSessionSurface = surface === "loopback" && params.admittedRunContext !== undefined;
   const nodeExecSurface = surface === "loopback" && params.includeNodeExecTool === true;
@@ -433,9 +433,9 @@ export async function resolveGatewayScopedTools(
     ...scheduledTools.toolOptions,
     sourceReplyOnly: params.sourceReplyOnly,
     agentTo: params.agentTo,
-    agentThreadId: params.agentThreadId,
+    agentThreadId: params.agentThreadId ?? (surface === "loopback" ? currentThreadTs : undefined),
     currentChannelId: params.currentChannelId ?? params.agentTo,
-    currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
+    currentThreadTs: currentThreadTs ?? params.agentThreadId,
     replyToMode: params.replyToMode,
     onYield: params.onYield,
     requesterSenderId: senderId,
