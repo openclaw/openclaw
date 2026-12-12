@@ -44,6 +44,14 @@ unchanged registry state; final writers retain trust, approval, content, and rea
 checks. Pre-fanout budgeting cannot prevent later job/attempt growth exceeding final
 artifact limits: fail sealing, never truncate evidence.
 
+## Changelog-only reuse
+
+`split-changelog-release-v1` requires a successful direct-root Code parent:
+`.evidenceReuse == null`, `.directRoot == true`, and every child’s
+`sourceParentRunId` must equal the Code parent run ID. A waiver reseal or a parent
+that reused evidence cannot seed this policy. Per-child reuse is exact-target
+only; it does not carry children across Code and Release SHAs.
+
 ## Stable-qualified beta to final
 
 A regular prerelease such as `2026.11.24-beta.2` can supply product evidence for
