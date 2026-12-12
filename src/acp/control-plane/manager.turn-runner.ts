@@ -15,7 +15,12 @@ import { withSessionTurn } from "../../sessions/session-controller.admission.js"
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
-import { AcpRuntimeError, formatAcpErrorChain, toAcpRuntimeError } from "../runtime/errors.js";
+import {
+  AcpRuntimeError,
+  formatAcpErrorChain,
+  isStaleRuntimeHandle,
+  toAcpRuntimeError,
+} from "../runtime/errors.js";
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
@@ -57,6 +62,10 @@ import {
 
 const ACP_TURN_TIMEOUT_GRACE_MS = 1_000;
 
+function observedRequestCursor(handle?: Pick<AcpRuntimeHandle, "lastRequestId">) {
+  return handle?.lastRequestId === undefined ? undefined : handle.lastRequestId?.trim() || null;
+}
+
 export async function runManagerTurn(params: {
   input: AcpRunTurnInput;
   sessionKey: string;
@@ -78,6 +87,8 @@ export async function runManagerTurn(params: {
   ownsTurnTerminal: boolean;
 }): Promise<void> {
   const { input, sessionKey, agentId } = params;
+  const target = { cfg: input.cfg, sessionKey, agentId };
+  const actor = { ...target, isCurrentActor: params.isCurrentActor };
   const cancellationCleanupFailed = (error: unknown): never => {
     if (signal.aborted) {
       params.producer.recordCancellationFailure(error);
@@ -182,9 +193,7 @@ export async function runManagerTurn(params: {
     let initialMeta: SessionAcpMeta;
     try {
       control = await params.prepareSessionControlRead({
-        cfg: input.cfg,
-        sessionKey,
-        agentId,
+        ...target,
         assertCurrent: assertActorCurrent,
       });
       initialResolution = resolveStoredAcpSession(
@@ -239,7 +248,7 @@ export async function runManagerTurn(params: {
       }
       throw acpError;
     }
-    const { storePath } = resolveSessionStorePathForAcp({ cfg: input.cfg, sessionKey, agentId });
+    const { storePath } = resolveSessionStorePathForAcp(target);
     return await withSessionTurn(
       {
         sessionKey,
@@ -287,10 +296,7 @@ export async function runManagerTurn(params: {
           }
           await params
             .setSessionState({
-              cfg: input.cfg,
-              sessionKey,
-              agentId,
-              isCurrentActor: params.isCurrentActor,
+              ...actor,
               state: "error",
               lastError: formatAcpErrorChain(errorToRecord),
               ...(cancelling
@@ -318,14 +324,13 @@ export async function runManagerTurn(params: {
             );
           }
 
+          let resolveCurrentRecord = false;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const resolution =
               backendIdx === 0 && attempt === 0
                 ? initialResolution
                 : await params.resolveSession({
-                    cfg: input.cfg,
-                    sessionKey,
-                    agentId,
+                    ...target,
                     assertCurrent: assertSignalCurrent,
                   });
             assertSignalCurrent();
@@ -336,10 +341,11 @@ export async function runManagerTurn(params: {
             let meta: SessionAcpMeta | undefined;
             let activeTurn: ActiveTurnState | undefined;
             let activeTurnStarted = false;
-            let promptStarted = false;
+            let promptAuthoritative: boolean | undefined;
+            let cached = params.runtimeHandles.get(params, true);
             let turnTerminal = false;
             let sawTurnOutput = false;
-            let retryFreshHandle = false;
+            let retryFreshHandle: boolean | "current-record" = false;
             let skipPostTurnCleanup = false;
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
@@ -361,14 +367,13 @@ export async function runManagerTurn(params: {
                     control?.assertAcpCurrent?.(input.cfg, locator);
                   }
                 },
-                cfg: input.cfg,
-                sessionKey,
-                agentId,
+                ...actor,
                 meta: resolvedMeta,
                 selectedBackend: currentBackend,
-                isCurrentActor: params.isCurrentActor,
+                resolveCurrentRecord,
               });
               assertActorCurrent();
+              cached = params.runtimeHandles.get(params);
               runtime = ensured.runtime;
               handle = ensured.handle;
               runtimeLocator = handle;
@@ -383,6 +388,21 @@ export async function runManagerTurn(params: {
               // Publish custody before controls or state persistence can yield, so a
               // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
+              const expectedCursor = observedRequestCursor(cached?.eviction);
+              if (
+                !signal.aborted &&
+                expectedCursor !== undefined &&
+                observedRequestCursor(handle) !== expectedCursor
+              ) {
+                if (cached) {
+                  cached.eviction = undefined;
+                }
+                throw new AcpRuntimeError(
+                  "ACP_TURN_FAILED",
+                  "Your message was not sent: the conversation history no longer matches. Send your message again.",
+                  { detailCode: AcpRuntimeError.sessionChangedBeforeSend },
+                );
+              }
               if (!signal.aborted) {
                 await applyManagerRuntimeControls({
                   sessionKey,
@@ -397,10 +417,7 @@ export async function runManagerTurn(params: {
                   },
                   onOptionsChanged: async (runtimeOptions) => {
                     await params.writeSessionMeta({
-                      cfg: input.cfg,
-                      sessionKey,
-                      agentId,
-                      isCurrentActor: params.isCurrentActor,
+                      ...actor,
                       mutate: (current) => (current ? { ...current, runtimeOptions } : null),
                       failOnError: true,
                     });
@@ -418,10 +435,7 @@ export async function runManagerTurn(params: {
 
               if (!signal.aborted) {
                 await params.setSessionState({
-                  cfg: input.cfg,
-                  sessionKey,
-                  agentId,
-                  isCurrentActor: params.isCurrentActor,
+                  ...actor,
                   state: "running",
                   clearLastError: true,
                 });
@@ -458,6 +472,7 @@ export async function runManagerTurn(params: {
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
               const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              const cursorBeforeTurn = handle.lastRequestId;
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -485,7 +500,7 @@ export async function runManagerTurn(params: {
                   if (!params.isCurrentActor()) {
                     return;
                   }
-                  promptStarted = authoritative;
+                  promptAuthoritative = authoritative;
                   if (authoritative) {
                     const assertAdmitted = resolveAdmittedRunActiveAssertion(
                       input.admittedRunContext,
@@ -531,10 +546,7 @@ export async function runManagerTurn(params: {
                   }
                 },
               });
-              const turnTimeoutMs = resolveTurnTimeoutMs({
-                cfg: input.cfg,
-                meta,
-              });
+              const turnTimeoutMs = resolveTurnTimeoutMs({ cfg: input.cfg, meta });
               const sessionMode = meta.mode;
               const turnOutcome = await awaitTurnWithTimeout({
                 sessionKey,
@@ -578,6 +590,14 @@ export async function runManagerTurn(params: {
                 operation?.freezeAbort();
               }
               const cancelled = turnOutcome.terminalStatus === "cancelled";
+              if (!cancelled) {
+                if (cached) {
+                  cached.eviction = undefined;
+                }
+                if (handle.lastRequestId === cursorBeforeTurn) {
+                  handle.lastRequestId = input.requestId;
+                }
+              }
               const cancelling = cancelled || signal.aborted;
               if (cancelling || spawnedByWatcher) {
                 await recordTerminalState(cancelled ? "cancelled" : "ok", cancelling);
@@ -587,10 +607,7 @@ export async function runManagerTurn(params: {
               }
               await params
                 .setSessionState({
-                  cfg: input.cfg,
-                  sessionKey,
-                  agentId,
-                  isCurrentActor: params.isCurrentActor,
+                  ...actor,
                   state: "idle",
                   clearLastError: true,
                   ...(cancelling
@@ -608,22 +625,37 @@ export async function runManagerTurn(params: {
                   : "Could not initialize ACP session runtime.",
               });
               assertActorCurrent();
-              retryFreshHandle = await prepareFreshManagerRuntimeHandleRetry({
-                attempt,
-                cfg: input.cfg,
-                sessionKey,
-                agentId,
-                error: acpError,
-                promptStarted,
-                sawTurnOutput,
-                runtime,
-                meta,
-                runtimeHandles: params.runtimeHandles,
-                writeSessionMeta: params.writeSessionMeta,
-                isCurrentActor: params.isCurrentActor,
-              });
+              if (
+                !activeTurnStarted &&
+                acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend
+              ) {
+                skipPostTurnCleanup = true;
+                await recordTerminalState("error", signal.aborted);
+                throw acpError;
+              }
+              const promptStarted =
+                promptAuthoritative === true ||
+                (promptAuthoritative === false && isStaleRuntimeHandle(acpError));
+              const displaced =
+                cached?.eviction && cached.backend === (currentBackend || resolvedMeta.backend)
+                  ? cached
+                  : undefined;
+              retryFreshHandle =
+                (!displaced || isStaleRuntimeHandle(acpError)) &&
+                (await prepareFreshManagerRuntimeHandleRetry({
+                  ...params,
+                  attempt,
+                  cfg: input.cfg,
+                  error: acpError,
+                  signal,
+                  promptStarted,
+                  sawTurnOutput,
+                  runtime: runtime ?? displaced?.runtime,
+                  meta: meta ?? (displaced && resolvedMeta),
+                }));
               assertActorCurrent();
               if (retryFreshHandle) {
+                resolveCurrentRecord = retryFreshHandle === "current-record";
                 continue;
               }
 
@@ -636,6 +668,8 @@ export async function runManagerTurn(params: {
               };
               backendAttempts.push(backendAttempt);
               if (
+                signal.aborted ||
+                (displaced && !activeTurnStarted) ||
                 isAcpOwnerRepairRequired(acpError) ||
                 !isFailoverWorthyBackendError(backendAttempt) ||
                 backendIdx >= candidateBackends.length - 1
@@ -644,6 +678,9 @@ export async function runManagerTurn(params: {
               }
               break;
             } finally {
+              if (cached && (promptAuthoritative || sawTurnOutput)) {
+                cached.eviction = undefined;
+              }
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }
@@ -666,14 +703,11 @@ export async function runManagerTurn(params: {
                 ) {
                   ({ handle, meta } = await params
                     .reconcileRuntimeSessionIdentifiers({
-                      cfg: input.cfg,
-                      sessionKey,
-                      agentId,
+                      ...actor,
                       runtime,
                       handle,
                       meta,
                       failOnStatusError: false,
-                      isCurrentActor: params.isCurrentActor,
                       ...(signal.aborted
                         ? {
                             revalidateControl: revalidateCancellation,

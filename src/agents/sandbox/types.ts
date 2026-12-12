@@ -47,7 +47,14 @@ type RequiredDockerConfigKeys =
   | "capDrop";
 
 export type SandboxDockerConfig = Omit<SandboxDockerSettings, RequiredDockerConfigKeys> &
-  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>>;
+  Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>> & {
+    agentBindSource?: {
+      agentId: string;
+      startIndex?: number;
+      externalSourcesDisabled: boolean;
+      reservedTargetsDisabled: boolean;
+    };
+  };
 
 /** In-process provenance, bound to the original resolved allowlist; never serialized. */
 export const SANDBOX_DEFAULT_TOOL_ALLOW = Symbol.for("openclaw.sandbox.defaultToolAllow");
